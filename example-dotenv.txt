@@ -1,0 +1,10 @@
+USR_DB_HOST=127.0.0.1
+USR_DB_USER=syntagma_admin
+USR_DB_PASS=
+USR_DB_NAME=synapsys
+MSG_DB_HOST=mongodb://localhost:27017
+MSG_DB_NAME=synapsys
+MSG_DB_COLL=messages
+MSG_CH_COLL=channels
+MSG_DELETE_MODE=soft
+DB_POOL_SIZE=4
