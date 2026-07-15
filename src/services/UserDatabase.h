@@ -1,0 +1,134 @@
+/**
+ * @file UserDatabase.h
+ * @brief Thread-safe MySQL connection pool for user database access.
+ * @author SashexSRB
+ *
+ * Replaces the single-connection UserDatabase singleton with a pool of
+ * QSqlDatabase connections. Each thread borrows a connection via acquire(),
+ * uses it through the returned guard, and the connection is automatically
+ * returned when the guard goes out of scope.
+ *
+ * Pool size is configurable via the DB_POOL_SIZE .env variable (default: 4).
+ */
+
+#pragma once
+
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QSqlError>
+#include <QString>
+#include <vector>
+#include <mutex>
+#include <condition_variable>
+#include <memory>
+#include "../model/User.h"
+#include "../utils/dotenv.h"
+
+using nerv::model::User;
+
+namespace nerv::services {
+
+    /**
+     * @class UserDatabase
+     * @brief Owns a fixed pool of QSqlDatabase connections.
+     *
+     * Thread-safe. Threads block on acquire() if all connections are in use,
+     * and are woken up when one becomes available.
+     */
+    class UserDatabase {
+    public:
+        /**
+         * @brief Constructs the pool and opens all connections.
+         * @throws std::runtime_error if any connection fails to open.
+         */
+        UserDatabase();
+        ~UserDatabase();
+
+        // Non-copyable, non-movable
+        UserDatabase(const UserDatabase&) = delete;
+        UserDatabase& operator=(const UserDatabase&) = delete;
+
+        class ConnectionGuard {
+        public:
+            ConnectionGuard(UserDatabase* pool, QSqlDatabase* conn)
+                : pool_(pool), conn_(conn) {}
+
+            ~ConnectionGuard() {
+                if (pool_ && conn_)
+                    pool_->release(conn_);
+            }
+
+            // Non-copyable
+            ConnectionGuard(const ConnectionGuard&) = delete;
+            ConnectionGuard& operator=(const ConnectionGuard&) = delete;
+
+            // Movable
+            ConnectionGuard(ConnectionGuard&& o) noexcept
+                : pool_(o.pool_), conn_(o.conn_) {
+                o.pool_ = nullptr;
+                o.conn_ = nullptr;
+            }
+
+            /** @brief Access the underlying QSqlDatabase. */
+            QSqlDatabase& db() { return *conn_; }
+            const QSqlDatabase& db() const { return *conn_; }
+
+        private:
+            UserDatabase* pool_ = nullptr;
+            QSqlDatabase* conn_ = nullptr;
+        };
+
+        /**
+         * @brief Acquires a connection from the pool.
+         *
+         * Blocks until one is available if the pool is exhausted.
+         * @return RAII guard holding the connection/
+         */
+        ConnectionGuard acquire();
+
+        /**
+         * @brief Initializes the users table if it does not exist.
+         * @retval true Success.
+         * @retval false Failure.
+         */
+        bool initializeDatabase();
+
+
+        // --- User operations ---
+        bool                insertUser(const User& user);
+        User                getUser(
+                                const qint64& userId,
+                                const std::string& username = {}
+                            );
+        User                getUser(uint64_t userId);
+        bool                updateUser(
+                                uint64_t userId,
+                                const std::string& oldPassword,
+                                const std::string& newUsername,
+                                const std::string& newPassword,
+                                const std::string& newProfilePic,
+                                bool skipPasswordVerification = false
+                            );
+        bool                deleteUser(const qint64& userId);
+        std::vector<User>   getUsers();
+        bool                deactivateUser(const qint64& userId);
+        bool                verifyAndConsumeBackupCode(
+                                const QString& accountId,
+                                const QString& code
+                            );
+        bool                storeRecoveryKey(
+                                uint64_t userId,
+                                const QString& publicHexKey
+                            );
+        QString             getRecoveryKey(const QString& accountId);
+
+    private:
+        void release(QSqlDatabase* conn);
+
+        std::vector<std::unique_ptr<QSqlDatabase>> connections_;
+        std::vector<QSqlDatabase*>                 available_;
+        std::mutex                                 mutex_;
+        std::condition_variable                    cv_;
+        std::vector<std::string>                   connectionNames_;
+    };
+}

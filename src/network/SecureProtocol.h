@@ -1,0 +1,171 @@
+/**
+ * @file SecureProtocol.h
+ * @brief Defines packet headers, magic constants, and secure request serialization for the client-server protocol.
+ * @author SashexSRB
+ *
+ * Contains request/response magic numbers, layer flags, AEAD nonce size, and helper structs for sending and
+ * receiving encrypted requests.
+ */
+
+#pragma once
+
+#include <QByteArray>
+#include <QDataStream>
+#include <QtGlobal>
+#include <QIODevice>
+#include <cstring>
+
+// Requests (client → server)
+#define MAGIC_LOGIN             0x00099586
+#define MAGIC_LOGOUT            0x00995975
+#define MAGIC_REGISTER          0x43582534
+#define MAGIC_UPDATE            0x07103153      // text-based profile update
+#define MAGIC_UPDATE_BIN        0x07103154      // binary (avatar, etc.)
+#define MAGIC_CHAT_SEND         0x00003615      // renamed for clarity: client sends message
+#define MAGIC_TYPING_START      0x00003616      // optional future
+#define MAGIC_TYPING_STOP       0x00003617      // optional future
+#define MAGIC_CHANNEL_UPDATE    0x03616639
+
+// Responses & server-initiated pushes (server → client)
+#define MAGIC_LOGIN_RESPONSE    0x10099586
+#define MAGIC_REGISTER_RESPONSE 0x53582534
+#define MAGIC_UPDATE_RESPONSE   0x17103153
+#define MAGIC_CHANNEL_RESPONSE  0x13616639
+
+#define MAGIC_CHAT_MESSAGE      0x10003615      // single incoming chat message (from other user)
+#define MAGIC_CHAT_HISTORY      0x10003618      // full/recent history push after login
+#define MAGIC_CHANNEL_HISTORY   0xCAFE0002      // for message history per channel
+#define MAGIC_USER_LIST_UPDATE  0x10003619      // active/inactive users list
+#define MAGIC_USER_STATUS_UPDATE 0x127A3153     // join/leave/online/offline notifications
+#define MAGIC_SYSTEM_MESSAGE    0x10262537      // server announcements, errors, etc.
+#define MAGIC_ERROR             0xFFFFFFFF      // generic fatal error / kick
+#define MAGIC_ERROR_UNREACHABLE 0xFFFFFFFE      // server unreachable
+
+// Optional future extensions
+#define MAGIC_READ_RECEIPT      0x1000361A
+#define MAGIC_TYPING_INDICATOR  0x1000361B
+#define MAGIC_PROFILE_UPDATE    0x1000361C      // server pushed profile change
+
+// Message edit/delete (client → server)
+#define MAGIC_MSG_EDIT                  0x00CC0001
+#define MAGIC_MSG_DELETE                0x00CC0002
+
+// Message edit/delete broadcast (server → clients)
+#define MAGIC_MSG_EDIT_BROADCAST        0x10CC0001
+#define MAGIC_MSG_DELETE_BROADCAST      0x10CC0002
+
+// Recovery flow (client → server)
+#define MAGIC_RECOVERY_REQUEST      0x00AA0001  // client requests challenge by account ID
+#define MAGIC_RECOVERY_VERIFY       0x00AA0002  // client sends signed challenge + new password hash
+
+// Recovery flow (server → client)
+#define MAGIC_RECOVERY_CHALLENGE    0x10AA0001  // server sends 32-byte random challenge
+#define MAGIC_RECOVERY_RESPONSE     0x10AA0002  // server confirms recovery ok or fail
+
+// Backup code recovery (client → server)
+#define MAGIC_BACKUP_RECOVERY           0x00BB0001
+
+// Backup code recovery response (server → client)
+#define MAGIC_BACKUP_RECOVERY_RESPONSE  0x10BB0001
+
+/**
+ * @brief Maximum size for ChaCha20-Poly1305 AEAD nonce.
+ */
+constexpr int AEAD_NONCE_SIZE = 12;
+
+namespace nerv::network {
+    /**
+     * @brief Layer flags for encryption layers.
+     *
+     * Can be combined as a bitmask.
+     */
+    enum LayerFlags : quint8 {
+        LAYER_NONE = 0x00,
+        LAYER_AEAD = 0x01,
+        LAYER_PGP =  0x02
+    };
+
+    /**
+     * @struct RequestHeader
+     * @brief Represents the header of a secure request.
+     *
+     * Contains magic number, status, body size, encryption flags, and AEAD nonce.
+     */
+    struct RequestHeader {
+        quint32 magic;                  ///< Request type (login, chat, register...)
+        quint8  status;                 ///< Status code for request or response
+        quint32 bodySize;				///< Size of encrypted body in bytes
+        quint8  flags;					///< Applied encryption layers (LayerFlags bitmask)
+        quint8  nonce[AEAD_NONCE_SIZE];	///< Nonce used for AEAD encryption
+
+        /**
+         * @brief Default constructor initializes all fields to zero.
+         */
+        RequestHeader() : magic(0), status(0), bodySize(0), flags(0) {
+            memset(nonce, 0, AEAD_NONCE_SIZE);
+        }
+    };
+
+    /**
+     * @struct SecureRequest
+     * @brief Represents a complete encrypted request with header and body.
+     */
+    struct SecureRequest {
+        RequestHeader header;   ///< Request header
+        QByteArray body;        ///< Encrypted payload
+
+        /**
+         * @brief Serializes the SecureRequest to a QByteArray for sending over a socket.
+         * @return QByteArray containing serialized header + nonce + encrypted body.
+         */
+        QByteArray serialize() const {
+            RequestHeader temp = header;
+            temp.bodySize = body.size();
+            QByteArray data;
+
+            QDataStream out(&data, QIODevice::WriteOnly);
+            out.setVersion(QDataStream::Qt_6_2);
+
+            out << temp.magic
+                << temp.status
+                << temp.bodySize
+                << temp.flags;
+
+            out.writeRawData(reinterpret_cast<const char*>(header.nonce), AEAD_NONCE_SIZE);
+            out.writeRawData(body.constData(), body.size());
+            return data;
+        }
+
+        /**
+         * @brief Attemts to deserialize a SecureRequest from a buffer.
+         * @param buffer QByteArray containing incoming data (may contain multiple requests).
+         * @param req Output SecureRequest object populated if a full request is present.
+         * @return True if a full request was deserialized; false if not enough data yet.
+         * @retval true Full request was deserialized.
+         * @retval false Not enough data received.
+         */
+        static bool deserialize(QByteArray &buffer, SecureRequest &req) {
+            if (buffer.size() < 10 + AEAD_NONCE_SIZE) return false; // header + nonce
+
+            QDataStream stream(buffer);
+            stream.setVersion(QDataStream::Qt_6_2);
+
+            quint32 magic, bodySize;
+            quint8 status, flags;
+            stream >> magic >> status >> bodySize >> flags;
+
+            if (buffer.size() < 10 + AEAD_NONCE_SIZE + bodySize) return false; // full body not yet available
+
+            req.header.magic = magic;
+            req.header.status = status;
+            req.header.bodySize = bodySize;
+            req.header.flags = flags;
+            memcpy(req.header.nonce, buffer.constData() + 10, AEAD_NONCE_SIZE);
+
+            req.body = buffer.mid(10 + AEAD_NONCE_SIZE, bodySize);
+
+            buffer.remove(0, 10 + AEAD_NONCE_SIZE + bodySize);
+            return true;
+        }
+    };
+}
