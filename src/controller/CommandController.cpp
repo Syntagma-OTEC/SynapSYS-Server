@@ -664,7 +664,7 @@ void CommandController::handleUserManagementAction(
 
     switch (action) {
         case UserAction::Promote:
-            success = userDb.setUserRole(targetUserId, roleToString(Role::Administrator));
+            success = userDb.setUserRole(targetUserId, roleToString(Role::Moderator));
             break;
 
         case UserAction::Demote:
