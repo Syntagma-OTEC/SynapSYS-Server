@@ -1,10 +1,14 @@
 #include "PresenceController.h"
+#include "../model/Role.h"
+#include "../network/SecureProtocol.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <set>
 
 using nerv::controller::PresenceController;
+using nerv::model::Role;
+using nerv::model::roleFromString;
 
 std::string PresenceController::cachedJson = "";
 std::mutex PresenceController::cacheMtx;
@@ -48,20 +52,52 @@ void PresenceController::broadcastActiveUsers() const {
         }
     }
 
-    QJsonObject jsonObj;
-    jsonObj["activeUsers"] = activeUsersArray;
-    jsonObj["inactiveUsers"] = inactiveUsersArray;
+    QJsonObject fullObj;
+    fullObj["activeUsers"]   = activeUsersArray;
+    fullObj["inactiveUsers"] = inactiveUsersArray;
 
-    QJsonDocument doc(jsonObj);
-    std::string newJson = doc.toJson(QJsonDocument::Compact).toStdString();
+    std::string fullJson = QJsonDocument(fullObj).toJson(QJsonDocument::Compact).toStdString();
 
     {
         std::lock_guard<std::mutex> lock(cacheMtx);
-        if (newJson != cachedJson) {
-            cachedJson = std::move(newJson);
-            messageHandler->handleClientSystemMessage(cachedJson);
+        if (fullJson == cachedJson) return;
+        cachedJson = fullJson;
+    }
+
+    auto redact = [](const QJsonArray& arr) {
+        QJsonArray out;
+        for (const auto& v : arr) {
+            QJsonObject o = v.toObject();
+            o.remove("accountId");
+            out.append(o);
+        }
+        return out;
+    };
+
+    QJsonObject redactedObj;
+    redactedObj["activeUsers"]   = redact(activeUsersArray);
+    redactedObj["inactiveUsers"] = redact(inactiveUsersArray);
+
+    std::vector<std::pair<SocketType, SecureLayer*>> admins, others;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        for (const auto& client : context.clients) {
+            auto it = context.secureLayers.find(client.socket);
+            if (it == context.secureLayers.end() || !it->second) continue;
+
+            Role role = roleFromString(client.user.role());
+
+            if (role == Role::Administrator)
+                admins.emplace_back(client.socket, it->second.get());
+            else
+                others.emplace_back(client.socket, it->second.get());
         }
     }
+
+    for (auto& [sock, sl] : admins)
+        messageHandler->sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, fullObj);
+    for (auto& [sock, sl] : others)
+        messageHandler->sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, redactedObj);
 }
 
 void PresenceController::refreshUserList() {

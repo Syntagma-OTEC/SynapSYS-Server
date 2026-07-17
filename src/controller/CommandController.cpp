@@ -2,6 +2,7 @@
 #include "../network/SecureProtocol.h"
 #include "../utils/AuthUtils.h"
 #include "../model/User.h"
+#include "../model/Role.h"
 #include "../utils/CoreUtils.h"
 #include "../utils/ImageUtils.h"
 #include <sys/socket.h>
@@ -598,13 +599,15 @@ void CommandController::handleBackupCodeRecovery(const std::string& message, Soc
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 }
 
-void CommandController::handleUserManagementAction(const std::string &message, SocketType clientSocket, Client &client, SecureLayer *secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
+void CommandController::handleUserManagementAction(
+    const std::string& message,
+    SocketType clientSocket,
+    Client& client,
+    SecureLayer* secureLayer)
+{
+    using namespace nerv::model;
 
-    if (client.user.role() != "administrator") {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    if (!loginCheck(clientSocket, secureLayer)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
@@ -613,8 +616,20 @@ void CommandController::handleUserManagementAction(const std::string &message, S
     }
 
     QJsonObject obj = doc.object();
-    QString action = obj["action"].toString();
+    QString actionStr = obj["action"].toString();
     QString targetUserIdStr = obj["userId"].toString();
+
+    UserAction action = userActionFromString(actionStr);
+    if (action == UserAction::Unknown) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "UNKNOWN_ACTION"}});
+        return;
+    }
+
+    Role requesterRole = roleFromString(client.user.role());
+    if (!roleCanPerform(requesterRole, action)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
 
     bool ok = false;
     uint64_t targetUserId = targetUserIdStr.toULongLong(&ok);
@@ -623,40 +638,63 @@ void CommandController::handleUserManagementAction(const std::string &message, S
         return;
     }
 
-    static const QSet<QString> selfLockoutActions = {"demote", "kick", "ban", "delete"};
-    if (targetUserId == static_cast<uint64_t>(client.user.userId()) && selfLockoutActions.contains(action)) {
+    if (targetUserId == static_cast<uint64_t>(client.user.userId()) && isSelfLockoutAction(action)) {
         secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "CANNOT_TARGET_SELF"}});
         return;
     }
 
-    bool success = true;
+    // Every action targets someone — resolve them once, up front, so we
+    // can rank-check before doing anything (also covers kick, which
+    // previously never looked the target up at all).
+    User target = userDb.getUserAnyStatus(targetUserId);
+    if (target.userId() == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "USER_NOT_FOUND"}});
+        return;
+    }
+
+    Role targetRole = roleFromString(target.role());
+    if (!roleCanTarget(requesterRole, targetRole)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "INSUFFICIENT_RANK"}});
+        return;
+    }
+
+    bool success = false;
     bool shouldDisconnectTarget = false;
     QString reasonCode;
 
-    if (action == "promote") {
-        success = userDb.setUserRole(targetUserId, "administrator");
-    } else if (action == "demote") {
-        success = userDb.setUserRole(targetUserId, "member");
-    } else if (action == "kick") {
-        success = true;
-        shouldDisconnectTarget = true;
-        reasonCode = "KICKED_BY_ADMIN";
-    } else if (action == "ban") {
-        User target = userDb.getUserAnyStatus(targetUserId);
-        success = target.userId() != 0 && userDb.deactivateUser(target.id());
-        shouldDisconnectTarget = success;
-        reasonCode = "BANNED_BY_ADMIN";
-    } else if (action == "unban") {
-        User target = userDb.getUserAnyStatus(targetUserId);
-        success = target.userId() != 0 && userDb.reactivateUser(target.id());
-    } else if (action == "delete") {
-        User target = userDb.getUserAnyStatus(targetUserId);
-        success = target.userId() != 0 && userDb.deleteUser(target.id());
-        shouldDisconnectTarget = success;
-        reasonCode = "ACCOUNT_DELETED";
-    } else {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "UNKNOWN_ACTION"}});
-        return;
+    switch (action) {
+        case UserAction::Promote:
+            success = userDb.setUserRole(targetUserId, roleToString(Role::Administrator));
+            break;
+
+        case UserAction::Demote:
+            success = userDb.setUserRole(targetUserId, roleToString(Role::Member));
+            break;
+
+        case UserAction::Kick:
+            success = true;
+            shouldDisconnectTarget = true;
+            reasonCode = "KICKED_BY_ADMIN";
+            break;
+
+        case UserAction::Ban:
+            success = userDb.deactivateUser(target.id());
+            shouldDisconnectTarget = success;
+            reasonCode = "BANNED_BY_ADMIN";
+            break;
+
+        case UserAction::Unban:
+            success = userDb.reactivateUser(target.id());
+            break;
+
+        case UserAction::Delete:
+            success = userDb.deleteUser(target.id());
+            shouldDisconnectTarget = success;
+            reasonCode = "ACCOUNT_DELETED";
+            break;
+
+        case UserAction::Unknown:
+            break; // unreachable — filtered above
     }
 
     if (!success) {
@@ -670,7 +708,7 @@ void CommandController::handleUserManagementAction(const std::string &message, S
             if (static_cast<uint64_t>(c.user.userId()) == targetUserId) {
                 auto it = context.secureLayers.find(c.socket);
                 if (it != context.secureLayers.end() && it->second) {
-                    it->second->sendSecure(c.socket, MAGIC_ERROR, 1,  {{"error", reasonCode}});
+                    it->second->sendSecure(c.socket, MAGIC_ERROR, 1, {{"error", reasonCode}});
                 }
                 shutdown(c.socket, SHUT_RDWR);
                 break;
@@ -680,7 +718,7 @@ void CommandController::handleUserManagementAction(const std::string &message, S
 
     QJsonObject res;
     res["status"] = "success";
-    res["action"] = action;
+    res["action"] = actionStr;
     res["userId"] = targetUserIdStr;
     secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 0, res);
 }
