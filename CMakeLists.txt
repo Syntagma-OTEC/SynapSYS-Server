@@ -47,6 +47,7 @@ add_executable(SynapSYS-Server src/main.cpp
         src/controller/ConsoleController.cpp
         src/utils/LogStreamBuf.h
         src/model/Role.h
+        src/network/ServerIdentity.h
 )
 
 # Platform-specific libraries

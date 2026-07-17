@@ -1,0 +1,77 @@
+/**
+ * @file ServerIdentity.h
+ * @brief Long-term Ed25519 identity used to authenticate the server during handshake.
+ * @author SashexSRB
+ */
+
+#pragma once
+
+#include <sodium.h>
+#include <QByteArray>
+#include <stdexcept>
+#include <cstdlib>
+
+namespace nerv::network {
+
+    class ServerIdentity {
+    public:
+        /**
+         * Loads SERVER_IDENTITY_SEED_B64 from the environment and derives
+         * the Ed25519 signing keypair. Call once at server startup.
+         */
+        ServerIdentity() {
+            const char* seedEnv = std::getenv("SERVER_IDENTITY_SEED_B64");
+            if (!seedEnv || std::strlen(seedEnv) == 0)
+                throw std::runtime_error("SERVER_IDENTITY_SEED_B64 not set in environment");
+
+            unsigned char seed[crypto_sign_SEEDBYTES];
+            size_t decodedLen = 0;
+            if (sodium_base642bin(
+                    seed, sizeof(seed),
+                    seedEnv, std::strlen(seedEnv),
+                    nullptr, &decodedLen, nullptr,
+                    sodium_base64_VARIANT_ORIGINAL) != 0
+                || decodedLen != crypto_sign_SEEDBYTES) {
+                throw std::runtime_error("SERVER_IDENTITY_SEED_B64 is malformed");
+            }
+
+            publicKey.resize(crypto_sign_PUBLICKEYBYTES);
+            secretKey.resize(crypto_sign_SECRETKEYBYTES);
+            crypto_sign_seed_keypair(
+                reinterpret_cast<unsigned char*>(publicKey.data()),
+                reinterpret_cast<unsigned char*>(secretKey.data()),
+                seed
+            );
+            sodium_memzero(seed, sizeof(seed));
+        }
+
+        ~ServerIdentity() {
+            if (!secretKey.isEmpty())
+                sodium_memzero(secretKey.data(), secretKey.size());
+        }
+
+        /** @return This server's long-term Ed25519 public key (32 bytes). Log this at startup so you can cross-check it against the client's pinned constant. */
+        QByteArray publicKeyBytes() const { return publicKey; }
+
+        /**
+         * Signs `message` with the server's long-term identity key.
+         * @return 64-byte detached signature.
+         */
+        QByteArray sign(const QByteArray& message) const {
+            QByteArray sig(crypto_sign_BYTES, 0);
+            unsigned long long sigLen;
+            crypto_sign_detached(
+                reinterpret_cast<unsigned char*>(sig.data()), &sigLen,
+                reinterpret_cast<const unsigned char*>(message.constData()), message.size(),
+                reinterpret_cast<const unsigned char*>(secretKey.constData())
+            );
+            sig.resize(static_cast<int>(sigLen));
+            return sig;
+        }
+
+    private:
+        QByteArray publicKey;
+        QByteArray secretKey;
+    };
+
+}
