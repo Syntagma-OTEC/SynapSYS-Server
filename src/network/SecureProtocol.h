@@ -68,6 +68,12 @@
 // Backup code recovery response (server → client)
 #define MAGIC_BACKUP_RECOVERY_RESPONSE  0x10BB0001
 
+// User management (client → server) — admin only
+#define MAGIC_USER_MGMT_ACTION          0x00DD0001  // promote/demote/kick/ban/unban/delete
+
+// User management action result (server → the acting admin)
+#define MAGIC_USER_MGMT_ACTION_RESPONSE 0x10DD0001
+
 /**
  * @brief Maximum size for ChaCha20-Poly1305 AEAD nonce.
  */

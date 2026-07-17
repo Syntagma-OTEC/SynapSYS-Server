@@ -61,6 +61,13 @@ namespace nerv::controller {
          */
         void userDisconnected(const QString& username);
 
+        /**
+         * @brief Forces an immediate active/inactive user list broadcast.
+         * Used after admin actions that change a user's DB state without a
+         * corresponding connect/disconnect event (promote, demote, ban, unban, delete).
+         */
+        void refreshUserList();
+
     signals:
         /**
          * @brief Emitted when a user connects.

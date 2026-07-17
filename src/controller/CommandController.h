@@ -133,6 +133,12 @@ namespace nerv::controller {
          */
         void handleBackupCodeRecovery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
 
+        /**
+         * @brief Handles an administrator user-management action
+         *        (promote, demote, kick, ban, unban, delete).
+         */
+        void handleUserManagementAction(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
         /** @brief Global server state (clients, sockets, runtime flags). */
         ServerState& context;

@@ -597,3 +597,90 @@ void CommandController::handleBackupCodeRecovery(const std::string& message, Soc
 
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 }
+
+void CommandController::handleUserManagementAction(const std::string &message, SocketType clientSocket, Client &client, SecureLayer *secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    if (client.user.role() != "administrator") {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QJsonObject obj = doc.object();
+    QString action = obj["action"].toString();
+    QString targetUserIdStr = obj["userId"].toString();
+
+    bool ok = false;
+    uint64_t targetUserId = targetUserIdStr.toULongLong(&ok);
+    if (!ok || targetUserId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
+        return;
+    }
+
+    static const QSet<QString> selfLockoutActions = {"demote", "kick", "ban", "delete"};
+    if (targetUserId == static_cast<uint64_t>(client.user.userId()) && selfLockoutActions.contains(action)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "CANNOT_TARGET_SELF"}});
+        return;
+    }
+
+    bool success = true;
+    bool shouldDisconnectTarget = false;
+    QString reasonCode;
+
+    if (action == "promote") {
+        success = userDb.setUserRole(targetUserId, "administrator");
+    } else if (action == "demote") {
+        success = userDb.setUserRole(targetUserId, "member");
+    } else if (action == "kick") {
+        success = true;
+        shouldDisconnectTarget = true;
+        reasonCode = "KICKED_BY_ADMIN";
+    } else if (action == "ban") {
+        User target = userDb.getUserAnyStatus(targetUserId);
+        success = target.userId() != 0 && userDb.deactivateUser(target.id());
+        shouldDisconnectTarget = success;
+        reasonCode = "BANNED_BY_ADMIN";
+    } else if (action == "unban") {
+        User target = userDb.getUserAnyStatus(targetUserId);
+        success = target.userId() != 0 && userDb.reactivateUser(target.id());
+    } else if (action == "delete") {
+        User target = userDb.getUserAnyStatus(targetUserId);
+        success = target.userId() != 0 && userDb.deleteUser(target.id());
+        shouldDisconnectTarget = success;
+        reasonCode = "ACCOUNT_DELETED";
+    } else {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "UNKNOWN_ACTION"}});
+        return;
+    }
+
+    if (!success) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "ACTION_FAILED"}});
+        return;
+    }
+
+    if (shouldDisconnectTarget) {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        for (const auto& c : context.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) == targetUserId) {
+                auto it = context.secureLayers.find(c.socket);
+                if (it != context.secureLayers.end() && it->second) {
+                    it->second->sendSecure(c.socket, MAGIC_ERROR, 1,  {{"error", reasonCode}});
+                }
+                shutdown(c.socket, SHUT_RDWR);
+                break;
+            }
+        }
+    }
+
+    QJsonObject res;
+    res["status"] = "success";
+    res["action"] = action;
+    res["userId"] = targetUserIdStr;
+    secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 0, res);
+}

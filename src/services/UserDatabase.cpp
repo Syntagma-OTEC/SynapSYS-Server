@@ -433,3 +433,60 @@ QString UserDatabase::getRecoveryKey(const QString& accountId) {
     if (!query.exec() || !query.next()) return {};
     return query.value("recovery_public_key").toString();
 }
+
+bool UserDatabase::setUserRole(uint64_t userId, const QString &newRole) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare("UPDATE users SET role = :role WHERE user_id = :user_id");
+    query.bindValue(":role", newRole);
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec()) {
+        qWarning() << "setUserRole failed: " << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+bool UserDatabase::reactivateUser(qint64 userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare("UPDATE users SET is_active = 1 WHERE id = :user_id AND is_active = 0");
+    query.bindValue(":user_id", QVariant::fromValue(userId));
+    if (!query.exec()) {
+        qWarning() << "reactivateUser failed: " << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+User UserDatabase::getUserAnyStatus(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"(
+        SELECT id, user_id, account_id, username, backup_codes,
+               profile_picture, hashed_password, role, created_at, is_active
+        FROM users
+        WHERE user_id = :user_id
+    )");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    User user;
+    if (!query.exec()) {
+        std::cerr << "getUserAnyStatus failed: " << query.lastError().text().toStdString() << "\n";
+        return user;
+    }
+    if (query.next()) {
+        user = User(
+            query.value("id").toLongLong(),
+            query.value("user_id").toLongLong(),
+            query.value("username").toString(),
+            query.value("account_id").toString(),
+            query.value("profile_picture").toString(),
+            query.value("hashed_password").toString(),
+            query.value("role").toString(),
+            QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
+            query.value("is_active").toBool()
+        );
+    }
+    return user;
+}

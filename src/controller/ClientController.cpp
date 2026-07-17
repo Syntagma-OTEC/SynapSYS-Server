@@ -151,6 +151,10 @@ namespace nerv::controller {
                     case MAGIC_BACKUP_RECOVERY: cmdHandler.handleBackupCodeRecovery(messageStr, clientSocket, secureLayer); break;
                     case MAGIC_MSG_EDIT:   cmdHandler.handleMessageEdit(messageStr, clientSocket, secureLayer);   break;
                     case MAGIC_MSG_DELETE: cmdHandler.handleMessageDelete(messageStr, clientSocket, secureLayer); break;
+                    case MAGIC_USER_MGMT_ACTION:
+                        cmdHandler.handleUserManagementAction(messageStr, clientSocket, client, secureLayer);
+                        if (manager) manager->refreshUserList();
+                        break;
                     default:
                         std::string error = "SERVER ERROR: Unknown command\n";
                         send(clientSocket, error.c_str(), error.size(), 0);

@@ -95,32 +95,46 @@ namespace nerv::services {
 
 
         // --- User operations ---
-        bool                insertUser(const User& user);
-        User                getUser(
-                                const qint64& userId,
-                                const std::string& username = {}
-                            );
-        User                getUser(uint64_t userId);
-        bool                updateUser(
-                                uint64_t userId,
-                                const std::string& oldPassword,
-                                const std::string& newUsername,
-                                const std::string& newPassword,
-                                const std::string& newProfilePic,
-                                bool skipPasswordVerification = false
-                            );
-        bool                deleteUser(const qint64& userId);
-        std::vector<User>   getUsers();
-        bool                deactivateUser(const qint64& userId);
-        bool                verifyAndConsumeBackupCode(
-                                const QString& accountId,
-                                const QString& code
-                            );
-        bool                storeRecoveryKey(
-                                uint64_t userId,
-                                const QString& publicHexKey
-                            );
-        QString             getRecoveryKey(const QString& accountId);
+        bool insertUser(const User& user);
+
+        User getUser(
+            const qint64& userId,
+            const std::string& username = {}
+        );
+
+        User getUser(uint64_t userId);
+
+        bool updateUser(
+            uint64_t userId,
+            const std::string& oldPassword,
+            const std::string& newUsername,
+            const std::string& newPassword,
+            const std::string& newProfilePic,
+            bool skipPasswordVerification = false
+        );
+
+        bool deleteUser(const qint64& userId);
+
+        std::vector<User> getUsers();
+
+        bool deactivateUser(const qint64& userId);
+
+        bool verifyAndConsumeBackupCode(
+            const QString& accountId,
+            const QString& code
+        );
+
+        bool storeRecoveryKey(
+            uint64_t userId,
+            const QString& publicHexKey
+        );
+
+        QString getRecoveryKey(const QString& accountId);
+
+        bool setUserRole(uint64_t userId, const QString& newRole);
+        bool reactivateUser(qint64 userId);
+
+        User getUserAnyStatus(uint64_t userId);
 
     private:
         void release(QSqlDatabase* conn);

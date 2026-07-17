@@ -63,3 +63,7 @@ void PresenceController::broadcastActiveUsers() const {
         }
     }
 }
+
+void PresenceController::refreshUserList() {
+    QMetaObject::invokeMethod(this, "broadcastActiveUsers", Qt::QueuedConnection);
+}
