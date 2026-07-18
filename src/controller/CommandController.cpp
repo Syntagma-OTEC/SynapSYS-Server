@@ -14,6 +14,7 @@
 #include <QDateTime>
 
 using nerv::controller::CommandController;
+using nerv::services::InviteResult;
 
 CommandController::CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, InviteCodeService& invites)
     : context(ctx), userDb(db), messageHandler(handler), inviteCodeService(invites) {}
@@ -87,11 +88,16 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
         return;
     }
 
-    if (inviteCode.isEmpty() || !inviteCodeService.validateAndConsume(inviteCode, username)) {
-        QJsonObject err;
-        err["error"] = "Invalid or already-used invite code.";
-        if (secureLayer)
-            secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, err);
+    auto inviteResult = inviteCodeService.validateAndConsume(inviteCode, username);
+    if (inviteResult != InviteResult::Valid) {
+        QString reason;
+        switch (inviteResult) {
+            case InviteResult::Expired:     reason = "INVITE_EXPIRED";     break;
+            case InviteResult::AlreadyUsed: reason = "INVITE_ALREADY_USED"; break;
+            case InviteResult::NotFound:    reason = "INVITE_INVALID";     break;
+            default: reason = "INVITE_INVALID"; break;
+        }
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", reason}});
         return;
     }
 

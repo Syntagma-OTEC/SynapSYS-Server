@@ -22,8 +22,16 @@ namespace nerv::services {
     struct InviteCode {
         QString code;
         QDateTime createdAt;
+        QDateTime expiresAt;
         bool used = false;
         QString usedBy;
+    };
+
+    enum class InviteResult {
+        Valid,
+        NotFound,
+        AlreadyUsed,
+        Expired,
     };
 
     class InviteCodeService {
@@ -33,32 +41,34 @@ namespace nerv::services {
         }
 
         /** Generates a new single-use invite code, persists it, returns the code string. */
-        QString generate() {
+        QString generate(int validForHours = 72) {
             std::lock_guard<std::mutex> lock(mutex_);
             InviteCode ic;
             ic.code = randomCode();
             ic.createdAt = QDateTime::currentDateTimeUtc();
+            ic.expiresAt = ic.createdAt.addSecs(validForHours * 3600);
             codes_.push_back(ic);
             save();
             return ic.code;
         }
 
         /**
-         * Atomically checks a code is valid and unused, and if so marks it used.
-         * @return true if the code was valid and has just been consumed, false otherwise.
+         * Atomically checks a code, and if valid and unused, marks it used.
+         * @return The specific reason for success/failure, so the caller can report accurately.
          */
-        bool validateAndConsume(const QString& code, const QString& usedByUsername) {
+        InviteResult validateAndConsume(const QString& code, const QString& usedByUsername) {
             std::lock_guard<std::mutex> lock(mutex_);
             for (auto& ic : codes_) {
                 if (ic.code == code) {
-                    if (ic.used) return false;
+                    if (ic.used) return InviteResult::AlreadyUsed;
+                    if (QDateTime::currentDateTimeUtc() > ic.expiresAt) return InviteResult::Expired;
                     ic.used = true;
                     ic.usedBy = usedByUsername;
                     save();
-                    return true;
+                    return InviteResult::Valid;
                 }
             }
-            return false;
+            return InviteResult::NotFound;
         }
 
     private:
@@ -85,10 +95,11 @@ namespace nerv::services {
             for (const auto& v : arr) {
                 QJsonObject o = v.toObject();
                 InviteCode ic;
-                ic.code = o["code"].toString();
+                ic.code      = o["code"].toString();
                 ic.createdAt = QDateTime::fromString(o["createdAt"].toString(), Qt::ISODate);
-                ic.used = o["used"].toBool();
-                ic.usedBy = o["usedBy"].toString();
+                ic.expiresAt = QDateTime::fromString(o["expiresAt"].toString(), Qt::ISODate);
+                ic.used      = o["used"].toBool();
+                ic.usedBy    = o["usedBy"].toString();
                 codes_.push_back(ic);
             }
         }
@@ -99,6 +110,7 @@ namespace nerv::services {
                 QJsonObject o;
                 o["code"]      = ic.code;
                 o["createdAt"] = ic.createdAt.toString(Qt::ISODate);
+                o["expiresAt"] = ic.expiresAt.toString(Qt::ISODate);
                 o["used"]      = ic.used;
                 o["usedBy"]    = ic.usedBy;
                 arr.append(o);
