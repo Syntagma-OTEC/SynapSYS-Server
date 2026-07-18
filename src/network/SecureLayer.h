@@ -16,17 +16,10 @@
 using nerv::network::SecureRequest;
 
 namespace nerv::network {
-    /** @brief Alias for socket descriptor type */
     using SocketType = int;
 
     class SecureLayer {
     public:
-        /**
-         * Default constructor. Generates an x25519 keypair.
-         * Call getPublicKey() after construction to retrieve the public key
-         * for the handshake, then call deriveSessionKey() once the peer's
-         * public key is received.
-         */
         SecureLayer() {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
@@ -39,20 +32,24 @@ namespace nerv::network {
             );
         }
 
-        /**
-         * Construct directly from a ready session key (post-DH),
-         * Used on the server side after deriving the shared secret.
-         * @param readyKey Key to be set.
-         */
         explicit SecureLayer(const QByteArray& readyKey) {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
             setKey(readyKey);
         }
 
-        /**
-         * @return This party's X25519 public key (32 bytes).
-         */
+        ~SecureLayer() {
+            if (!privateKey.isEmpty())
+                sodium_memzero(privateKey.data(), privateKey.size());
+            if (!sessionKey.isEmpty())
+                sodium_memzero(sessionKey.data(), sessionKey.size());
+        }
+
+        SecureLayer(const SecureLayer&) = delete;
+        SecureLayer& operator=(const SecureLayer&) = delete;
+        SecureLayer(SecureLayer&&) = default;
+        SecureLayer& operator=(SecureLayer&&) = default;
+
         QByteArray getPublicKey() const { return publicKey; }
 
         void deriveSessionKey(const QByteArray& peerPublicKey) {
@@ -71,11 +68,9 @@ namespace nerv::network {
                 throw std::runtime_error("X25519 key exchange failed.");
             }
 
-            // Wipe private key immediately - no longer needed
             sodium_memzero(privateKey.data(), privateKey.size());
             privateKey.clear();
 
-            // Derive 32-byte AEAD key from shared secret via BLAKE2b
             QByteArray key(crypto_aead_chacha20poly1305_ietf_KEYBYTES, 0);
             crypto_generichash(
                 reinterpret_cast<unsigned char*>(key.data()),
@@ -89,12 +84,6 @@ namespace nerv::network {
             setKey(key);
         }
 
-        /**
-         * Encrypts plaintext using ChaCha20-Poly1305 AEAD.
-         * @param plaintext UTF-8 string to encrypt.
-         * @param nonceOut Output: the randomly genereated nonce used.
-         * @return Ciphertext bytes.
-         */
         QByteArray encrypt(const QString& plaintext, QByteArray& nonceOut) {
             QByteArray plainBytes = plaintext.toUtf8();
             nonceOut = QByteArray(crypto_aead_chacha20poly1305_ietf_NPUBBYTES, 0);
@@ -113,14 +102,7 @@ namespace nerv::network {
             return ciphertext;
         }
 
-        /**
-         * Decrypts ciphertext using ChaCha20-Poly1305 AEAD.
-         * @param ciphertext Encrypted bytes
-         * @param nonce Nonce used during encryption
-         * @return Decrypted UTF-8 string.
-         * @throws std::runtime_error on decryption failure.
-         */
-        QString decrypt(const QByteArray& ciphertext, QByteArray& nonce) {
+        QString decrypt(const QByteArray& ciphertext, const QByteArray& nonce) {
             QByteArray decrypted(ciphertext.size() - crypto_aead_chacha20poly1305_ietf_ABYTES, 0);
             unsigned long long dlen;
             if (crypto_aead_chacha20poly1305_ietf_decrypt(
@@ -137,9 +119,6 @@ namespace nerv::network {
             return QString::fromUtf8(decrypted);
         }
 
-        /**
-         * Encrypts and sends a JSON payload over a raw socket.
-         */
         bool sendSecure(SocketType sock, quint32 magic, quint8 status, const QJsonObject& payload) {
             QByteArray plain = QJsonDocument(payload).toJson(QJsonDocument::Compact);
 
@@ -169,18 +148,16 @@ namespace nerv::network {
             return true;
         }
 
-
     private:
         QByteArray sessionKey;
-        QByteArray publicKey;       // zeroed after handshake on server side
-        QByteArray privateKey;      // zeroed immediately after DH
+        QByteArray publicKey;
+        QByteArray privateKey;
 
         void setKey(const QByteArray& key) {
             if (key.size() != crypto_aead_chacha20poly1305_ietf_KEYBYTES)
                 throw std::runtime_error("Invalid session key size");
             sessionKey = key;
         }
-
     };
 
 }

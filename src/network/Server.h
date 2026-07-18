@@ -1,5 +1,5 @@
 /**
- * @file Server.h
+* @file Server.h
  * @brief Encapsulates the main server logic, including socket handling and client management.
  * @author SashexSRB
  */
@@ -11,6 +11,7 @@
 #include "../controller/ConsoleController.h"
 #include "../controller/PresenceController.h"
 #include "../utils/SocketUtils.h"
+#include "../network/ServerIdentity.h"
 #include "ClientTask.h"
 
 #include <QCoreApplication>
@@ -18,50 +19,35 @@
 #include <QSocketNotifier>
 #include <thread>
 #include <atomic>
+#include <memory>
 #include <iostream>
 
 using nerv::controller::MessageController;
 using nerv::controller::ConsoleController;
 using nerv::controller::PresenceController;
 using nerv::network::ClientTask;
+using nerv::network::ServerIdentity;
 
-/**
- * @class Server
- * @brief Represents the main TCP server.
- *
- * Handles socket setup, client acceptance, and manages core components like
- * user database, message controller, and presence manager.
- */
 class Server {
 public:
-    /**
-     * @brief Constructs the server with a specific port.
-     * @param port TCP port to listen on.
-     */
     Server(int port);
-
-    /** @brief Destructor closes server socket and cleans up resources. */
     ~Server();
 
-    /**
-     * @brief Starts the server event loop.
-     * @param app Reference to the QCoreApplication.
-     * @return int Exit code from the application.
-     */
     int run(QCoreApplication& app);
 
     void setHardDelete(bool hard) { context_.hardDelete = hard; }
 
 private:
-    /** @brief Accepts incoming client connections in a loop. */
     void acceptClients();
 
-    int port_;                          /**< TCP port to listen on. */
-    SocketType serverSocket_;           /**< Listening socket descriptor. */
-    std::atomic<bool> running_{false};  /**< Flag to control server loop. */
+    int port_;
+    SocketType serverSocket_;
+    std::atomic<bool> running_{false};
 
-    ServerState context_;               /**< Global server state. */
-    UserDatabase userDb_;               /**< User database. */
-    MessageController* messageHandler_; /**< Pointer to the message controller. */
-    PresenceController* presenceManager_; /**< Pointer to the presence manager. */
+    ServerState context_;
+    UserDatabase userDb_;
+    MessageController* messageHandler_;
+    PresenceController* presenceManager_;
+
+    std::unique_ptr<ServerIdentity> serverIdentity_; ///< Server's long-term signing identity, loaded at startup.
 };

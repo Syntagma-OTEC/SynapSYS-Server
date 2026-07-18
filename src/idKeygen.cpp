@@ -1,5 +1,6 @@
-// One-off utility. Build and run once, then discard/delete the binary.
-// g++ idKeygen.cpp -lsodium -o idKeygen
+// idKeygen.cpp
+// Build once: g++ idKeygen.cpp -lsodium -o idKeygen
+// Run once, copy the seed into .env, then delete this binary.
 
 #include <sodium.h>
 #include <cstdio>
@@ -23,10 +24,11 @@ int main() {
     sodium_bin2base64(seedB64, sizeof(seedB64), seed, sizeof(seed), sodium_base64_VARIANT_ORIGINAL);
     sodium_bin2base64(pkB64, sizeof(pkB64), pk, sizeof(pk), sodium_base64_VARIANT_ORIGINAL);
 
-    std::printf("Add this to the SERVER's .env (keep it secret):\n");
+    std::printf("Add this line to the server's .env, keep it secret:\n");
     std::printf("  SERVER_IDENTITY_SEED_B64=%s\n\n", seedB64);
 
-    std::printf("Hardcode this in the CLIENT source (safe to be public):\n");
+    std::printf("This is the server's public identity, shown to users as a fingerprint on first connect.\n");
+    std::printf("You do not need to store this anywhere, clients discover and pin it themselves:\n");
     std::printf("  %s\n", pkB64);
 
     sodium_memzero(seed, sizeof(seed));

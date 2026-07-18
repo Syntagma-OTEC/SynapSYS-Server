@@ -1,6 +1,7 @@
 #include "Server.h"
 
 #include "src/utils/LogStreamBuf.h"
+#include "src/network/IdentityFingerprint.h"
 
 nerv::controller::ConsoleController* nerv::controller::g_console = nullptr;
 
@@ -13,11 +14,6 @@ Server::Server(int port)
 
 Server::~Server() {
     running_ = false;
-    // poweroff() (triggered from the console's /shutdown command) already
-    // closes serverSocket_ and flips context_.shuttingDown before it gets
-    // here in the normal shutdown path. Only close it again if that never
-    // happened (e.g. the process is being torn down some other way), so it
-    // doesn't close an fd that may already have been reused by another thread.
     if (!context_.shuttingDown) {
         SocketUtils::closeSocket(serverSocket_);
     }
@@ -29,6 +25,16 @@ int Server::run(QCoreApplication& app) {
         std::cerr << "Failed to initialize DB\n";
         return -1;
     }
+
+    try {
+        serverIdentity_ = std::make_unique<ServerIdentity>();
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to load server identity: " << e.what() << "\n";
+        return -1;
+    }
+    std::cout << "[INFO] Server identity fingerprint: "
+              << nerv::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
+              << "\n";
 
     serverSocket_ = SocketUtils::createSocket();
     if (serverSocket_ == -1) return -1;
@@ -45,11 +51,6 @@ int Server::run(QCoreApplication& app) {
     QObject::connect(presenceManager_, &PresenceController::userConnectedSignal, [](){});
     QObject::connect(presenceManager_, &PresenceController::userDisconnectedSignal, [](){});
 
-    // ConsoleController owns and runs its own input-reading thread
-    // internally (started in its constructor, stopped and joined in its
-    // destructor / when /shutdown runs). Server no longer spawns or detaches
-    // a thread for this, which is what used to let a stray thread survive
-    // past the console object's lifetime and read from a destroyed window.
     ConsoleController console(context_, serverSocket_);
     nerv::controller::g_console = &console;
 
@@ -75,22 +76,15 @@ int Server::run(QCoreApplication& app) {
     console.log("[INFO] Server listening on port " + std::to_string(port_));
 
     running_ = true;
-
-    // Accept thread
     std::thread acceptThread(&Server::acceptClients, this);
 
     int result = app.exec();
 
     running_ = false;
     if (!context_.shuttingDown) {
-        // Only path that reaches here without /shutdown having already
-        // closed things, e.g. app.exec() returned for some other reason.
         SocketUtils::closeSocket(serverSocket_);
     }
     if (acceptThread.joinable()) acceptThread.join();
-
-    // console's destructor runs here (end of scope), joining its input
-    // thread and tearing down ncurses if /shutdown hasn't already done so.
 
     std::cout.rdbuf(oldCoutBuf);
     std::cerr.rdbuf(oldCerrBuf);
@@ -120,7 +114,8 @@ void Server::acceptClients() {
             messageHandler_,
             &userDb_,
             &context_,
-            presenceManager_
+            presenceManager_,
+            serverIdentity_.get()
         );
         task->setAutoDelete(true);
         QThreadPool::globalInstance()->start(task);

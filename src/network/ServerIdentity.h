@@ -10,14 +10,17 @@
 #include <QByteArray>
 #include <stdexcept>
 #include <cstdlib>
+#include <cstring>
 
 namespace nerv::network {
 
     class ServerIdentity {
     public:
         /**
-         * Loads SERVER_IDENTITY_SEED_B64 from the environment and derives
-         * the Ed25519 signing keypair. Call once at server startup.
+         * Loads SERVER_IDENTITY_SEED_B64 from the environment (populated by
+         * your .env loader before this is constructed) and derives the
+         * Ed25519 signing keypair. Call once at server startup.
+         * @throws std::runtime_error if the env var is missing or malformed.
          */
         ServerIdentity() {
             const char* seedEnv = std::getenv("SERVER_IDENTITY_SEED_B64");
@@ -50,13 +53,13 @@ namespace nerv::network {
                 sodium_memzero(secretKey.data(), secretKey.size());
         }
 
-        /** @return This server's long-term Ed25519 public key (32 bytes). Log this at startup so you can cross-check it against the client's pinned constant. */
+        ServerIdentity(const ServerIdentity&) = delete;
+        ServerIdentity& operator=(const ServerIdentity&) = delete;
+
+        /** @return this server's long-term Ed25519 public key, 32 bytes. */
         QByteArray publicKeyBytes() const { return publicKey; }
 
-        /**
-         * Signs `message` with the server's long-term identity key.
-         * @return 64-byte detached signature.
-         */
+        /** Signs `message` with the server's long-term identity key. @return 64-byte detached signature. */
         QByteArray sign(const QByteArray& message) const {
             QByteArray sig(crypto_sign_BYTES, 0);
             unsigned long long sigLen;

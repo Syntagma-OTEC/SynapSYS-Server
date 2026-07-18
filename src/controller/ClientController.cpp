@@ -8,6 +8,7 @@
 #include <iostream>
 #include <cstring>
 #include <string>
+#include <memory>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -17,14 +18,15 @@ using nerv::controller::CommandController;
 using Client = nerv::model::Client;
 
 namespace nerv::controller {
-    void handleClient(SocketType clientSocket, ServerState& context, MessageController& messageHandler, UserDatabase& userDb, PresenceController* manager) {
+    void handleClient(SocketType clientSocket, ServerState& context, MessageController& messageHandler,
+                       UserDatabase& userDb, PresenceController* manager, const ServerIdentity& serverIdentity) {
         char buffer[65536];
         QByteArray dataBuffer;
-        User user; // Default-constructed User until login
+        User user;
         Client client(clientSocket, user);
         CommandController cmdHandler(context, userDb, messageHandler);
 
-        SecureLayer* secureLayer = nullptr;
+        std::shared_ptr<SecureLayer> secureLayer;
 
         while (!secureLayer) {
             if (context.shuttingDown) {
@@ -41,39 +43,41 @@ namespace nerv::controller {
             }
             dataBuffer.append(buffer, bytesRecv);
 
-            constexpr size_t MAX_BUFFER_SIZE = 10 * 1024 * 1024; // 10 MB
+            constexpr size_t MAX_BUFFER_SIZE = 10 * 1024 * 1024;
             if (static_cast<size_t>(dataBuffer.size()) > MAX_BUFFER_SIZE) {
                 std::cerr << "Client " << clientSocket << " exceeded buffer limit, disconnecting.";
                 close(clientSocket);
-                break;
+                return;
             }
 
             QJsonDocument doc = QJsonDocument::fromJson(dataBuffer);
-            if (!doc.isObject()) continue; // wait for more data
+            if (!doc.isObject()) continue;
 
             QJsonObject obj = doc.object();
-            if (obj.value("type").toString() != "HANDSHAKE" || !obj.contains("pubkey"))
+            if (obj.value("type").toString() != "HANDSHAKE" || !obj.contains("pubkey") || !obj.contains("nonce"))
                 continue;
 
-            // Extract client's public key
-            QByteArray clientPub = QByteArray::fromBase64(
-                obj.value("pubkey").toString().toLatin1()
-            );
+            QByteArray clientPub = QByteArray::fromBase64(obj.value("pubkey").toString().toLatin1());
+            QByteArray clientNonce = QByteArray::fromBase64(obj.value("nonce").toString().toLatin1());
+
             if (clientPub.size() != crypto_box_PUBLICKEYBYTES) {
                 std::cerr << "Invalid client public key size in handshake\n";
                 close(clientSocket);
                 return;
             }
+            if (clientNonce.size() != 32) {
+                std::cerr << "Missing or invalid client nonce in handshake\n";
+                close(clientSocket);
+                return;
+            }
 
-            // Generate server keypair, perform DH, derive session key
-            SecureLayer* serverLayer = new SecureLayer(); // generates server keypair
+            auto serverLayer = std::make_shared<SecureLayer>();
             QByteArray serverPub = serverLayer->getPublicKey();
 
             try {
-                serverLayer->deriveSessionKey(clientPub); // private key wiped inside
+                serverLayer->deriveSessionKey(clientPub);
             } catch (const std::exception& e) {
                 std::cerr << "Server DH failed: " << e.what() << "\n";
-                delete serverLayer;
                 close(clientSocket);
                 return;
             }
@@ -81,16 +85,20 @@ namespace nerv::controller {
             secureLayer = serverLayer;
             dataBuffer.clear();
 
-            // Reply with server's public key
+            QByteArray toSign = clientNonce + serverPub;
+            QByteArray signature = serverIdentity.sign(toSign);
+
             QJsonObject ack;
-            ack["type"]   = "HANDSHAKE_OK";
-            ack["pubkey"] = QString::fromLatin1(serverPub.toBase64());
+            ack["type"]        = "HANDSHAKE_OK";
+            ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
+            ack["identityKey"] = QString::fromLatin1(serverIdentity.publicKeyBytes().toBase64());
+            ack["signature"]   = QString::fromLatin1(signature.toBase64());
             QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
             send(clientSocket, ackData.constData(), ackData.size(), 0);
 
             {
                 std::lock_guard<std::mutex> lock(context.mutex);
-                context.secureLayers[clientSocket] = std::make_shared<SecureLayer>(*secureLayer);
+                context.secureLayers[clientSocket] = secureLayer;
             }
         }
 
@@ -101,11 +109,10 @@ namespace nerv::controller {
             if (bytesRecv <= 0) {
                 if (bytesRecv == -1) {
                     std::cerr << "Client recv error!\n";
-                    close(clientSocket);
                 } else {
                     std::cout << "Client disconnected!\n";
-                    close(clientSocket);
                 }
+                close(clientSocket);
                 break;
             }
 
@@ -116,9 +123,9 @@ namespace nerv::controller {
 
                 QByteArray encryptedData = req.body;
                 QByteArray nonce = QByteArray::fromRawData(
-                            reinterpret_cast<const char*>(req.header.nonce),
-                            AEAD_NONCE_SIZE
-                            );
+                    reinterpret_cast<const char*>(req.header.nonce),
+                    AEAD_NONCE_SIZE
+                );
 
                 QByteArray decrypted;
                 try {
@@ -132,27 +139,25 @@ namespace nerv::controller {
                 quint32 magic = req.header.magic;
 
                 switch (magic) {
-                    case MAGIC_REGISTER: cmdHandler.handleRegister(messageStr, clientSocket, secureLayer); break;
+                    case MAGIC_REGISTER: cmdHandler.handleRegister(messageStr, clientSocket, secureLayer.get()); break;
                     case MAGIC_LOGIN: {
-                        cmdHandler.handleLogin(messageStr, clientSocket, client, secureLayer);
+                        cmdHandler.handleLogin(messageStr, clientSocket, client, secureLayer.get());
                         if (!client.user.username().isEmpty()) {
-                            if (manager) {
-                                manager->userConnected(client.user);
-                            }
+                            if (manager) manager->userConnected(client.user);
                         }
                         break;
                     }
-                    case MAGIC_UPDATE: cmdHandler.handleUpdate(messageStr, clientSocket, client, secureLayer); break;
-                    case MAGIC_CHAT_SEND: cmdHandler.handleChat(messageStr, clientSocket, secureLayer); break;
-                    case MAGIC_CHANNEL_UPDATE: cmdHandler.handleChannelUpdates(messageStr, clientSocket, secureLayer); break;
-                    case MAGIC_CHANNEL_HISTORY: cmdHandler.handleMessageHistoryRequest(messageStr, clientSocket, secureLayer); break;
-                    case MAGIC_RECOVERY_REQUEST: cmdHandler.handleRecoveryRequest(messageStr, clientSocket, secureLayer); break;
-                    case MAGIC_RECOVERY_VERIFY:  cmdHandler.handleRecoveryVerify(messageStr, clientSocket, secureLayer); break;
-                    case MAGIC_BACKUP_RECOVERY: cmdHandler.handleBackupCodeRecovery(messageStr, clientSocket, secureLayer); break;
-                    case MAGIC_MSG_EDIT:   cmdHandler.handleMessageEdit(messageStr, clientSocket, secureLayer);   break;
-                    case MAGIC_MSG_DELETE: cmdHandler.handleMessageDelete(messageStr, clientSocket, secureLayer); break;
+                    case MAGIC_UPDATE: cmdHandler.handleUpdate(messageStr, clientSocket, client, secureLayer.get()); break;
+                    case MAGIC_CHAT_SEND: cmdHandler.handleChat(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_CHANNEL_UPDATE: cmdHandler.handleChannelUpdates(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_CHANNEL_HISTORY: cmdHandler.handleMessageHistoryRequest(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_RECOVERY_REQUEST: cmdHandler.handleRecoveryRequest(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_RECOVERY_VERIFY:  cmdHandler.handleRecoveryVerify(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_BACKUP_RECOVERY: cmdHandler.handleBackupCodeRecovery(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_MSG_EDIT:   cmdHandler.handleMessageEdit(messageStr, clientSocket, secureLayer.get());   break;
+                    case MAGIC_MSG_DELETE: cmdHandler.handleMessageDelete(messageStr, clientSocket, secureLayer.get()); break;
                     case MAGIC_USER_MGMT_ACTION:
-                        cmdHandler.handleUserManagementAction(messageStr, clientSocket, client, secureLayer);
+                        cmdHandler.handleUserManagementAction(messageStr, clientSocket, client, secureLayer.get());
                         if (manager) manager->refreshUserList();
                         break;
                     default:
@@ -168,17 +173,15 @@ namespace nerv::controller {
         if (!client.user.username().isEmpty()) {
             std::string logoutMessage = client.user.username().toStdString() + " has logged out.";
             messageHandler.handleClientLoginMessage(logoutMessage);
-
-            if (manager) {
-                manager->userDisconnected(client.user.username());
-            }
+            if (manager) manager->userDisconnected(client.user.username());
         }
 
         {
             std::lock_guard<std::mutex> lock(context.mutex);
             context.secureLayers.erase(clientSocket);
 
-            auto it = std::remove_if(context.clients.begin(), context.clients.end(), [clientSocket](const Client& c) {return c.socket == clientSocket;});
+            auto it = std::remove_if(context.clients.begin(), context.clients.end(),
+                [clientSocket](const Client& c) { return c.socket == clientSocket; });
             context.clients.erase(it, context.clients.end());
 
             auto sockIt = std::remove(context.sockets.begin(), context.sockets.end(), clientSocket);
@@ -188,4 +191,3 @@ namespace nerv::controller {
         std::cout << "Client socket closed and removed from client list.\n";
     }
 }
-
