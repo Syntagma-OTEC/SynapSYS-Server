@@ -15,8 +15,8 @@
 
 using nerv::controller::CommandController;
 
-CommandController::CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler)
-    : context(ctx), userDb(db), messageHandler(handler) {}
+CommandController::CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, InviteCodeService& invites)
+    : context(ctx), userDb(db), messageHandler(handler), inviteCodeService(invites) {}
 
 void CommandController::handleLogin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     QByteArray jsonData = QByteArray::fromStdString(message);
@@ -80,9 +80,18 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
     QJsonObject obj = doc.object();
     QString username     = obj["username"].toString().trimmed();
     QString passwordHash = obj["password"].toString().trimmed();
+    QString inviteCode   = obj["inviteCode"].toString().trimmed();
 
-    if (username.isEmpty() || passwordHash.isEmpty()) {
+    if (username.isEmpty() || passwordHash.isEmpty() || inviteCode.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    if (inviteCode.isEmpty() || !inviteCodeService.validateAndConsume(inviteCode, username)) {
+        QJsonObject err;
+        err["error"] = "Invalid or already-used invite code.";
+        if (secureLayer)
+            secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, err);
         return;
     }
 

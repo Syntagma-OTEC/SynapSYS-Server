@@ -36,6 +36,8 @@ int Server::run(QCoreApplication& app) {
               << nerv::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
               << "\n";
 
+    inviteCodeService_ = std::make_unique<InviteCodeService>("invite_codes.json");
+
     serverSocket_ = SocketUtils::createSocket();
     if (serverSocket_ == -1) return -1;
 
@@ -51,7 +53,7 @@ int Server::run(QCoreApplication& app) {
     QObject::connect(presenceManager_, &PresenceController::userConnectedSignal, [](){});
     QObject::connect(presenceManager_, &PresenceController::userDisconnectedSignal, [](){});
 
-    ConsoleController console(context_, serverSocket_);
+    ConsoleController console(context_, serverSocket_, *inviteCodeService_);
     nerv::controller::g_console = &console;
 
     static nerv::controller::LogStreamBuf coutBuf(console);
@@ -115,7 +117,8 @@ void Server::acceptClients() {
             &userDb_,
             &context_,
             presenceManager_,
-            serverIdentity_.get()
+            serverIdentity_.get(),
+            inviteCodeService_.get()
         );
         task->setAutoDelete(true);
         QThreadPool::globalInstance()->start(task);

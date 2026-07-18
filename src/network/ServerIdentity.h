@@ -72,6 +72,11 @@ namespace nerv::network {
             return sig;
         }
 
+        QString serverName() const {
+            const char* name = std::getenv("SERVER_NAME");
+            return (name && std::strlen(name) > 0) ? QString::fromUtf8(name) : QStringLiteral("Unnamed Server");
+        }
+
     private:
         QByteArray publicKey;
         QByteArray secretKey;

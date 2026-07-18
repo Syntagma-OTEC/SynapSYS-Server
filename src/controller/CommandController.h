@@ -7,10 +7,12 @@
 
 #include "MessageController.h"
 #include "../services/UserDatabase.h"
+#include "../services/InviteCodeService.h"
 #include "ClientController.h"
 
 using nerv::controller::MessageController;
 using nerv::services::UserDatabase;
+using nerv::services::InviteCodeService;
 using nerv::model::Client;
 
 namespace nerv::controller {
@@ -37,7 +39,7 @@ namespace nerv::controller {
          * @param db Reference to the user database used for authentication and account storage.
          * @param handler Reference to the message handler responsible for message storage and delivery.
          */
-        CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler);
+        CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, InviteCodeService& invites);
 
         /**
          * @brief Handles a user registration request.
@@ -169,6 +171,8 @@ namespace nerv::controller {
          * @return QJsonArray containing the channel hierarchy.
          */
         QJsonArray buildChannelsArray();
+
+        InviteCodeService& inviteCodeService;
     };
 }
 

@@ -17,10 +17,12 @@
 #include <atomic>
 #include <ncurses.h>
 #include "../model/ServerState.h"
+#include "../services/InviteCodeService.h"
 #include "../network/SecureProtocol.h"
 
 using nerv::model::ServerState;
 using nerv::model::SocketType;
+using nerv::services::InviteCodeService;
 
 namespace nerv::controller {
 
@@ -32,7 +34,7 @@ namespace nerv::controller {
     public:
         using CommandFunc = std::function<void(const QStringList&)>;
 
-        explicit ConsoleController(ServerState& ctx, SocketType serverSock);
+        explicit ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites);
         ~ConsoleController();
 
         // Non-copyable, non-movable: owns ncurses windows and a background thread.
@@ -52,6 +54,7 @@ namespace nerv::controller {
         ServerState& context;
         SocketType   serverSocket;
         std::unordered_map<QString, CommandFunc> commands;
+        InviteCodeService& inviteCodeService;
 
         // ncurses windows
         WINDOW* logWin_     = nullptr;
@@ -86,6 +89,7 @@ namespace nerv::controller {
         void redrawLogPane();
         void redrawCmdListPane();
         void redrawInputPane();
+        void generateInvite();
 
         /** @brief Background loop: polls for a key (non-blocking) and dispatches it. */
         void inputLoop();

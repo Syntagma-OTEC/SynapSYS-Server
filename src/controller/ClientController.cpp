@@ -18,13 +18,16 @@ using nerv::controller::CommandController;
 using Client = nerv::model::Client;
 
 namespace nerv::controller {
-    void handleClient(SocketType clientSocket, ServerState& context, MessageController& messageHandler,
-                       UserDatabase& userDb, PresenceController* manager, const ServerIdentity& serverIdentity) {
+    void handleClient(SocketType clientSocket, ServerState& context,
+                        MessageController& messageHandler, UserDatabase& userDb,
+                        PresenceController* manager, const ServerIdentity& serverIdentity,
+                        InviteCodeService& inviteCodeService) {
+
         char buffer[65536];
         QByteArray dataBuffer;
         User user;
         Client client(clientSocket, user);
-        CommandController cmdHandler(context, userDb, messageHandler);
+        CommandController cmdHandler(context, userDb, messageHandler, inviteCodeService);
 
         std::shared_ptr<SecureLayer> secureLayer;
 
@@ -85,13 +88,15 @@ namespace nerv::controller {
             secureLayer = serverLayer;
             dataBuffer.clear();
 
-            QByteArray toSign = clientNonce + serverPub;
+            QByteArray nameBytes = serverIdentity.serverName().toUtf8();
+            QByteArray toSign = clientNonce + serverPub + serverIdentity.serverName().toUtf8();
             QByteArray signature = serverIdentity.sign(toSign);
 
             QJsonObject ack;
             ack["type"]        = "HANDSHAKE_OK";
             ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
             ack["identityKey"] = QString::fromLatin1(serverIdentity.publicKeyBytes().toBase64());
+            ack["serverName"] = serverIdentity.serverName();
             ack["signature"]   = QString::fromLatin1(signature.toBase64());
             QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
             send(clientSocket, ackData.constData(), ackData.size(), 0);

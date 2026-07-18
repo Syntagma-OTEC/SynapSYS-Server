@@ -7,6 +7,7 @@
 #pragma once
 #include "../model/ServerState.h"
 #include "../services/UserDatabase.h"
+#include "../services/InviteCodeService.h"
 #include "../controller/MessageController.h"
 #include "../controller/ConsoleController.h"
 #include "../controller/PresenceController.h"
@@ -27,6 +28,7 @@ using nerv::controller::ConsoleController;
 using nerv::controller::PresenceController;
 using nerv::network::ClientTask;
 using nerv::network::ServerIdentity;
+using nerv::services::InviteCodeService;
 
 class Server {
 public:
@@ -50,4 +52,6 @@ private:
     PresenceController* presenceManager_;
 
     std::unique_ptr<ServerIdentity> serverIdentity_; ///< Server's long-term signing identity, loaded at startup.
+
+    std::unique_ptr<InviteCodeService> inviteCodeService_;
 };

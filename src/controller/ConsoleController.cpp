@@ -22,7 +22,9 @@ const std::vector<std::pair<std::string, std::string>> ConsoleController::COMMAN
     { "/clients",         "List connected clients"            },
     { "/kick <user>",     "Disconnect a user by username"     },
     { "/broadcast <msg>", "Send a message to all clients"     },
+    {"/invite", "Generate a one-time registration invite code"},
     { "/help",            "Show this command list"            },
+
 };
 
 // ---------------------------------------------------------------------------
@@ -63,14 +65,15 @@ std::string ConsoleController::utf8TruncateBack(const std::string& s, size_t max
 // Construction / destruction
 // ---------------------------------------------------------------------------
 
-ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock)
-    : context(ctx), serverSocket(serverSock)
+ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites)
+    : context(ctx), serverSocket(serverSock), inviteCodeService(invites)
 {
-    commands["shutdown"]  = [&](const QStringList&)      { poweroff(); };
-    commands["clients"]   = [&](const QStringList&)      { listClients(); };
-    commands["kick"]      = [&](const QStringList& args) { kickUser(args); };
-    commands["broadcast"] = [&](const QStringList& args) { broadcastMsg(args); };
-    commands["help"]      = [&](const QStringList&)      { showHelp(); };
+    commands["shutdown"] = [&](const QStringList &) { poweroff(); };
+    commands["clients"] = [&](const QStringList &) { listClients(); };
+    commands["kick"] = [&](const QStringList &args) { kickUser(args); };
+    commands["broadcast"] = [&](const QStringList &args) { broadcastMsg(args); };
+    commands["invite"] = [&](const QStringList&) {generateInvite(); };
+    commands["help"] = [&](const QStringList &) { showHelp(); };
 
     initCurses();
 
@@ -522,6 +525,11 @@ void ConsoleController::showHelp() {
     log("[HELP] Available commands:");
     for (const auto& [cmd, desc] : COMMAND_LIST)
         log("  " + cmd + " - " + desc);
+}
+
+void ConsoleController::generateInvite() {
+    QString code = inviteCodeService.generate();
+    log("[INVITE] Generated one-time code: " + code.toStdString());
 }
 
 } // namespace nerv::controller
