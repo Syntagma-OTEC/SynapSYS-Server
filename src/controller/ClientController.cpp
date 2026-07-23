@@ -103,15 +103,18 @@ namespace nerv::controller {
             dataBuffer.clear();
 
             QByteArray nameBytes = services.identity.serverName().toUtf8();
-            QByteArray toSign = clientNonce + serverPub + services.identity.serverName().toUtf8();
+            QByteArray iconHash = services.icon.iconHash();
+            QByteArray toSign = clientNonce + serverPub + nameBytes + iconHash;
             QByteArray signature = services.identity.sign(toSign);
 
             QJsonObject ack;
             ack["type"]        = "HANDSHAKE_OK";
             ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
             ack["identityKey"] = QString::fromLatin1(services.identity.publicKeyBytes().toBase64());
-            ack["serverName"] = services.identity.serverName();
+            ack["serverName"]  = services.identity.serverName();
+            ack["icon"]        = services.icon.hasIcon() ? services.icon.iconBase64() : QString();
             ack["signature"]   = QString::fromLatin1(signature.toBase64());
+
             QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
             send(clientSocket, ackData.constData(), ackData.size(), 0);
 

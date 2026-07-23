@@ -33,6 +33,7 @@ using nerv::network::ServerIdentity;
 using nerv::services::InviteCodeService;
 using nerv::services::RateLimiter;
 using nerv::model::ServerServices;
+using nerv::network::ServerIcon;
 
 class Server {
 public:
@@ -61,4 +62,6 @@ private:
 
     std::unique_ptr<RateLimiter> loginLimiter_;
     std::unique_ptr<RateLimiter> inviteLimiter_;
+
+    std::unique_ptr<ServerIcon> serverIcon_;
 };

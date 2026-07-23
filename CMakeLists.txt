@@ -52,6 +52,7 @@ add_executable(SynapSYS-Server src/main.cpp
         src/services/InviteCodeService.h
         src/services/RateLimiter.h
         src/model/ServerServices.h
+        src/network/ServerIcon.h
 )
 
 # Platform-specific libraries

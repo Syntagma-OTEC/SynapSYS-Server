@@ -11,10 +11,12 @@
 #include "../network/ServerIdentity.h"
 #include "../services/InviteCodeService.h"
 #include "../services/RateLimiter.h"
+#include "../network/ServerIcon.h"
 
 using nerv::network::ServerIdentity;
 using nerv::services::InviteCodeService;
 using nerv::services::RateLimiter;
+using nerv::network::ServerIcon;
 
 namespace nerv::model {
     struct ServerServices {
@@ -22,6 +24,7 @@ namespace nerv::model {
         InviteCodeService& invites;
         RateLimiter& loginLimiter;
         RateLimiter& inviteLimiter;
+        ServerIcon&  icon;
     };
 }
 
