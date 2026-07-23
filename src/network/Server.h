@@ -6,8 +6,10 @@
 
 #pragma once
 #include "../model/ServerState.h"
+#include "../model/ServerServices.h"
 #include "../services/UserDatabase.h"
 #include "../services/InviteCodeService.h"
+#include "../services/RateLimiter.h"
 #include "../controller/MessageController.h"
 #include "../controller/ConsoleController.h"
 #include "../controller/PresenceController.h"
@@ -29,6 +31,8 @@ using nerv::controller::PresenceController;
 using nerv::network::ClientTask;
 using nerv::network::ServerIdentity;
 using nerv::services::InviteCodeService;
+using nerv::services::RateLimiter;
+using nerv::model::ServerServices;
 
 class Server {
 public:
@@ -54,4 +58,7 @@ private:
     std::unique_ptr<ServerIdentity> serverIdentity_; ///< Server's long-term signing identity, loaded at startup.
 
     std::unique_ptr<InviteCodeService> inviteCodeService_;
+
+    std::unique_ptr<RateLimiter> loginLimiter_;
+    std::unique_ptr<RateLimiter> inviteLimiter_;
 };

@@ -13,23 +13,37 @@
 #include <unistd.h>
 #include <unordered_map>
 #include <sodium.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 
 using nerv::controller::CommandController;
 using Client = nerv::model::Client;
 
 namespace nerv::controller {
-    void handleClient(SocketType clientSocket, ServerState& context,
-                        MessageController& messageHandler, UserDatabase& userDb,
-                        PresenceController* manager, const ServerIdentity& serverIdentity,
-                        InviteCodeService& inviteCodeService) {
-
+    void handleClient(
+        SocketType clientSocket,
+        ServerState& context,
+        MessageController& messageHandler,
+        UserDatabase& userDb,
+        PresenceController* manager,
+        const ServerServices& services
+    ) {
         char buffer[65536];
         QByteArray dataBuffer;
         User user;
         Client client(clientSocket, user);
-        CommandController cmdHandler(context, userDb, messageHandler, inviteCodeService);
+        CommandController cmdHandler(context, userDb, messageHandler, services);
 
         std::shared_ptr<SecureLayer> secureLayer;
+
+        sockaddr_in peerAddr{};
+        socklen_t peerLen = sizeof(peerAddr);
+        QString peerIp = "unknown";
+        if (getpeername(clientSocket, reinterpret_cast<sockaddr*>(&peerAddr), &peerLen)) {
+            char ipBuf[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &peerAddr.sin_addr, ipBuf, sizeof(ipBuf));
+            peerIp = QString::fromLatin1(ipBuf);
+        }
 
         while (!secureLayer) {
             if (context.shuttingDown) {
@@ -88,15 +102,15 @@ namespace nerv::controller {
             secureLayer = serverLayer;
             dataBuffer.clear();
 
-            QByteArray nameBytes = serverIdentity.serverName().toUtf8();
-            QByteArray toSign = clientNonce + serverPub + serverIdentity.serverName().toUtf8();
-            QByteArray signature = serverIdentity.sign(toSign);
+            QByteArray nameBytes = services.identity.serverName().toUtf8();
+            QByteArray toSign = clientNonce + serverPub + services.identity.serverName().toUtf8();
+            QByteArray signature = services.identity.sign(toSign);
 
             QJsonObject ack;
             ack["type"]        = "HANDSHAKE_OK";
             ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
-            ack["identityKey"] = QString::fromLatin1(serverIdentity.publicKeyBytes().toBase64());
-            ack["serverName"] = serverIdentity.serverName();
+            ack["identityKey"] = QString::fromLatin1(services.identity.publicKeyBytes().toBase64());
+            ack["serverName"] = services.identity.serverName();
             ack["signature"]   = QString::fromLatin1(signature.toBase64());
             QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
             send(clientSocket, ackData.constData(), ackData.size(), 0);
@@ -144,7 +158,7 @@ namespace nerv::controller {
                 quint32 magic = req.header.magic;
 
                 switch (magic) {
-                    case MAGIC_REGISTER: cmdHandler.handleRegister(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_REGISTER: cmdHandler.handleRegister(messageStr, clientSocket, peerIp, secureLayer.get()); break;
                     case MAGIC_LOGIN: {
                         cmdHandler.handleLogin(messageStr, clientSocket, client, secureLayer.get());
                         if (!client.user.username().isEmpty()) {

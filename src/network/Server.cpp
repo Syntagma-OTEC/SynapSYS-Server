@@ -38,6 +38,9 @@ int Server::run(QCoreApplication& app) {
 
     inviteCodeService_ = std::make_unique<InviteCodeService>("invite_codes.json");
 
+    loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
+    inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
+
     serverSocket_ = SocketUtils::createSocket();
     if (serverSocket_ == -1) return -1;
 
@@ -111,15 +114,22 @@ void Server::acceptClients() {
             context_.sockets.push_back(clientSocket);
         }
 
+        ServerServices services{
+            *serverIdentity_,
+            *inviteCodeService_,
+            *loginLimiter_,
+            *inviteLimiter_
+        };
+
         ClientTask* task = new ClientTask(
             clientSocket,
             messageHandler_,
             &userDb_,
             &context_,
             presenceManager_,
-            serverIdentity_.get(),
-            inviteCodeService_.get()
+            services
         );
+
         task->setAutoDelete(true);
         QThreadPool::globalInstance()->start(task);
     }

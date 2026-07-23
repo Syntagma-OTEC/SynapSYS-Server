@@ -39,7 +39,7 @@ namespace nerv::controller {
          * @param db Reference to the user database used for authentication and account storage.
          * @param handler Reference to the message handler responsible for message storage and delivery.
          */
-        CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, InviteCodeService& invites);
+        CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, const ServerServices& services);
 
         /**
          * @brief Handles a user registration request.
@@ -49,9 +49,10 @@ namespace nerv::controller {
          *
          * @param message Raw command message received from the client.
          * @param clientSocket Socket of the requesting client.
+         * @param peerIp IP Address of the client
          * @param secureLayer Optional secure communication layer used for encrypted responses.
          */
-        void handleRegister(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleRegister(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
         /**
          * @brief Handles a user login request.
@@ -172,7 +173,7 @@ namespace nerv::controller {
          */
         QJsonArray buildChannelsArray();
 
-        InviteCodeService& inviteCodeService;
+        const ServerServices& services;
     };
 }
 

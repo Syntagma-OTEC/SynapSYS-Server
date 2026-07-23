@@ -16,8 +16,9 @@
 using nerv::controller::CommandController;
 using nerv::services::InviteResult;
 
-CommandController::CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, InviteCodeService& invites)
-    : context(ctx), userDb(db), messageHandler(handler), inviteCodeService(invites) {}
+// .cpp
+CommandController::CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, const ServerServices& services)
+    : context(ctx), userDb(db), messageHandler(handler), services(services) {}
 
 void CommandController::handleLogin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     QByteArray jsonData = QByteArray::fromStdString(message);
@@ -38,16 +39,26 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
         return;
     }
 
+    if (!services.loginLimiter.isAllowed(username)) {
+        int wait = services.loginLimiter.secondsUntilUnlocked(username);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return;
+    }
+
     User storedUser = userDb.getUser(id, username.toStdString());
     if (storedUser.username().isEmpty() || !storedUser.isActive()) {
+        services.loginLimiter.recordFailure(username);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "USER_NOT_FOUND"}});
         return;
     }
 
     if (!validateUser(passwordHash.toStdString(), storedUser.hashedPassword().toStdString())) {
+        services.loginLimiter.recordFailure(username);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
         return;
     }
+
+    services.loginLimiter.recordSuccess(username);
 
     client.user = storedUser;
     QJsonObject payload;
@@ -69,7 +80,7 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
     //messageHandler.sendChatHistoryToClients(clientSocket, secureLayer);
 }
 
-void CommandController::handleRegister(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+void CommandController::handleRegister(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer) {
     QByteArray jsonData = QByteArray::fromStdString(message);
     QJsonDocument doc = QJsonDocument::fromJson(jsonData);
 
@@ -88,8 +99,15 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
         return;
     }
 
-    auto inviteResult = inviteCodeService.validateAndConsume(inviteCode, username);
+    if (!services.inviteLimiter.isAllowed(peerIp)) {
+        int wait = services.inviteLimiter.secondsUntilUnlocked(peerIp);
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return;
+    }
+
+    auto inviteResult = services.invites.validateAndConsume(inviteCode, username);
     if (inviteResult != InviteResult::Valid) {
+        services.inviteLimiter.recordFailure(peerIp);
         QString reason;
         switch (inviteResult) {
             case InviteResult::Expired:     reason = "INVITE_EXPIRED";     break;
@@ -100,6 +118,8 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", reason}});
         return;
     }
+
+    services.inviteLimiter.recordSuccess(peerIp);
 
     // Hash password with Argon2 for storage
     std::string argon2Hash;

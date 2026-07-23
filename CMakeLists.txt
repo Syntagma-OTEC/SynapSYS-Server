@@ -50,6 +50,8 @@ add_executable(SynapSYS-Server src/main.cpp
         src/network/ServerIdentity.h
         src/network/IdentityFingerprint.h
         src/services/InviteCodeService.h
+        src/services/RateLimiter.h
+        src/model/ServerServices.h
 )
 
 # Platform-specific libraries
