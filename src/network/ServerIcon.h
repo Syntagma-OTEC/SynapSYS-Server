@@ -30,7 +30,7 @@ namespace nerv::network {
 
         bool hasIcon() const { return !rawBytes_.isEmpty(); }
 
-        QString iconBase64() const { return QString::fromUtf8(rawBytes_.toBase64()); }
+        QString iconBase64() const { return QString::fromLatin1(rawBytes_.toBase64()); }
 
         QByteArray iconHash() const {
             if (rawBytes_.isEmpty()) return QByteArray();
