@@ -96,7 +96,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
     doc.append(kvp("_id", bsoncxx::types::b_int64{static_cast<int64_t>(msgId)}));
     if (!message.channelId().isEmpty())
         doc.append(kvp("channelId", message.channelId().toStdString()));
-    doc.append(kvp("username",  message.username().toStdString()));
+    doc.append(kvp("user_id", bsoncxx::types::b_int64{static_cast<int64_t>(message.userId())}));
     doc.append(kvp("content",   message.content().toStdString()));
     doc.append(kvp("edited",    false));
     doc.append(kvp("deleted",   false));
@@ -106,7 +106,26 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
     coll.insert_one(doc.view());
 }
 
-bool MessageDatabase::editMessage(const QString &messageId, const QString &newContent, const QString &username) {
+uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
+    bool ok = false;
+    int64_t msgId = messageId.toLongLong(&ok);
+    if (!ok) return 0;
+
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName()][collName()];
+
+    auto filter = make_document(kvp("id", bsoncxx::types::b_int64{msgId}));
+    auto result = coll.find_one(filter.view());
+    if (!result) return 0;
+
+    auto view = result->view();
+    if (auto e = view["user_id"]; e && e.type() == bsoncxx::type::k_int64)
+        return static_cast<uint64_t>(e.get_int64().value);
+
+    return 0;
+}
+
+bool MessageDatabase::editMessage(const QString& messageId, const QString& newContent, uint64_t authorUserId) {
     bool ok = false;
     int64_t msgId = messageId.toLongLong(&ok);
     if (!ok) return false;
@@ -117,7 +136,7 @@ bool MessageDatabase::editMessage(const QString &messageId, const QString &newCo
     // Verify ownership
     auto filter = make_document(
         kvp("_id",      bsoncxx::types::b_int64{msgId}),
-        kvp("username", username.toStdString())
+        kvp("user_id", bsoncxx::types::b_int64{static_cast<int64_t>(authorUserId)})
     );
     if (!coll.find_one(filter.view())) return false;
 
@@ -133,7 +152,7 @@ bool MessageDatabase::editMessage(const QString &messageId, const QString &newCo
     return result && result->modified_count() > 0;
 }
 
-bool MessageDatabase::deleteMessage(const QString &messageId, const QString &username, const QString &role, bool hardDelete) {
+bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
     bool ok = false;
     int64_t msgId = messageId.toLongLong(&ok);
     if (!ok) return false;
@@ -144,8 +163,7 @@ bool MessageDatabase::deleteMessage(const QString &messageId, const QString &use
     // Build ownership filter - admins can delete any message
     bsoncxx::builder::basic::document filterDoc{};
     filterDoc.append(kvp("_id", bsoncxx::types::b_int64{msgId}));
-    if (role != "administrator")
-        filterDoc.append(kvp("username", username.toStdString()));
+    filterDoc.append(kvp("user_id", bsoncxx::types::b_int64{static_cast<int64_t>(authorUserId)}));
 
     if (hardDelete) {
         auto result = coll.delete_one(filterDoc.view());
@@ -223,6 +241,7 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
 
     for (const auto& doc : cursor) {
         QString username, content, chId, msgId;
+        uint64_t userId = 0;
         QDateTime timestamp;
         bool edited = false, deleted = false;
         QDateTime editedAt;
@@ -231,6 +250,8 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
             msgId = QString::number(static_cast<int64_t>(e.get_int64().value));
         if (auto e = doc["channelId"];  e && e.type() == bsoncxx::type::k_string)
             chId = QString::fromStdString(std::string(e.get_string().value));
+        if (auto e = doc["user_id"]; e && e.type() == bsoncxx::type::k_int64)
+            userId = static_cast<uint64_t>(e.get_int64().value);
         if (auto e = doc["username"];   e && e.type() == bsoncxx::type::k_string)
             username = QString::fromStdString(std::string(e.get_string().value));
         if (auto e = doc["content"];    e && e.type() == bsoncxx::type::k_string)
@@ -248,6 +269,7 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
 
         Message msg(username, content, timestamp, chId);
         msg.setId(msgId);
+        msg.setUserId(userId);
         msg.setEdited(edited);
         msg.setDeleted(deleted);
         if (editedAt.isValid()) msg.setEditedAt(editedAt);

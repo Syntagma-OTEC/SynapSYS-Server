@@ -45,18 +45,23 @@ namespace nerv::model {
 
         // Getters
         QString id() const { return id_; }
+        uint64_t userId() const { return userId_; }
         QString username() const { return username_; }
         QString content() const { return content_; }
         QDateTime timestamp() const { return timestamp_; }
         QString channelId() const { return channelId_; }
+        QString authorRole() const { return authorRole_; }
         bool edited() const { return edited_; }
         QDateTime editedAt() const { return editedAt_; }
         bool deleted() const { return deleted_; }
 
         // Setters
         void setId(const QString& id)           { id_ = id; }
+        void setUserId(const uint64_t id)       { userId_ = id; }
+        void setUsername(const QString& username) { username_ = username; }
         void setChannelId(const QString& id)    { channelId_ = id; }
         void setContent(const QString& content) { content_ = content; }
+        void setAuthorRole(const QString& role) { authorRole_ = role; }
         void setEdited(bool edited)             { edited_ = edited; }
         void setEditedAt(const QDateTime& dt)   { editedAt_ = dt; }
         void setDeleted(bool deleted)           { deleted_ = deleted; }
@@ -70,9 +75,11 @@ namespace nerv::model {
         QByteArray toJson() const {
             QJsonObject obj;
             obj["id"] = id_;
+            obj["userId"] = QString::number(userId_);
             obj["username"] = username_;
             obj["content"] = content_;
             obj["timestamp"] = timestamp_.toString(Qt::ISODate);
+            obj["authorRole"] = authorRole_;
             obj["edited"] = edited_;
             obj["deleted"] = deleted_;
             if (!channelId_.isEmpty()) {
@@ -97,9 +104,11 @@ namespace nerv::model {
             if (!doc.isNull() && doc.isObject()) {
                 QJsonObject obj = doc.object();
                 msg.id_ = obj["id"].toString();
+                msg.userId_ = obj["userId"].toString().toULongLong();
                 msg.username_ = obj["username"].toString();
                 msg.content_ = obj["content"].toString();
                 msg.timestamp_ = QDateTime::fromString(obj["timestamp"].toString(), Qt::ISODate);
+                msg.authorRole_ = obj["authorRole"].toString();
                 msg.channelId_  = obj["channelId"].toString();
                 msg.edited_ = obj["edited"].toBool(false);
                 msg.deleted_ = obj["deleted"].toBool(false);
@@ -122,10 +131,12 @@ namespace nerv::model {
 
     private:
         QString id_;
+        uint64_t userId_ = 0;
         QString username_;
         QString content_;
         QDateTime timestamp_;
         QString channelId_;
+        QString authorRole_;
         bool edited_ = false;
         QDateTime editedAt_;
         bool deleted_ = false;

@@ -153,7 +153,7 @@ namespace nerv::controller {
                         break;
                     }
                     case MAGIC_UPDATE: cmdHandler.handleUpdate(messageStr, clientSocket, client, secureLayer.get()); break;
-                    case MAGIC_CHAT_SEND: cmdHandler.handleChat(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_CHAT_SEND: cmdHandler.handleChat(messageStr, clientSocket, client, secureLayer.get()); break;
                     case MAGIC_CHANNEL_UPDATE: cmdHandler.handleChannelUpdates(messageStr, clientSocket, secureLayer.get()); break;
                     case MAGIC_CHANNEL_HISTORY: cmdHandler.handleMessageHistoryRequest(messageStr, clientSocket, secureLayer.get()); break;
                     case MAGIC_RECOVERY_REQUEST: cmdHandler.handleRecoveryRequest(messageStr, clientSocket, secureLayer.get()); break;

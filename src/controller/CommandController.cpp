@@ -240,10 +240,18 @@ void CommandController::handleUpdate(const std::string& message, SocketType clie
     }
 }
 
-void CommandController::handleChat(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+void CommandController::handleChat(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!loginCheck(clientSocket, secureLayer)) return;
 
-    messageHandler.handleClientMessage(message);
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    Message msg(client.user.username(), obj["content"].toString(), obj["channelId"].toString());
+    msg.setUserId(static_cast<uint64_t>(client.user.userId()));
+    msg.setAuthorRole(client.user.role());
+
+    messageHandler.handleClientMessage(msg);
 }
 
 void CommandController::handleChannelUpdates(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
@@ -293,9 +301,18 @@ void CommandController::handleMessageHistoryRequest(const std::string& message, 
 
     auto messages = messageHandler.returnChannelHistory(channelId, before, limit);
 
+    // Resolve display usernames from user_id at read time.
     QJsonArray msgArray;
-    for (const auto& msg : messages)
+    for (auto& msg : messages) {
+        if (msg.userId() != 0) {
+            User author = userDb.getUserAnyStatus(msg.userId());
+            if (!author.username().isEmpty()) {
+                msg.setUsername(author.username());
+                msg.setAuthorRole(author.role());
+            }
+        }
         msgArray.append(QJsonDocument::fromJson(msg.toJson()).object());
+    }
 
     QJsonObject payload;
     payload["channelId"] = channelId;
@@ -329,28 +346,26 @@ void CommandController::handleMessageEdit(
         return;
     }
 
-    // Get requesting user
-    QString username;
+    uint64_t requesterUserId = 0;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
         for (const auto& c : context.clients) {
             if (c.socket == clientSocket) {
-                username = c.user.username();
+                requesterUserId = static_cast<uint64_t>(c.user.userId());
                 break;
             }
         }
     }
-    if (username.isEmpty()) {
+    if (requesterUserId == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "NOT_LOGGED_IN"}});
         return;
     }
 
-    if (!messageHandler.editMessage(messageId, newContent, username)) {
+    if (!messageHandler.editMessage(messageId, newContent, requesterUserId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
         return;
     }
 
-    // Broadcast updated message to all clients
     QJsonObject broadcast;
     broadcast["messageId"]  = messageId;
     broadcast["channelId"]  = channelId;
@@ -381,29 +396,53 @@ void CommandController::handleMessageDelete(
         return;
     }
 
-    // Get requesting user and role
-    QString username, role;
+    uint64_t requesterUserId = 0;
+    QString requesterRoleStr;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
         for (const auto& c : context.clients) {
             if (c.socket == clientSocket) {
-                username = c.user.username();
-                role     = c.user.role();
+                requesterUserId  = static_cast<uint64_t>(c.user.userId());
+                requesterRoleStr = c.user.role();
                 break;
             }
         }
     }
-    if (username.isEmpty()) {
+    if (requesterUserId == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "NOT_LOGGED_IN"}});
         return;
     }
 
-    if (!messageHandler.deleteMessage(messageId, username, role, context.hardDelete)) {
+    uint64_t authorUserId = messageHandler.getMessageAuthorUserId(messageId);
+    if (authorUserId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
+        return;
+    }
+
+    bool isOwnMessage = (authorUserId == requesterUserId);
+
+    if (!isOwnMessage) {
+        User author = userDb.getUserAnyStatus(authorUserId);
+        if (author.userId() == 0) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
+            return;
+        }
+
+        using namespace nerv::model;
+        Role requesterRole = roleFromString(requesterRoleStr);
+        Role authorRole    = roleFromString(author.role());
+
+        if (!roleCanTarget(requesterRole, authorRole)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
+            return;
+        }
+    }
+
+    if (!messageHandler.deleteMessage(messageId, authorUserId, context.hardDelete)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
         return;
     }
 
-    // Broadcast delete to all clients
     QJsonObject broadcast;
     broadcast["messageId"] = messageId;
     broadcast["channelId"] = channelId;

@@ -48,27 +48,25 @@ namespace nerv::services {
          * @brief Edits a message's content.
          * @param messageId  Snowflake ID of the message.
          * @param newContent New content (already NCCrypt-encrypted by the client).
-         * @param username   Must match the stored message username.
+         * @param authorUserId ID of the message author
          * @return true if updated, false if not found or ownership check failed.
          */
         bool editMessage(
             const QString& messageId,
             const QString& newContent,
-            const QString& username
+            uint64_t authorUserId
         );
 
         /**
          * @brief Deletes a message — hard or soft depending on mode.
          * @param messageId Snowflake ID of the message.
-         * @param username  Requesting user — must own the message or be administrator.
-         * @param role      Role of the requesting user.
+         * @param authorUserId ID of the message author.
          * @param hardDelete If true, removes document. If false, sets deleted=true, wipes content.
          * @return true on success.
          */
         bool deleteMessage(
             const QString& messageId,
-            const QString& username,
-            const QString& role,
+            uint64_t authorUserId,
             bool hardDelete
         );
 
@@ -149,6 +147,8 @@ namespace nerv::services {
          * @return Default channel ID.
          */
         uint64_t getDefaultChannelId();
+
+        uint64_t getMessageAuthorUserId(const QString& messageId);
 
     private:
 

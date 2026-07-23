@@ -61,7 +61,7 @@ namespace nerv::controller {
          * @brief Handles a generic client message.
          * @param rawMessage Raw message string received from the client.
          */
-        void handleClientMessage(const std::string &rawMessage);
+        void handleClientMessage(const Message& msg);
 
         /**
          * @brief Handles a client login message.
@@ -123,15 +123,16 @@ namespace nerv::controller {
 
         bool editMessage(const QString& messageId,
                  const QString& newContent,
-                 const QString& username);
+                 uint64_t authorUserId);
 
         bool deleteMessage(const QString& messageId,
-                           const QString& username,
-                           const QString& role,
+                           uint64_t authorUserId,
                            bool hardDelete);
 
         void broadcastMessageEdit(const QJsonObject& payload);
         void broadcastMessageDelete(const QJsonObject& payload);
+
+        uint64_t getMessageAuthorUserId(const QString& messageId);
 
 
     private:

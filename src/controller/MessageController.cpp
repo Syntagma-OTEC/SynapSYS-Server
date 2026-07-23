@@ -44,16 +44,13 @@ void MessageController::broadcastMessage(const std::string& message) {
 }
 
 // Handle a new chat message from a client (now encrypted broadcast)
-void MessageController::handleClientMessage(const std::string& rawMessage) {
-    QByteArray jsonBytes = QByteArray::fromStdString(rawMessage);
-    Message msg = Message::fromJson(jsonBytes);
-
-    if (msg.username().isEmpty() || msg.content().isEmpty()) {
-        std::cerr << "Invalid message received: " << rawMessage << "\n";
+void MessageController::handleClientMessage(const Message& incoming) {
+    if (incoming.username().isEmpty() || incoming.content().isEmpty()) {
+        std::cerr << "Invalid message received\n";
         return;
     }
 
-    // Generate ID before saving so broadcast includes it
+    Message msg = incoming;
     uint64_t msgId = generateSnowflake();
     msg.setId(QString::number(msgId));
 
@@ -347,21 +344,12 @@ void MessageController::saveMessage(const std::string& message) {
     msgDb.insertMessage(msg);
 }
 
-bool MessageController::editMessage(
-    const QString& messageId,
-    const QString& newContent,
-    const QString& username)
-{
-    return msgDb.editMessage(messageId, newContent, username);
+bool MessageController::editMessage(const QString& messageId, const QString& newContent, uint64_t authorUserId) {
+    return msgDb.editMessage(messageId, newContent, authorUserId);
 }
 
-bool MessageController::deleteMessage(
-    const QString& messageId,
-    const QString& username,
-    const QString& role,
-    bool hardDelete)
-{
-    return msgDb.deleteMessage(messageId, username, role, hardDelete);
+bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
+    return msgDb.deleteMessage(messageId, authorUserId, hardDelete);
 }
 
 void MessageController::broadcastMessageEdit(const QJsonObject& payload) {
@@ -370,4 +358,8 @@ void MessageController::broadcastMessageEdit(const QJsonObject& payload) {
 
 void MessageController::broadcastMessageDelete(const QJsonObject& payload) {
     broadcastPayload(payload, MAGIC_MSG_DELETE_BROADCAST);
+}
+
+uint64_t MessageController::getMessageAuthorUserId(const QString& messageId) {
+    return msgDb.getMessageAuthorUserId(messageId);
 }

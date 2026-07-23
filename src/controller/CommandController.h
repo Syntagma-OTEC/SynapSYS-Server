@@ -75,7 +75,7 @@ namespace nerv::controller {
          * @param clientSocket Socket of the sending client.
          * @param secureLayer Optional secure communication layer used for encrypted communication.
          */
-        void handleChat(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleChat(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
          * @brief Handles client update requests.
