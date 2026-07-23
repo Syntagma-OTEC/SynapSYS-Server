@@ -77,7 +77,7 @@
 /**
  * @brief Maximum size for ChaCha20-Poly1305 AEAD nonce.
  */
-constexpr int AEAD_NONCE_SIZE = 12;
+constexpr int AEAD_NONCE_SIZE = 24;
 
 namespace nerv::network {
     /**

@@ -71,7 +71,7 @@ namespace nerv::network {
             sodium_memzero(privateKey.data(), privateKey.size());
             privateKey.clear();
 
-            QByteArray key(crypto_aead_chacha20poly1305_ietf_KEYBYTES, 0);
+            QByteArray key(crypto_aead_xchacha20poly1305_ietf_KEYBYTES, 0);
             crypto_generichash(
                 reinterpret_cast<unsigned char*>(key.data()),
                 key.size(),
@@ -86,12 +86,12 @@ namespace nerv::network {
 
         QByteArray encrypt(const QString& plaintext, QByteArray& nonceOut) {
             QByteArray plainBytes = plaintext.toUtf8();
-            nonceOut = QByteArray(crypto_aead_chacha20poly1305_ietf_NPUBBYTES, 0);
+            nonceOut = QByteArray(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES, 0);
             randombytes_buf(nonceOut.data(), nonceOut.size());
 
-            QByteArray ciphertext(plainBytes.size() + crypto_aead_chacha20poly1305_ietf_ABYTES, 0);
+            QByteArray ciphertext(plainBytes.size() + crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
             unsigned long long clen;
-            crypto_aead_chacha20poly1305_ietf_encrypt(
+            crypto_aead_xchacha20poly1305_ietf_encrypt(
                 reinterpret_cast<unsigned char*>(ciphertext.data()),       &clen,
                 reinterpret_cast<const unsigned char*>(plainBytes.data()), plainBytes.size(),
                 nullptr, 0, nullptr,
@@ -103,9 +103,9 @@ namespace nerv::network {
         }
 
         QString decrypt(const QByteArray& ciphertext, const QByteArray& nonce) {
-            QByteArray decrypted(ciphertext.size() - crypto_aead_chacha20poly1305_ietf_ABYTES, 0);
+            QByteArray decrypted(ciphertext.size() - crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
             unsigned long long dlen;
-            if (crypto_aead_chacha20poly1305_ietf_decrypt(
+            if (crypto_aead_xchacha20poly1305_ietf_decrypt(
                 reinterpret_cast<unsigned char*>(decrypted.data()), &dlen,
                 nullptr,
                 reinterpret_cast<const unsigned char*>(ciphertext.data()), ciphertext.size(),
@@ -154,7 +154,7 @@ namespace nerv::network {
         QByteArray privateKey;
 
         void setKey(const QByteArray& key) {
-            if (key.size() != crypto_aead_chacha20poly1305_ietf_KEYBYTES)
+            if (key.size() != crypto_aead_xchacha20poly1305_ietf_KEYBYTES)
                 throw std::runtime_error("Invalid session key size");
             sessionKey = key;
         }
