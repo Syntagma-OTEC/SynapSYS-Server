@@ -171,7 +171,7 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
     uint64_t userId = generateSnowflake();
 
     QString defaultPfpBase64;
-    QByteArray encoded = imageFileToBase64("user.png");
+    QByteArray encoded = imageFileToBase64("assets/user.png");
     if (!encoded.isEmpty())
         defaultPfpBase64 = QString::fromLatin1(encoded);
 

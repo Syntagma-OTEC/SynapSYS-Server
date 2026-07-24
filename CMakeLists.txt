@@ -106,11 +106,15 @@ add_custom_command(TARGET SynapSYS-Server POST_BUILD
 )
 
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_SOURCE_DIR}/user.png
-        $<TARGET_FILE_DIR:SynapSYS-Server>/user.png
-        COMMENT "Copying user.png"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_SOURCE_DIR}/assets
+        $<TARGET_FILE_DIR:SynapSYS-Server>/assets
+        COMMENT "Copying assets directory"
 )
 
-# Optional: message to remind about .env
-message(STATUS "Remember to create or adjust .env file in the build directory after building")
+add_custom_command(TARGET SynapSYS-Server POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E echo ""
+        COMMAND ${CMAKE_COMMAND} -E echo "=================================================="
+        COMMAND ${CMAKE_COMMAND} -E echo "Remember to create or adjust .env file in the build directory after building"
+        COMMAND ${CMAKE_COMMAND} -E echo "=================================================="
+)
