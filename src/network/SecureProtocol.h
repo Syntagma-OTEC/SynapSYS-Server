@@ -42,9 +42,10 @@
 #define MAGIC_ERROR_UNREACHABLE 0xFFFFFFFE      // server unreachable
 
 // Optional future extensions
-#define MAGIC_READ_RECEIPT      0x1000361A
-#define MAGIC_TYPING_INDICATOR  0x1000361B
-#define MAGIC_PROFILE_UPDATE    0x1000361C      // server pushed profile change
+#define MAGIC_TYPING_START      0x1000361A
+#define MAGIC_TYPING_STOP       0x1000361B
+#define MAGIC_TYPING_INDICATOR  0x1000361C
+#define MAGIC_PROFILE_UPDATE    0x1000361D      // server pushed profile change
 
 // Message edit/delete (client → server)
 #define MAGIC_MSG_EDIT                  0x00CC0001
