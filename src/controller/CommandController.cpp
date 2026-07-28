@@ -796,3 +796,20 @@ void CommandController::handleUserManagementAction(
     res["userId"] = targetUserIdStr;
     secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 0, res);
 }
+
+
+void CommandController::handleTypingStatus(const std::string &message, SocketType clientSocket, Client &client, SecureLayer *secureLayer, bool isTyping) {
+     if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+
+    QString channelId = doc.object()["channelId"].toString();
+    if (channelId.isEmpty()) return;
+
+    QJsonObject payload;
+    payload["channelId"] = channelId;
+    payload["username"]  = client.user.username();
+    payload["isTyping"]  = isTyping;
+    messageHandler.broadcastTypingStatus(payload);
+}

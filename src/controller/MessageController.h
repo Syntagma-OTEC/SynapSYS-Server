@@ -131,6 +131,7 @@ namespace nerv::controller {
 
         void broadcastMessageEdit(const QJsonObject& payload);
         void broadcastMessageDelete(const QJsonObject& payload);
+        void broadcastTypingStatus(const QJsonObject& payload);
 
         uint64_t getMessageAuthorUserId(const QString& messageId);
 

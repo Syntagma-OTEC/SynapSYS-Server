@@ -142,6 +142,7 @@ namespace nerv::controller {
          */
         void handleUserManagementAction(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        void handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping);
     private:
         /** @brief Global server state (clients, sockets, runtime flags). */
         ServerState& context;

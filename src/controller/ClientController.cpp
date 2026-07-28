@@ -178,6 +178,8 @@ namespace nerv::controller {
                     case MAGIC_BACKUP_RECOVERY: cmdHandler.handleBackupCodeRecovery(messageStr, clientSocket, secureLayer.get()); break;
                     case MAGIC_MSG_EDIT:   cmdHandler.handleMessageEdit(messageStr, clientSocket, secureLayer.get());   break;
                     case MAGIC_MSG_DELETE: cmdHandler.handleMessageDelete(messageStr, clientSocket, secureLayer.get()); break;
+                    case MAGIC_TYPING_START: cmdHandler.handleTypingStatus(messageStr, clientSocket, client, secureLayer.get(), true);  break;
+                    case MAGIC_TYPING_STOP:  cmdHandler.handleTypingStatus(messageStr, clientSocket, client, secureLayer.get(), false); break;
                     case MAGIC_USER_MGMT_ACTION:
                         cmdHandler.handleUserManagementAction(messageStr, clientSocket, client, secureLayer.get());
                         if (manager) manager->refreshUserList();

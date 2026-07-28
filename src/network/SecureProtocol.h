@@ -22,8 +22,6 @@
 #define MAGIC_UPDATE            0x07103153      // text-based profile update
 #define MAGIC_UPDATE_BIN        0x07103154      // binary (avatar, etc.)
 #define MAGIC_CHAT_SEND         0x00003615      // renamed for clarity: client sends message
-#define MAGIC_TYPING_START      0x00003616      // optional future
-#define MAGIC_TYPING_STOP       0x00003617      // optional future
 #define MAGIC_CHANNEL_UPDATE    0x03616639
 
 // Responses & server-initiated pushes (server → client)

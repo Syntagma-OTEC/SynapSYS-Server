@@ -360,6 +360,10 @@ void MessageController::broadcastMessageDelete(const QJsonObject& payload) {
     broadcastPayload(payload, MAGIC_MSG_DELETE_BROADCAST);
 }
 
+void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
+     broadcastPayload(payload, MAGIC_TYPING_INDICATOR);
+}
+
 uint64_t MessageController::getMessageAuthorUserId(const QString& messageId) {
     return msgDb.getMessageAuthorUserId(messageId);
 }
