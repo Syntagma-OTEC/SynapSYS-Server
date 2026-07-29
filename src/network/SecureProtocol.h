@@ -14,6 +14,7 @@
 #include <QtGlobal>
 #include <QIODevice>
 #include <cstring>
+#include <QtEndian>
 
 // Requests (client → server)
 #define MAGIC_LOGIN             0x00099586
@@ -142,34 +143,60 @@ namespace nerv::network {
         }
 
         /**
-         * @brief Attemts to deserialize a SecureRequest from a buffer.
+         * @brief Parses one SecureRequest starting at a given offset in buffer,
+         *        without mutating the buffer.
+         *
+         * Used to drain several complete requests out of one TCP read without
+         * paying for a QByteArray::remove() shift after every single message —
+         * callers loop advancing `offset` themselves and do one remove() at the end.
+         *
+         * @param buffer Buffer containing (potentially several) requests. Not modified.
+         * @param offset Byte offset to start parsing at.
+         * @param req Output request, populated on success.
+         * @param bytesConsumed Set to the byte length of the parsed request on success.
+         * @return true if a full request was found at offset; false if not enough data yet.
+         */
+        static bool deserializeAt(const QByteArray &buffer, int offset, SecureRequest &req, int &bytesConsumed) {
+            constexpr int kHeaderSize = sizeof(quint32) + sizeof(quint8) + sizeof(quint32) + sizeof(quint8); // magic+status+bodySize+flags = 10
+
+            if (buffer.size() - offset < kHeaderSize + AEAD_NONCE_SIZE) return false; // header + nonce
+
+            const uchar* data = reinterpret_cast<const uchar*>(buffer.constData()) + offset;
+
+            // Field order and big-endian encoding must exactly match serialize()'s
+            // QDataStream output (QDataStream defaults to BigEndian).
+            quint32 magic    = qFromBigEndian<quint32>(data + 0);
+            quint8  status   = data[4];
+            quint32 bodySize = qFromBigEndian<quint32>(data + 5);
+            quint8  flags    = data[9];
+
+            if (buffer.size() - offset < kHeaderSize + AEAD_NONCE_SIZE + static_cast<int>(bodySize)) return false; // full body not yet available
+
+            req.header.magic    = magic;
+            req.header.status   = status;
+            req.header.bodySize = bodySize;
+            req.header.flags    = flags;
+            memcpy(req.header.nonce, data + kHeaderSize, AEAD_NONCE_SIZE);
+
+            req.body = buffer.mid(offset + kHeaderSize + AEAD_NONCE_SIZE, bodySize);
+
+            bytesConsumed = kHeaderSize + AEAD_NONCE_SIZE + static_cast<int>(bodySize);
+            return true;
+        }
+
+        /**
+         * @brief Attempts to deserialize a single SecureRequest from the front of a buffer,
+         *        removing the consumed bytes. Unchanged signature/behavior — kept for any
+         *        existing single-message call sites (and to stay compatible with any
+         *        server-side copy of this header that calls it directly).
          * @param buffer QByteArray containing incoming data (may contain multiple requests).
          * @param req Output SecureRequest object populated if a full request is present.
          * @return True if a full request was deserialized; false if not enough data yet.
-         * @retval true Full request was deserialized.
-         * @retval false Not enough data received.
          */
         static bool deserialize(QByteArray &buffer, SecureRequest &req) {
-            if (buffer.size() < 10 + AEAD_NONCE_SIZE) return false; // header + nonce
-
-            QDataStream stream(buffer);
-            stream.setVersion(QDataStream::Qt_6_2);
-
-            quint32 magic, bodySize;
-            quint8 status, flags;
-            stream >> magic >> status >> bodySize >> flags;
-
-            if (buffer.size() < 10 + AEAD_NONCE_SIZE + bodySize) return false; // full body not yet available
-
-            req.header.magic = magic;
-            req.header.status = status;
-            req.header.bodySize = bodySize;
-            req.header.flags = flags;
-            memcpy(req.header.nonce, buffer.constData() + 10, AEAD_NONCE_SIZE);
-
-            req.body = buffer.mid(10 + AEAD_NONCE_SIZE, bodySize);
-
-            buffer.remove(0, 10 + AEAD_NONCE_SIZE + bodySize);
+            int consumed = 0;
+            if (!deserializeAt(buffer, 0, req, consumed)) return false;
+            buffer.remove(0, consumed);
             return true;
         }
     };

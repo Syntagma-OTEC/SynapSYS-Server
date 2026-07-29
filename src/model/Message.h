@@ -99,22 +99,35 @@ namespace nerv::model {
          * If the JSON is invalid, or missing fields, defaults are used.
          */
         static Message fromJson(const QByteArray& json) {
-            Message msg;
             QJsonDocument doc = QJsonDocument::fromJson(json);
             if (!doc.isNull() && doc.isObject()) {
-                QJsonObject obj = doc.object();
-                msg.id_ = obj["id"].toString();
-                msg.userId_ = obj["userId"].toString().toULongLong();
-                msg.username_ = obj["username"].toString();
-                msg.content_ = obj["content"].toString();
-                msg.timestamp_ = QDateTime::fromString(obj["timestamp"].toString(), Qt::ISODate);
-                msg.authorRole_ = obj["authorRole"].toString();
-                msg.channelId_  = obj["channelId"].toString();
-                msg.edited_ = obj["edited"].toBool(false);
-                msg.deleted_ = obj["deleted"].toBool(false);
-                if (obj.contains("editedAt"))
-                    msg.editedAt_ = QDateTime::fromString(obj["editedAt"].toString(), Qt::ISODate);
+                return fromJsonObject(doc.object());
             }
+            return Message();
+        }
+
+        /**
+         * @brief Creates a Message object directly from an already-parsed QJsonObject.
+         * @param obj The JSON object representing a message.
+         * @return A Message object populated from the JSON data.
+         *
+         * Use this instead of fromJson() whenever you already have a QJsonObject
+         * (e.g. from a QJsonArray element) — it avoids an unnecessary
+         * serialize-then-reparse round trip.
+         */
+        static Message fromJsonObject(const QJsonObject& obj) {
+            Message msg;
+            msg.id_ = obj["id"].toString();
+            msg.userId_ = obj["userId"].toString().toULongLong();
+            msg.username_ = obj["username"].toString();
+            msg.content_ = obj["content"].toString();
+            msg.timestamp_ = QDateTime::fromString(obj["timestamp"].toString(), Qt::ISODate);
+            msg.authorRole_ = obj["authorRole"].toString();
+            msg.channelId_  = obj["channelId"].toString();
+            msg.edited_ = obj["edited"].toBool(false);
+            msg.deleted_ = obj["deleted"].toBool(false);
+            if (obj.contains("editedAt"))
+                msg.editedAt_ = QDateTime::fromString(obj["editedAt"].toString(), Qt::ISODate);
             return msg;
         }
 

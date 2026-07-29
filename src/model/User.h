@@ -54,39 +54,43 @@ namespace nerv::model {
         void setIsActive(bool v)                 { isActive_ = v; }
         void setBackupCodes(const QStringList& v){ backupCodes_ = v; }
 
-        QByteArray toJson() const {
+        QJsonObject toJsonObject() const {
             QJsonObject obj;
-            obj["id"]             = QString::number(id_);
-            obj["userId"]         = QString::number(userId_);
-            obj["username"]       = username_;
-            obj["accountId"]      = accountId_;
+            obj["id"]         = QString::number(id_);
+            obj["userId"]     = QString::number(userId_);
+            obj["username"]   = username_;
+            obj["accountId"]  = accountId_;
             obj["profilePicture"] = profilePicture_;
-            obj["role"]           = role_;
-            obj["createdAt"]      = createdAt_.toString(Qt::ISODate);
-            obj["isActive"]       = isActive_;
-            // backupCodes and hashedPassword excluded from transport
-            return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+            obj["role"]       = role_;
+            obj["createdAt"]  = createdAt_.toString(Qt::ISODate);
+            obj["isActive"]   = isActive_;
+            // backup codes and password are excluded from transport
+            return obj;
         }
 
-        static User fromJson(const QByteArray& json) {
+        static User fromJsonObject(const QJsonObject& obj) {
             User u;
-            QJsonDocument doc = QJsonDocument::fromJson(json);
-            if (!doc.isNull() && doc.isObject()) {
-                QJsonObject obj = doc.object();
-                u.id_             = obj["id"].toString().toLongLong();
-                u.userId_         = obj["userId"].toString().toLongLong();
-                u.username_       = obj["username"].toString();
-                u.accountId_      = obj["accountId"].toString();
-                u.profilePicture_ = obj["profilePicture"].toString();
-                u.role_           = obj["role"].toString();
-                u.createdAt_      = QDateTime::fromString(obj["createdAt"].toString(), Qt::ISODate);
-                u.isActive_       = obj["isActive"].toBool();
-            }
+            u.id_             = obj["id"].toString().toULongLong();
+            u.userId_         = obj["userId"].toString().toULongLong();
+            u.username_       = obj["username"].toString();
+            u.accountId_      = obj["accountId"].toString();
+            u.profilePicture_ = obj["profilePicture"].toString();
+            u.role_           = obj["role"].toString();
+            u.createdAt_      = QDateTime::fromString(obj["createdAt"].toString(), Qt::ISODate);
+            u.isActive_       = obj["isActive"].toBool();
             return u;
         }
 
-        QJsonObject toJsonObject() const {
-            return QJsonDocument::fromJson(toJson()).object();
+        QByteArray toJson() const {
+            return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
+        }
+
+        static User fromJson(const QByteArray& json) {
+            QJsonDocument doc = QJsonDocument::fromJson(json);
+            if (!doc.isNull() && doc.isObject()) {
+                return fromJsonObject(doc.object());
+            }
+            return User();
         }
 
     private:
