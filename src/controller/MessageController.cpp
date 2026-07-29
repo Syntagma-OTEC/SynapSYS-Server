@@ -40,7 +40,7 @@ void MessageController::handleClientMessage(const Message& incoming) {
     msgDb.insertMessageWithId(msg, msgId);
 
     QJsonObject payload;
-    payload["message"] = QJsonDocument::fromJson(msg.toJson()).object();
+    payload["message"] = msg.toJsonObject();
     broadcastPayload(payload, MAGIC_CHAT_MESSAGE);
 }
 

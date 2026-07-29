@@ -63,7 +63,7 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
     client.user = storedUser;
     QJsonObject payload;
     payload["status"] = "success";
-    payload["user"] = QJsonDocument::fromJson(storedUser.toJson()).object();
+    payload["user"] = storedUser.toJsonObject();
 
     QJsonArray channelsArray = buildChannelsArray();
     payload["channels"] = channelsArray;
@@ -195,7 +195,7 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
 
         QJsonObject payload;
         payload["status"]    = "success";
-        payload["user"]      = QJsonDocument::fromJson(user.toJson()).object();
+        payload["user"]      = user.toJsonObject();
         payload["accountId"] = accountId;
 
         // Send plain codes to client — shown once, never stored
@@ -253,7 +253,7 @@ void CommandController::handleUpdate(const std::string& message, SocketType clie
 
     if (success) {
         client.user = userDb.getUser(userId);
-        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0, {{"status", "success"}, {"user", QJsonDocument::fromJson(client.user.toJson()).object()}});
+        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0, {{"status", "success"}, {"user", client.user.toJsonObject()}});
     } else {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "UPDATE_FAIL"}});
     }
@@ -330,7 +330,7 @@ void CommandController::handleMessageHistoryRequest(const std::string& message, 
                 msg.setAuthorRole(author.role());
             }
         }
-        msgArray.append(QJsonDocument::fromJson(msg.toJson()).object());
+        msgArray.append(msg.toJsonObject());
     }
 
     QJsonObject payload;

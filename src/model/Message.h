@@ -66,13 +66,7 @@ namespace synapsys::model {
         void setEditedAt(const QDateTime& dt)   { editedAt_ = dt; }
         void setDeleted(bool deleted)           { deleted_ = deleted; }
 
-        /**
-         * @brief Converts the message to a JSON-formatted QByteArray
-         * @return A compact JSON representation of the message, suitable for sending or storing.
-         *
-         * The JSON contains "username", "content", "timestamp", and optionally "channelId"
-         */
-        QByteArray toJson() const {
+        QJsonObject toJsonObject() const {
             QJsonObject obj;
             obj["id"] = id_;
             obj["userId"] = QString::number(userId_);
@@ -82,13 +76,19 @@ namespace synapsys::model {
             obj["authorRole"] = authorRole_;
             obj["edited"] = edited_;
             obj["deleted"] = deleted_;
-            if (!channelId_.isEmpty()) {
-                obj["channelId"] = channelId_;
-            }
-            if (edited_ && editedAt_.isValid())
-                obj["editedAt"] = editedAt_.toString(Qt::ISODate);
+            if (!channelId_.isEmpty()) obj["channelId"] = channelId_;
+            if (edited_ && editedAt_.isValid()) obj["editedAt"] = editedAt_.toString(Qt::ISODate);
+            return obj;
+        }
 
-            return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+        /**
+         * @brief Converts the message to a JSON-formatted QByteArray
+         * @return A compact JSON representation of the message, suitable for sending or storing.
+         *
+         * The JSON contains "username", "content", "timestamp", and optionally "channelId"
+         */
+        QByteArray toJson() const {
+            return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
         }
 
         /**
