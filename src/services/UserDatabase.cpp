@@ -10,7 +10,7 @@
 #include <iostream>
 #include <stdexcept>
 
-using nerv::services::UserDatabase;
+using synapsys::services::UserDatabase;
 
 // ---------------------------------------------------------------------------
 // Construction / destruction

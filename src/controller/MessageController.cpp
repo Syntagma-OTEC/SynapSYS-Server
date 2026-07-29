@@ -8,9 +8,9 @@
 
 #include "src/utils/CoreUtils.h"
 
-using nerv::controller::MessageController;
-using nerv::services::MessageDatabase;
-using nerv::model::Message;
+using synapsys::controller::MessageController;
+using synapsys::services::MessageDatabase;
+using synapsys::model::Message;
 
 // Global instance of MsgDatabase to store chat messages
 MessageDatabase msgDb;

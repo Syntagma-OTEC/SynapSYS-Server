@@ -16,10 +16,10 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
-using nerv::controller::CommandController;
-using Client = nerv::model::Client;
+using synapsys::controller::CommandController;
+using Client = Client;
 
-namespace nerv::controller {
+namespace synapsys::controller {
     void handleClient(
         SocketType clientSocket,
         ServerState& context,

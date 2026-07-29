@@ -9,7 +9,7 @@
 #include <QJsonDocument>
 #include <QDateTime>
 
-namespace nerv::model {
+namespace synapsys::model {
     /**
      * @class Message
      * @brief Represents a chat message with user, content, timestamp and optional channel ID.

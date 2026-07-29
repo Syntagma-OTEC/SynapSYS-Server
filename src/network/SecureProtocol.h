@@ -79,7 +79,7 @@
  */
 constexpr int AEAD_NONCE_SIZE = 24;
 
-namespace nerv::network {
+namespace synapsys::network {
     /**
      * @brief Layer flags for encryption layers.
      *

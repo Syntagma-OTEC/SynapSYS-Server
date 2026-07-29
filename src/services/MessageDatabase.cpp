@@ -12,7 +12,7 @@
 #include <sodium/randombytes.h>
 #include "../utils/CoreUtils.h"
 
-using nerv::services::MessageDatabase;
+using synapsys::services::MessageDatabase;
 using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
 

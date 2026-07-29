@@ -17,7 +17,7 @@
 #include <mutex>
 #include <algorithm>
 
-namespace nerv::services {
+namespace synapsys::services {
 
     struct InviteCode {
         QString code;

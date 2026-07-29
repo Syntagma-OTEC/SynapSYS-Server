@@ -15,10 +15,10 @@
 #include "../network/SecureLayer.h"
 #include "../model/User.h"
 
-using nerv::model::User;
-using nerv::network::SecureLayer;
+using synapsys::model::User;
+using synapsys::network::SecureLayer;
 
-namespace nerv::model {
+namespace synapsys::model {
     /**
      * @brief Alias for socket descriptor type.
      */

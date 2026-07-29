@@ -9,7 +9,7 @@
 
 #include <QString>
 
-namespace nerv::model {
+namespace synapsys::model {
     enum class Role : uint8_t {
         Member = 0,
         Moderator = 1,

@@ -25,15 +25,15 @@
 #include <memory>
 #include <iostream>
 
-using nerv::controller::MessageController;
-using nerv::controller::ConsoleController;
-using nerv::controller::PresenceController;
-using nerv::network::ClientTask;
-using nerv::network::ServerIdentity;
-using nerv::services::InviteCodeService;
-using nerv::services::RateLimiter;
-using nerv::model::ServerServices;
-using nerv::network::ServerIcon;
+using synapsys::controller::MessageController;
+using synapsys::controller::ConsoleController;
+using synapsys::controller::PresenceController;
+using synapsys::network::ClientTask;
+using synapsys::network::ServerIdentity;
+using synapsys::services::InviteCodeService;
+using synapsys::services::RateLimiter;
+using synapsys::model::ServerServices;
+using synapsys::network::ServerIcon;
 
 class Server {
 public:

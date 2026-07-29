@@ -20,11 +20,11 @@
 #include "../services/InviteCodeService.h"
 #include "../network/SecureProtocol.h"
 
-using nerv::model::ServerState;
-using nerv::model::SocketType;
-using nerv::services::InviteCodeService;
+using synapsys::model::ServerState;
+using synapsys::model::SocketType;
+using synapsys::services::InviteCodeService;
 
-namespace nerv::controller {
+namespace synapsys::controller {
 
     class ConsoleController; // if not already visible before this point
 

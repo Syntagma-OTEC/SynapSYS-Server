@@ -12,7 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace nerv::network {
+namespace synapsys::network {
     class ServerIcon {
     public:
         ServerIcon() {

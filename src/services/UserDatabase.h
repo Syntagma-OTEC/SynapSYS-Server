@@ -24,9 +24,9 @@
 #include "../model/User.h"
 #include "../utils/dotenv.h"
 
-using nerv::model::User;
+using synapsys::model::User;
 
-namespace nerv::services {
+namespace synapsys::services {
 
     /**
      * @class UserDatabase

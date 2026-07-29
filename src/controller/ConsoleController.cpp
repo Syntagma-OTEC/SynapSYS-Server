@@ -15,7 +15,7 @@
 #include <QJsonDocument>
 #include <QDateTime>
 
-namespace nerv::controller {
+namespace synapsys::controller {
 
 const std::vector<std::pair<std::string, std::string>> ConsoleController::COMMAND_LIST = {
     { "/shutdown",        "Gracefully shut down the server"   },
@@ -469,7 +469,7 @@ void ConsoleController::kickUser(const QStringList& args) {
     const QString target = args.first();
 
     SocketType targetSock = -1;
-    std::shared_ptr<nerv::network::SecureLayer> targetLayer;
+    std::shared_ptr<SecureLayer> targetLayer;
 
     {
         std::lock_guard<std::mutex> lock(context.mutex);
@@ -505,7 +505,7 @@ void ConsoleController::broadcastMsg(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /broadcast <message>"); return; }
     QString msg = args.join(' ');
 
-    std::vector<std::pair<SocketType, nerv::network::SecureLayer*>> snapshot;
+    std::vector<std::pair<SocketType, SecureLayer*>> snapshot;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
         for (auto& [sock, slPtr] : context.secureLayers) {

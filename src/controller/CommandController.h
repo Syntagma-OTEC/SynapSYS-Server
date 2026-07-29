@@ -10,12 +10,12 @@
 #include "../services/InviteCodeService.h"
 #include "ClientController.h"
 
-using nerv::controller::MessageController;
-using nerv::services::UserDatabase;
-using nerv::services::InviteCodeService;
-using nerv::model::Client;
+using synapsys::controller::MessageController;
+using synapsys::services::UserDatabase;
+using synapsys::services::InviteCodeService;
+using synapsys::model::Client;
 
-namespace nerv::controller {
+namespace synapsys::controller {
     /**
      * @brief Alias for socket descriptor type.
      */

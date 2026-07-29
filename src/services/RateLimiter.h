@@ -11,7 +11,7 @@
 #include <QDateTime>
 #include <mutex>
 
-namespace nerv::services {
+namespace synapsys::services {
     class RateLimiter {
     public:
         /**

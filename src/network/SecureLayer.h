@@ -13,9 +13,9 @@
 #include "SecureProtocol.h"
 #include <QDebug>
 
-using nerv::network::SecureRequest;
+using synapsys::network::SecureRequest;
 
-namespace nerv::network {
+namespace synapsys::network {
     using SocketType = int;
 
     class SecureLayer {

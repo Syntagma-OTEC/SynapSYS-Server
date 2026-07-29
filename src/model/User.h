@@ -11,7 +11,7 @@
 #include <QDateTime>
 #include <QString>
 
-namespace nerv::model {
+namespace synapsys::model {
     class User {
     public:
         User() = default;

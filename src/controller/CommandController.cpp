@@ -13,8 +13,8 @@
 #include <QJsonArray>
 #include <QDateTime>
 
-using nerv::controller::CommandController;
-using nerv::services::InviteResult;
+using synapsys::controller::CommandController;
+using synapsys::services::InviteResult;
 
 // .cpp
 CommandController::CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, const ServerServices& services)
@@ -448,7 +448,7 @@ void CommandController::handleMessageDelete(
             return;
         }
 
-        using namespace nerv::model;
+        using namespace synapsys::model;
         Role requesterRole = roleFromString(requesterRoleStr);
         Role authorRole    = roleFromString(author.role());
 
@@ -679,7 +679,7 @@ void CommandController::handleUserManagementAction(
     Client& client,
     SecureLayer* secureLayer)
 {
-    using namespace nerv::model;
+    using namespace synapsys::model;
 
     if (!loginCheck(clientSocket, secureLayer)) return;
 

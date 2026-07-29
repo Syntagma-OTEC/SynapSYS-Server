@@ -13,9 +13,9 @@
 #include <memory>
 #include "../model/Message.h"
 
-using nerv::model::Message;
+using synapsys::model::Message;
 
-namespace nerv::services {
+namespace synapsys::services {
     /**
      * @class MessageDatabase
      * @brief Manages chat messages, channels, and categories in MongoDB.

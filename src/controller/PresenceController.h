@@ -13,12 +13,12 @@
 #include "../services/UserDatabase.h"
 #include "../model/ServerState.h"
 
-using nerv::services::UserDatabase;
-using ServerState = nerv::model::ServerState;
-using nerv::controller::MessageController;
-using nerv::model::User;
+using synapsys::services::UserDatabase;
+using ServerState = synapsys::model::ServerState;
+using synapsys::controller::MessageController;
+using synapsys::model::User;
 
-namespace nerv::controller {
+namespace synapsys::controller {
     /**
      * @class PresenceController
      * @brief Tracks user connections and broadcasts active user lists.

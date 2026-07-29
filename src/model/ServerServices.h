@@ -13,12 +13,12 @@
 #include "../services/RateLimiter.h"
 #include "../network/ServerIcon.h"
 
-using nerv::network::ServerIdentity;
-using nerv::services::InviteCodeService;
-using nerv::services::RateLimiter;
-using nerv::network::ServerIcon;
+using synapsys::network::ServerIdentity;
+using synapsys::services::InviteCodeService;
+using synapsys::services::RateLimiter;
+using synapsys::network::ServerIcon;
 
-namespace nerv::model {
+namespace synapsys::model {
     struct ServerServices {
         ServerIdentity& identity;
         InviteCodeService& invites;

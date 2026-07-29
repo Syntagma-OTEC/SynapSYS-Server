@@ -3,7 +3,7 @@
 #include "src/utils/LogStreamBuf.h"
 #include "src/network/IdentityFingerprint.h"
 
-nerv::controller::ConsoleController* nerv::controller::g_console = nullptr;
+synapsys::controller::ConsoleController* synapsys::controller::g_console = nullptr;
 
 Server::Server(int port)
     : port_(port),
@@ -33,7 +33,7 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
     std::cout << "[INFO] Server identity fingerprint: "
-              << nerv::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
+              << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
               << "\n";
 
     inviteCodeService_ = std::make_unique<InviteCodeService>("invite_codes.json");
@@ -60,7 +60,7 @@ int Server::run(QCoreApplication& app) {
     QObject::connect(presenceManager_, &PresenceController::userDisconnectedSignal, [](){});
 
     ConsoleController console(context_, serverSocket_, *inviteCodeService_);
-    nerv::controller::g_console = &console;
+    synapsys::controller::g_console = &console;
 
     static nerv::controller::LogStreamBuf coutBuf(console);
     static nerv::controller::LogStreamBuf cerrBuf(console);
@@ -69,7 +69,7 @@ int Server::run(QCoreApplication& app) {
     std::streambuf* oldCerrBuf = std::cerr.rdbuf(&cerrBuf);
 
     qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString& msg) {
-        if (!nerv::controller::g_console) return;
+        if (!synapsys::controller::g_console) return;
         std::string prefix;
         switch (type) {
             case QtDebugMsg:    prefix = "[DEBUG] "; break;
@@ -78,7 +78,7 @@ int Server::run(QCoreApplication& app) {
             case QtFatalMsg:    prefix = "[FATAL] "; break;
             default:            prefix = "[INFO]  "; break;
         }
-        nerv::controller::g_console->log(prefix + msg.toStdString());
+        synapsys::controller::g_console->log(prefix + msg.toStdString());
     });
 
     console.log("[INFO] Server listening on port " + std::to_string(port_));

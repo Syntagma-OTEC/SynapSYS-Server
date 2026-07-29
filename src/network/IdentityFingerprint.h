@@ -14,7 +14,7 @@
 #include <QString>
 #include <QChar>
 
-namespace nerv::network {
+namespace synapsys::network {
 
     /** Human-readable fingerprint for a public key, e.g. "a1b2:c3d4:...". */
     inline QString identityFingerprint(const QByteArray& identityPubKey) {

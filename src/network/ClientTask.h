@@ -12,12 +12,12 @@
 #include "../controller/PresenceController.h"
 #include "../model/ServerServices.h"
 
-using nerv::controller::MessageController;
-using nerv::controller::PresenceController;
-using nerv::services::UserDatabase;
-using nerv::model::ServerServices;
+using synapsys::controller::MessageController;
+using synapsys::controller::PresenceController;
+using synapsys::services::UserDatabase;
+using synapsys::model::ServerServices;
 
-namespace nerv::network {
+namespace synapsys::network {
     class ClientTask : public QRunnable {
     public:
         /**

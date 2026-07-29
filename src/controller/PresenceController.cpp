@@ -6,9 +6,9 @@
 #include <QJsonArray>
 #include <set>
 
-using nerv::controller::PresenceController;
-using nerv::model::Role;
-using nerv::model::roleFromString;
+using synapsys::controller::PresenceController;
+using synapsys::model::Role;
+using synapsys::model::roleFromString;
 
 std::string PresenceController::cachedJson = "";
 std::mutex PresenceController::cacheMtx;

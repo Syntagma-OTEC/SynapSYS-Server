@@ -11,13 +11,13 @@
 #include "../model/ServerState.h"
 #include "../model/Message.h"
 
-using nerv::model::Message;
-using nerv::network::SecureLayer;
+using synapsys::model::Message;
+using synapsys::network::SecureLayer;
 
-using ServerState = nerv::model::ServerState;
-using SocketType = nerv::model::SocketType;
+using ServerState = synapsys::model::ServerState;
+using SocketType = synapsys::model::SocketType;
 
-namespace nerv::controller {
+namespace synapsys::controller {
     /**
      * @enum ChannelOpType
      * @brief Defines supported channel management operations.
