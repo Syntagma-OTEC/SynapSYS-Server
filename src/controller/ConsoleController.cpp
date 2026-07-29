@@ -532,4 +532,4 @@ void ConsoleController::generateInvite() {
     log("[INVITE] Generated one-time code: " + code.toStdString());
 }
 
-} // namespace nerv::controller
+}
