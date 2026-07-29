@@ -39,7 +39,8 @@ namespace synapsys::controller {
         sockaddr_in peerAddr{};
         socklen_t peerLen = sizeof(peerAddr);
         QString peerIp = "unknown";
-        if (getpeername(clientSocket, reinterpret_cast<sockaddr*>(&peerAddr), &peerLen)) {
+
+        if (getpeername(clientSocket, reinterpret_cast<sockaddr*>(&peerAddr), &peerLen) == 0) {
             char ipBuf[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &peerAddr.sin_addr, ipBuf, sizeof(ipBuf));
             peerIp = QString::fromLatin1(ipBuf);

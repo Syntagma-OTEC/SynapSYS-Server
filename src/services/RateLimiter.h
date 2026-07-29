@@ -54,7 +54,7 @@ namespace synapsys::services {
             entry.failureCount++;
 
             if (entry.failureCount >= maxAttempts_) {
-                entry.lockedUntil = now.addSecs(windowSeconds_);
+                entry.lockedUntil = now.addSecs(lockoutSeconds_);
             }
         }
 
