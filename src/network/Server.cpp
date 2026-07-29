@@ -62,8 +62,8 @@ int Server::run(QCoreApplication& app) {
     ConsoleController console(context_, serverSocket_, *inviteCodeService_);
     synapsys::controller::g_console = &console;
 
-    static nerv::controller::LogStreamBuf coutBuf(console);
-    static nerv::controller::LogStreamBuf cerrBuf(console);
+    static synapsys::controller::LogStreamBuf coutBuf(console);
+    static synapsys::controller::LogStreamBuf cerrBuf(console);
 
     std::streambuf* oldCoutBuf = std::cout.rdbuf(&coutBuf);
     std::streambuf* oldCerrBuf = std::cerr.rdbuf(&cerrBuf);

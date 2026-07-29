@@ -4,7 +4,7 @@
 #include <string>
 #include "../controller/ConsoleController.h"
 
-namespace nerv::controller {
+namespace synapsys::controller {
 
     class LogStreamBuf : public std::streambuf {
     public:
