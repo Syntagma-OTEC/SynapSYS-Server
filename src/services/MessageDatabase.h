@@ -71,12 +71,6 @@ namespace synapsys::services {
         );
 
         /**
-         * @brief Fetches all messages from the database.
-         * @return Vector of Message objects.
-         */
-        std::vector<Message> fetchMessages();
-
-        /**
          * @brief Fetches messages for a channel with pagination.
          * @param channelIdStr Channel to fetch from.
          * @param before       Snowflake ID cursor — fetch messages older than this. Empty = latest.

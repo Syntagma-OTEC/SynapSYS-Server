@@ -239,20 +239,6 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
     });
 }
 
-std::vector<Message> MessageDatabase::fetchMessages() {
-    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        std::vector<Message> messages;
-        for (const auto& doc : coll.find({})) {
-            QJsonObject obj;
-            obj["username"]  = getStr(doc, "username");
-            obj["content"]   = getStr(doc, "content");
-            obj["timestamp"] = getDate(doc, "timestamp").toString(Qt::ISODate);
-            messages.push_back(Message::fromJson(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
-        }
-        return messages;
-    });
-}
-
 std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& channelIdStr, const QString& before, int limit) {
     if (channelIdStr.isEmpty()) return {};
 

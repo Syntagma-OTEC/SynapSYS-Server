@@ -18,23 +18,6 @@ MessageDatabase msgDb;
 // Constructor for MessageController
 MessageController::MessageController(ServerState& ctx) : context(ctx) {}
 
-// Send chat history to a newly connected client (encrypted)
-void MessageController::sendChatHistoryToClients(SocketType clientSocket, SecureLayer* secureLayer) {
-    std::vector<Message> messages = msgDb.fetchMessages();
-
-    for (const auto& msg : messages) {
-        QJsonObject payload;
-        payload["message"] = QJsonDocument::fromJson(msg.toJson()).object();
-
-        if (!sendSecure(clientSocket, secureLayer, MAGIC_CHAT_HISTORY, 0, payload)) {
-            std::cerr << "Failed sending history message" << std::endl;
-            break;
-        }
-    }
-
-    std::cout << "Sent encrypted chat history (" << messages.size() << " messages) to " << clientSocket << '\n';
-}
-
 // Broadcast a message to all connected clients (now encrypted)
 void MessageController::broadcastMessage(const std::string& message) {
     QJsonObject payload;

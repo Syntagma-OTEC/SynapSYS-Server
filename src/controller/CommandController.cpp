@@ -77,7 +77,6 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
 
     std::string loginMessage = username.toStdString() + " has logged in.";
     messageHandler.handleClientLoginMessage(loginMessage);
-    //messageHandler.sendChatHistoryToClients(clientSocket, secureLayer);
 }
 
 void CommandController::handleRegister(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer) {

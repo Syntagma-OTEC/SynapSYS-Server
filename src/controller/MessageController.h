@@ -51,13 +51,6 @@ namespace synapsys::controller {
         MessageController(ServerState& ctx);
 
         /**
-         * @brief Sends chat history to a newly connected client.
-         * @param clientSocket Socket of the receiving client.
-         * @param sl SecureLayer used for encrypted communication.
-         */
-        void sendChatHistoryToClients(SocketType clientSocket, SecureLayer* sl);
-
-        /**
          * @brief Handles a generic client message.
          * @param rawMessage Raw message string received from the client.
          */
