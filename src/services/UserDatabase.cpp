@@ -490,3 +490,50 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
     }
     return user;
 }
+
+QHash<uint64_t, User> UserDatabase::getUsersByIds(const QSet<uint64_t>& userIds) {
+    QHash<uint64_t, User> result;
+    if (userIds.isEmpty()) return result;
+
+    QStringList placeholders;
+    placeholders.reserve(userIds.size());
+    int i = 0;
+    for (uint64_t id : userIds) {
+        Q_UNUSED(id)
+        placeholders << QString(":id%1").arg(i++);
+    }
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(QString(R"(
+        SELECT id, user_id, account_id, username, backup_codes, profile_picture, hashed_password, role, created_at, is_active
+        FROM users
+        WHERE user_id IN (%1)
+    )").arg(placeholders.join(", ")));
+
+    i = 0;
+    for (uint64_t id : userIds) {
+        query.bindValue(QString(":id%1").arg(i++), QVariant::fromValue<quint64>(id));
+    }
+
+    if (!query.exec()) {
+        std::cerr << "getUsersByIds failed: " << query.lastError().text().toStdString() << "\n";
+        return result;
+    }
+
+    while (query.next()) {
+        User user(
+            query.value("id").toLongLong(),
+            query.value("user_id").toLongLong(),
+            query.value("username").toString(),
+            query.value("account_id").toString(),
+            query.value("profile_picture").toString(),
+            query.value("hashed_password").toString(),
+            query.value("role").toString(),
+            QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
+            query.value("is_active").toBool()
+        );
+        result.insert(static_cast<uint64_t>(user.userId()), user);
+    }
+    return result;
+}

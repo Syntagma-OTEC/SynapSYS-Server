@@ -17,6 +17,8 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QString>
+#include <QHash>
+#include <QSet>
 #include <vector>
 #include <mutex>
 #include <condition_variable>
@@ -135,6 +137,8 @@ namespace synapsys::services {
         bool reactivateUser(qint64 userId);
 
         User getUserAnyStatus(uint64_t userId);
+
+        QHash<uint64_t, User> getUsersByIds(const QSet<uint64_t>& userIds);
 
     private:
         void release(QSqlDatabase* conn);

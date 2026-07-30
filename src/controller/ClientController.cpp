@@ -142,7 +142,11 @@ namespace synapsys::controller {
             dataBuffer.append(buffer, bytesRecv);
 
             SecureRequest req;
-            while (SecureRequest::deserialize(dataBuffer, req)) {
+
+            int offset = 0;
+            int consumed = 0;
+            while (SecureRequest::deserializeAt(dataBuffer, offset, req, consumed)) {
+                offset += consumed;
 
                 QByteArray encryptedData = req.body;
                 QByteArray nonce = QByteArray::fromRawData(
@@ -191,6 +195,7 @@ namespace synapsys::controller {
                         break;
                 }
             }
+            if (offset > 0) dataBuffer.remove(0, offset);
         }
 
         close(clientSocket);

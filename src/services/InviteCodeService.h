@@ -119,6 +119,16 @@ namespace synapsys::services {
             if (f.open(QIODevice::WriteOnly))
                 f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
         }
+
+        void pruneStale() {
+            static constexpr int kRetentionDays = 30;
+            const QDateTime cutoff = QDateTime::currentDateTimeUtc().addDays(-kRetentionDays);
+            codes_.erase(
+                std::remove_if(codes_.begin(), codes_.end(),
+                    [&](const InviteCode& ic) { return ic.expiresAt < cutoff; }),
+                codes_.end()
+            );
+        }
     };
 
 }

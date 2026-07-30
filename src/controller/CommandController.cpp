@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <QJsonArray>
 #include <QDateTime>
+#include <QSet>
+#include <QHash>
 
 using synapsys::controller::CommandController;
 using synapsys::services::InviteResult;
@@ -169,10 +171,11 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
 
     uint64_t userId = generateSnowflake();
 
-    QString defaultPfpBase64;
-    QByteArray encoded = imageFileToBase64("assets/user.png");
-    if (!encoded.isEmpty())
-        defaultPfpBase64 = QString::fromLatin1(encoded);
+    // assets/users.png does not change at runtime, so encode/decode once and reuse cached string instead of hitting disk on every registration.
+    static const QString defaultPfpBase64 = [] {
+        QByteArray encoded = imageFileToBase64("assets/user.png");
+        return encoded.isEmpty() ? QString() : QString::fromLatin1(encoded);
+    }();
 
     User user(
         0, userId,
@@ -320,15 +323,19 @@ void CommandController::handleMessageHistoryRequest(const std::string& message, 
 
     auto messages = messageHandler.returnChannelHistory(channelId, before, limit);
 
-    // Resolve display usernames from user_id at read time.
+    // Resolve display usernames from user_id at read time, one batched lookup insteadl of one getUserAnyStatus per message.
+    QSet<uint64_t> authorIds;
+    for (const auto& msg : messages)
+        if (msg.userId() != 0) authorIds.insert(msg.userId());
+
+    QHash<uint64_t, User> authors = userDb.getUsersByIds(authorIds);
+
     QJsonArray msgArray;
     for (auto& msg : messages) {
-        if (msg.userId() != 0) {
-            User author = userDb.getUserAnyStatus(msg.userId());
-            if (!author.username().isEmpty()) {
-                msg.setUsername(author.username());
-                msg.setAuthorRole(author.role());
-            }
+        auto it = authors.find(msg.userId());
+        if (it != authors.end()) {
+            msg.setUsername(it->username());
+            msg.setAuthorRole(it->role());
         }
         msgArray.append(msg.toJsonObject());
     }
