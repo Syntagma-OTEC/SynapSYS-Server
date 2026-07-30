@@ -200,12 +200,6 @@ namespace synapsys::controller {
 
         close(clientSocket);
 
-        if (!client.user.username().isEmpty()) {
-            std::string logoutMessage = client.user.username().toStdString() + " has logged out.";
-            messageHandler.handleClientLoginMessage(logoutMessage);
-            if (manager) manager->userDisconnected(client.user.username());
-        }
-
         {
             std::lock_guard<std::mutex> lock(context.mutex);
             context.secureLayers.erase(clientSocket);
@@ -218,6 +212,10 @@ namespace synapsys::controller {
             context.sockets.erase(sockIt, context.sockets.end());
         }
 
-        std::cout << "Client socket closed and removed from client list.\n";
+        if (!client.user.username().isEmpty()) {
+            std::string logoutMessage = client.user.username().toStdString() + " has logged out.";
+            messageHandler.handleClientLoginMessage(logoutMessage);
+            if (manager) manager->userDisconnected(client.user.username());
+        }
     }
 }

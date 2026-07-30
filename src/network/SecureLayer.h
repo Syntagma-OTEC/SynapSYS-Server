@@ -140,7 +140,7 @@ namespace synapsys::network {
             while (totalSent < static_cast<size_t>(packet.size())) {
                 int sent = send(sock, packet.constData() + totalSent, packet.size() - totalSent, 0);
                 if (sent <= 0) {
-                    qWarning() << "Secure send failed after " << totalSent << " bytes.";
+                    qDebug() << "Secure send failed after " << totalSent << " bytes (recipient likely disconnected).";
                     return false;
                 }
                 totalSent += sent;
