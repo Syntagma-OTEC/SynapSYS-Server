@@ -16,44 +16,12 @@ find_package(Qt6 REQUIRED COMPONENTS Core Network Sql Gui)
 
 find_package(Curses REQUIRED)
 
-
-add_executable(SynapSYS-Server src/main.cpp
-        src/model/User.h
-        src/model/Message.h
-        src/model/ServerState.h
-        src/network/SecureProtocol.h
-        src/network/SecureLayer.h
-        src/utils/ImageUtils.h
-        src/utils/AuthUtils.h
-        src/utils/CoreUtils.h
-        src/services/UserDatabase.h
-        src/services/UserDatabase.cpp
-        src/utils/dotenv.h
-        src/services/MessageDatabase.h
-        src/services/MessageDatabase.cpp
-        src/network/ClientTask.h
-        src/controller/MessageController.h
-        src/controller/MessageController.cpp
-        src/controller/ClientController.h
-        src/controller/PresenceController.h
-        src/controller/ClientController.cpp
-        src/controller/CommandController.h
-        src/controller/CommandController.cpp
-        src/controller/ConsoleController.h
-        src/controller/PresenceController.cpp
-        src/network/Server.h
-        src/utils/SocketUtils.h
-        src/network/Server.cpp
-        src/controller/ConsoleController.cpp
-        src/utils/LogStreamBuf.h
-        src/model/Role.h
-        src/network/ServerIdentity.h
-        src/network/IdentityFingerprint.h
-        src/services/InviteCodeService.h
-        src/services/RateLimiter.h
-        src/model/ServerServices.h
-        src/network/ServerIcon.h
+file(GLOB_RECURSE SERVER_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/src/*.cpp"
+        "${CMAKE_SOURCE_DIR}/src/*.h"
 )
+
+add_executable(SynapSYS-Server ${SERVER_SOURCES})
 
 # Platform-specific libraries
 if(WIN32)
