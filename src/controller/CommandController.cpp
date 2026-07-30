@@ -7,6 +7,7 @@
 #include "../utils/ImageUtils.h"
 #include <sys/socket.h>
 #include <cstring>
+#include <iostream>
 #include <mutex>
 #include <QUuid>
 #include <unistd.h>
@@ -78,6 +79,7 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
     }
 
     std::string loginMessage = username.toStdString() + " has logged in.";
+    qInfo() << loginMessage;
     messageHandler.handleClientLoginMessage(loginMessage);
 }
 
