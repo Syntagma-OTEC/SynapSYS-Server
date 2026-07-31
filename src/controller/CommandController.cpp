@@ -78,9 +78,8 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
         context.clients.push_back(client);
     }
 
-    std::string loginMessage = username.toStdString() + " has logged in.";
-    qInfo() << loginMessage;
-    messageHandler.handleClientLoginMessage(loginMessage);
+    qInfo() << username << " has logged in.";
+    messageHandler.handleClientLoginMessage(username.toStdString());
 }
 
 void CommandController::handleRegister(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer) {

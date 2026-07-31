@@ -47,7 +47,8 @@ void MessageController::handleClientMessage(const Message& incoming) {
 // Handle a login notification message from a client (now encrypted broadcast)
 void MessageController::handleClientLoginMessage(const std::string& message) {
     QJsonObject payload;
-    payload["message"] = QString::fromStdString(message);
+    payload["event"] = "login";
+    payload["username"] = QString::fromStdString(message);
 
     broadcastPayload(payload, MAGIC_USER_STATUS_UPDATE);
 }
