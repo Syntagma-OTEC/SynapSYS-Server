@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "src/utils/dotenv.h"
+
 namespace synapsys::network {
 
     class ServerIdentity {
@@ -23,15 +25,15 @@ namespace synapsys::network {
          * @throws std::runtime_error if the env var is missing or malformed.
          */
         ServerIdentity() {
-            const char* seedEnv = std::getenv("SERVER_IDENTITY_SEED_B64");
-            if (!seedEnv || std::strlen(seedEnv) == 0)
+            const std::string seedEnv = dotenv::config.get<std::string>("SERVER_IDENTITY_SEED_B64", "");
+            if (seedEnv.empty())
                 throw std::runtime_error("SERVER_IDENTITY_SEED_B64 not set in environment");
 
             unsigned char seed[crypto_sign_SEEDBYTES];
             size_t decodedLen = 0;
             if (sodium_base642bin(
                     seed, sizeof(seed),
-                    seedEnv, std::strlen(seedEnv),
+                    seedEnv.c_str(), std::strlen(seedEnv.c_str()),
                     nullptr, &decodedLen, nullptr,
                     sodium_base64_VARIANT_ORIGINAL) != 0
                 || decodedLen != crypto_sign_SEEDBYTES) {
@@ -73,8 +75,8 @@ namespace synapsys::network {
         }
 
         QString serverName() const {
-            const char* name = std::getenv("SERVER_NAME");
-            return (name && std::strlen(name) > 0) ? QString::fromUtf8(name) : QStringLiteral("Unnamed Server");
+            const std::string name = dotenv::config.get<std::string>("SERVER_NAME", "Unnamed Server");
+            return QString::fromUtf8(name);
         }
 
     private:

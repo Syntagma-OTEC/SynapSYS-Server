@@ -16,10 +16,8 @@ namespace synapsys::network {
     class ServerIcon {
     public:
         ServerIcon() {
-            const char* path = std::getenv("SERVER_ICON_PATH");
-            QString iconPath = (path && std::strlen(path) > 0)
-                ? QString::fromUtf8(path)
-                : QStringLiteral("server_icon.png");
+            const std::string path = dotenv::config.get<std::string>("SERVER_ICON_PATH", "server_icon.png");
+            QString iconPath = QString::fromUtf8(path);
 
             QFile f(iconPath);
             if (f.exists() && f.open(QIODevice::ReadOnly)) {
