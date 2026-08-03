@@ -132,7 +132,7 @@ add_custom_command(TARGET SynapSYS-Server POST_BUILD
 
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_SOURCE_DIR}/example-dotenv.txt
+        ${CMAKE_SOURCE_DIR}/packaging/linux/env.example
         $<TARGET_FILE_DIR:SynapSYS-Server>/.env
         COMMENT "Seeding a starter .env (edit before running)"
 )
