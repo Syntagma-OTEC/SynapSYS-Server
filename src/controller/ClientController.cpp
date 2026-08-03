@@ -18,10 +18,10 @@ namespace synapsys::controller {
 ClientController::ClientController(
     SocketType clientSocket,
     ServerContext& context,
-    PresenceController* manager
+    PresenceController* presenceController
 ) : socket(clientSocket),
     context(context),
-    manager(manager),
+    presenceController(presenceController),
     commandController(context),
     user(),
     client(clientSocket, user),
@@ -244,16 +244,16 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
 void ClientController::handleLoginCommand(const std::string& messageStr) {
     commandController.handleLogin(messageStr, socket, client, secureLayer.get());
 
-    if (manager && !client.user.username().isEmpty()) {
-        manager->userConnected(client.user);
+    if (presenceController && !client.user.username().isEmpty()) {
+        presenceController->userConnected(client.user);
     }
 }
 
 void ClientController::handleUserManagementCommand(const std::string& messageStr) {
     commandController.handleUserManagementAction(messageStr, socket, client, secureLayer.get());
 
-    if (manager) {
-        manager->refreshUserList();
+    if (presenceController) {
+        presenceController->refreshUserList();
     }
 }
 
@@ -273,7 +273,7 @@ void ClientController::cleanupOnDisconnect() {
     if (!client.user.username().isEmpty()) {
         std::string logoutMessage = client.user.username().toStdString() + " has logged out.";
         context.messageController.handleClientLoginMessage(logoutMessage);
-        if (manager) manager->userDisconnected(client.user.username());
+        if (presenceController) presenceController->userDisconnected(client.user.username());
     }
 }
 

@@ -69,7 +69,7 @@ private:
 
     SocketType socket;
     ServerContext& context;
-    PresenceController* manager;
+    PresenceController* presenceController;
 
     CommandController commandController;
 
