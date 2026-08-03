@@ -59,7 +59,7 @@ synapsys-server-0.1.0-Linux/
 Copy the template to a real `.env` and edit it before running:
 
 ```bash
-cp .env.example .env
+cp env.example .env
 $EDITOR .env
 chmod 600 .env
 ```
