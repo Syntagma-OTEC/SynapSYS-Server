@@ -84,7 +84,7 @@ target_link_libraries(SynapSYS-Server PRIVATE
         ${CURSES_LIBRARIES}
 )
 
-# Note: MariaDB/MySQL access goes through Qt's QMYSQL SQL driver plugin
+# Note: MariaDB/MySQL access goes through Qt's QMYSQ L SQL driver plugin
 # (QSqlDatabase::addDatabase("QMYSQL"), see UserDatabase.cpp) - there's no
 # direct libmariadb/mysqlclient C API call anywhere in this codebase, so
 # there's nothing to link here. The plugin is a *runtime* dependency
@@ -144,7 +144,7 @@ include(GNUInstallDirs)
 
 install(TARGETS SynapSYS-Server RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-install(FILES assets/server_icon.png assets/user.png
+install(FILES assets/icon.png assets/user.png
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/assets)
 
 install(FILES packaging/linux/env.example
