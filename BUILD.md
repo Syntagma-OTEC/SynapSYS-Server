@@ -49,6 +49,7 @@ That gives you a single flat directory:
 ```
 synapsys-server-0.1.0-Linux/
 ├── SynapSYS-Server
+├── idKeygen
 ├── assets/
 │   ├── icon.png
 │   └── user.png
@@ -63,14 +64,19 @@ $EDITOR .env
 chmod 600 .env
 ```
 
-`SERVER_IDENTITY_SEED_B64` needs a real value before the server will start -
-generate one with the (opt-in) `idKeygen` tool:
+`SERVER_IDENTITY_SEED_B64` needs a real value before the server will start.
+`idKeygen` ships in the package for exactly this - run it once, paste the
+printed line into `.env`, then delete the binary (or leave it, it's
+harmless idle):
 
 ```bash
-cmake --preset linux-release -DBUILD_TOOLS=ON
-cmake --build --preset linux-release --target idKeygen
-./build/linux-release/idKeygen   # paste the printed line into .env, then discard the binary
+./idKeygen   # paste the printed line into .env
+rm idKeygen  # optional, it has no further use after this
 ```
+
+If you're building from source directly rather than from the packaged
+tarball, `idKeygen` is included by default (`BUILD_TOOLS` defaults to
+`ON`) - build with `-DBUILD_TOOLS=OFF` if you specifically don't want it.
 
 ### Running it
 
