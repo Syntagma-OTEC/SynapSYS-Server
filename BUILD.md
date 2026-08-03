@@ -34,20 +34,44 @@ running.
 
 ```bash
 cpack --preset linux-release
-sudo dpkg -i build/linux-release/synapsys-server-0.1.0-Linux.deb
-sudo apt install -f   # pulls in libqt6sql6-mysql etc. if missing
 ```
 
-The postinst script creates a dedicated `synapsys` system user/group and
-`/etc/synapsys-server` (mode 750, owned by that user). It does **not**
-create or activate a live `.env` for you - copy the template and fill it in:
+This produces a single relocatable archive,
+`build/linux-release/synapsys-server-0.1.0-Linux.tar.gz`. There's no
+installer, no post-install hooks, and nothing touches your system outside
+wherever you choose to extract it:
 
 ```bash
-sudo cp /etc/synapsys-server/.env.example /etc/synapsys-server/.env
-sudo $EDITOR /etc/synapsys-server/.env
-sudo chown synapsys:synapsys /etc/synapsys-server/.env
-sudo chmod 600 /etc/synapsys-server/.env
-sudo systemctl enable --now synapsys-server
+mkdir -p /opt/synapsys-server
+tar -xzf build/linux-release/synapsys-server-0.1.0-Linux.tar.gz \
+    -C /opt/synapsys-server --strip-components=1
+```
+
+You'll end up with:
+
+```
+/opt/synapsys-server/usr/bin/SynapSYS-Server
+/opt/synapsys-server/usr/share/synapsys-server/assets/
+/opt/synapsys-server/etc/synapsys-server/.env.example
+```
+
+Extract it wherever you like (`/opt`, your home directory, a container
+image, it doesn't matter) - none of the paths inside are hardcoded to a
+particular prefix.
+
+There's no dedicated system user, no dependency auto-install, and no
+service manager integration. If you want the server to survive reboots or
+restart on crash, that's now entirely up to you: a systemd unit, a runit
+service, a supervisord entry, tmux/screen, whatever your setup already
+uses. Just point it at wherever you extracted the archive.
+
+Set up a real `.env` before running:
+
+```bash
+cp /opt/synapsys-server/etc/synapsys-server/.env.example \
+   /opt/synapsys-server/etc/synapsys-server/.env
+$EDITOR /opt/synapsys-server/etc/synapsys-server/.env
+chmod 600 /opt/synapsys-server/etc/synapsys-server/.env
 ```
 
 `SERVER_IDENTITY_SEED_B64` needs a real value before the server will start -
@@ -59,39 +83,35 @@ cmake --build --preset linux-release --target idKeygen
 ./build/linux-release/idKeygen   # paste the printed line into .env, then discard the binary
 ```
 
-### Why `/etc/synapsys-server` and not next to the binary?
+### Running it
 
 Unlike the client, this app resolves `.env` and `invite_codes.json` as
 paths relative to the process's **current working directory**, not
-`applicationDirPath()` (see `dotenv.h` / `Server.cpp`) - so "next to the
-binary" (which is where the client's translations bug came from last time)
-would've been wrong here too, just differently. The packaged systemd unit
-sets `WorkingDirectory=/etc/synapsys-server` so both resolve there
-consistently, and the desktop launcher `cd`s to the same place before
-exec'ing, so running it by double-clicking the icon behaves the same as
-running it as a service.
+`applicationDirPath()` (see `dotenv.h` / `Server.cpp`). So wherever you run
+the binary from needs to actually contain (or symlink to) your real `.env`.
+With nothing left to enforce a fixed working directory for you (no
+systemd unit, no desktop launcher `cd`-ing first), that's now on you to get
+right at invocation time. The simplest approach:
+
+```bash
+cd /opt/synapsys-server/etc/synapsys-server
+/opt/synapsys-server/usr/bin/SynapSYS-Server
+```
+
+or wrap that in whatever service definition you end up writing.
 
 One known wrinkle worth knowing about: `invite_codes.json` is a
-runtime-generated *state* file but it lands in `/etc` (a directory
-conventionally reserved for config) because its path is hardcoded as
-`"invite_codes.json"` in `Server.cpp` with no override, same as `.env`'s
-lookup. Not incorrect, just a bit unconventional - if you want it under
-`/var/lib` instead, that's a small source change (accept a configurable
-path, or `chdir()` differently before opening it) rather than a build
-system one.
-
-### Desktop entry
-
-Ships with `Terminal=true`, so the desktop environment opens whatever
-terminal it's configured to use and runs the server in it - no hardcoded
-`xterm`/`gnome-terminal`/etc. Requires `assets/icon.png` to exist at build
-time for the launcher icon; until that's added, the package still builds
-fine, just without an icon (`cmake` prints a warning at configure time as a
-reminder).
+runtime-generated *state* file but it'll land wherever you run the binary
+from, because its path is hardcoded as `"invite_codes.json"` in
+`Server.cpp` with no override, same as `.env`'s lookup. If you'd rather it
+live somewhere like `/var/lib` instead of next to your config, that's a
+small source change (accept a configurable path, or `chdir()` differently
+before opening it) rather than a build system one.
 
 ### Uninstalling
 
 ```bash
-sudo apt remove synapsys-server    # stops the service, leaves /etc/synapsys-server (and your .env) alone
-sudo apt purge synapsys-server     # also removes /etc/synapsys-server and the synapsys user
+rm -rf /opt/synapsys-server
 ```
+
+Nothing else on the system was touched, so that's the whole thing.
