@@ -185,54 +185,22 @@ void ClientController::processMessages() {
 
 void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     switch (magic) {
-        case MAGIC_REGISTER:
-            commandController.handleRegister(messageStr, socket, peerIp, secureLayer.get());
-            break;
-        case MAGIC_LOGIN:
-            handleLoginCommand(messageStr);
-            break;
-        case MAGIC_UPDATE:
-            commandController.handleUpdate(messageStr, socket, client, secureLayer.get());
-            break;
-        case MAGIC_CHAT_SEND:
-            commandController.handleChat(messageStr, socket, client, secureLayer.get());
-            break;
-        case MAGIC_CHANNEL_UPDATE:
-            commandController.handleChannelUpdates(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_CHANNEL_HISTORY:
-            commandController.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_RECOVERY_REQUEST:
-            commandController.handleRecoveryRequest(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_RECOVERY_VERIFY:
-            commandController.handleRecoveryVerify(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_BACKUP_RECOVERY:
-            commandController.handleBackupCodeRecovery(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_MSG_EDIT:
-            commandController.handleMessageEdit(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_MSG_DELETE:
-            commandController.handleMessageDelete(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_TYPING_START:
-            commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), true);
-            break;
-        case MAGIC_TYPING_STOP:
-            commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), false);
-            break;
-        case MAGIC_DM_KEY_UPLOAD:
-            commandController.handleDmKeyUpload(messageStr, socket, client, secureLayer.get());
-            break;
-        case MAGIC_DM_KEY_REQUEST:
-            commandController.handleDmKeyRequest(messageStr, socket, secureLayer.get());
-            break;
-        case MAGIC_USER_MGMT_ACTION:
-            handleUserManagementCommand(messageStr);
-            break;
+        case MAGIC_REGISTER:         commandController.handleRegister(messageStr, socket, peerIp, secureLayer.get());                       break;
+        case MAGIC_LOGIN:            handleLoginCommand(messageStr);                                                                        break;
+        case MAGIC_UPDATE:           commandController.handleUpdate(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_CHAT_SEND:        commandController.handleChat(messageStr, socket, client, secureLayer.get());                        break;
+        case MAGIC_CHANNEL_UPDATE:   commandController.handleChannelUpdates(messageStr, socket, secureLayer.get());                         break;
+        case MAGIC_CHANNEL_HISTORY:  commandController.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());                  break;
+        case MAGIC_RECOVERY_REQUEST: commandController.handleRecoveryRequest(messageStr, socket, secureLayer.get());                        break;
+        case MAGIC_RECOVERY_VERIFY:  commandController.handleRecoveryVerify(messageStr, socket, secureLayer.get());                         break;
+        case MAGIC_BACKUP_RECOVERY:  commandController.handleBackupCodeRecovery(messageStr, socket, secureLayer.get());                     break;
+        case MAGIC_MSG_EDIT:         commandController.handleMessageEdit(messageStr, socket, secureLayer.get());                            break;
+        case MAGIC_MSG_DELETE:       commandController.handleMessageDelete(messageStr, socket, secureLayer.get());                          break;
+        case MAGIC_TYPING_START:     commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), true);  break;
+        case MAGIC_TYPING_STOP:      commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), false); break;
+        case MAGIC_DM_KEY_UPLOAD:    commandController.handleDmKeyUpload(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_DM_KEY_REQUEST:   commandController.handleDmKeyRequest(messageStr, socket, secureLayer.get());                           break;
+        case MAGIC_USER_MGMT_ACTION: handleUserManagementCommand(messageStr);                                                               break;
         default: {
             std::string error = "SERVER ERROR: Unknown command\n";
             send(socket, error.c_str(), error.size(), 0);
