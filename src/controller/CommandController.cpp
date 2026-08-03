@@ -19,9 +19,8 @@
 using synapsys::controller::CommandController;
 using synapsys::services::InviteResult;
 
-// .cpp
-CommandController::CommandController(ServerState& ctx, UserDatabase& db, MessageController& handler, const ServerServices& services)
-    : context(ctx), userDb(db), messageHandler(handler), services(services) {}
+CommandController::CommandController(ServerContext& context)
+    : ctx(context) {}
 
 void CommandController::handleLogin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     QByteArray jsonData = QByteArray::fromStdString(message);
@@ -42,26 +41,26 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
         return;
     }
 
-    if (!services.loginLimiter.isAllowed(username)) {
-        int wait = services.loginLimiter.secondsUntilUnlocked(username);
+    if (!ctx.services.loginLimiter.isAllowed(username)) {
+        int wait = ctx.services.loginLimiter.secondsUntilUnlocked(username);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
         return;
     }
 
-    User storedUser = userDb.getUser(id, username.toStdString());
+    User storedUser = ctx.userDatabase.getUser(id, username.toStdString());
     if (storedUser.username().isEmpty() || !storedUser.isActive()) {
-        services.loginLimiter.recordFailure(username);
+        ctx.services.loginLimiter.recordFailure(username);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "USER_NOT_FOUND"}});
         return;
     }
 
     if (!validateUser(passwordHash.toStdString(), storedUser.hashedPassword().toStdString())) {
-        services.loginLimiter.recordFailure(username);
+        ctx.services.loginLimiter.recordFailure(username);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
         return;
     }
 
-    services.loginLimiter.recordSuccess(username);
+    ctx.services.loginLimiter.recordSuccess(username);
 
     client.user = storedUser;
     QJsonObject payload;
@@ -74,12 +73,12 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
     {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        context.clients.push_back(client);
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        ctx.state.clients.push_back(client);
     }
 
     qInfo() << username << " has logged in.";
-    messageHandler.handleClientLoginMessage(username.toStdString());
+    ctx.messageController.handleClientLoginMessage(username.toStdString());
 }
 
 void CommandController::handleRegister(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer) {
@@ -101,15 +100,15 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
         return;
     }
 
-    if (!services.inviteLimiter.isAllowed(peerIp)) {
-        int wait = services.inviteLimiter.secondsUntilUnlocked(peerIp);
+    if (!ctx.services.inviteLimiter.isAllowed(peerIp)) {
+        int wait = ctx.services.inviteLimiter.secondsUntilUnlocked(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
         return;
     }
 
-    auto inviteResult = services.invites.validateAndConsume(inviteCode, username);
+    auto inviteResult = ctx.services.invites.validateAndConsume(inviteCode, username);
     if (inviteResult != InviteResult::Valid) {
-        services.inviteLimiter.recordFailure(peerIp);
+        ctx.services.inviteLimiter.recordFailure(peerIp);
         QString reason;
         switch (inviteResult) {
             case InviteResult::Expired:     reason = "INVITE_EXPIRED";     break;
@@ -121,7 +120,7 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
         return;
     }
 
-    services.inviteLimiter.recordSuccess(peerIp);
+    ctx.services.inviteLimiter.recordSuccess(peerIp);
 
     // Hash password with Argon2 for storage
     std::string argon2Hash;
@@ -190,11 +189,11 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
         hashedCodes
     );
 
-    if (userDb.insertUser(user)) {
+    if (ctx.userDatabase.insertUser(user)) {
         // Store recovery public key
         QString recoveryKey = obj["recoveryKey"].toString().trimmed();
         if (!recoveryKey.isEmpty()) {
-            userDb.storeRecoveryKey(userId, recoveryKey);
+            ctx.userDatabase.storeRecoveryKey(userId, recoveryKey);
         }
 
         QJsonObject payload;
@@ -247,7 +246,7 @@ void CommandController::handleUpdate(const std::string& message, SocketType clie
         }
     }
 
-    bool success = userDb.updateUser(
+    bool success = ctx.userDatabase.updateUser(
        userId,
        currentPwd.toStdString(),
        username.isEmpty()  ? "" : username.toStdString(),
@@ -256,7 +255,7 @@ void CommandController::handleUpdate(const std::string& message, SocketType clie
     );
 
     if (success) {
-        client.user = userDb.getUser(userId);
+        client.user = ctx.userDatabase.getUser(userId);
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0, {{"status", "success"}, {"user", client.user.toJsonObject()}});
     } else {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "UPDATE_FAIL"}});
@@ -274,7 +273,7 @@ void CommandController::handleChat(const std::string& message, SocketType client
     msg.setUserId(static_cast<uint64_t>(client.user.userId()));
     msg.setAuthorRole(client.user.role());
 
-    messageHandler.handleClientMessage(msg);
+    ctx.messageController.handleClientMessage(msg);
 }
 
 void CommandController::handleChannelUpdates(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
@@ -290,7 +289,7 @@ void CommandController::handleChannelUpdates(const std::string& message, SocketT
     QHash<QString, uint64_t> tempToReal;
     QString errorReason;
 
-    bool success = messageHandler.applyChannelBatch(opsArray, tempToReal, errorReason);
+    bool success = ctx.messageController.applyChannelBatch(opsArray, tempToReal, errorReason);
 
     QJsonObject res;
     if (success) {
@@ -322,14 +321,14 @@ void CommandController::handleMessageHistoryRequest(const std::string& message, 
     QString before = obj["before"].toString();
     int limit = obj.value("limit").toInt(50);
 
-    auto messages = messageHandler.returnChannelHistory(channelId, before, limit);
+    auto messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
 
     // Resolve display usernames from user_id at read time, one batched lookup insteadl of one getUserAnyStatus per message.
     QSet<uint64_t> authorIds;
     for (const auto& msg : messages)
         if (msg.userId() != 0) authorIds.insert(msg.userId());
 
-    QHash<uint64_t, User> authors = userDb.getUsersByIds(authorIds);
+    QHash<uint64_t, User> authors = ctx.userDatabase.getUsersByIds(authorIds);
 
     QJsonArray msgArray;
     for (auto& msg : messages) {
@@ -375,8 +374,8 @@ void CommandController::handleMessageEdit(
 
     uint64_t requesterUserId = 0;
     {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& c : context.clients) {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
             if (c.socket == clientSocket) {
                 requesterUserId = static_cast<uint64_t>(c.user.userId());
                 break;
@@ -388,7 +387,7 @@ void CommandController::handleMessageEdit(
         return;
     }
 
-    if (!messageHandler.editMessage(messageId, newContent, requesterUserId)) {
+    if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
         return;
     }
@@ -398,7 +397,7 @@ void CommandController::handleMessageEdit(
     broadcast["channelId"]  = channelId;
     broadcast["content"]    = newContent;
     broadcast["editedAt"]   = QDateTime::currentDateTime().toString(Qt::ISODate);
-    messageHandler.broadcastMessageEdit(broadcast);
+    ctx.messageController.broadcastMessageEdit(broadcast);
 }
 
 void CommandController::handleMessageDelete(
@@ -426,8 +425,8 @@ void CommandController::handleMessageDelete(
     uint64_t requesterUserId = 0;
     QString requesterRoleStr;
     {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& c : context.clients) {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
             if (c.socket == clientSocket) {
                 requesterUserId  = static_cast<uint64_t>(c.user.userId());
                 requesterRoleStr = c.user.role();
@@ -440,7 +439,7 @@ void CommandController::handleMessageDelete(
         return;
     }
 
-    uint64_t authorUserId = messageHandler.getMessageAuthorUserId(messageId);
+    uint64_t authorUserId = ctx.messageController.getMessageAuthorUserId(messageId);
     if (authorUserId == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
         return;
@@ -449,7 +448,7 @@ void CommandController::handleMessageDelete(
     bool isOwnMessage = (authorUserId == requesterUserId);
 
     if (!isOwnMessage) {
-        User author = userDb.getUserAnyStatus(authorUserId);
+        User author = ctx.userDatabase.getUserAnyStatus(authorUserId);
         if (author.userId() == 0) {
             secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
             return;
@@ -465,7 +464,7 @@ void CommandController::handleMessageDelete(
         }
     }
 
-    if (!messageHandler.deleteMessage(messageId, authorUserId, context.hardDelete)) {
+    if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
         return;
     }
@@ -473,16 +472,16 @@ void CommandController::handleMessageDelete(
     QJsonObject broadcast;
     broadcast["messageId"] = messageId;
     broadcast["channelId"] = channelId;
-    broadcast["hard"]      = context.hardDelete;
-    messageHandler.broadcastMessageDelete(broadcast);
+    broadcast["hard"]      = ctx.state.hardDelete;
+    ctx.messageController.broadcastMessageDelete(broadcast);
 }
 
 // HELPERS
 bool CommandController::loginCheck(SocketType clientSocket, SecureLayer* secureLayer) {
     bool isClientLoggedIn = false;
     {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& c : context.clients) {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
             if (c.socket == clientSocket && c.user.isActive()) {
                 isClientLoggedIn = true;
                 break;
@@ -499,7 +498,7 @@ bool CommandController::loginCheck(SocketType clientSocket, SecureLayer* secureL
 }
 
 QJsonArray CommandController::buildChannelsArray() {
-    return messageHandler.returnChannelStructure();
+    return ctx.messageController.returnChannelStructure();
 }
 
 void CommandController::handleRecoveryRequest(const std::string &message, SocketType clientSocket, SecureLayer *secureLayer) {
@@ -516,7 +515,7 @@ void CommandController::handleRecoveryRequest(const std::string &message, Socket
     }
 
     // Check account exists and has a recovery key
-    QString pubKeyHex = userDb.getRecoveryKey(accountId);
+    QString pubKeyHex = ctx.userDatabase.getRecoveryKey(accountId);
     if (pubKeyHex.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
         return;
@@ -564,7 +563,7 @@ void CommandController::handleRecoveryVerify(const std::string &message, SocketT
     QString challengeHex = pendingChallenges.take(accountId);
 
     // Retrieve stored public key
-    QString pubKeyHex = userDb.getRecoveryKey(accountId);
+    QString pubKeyHex = ctx.userDatabase.getRecoveryKey(accountId);
     if (pubKeyHex.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
         return;
@@ -601,13 +600,13 @@ void CommandController::handleRecoveryVerify(const std::string &message, SocketT
     }
 
     // Get user by accountId to obtain userId for updateUser
-    User user = userDb.getUser(0, accountId.toStdString());
+    User user = ctx.userDatabase.getUser(0, accountId.toStdString());
     if (user.userId() == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
         return;
     }
 
-    bool updated = userDb.updateUser(
+    bool updated = ctx.userDatabase.updateUser(
         user.userId(),
         "",                          // no old password required for recovery
         "",                          // no username change
@@ -642,7 +641,7 @@ void CommandController::handleBackupCodeRecovery(const std::string& message, Soc
     }
 
     // Verify and consume the backup code
-    if (!userDb.verifyAndConsumeBackupCode(accountId, code)) {
+    if (!ctx.userDatabase.verifyAndConsumeBackupCode(accountId, code)) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
         return;
     }
@@ -657,13 +656,13 @@ void CommandController::handleBackupCodeRecovery(const std::string& message, Soc
     }
 
     // Get user by accountId
-    User user = userDb.getUser(0, accountId.toStdString());
+    User user = ctx.userDatabase.getUser(0, accountId.toStdString());
     if (user.userId() == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
         return;
     }
 
-    bool updated = userDb.updateUser(
+    bool updated = ctx.userDatabase.updateUser(
         user.userId(),
         "",
         "",
@@ -727,7 +726,7 @@ void CommandController::handleUserManagementAction(
     // Every action targets someone — resolve them once, up front, so we
     // can rank-check before doing anything (also covers kick, which
     // previously never looked the target up at all).
-    User target = userDb.getUserAnyStatus(targetUserId);
+    User target = ctx.userDatabase.getUserAnyStatus(targetUserId);
     if (target.userId() == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "USER_NOT_FOUND"}});
         return;
@@ -745,11 +744,11 @@ void CommandController::handleUserManagementAction(
 
     switch (action) {
         case UserAction::Promote:
-            success = userDb.setUserRole(targetUserId, roleToString(Role::Moderator));
+            success = ctx.userDatabase.setUserRole(targetUserId, roleToString(Role::Moderator));
             break;
 
         case UserAction::Demote:
-            success = userDb.setUserRole(targetUserId, roleToString(Role::Member));
+            success = ctx.userDatabase.setUserRole(targetUserId, roleToString(Role::Member));
             break;
 
         case UserAction::Kick:
@@ -759,17 +758,17 @@ void CommandController::handleUserManagementAction(
             break;
 
         case UserAction::Ban:
-            success = userDb.deactivateUser(target.id());
+            success = ctx.userDatabase.deactivateUser(target.id());
             shouldDisconnectTarget = success;
             reasonCode = "BANNED_BY_ADMIN";
             break;
 
         case UserAction::Unban:
-            success = userDb.reactivateUser(target.id());
+            success = ctx.userDatabase.reactivateUser(target.id());
             break;
 
         case UserAction::Delete:
-            success = userDb.deleteUser(target.id());
+            success = ctx.userDatabase.deleteUser(target.id());
             shouldDisconnectTarget = success;
             reasonCode = "ACCOUNT_DELETED";
             break;
@@ -784,11 +783,11 @@ void CommandController::handleUserManagementAction(
     }
 
     if (shouldDisconnectTarget) {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& c : context.clients) {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) == targetUserId) {
-                auto it = context.secureLayers.find(c.socket);
-                if (it != context.secureLayers.end() && it->second) {
+                auto it = ctx.state.secureLayers.find(c.socket);
+                if (it != ctx.state.secureLayers.end() && it->second) {
                     it->second->sendSecure(c.socket, MAGIC_ERROR, 1, {{"error", reasonCode}});
                 }
                 shutdown(c.socket, SHUT_RDWR);
@@ -818,5 +817,43 @@ void CommandController::handleTypingStatus(const std::string &message, SocketTyp
     payload["channelId"] = channelId;
     payload["username"]  = client.user.username();
     payload["isTyping"]  = isTyping;
-    messageHandler.broadcastTypingStatus(payload);
+    ctx.messageController.broadcastTypingStatus(payload);
+}
+
+void CommandController::handleDmKeyUpload(const std::string &message, SocketType clientSocket, Client &client, SecureLayer *secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+
+    QString pubKeyHex = doc.object()["publicKey"].toString().trimmed();
+    if (pubKeyHex.isEmpty()) return;
+
+    ctx.userDatabase.setDmPublicKey(static_cast<uint64_t>(client.user.userId()), pubKeyHex);
+}
+
+void CommandController::handleDmKeyRequest(const std::string &message, SocketType clientSocket, SecureLayer *secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QString targetUsername = doc.object()["username"].toString().trimmed();
+    if (targetUsername.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 1, {{"error", "MISSING_USERNAME"}});
+    }
+
+    QString pubKeyHex = ctx.userDatabase.getDmPublicKeyByUsername(targetUsername);
+    if (pubKeyHex.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 1, {{"error", "NO_DM_KEY"}});
+        return;
+    }
+
+    QJsonObject payload;
+    payload["username"] = targetUsername;
+    payload["publicKey"] = pubKeyHex;
+    secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 0, payload);
 }

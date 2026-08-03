@@ -13,8 +13,8 @@ using synapsys::model::roleFromString;
 std::string PresenceController::cachedJson = "";
 std::mutex PresenceController::cacheMtx;
 
-PresenceController::PresenceController(ServerState& ctx, MessageController* handler, UserDatabase* userDb, QObject* parent)
-    : QObject(parent), context(ctx), messageHandler(handler), userDatabase(userDb) {}
+PresenceController::PresenceController(ServerContext& context, QObject* parent)
+    : QObject(parent), context(context) {}
 
 void PresenceController::moveToWorkerThread(QThread* thread) {
     this->moveToThread(thread);
@@ -37,8 +37,8 @@ void PresenceController::broadcastActiveUsers() const {
     std::set<std::string> activeUsersSet;
 
     {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& client : context.clients) {
+        std::lock_guard<std::mutex> lock(context.state.mutex);
+        for (const auto& client : context.state.clients) {
             if (!client.user.username().isEmpty() && client.user.isActive()) {
                 activeUsersArray.append(client.user.toJsonObject());
                 activeUsersSet.insert(client.user.username().toStdString());
@@ -46,7 +46,7 @@ void PresenceController::broadcastActiveUsers() const {
         }
     }
 
-    for (const auto& user : userDatabase->getUsers()) {
+    for (const auto& user : context.userDatabase.getUsers()) {
         if (activeUsersSet.find(user.username().toStdString()) == activeUsersSet.end()) {
             inactiveUsersArray.append(user.toJsonObject());
         }
@@ -80,10 +80,10 @@ void PresenceController::broadcastActiveUsers() const {
 
     std::vector<std::pair<SocketType, SecureLayer*>> admins, others;
     {
-        std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& client : context.clients) {
-            auto it = context.secureLayers.find(client.socket);
-            if (it == context.secureLayers.end() || !it->second) continue;
+        std::lock_guard<std::mutex> lock(context.state.mutex);
+        for (const auto& client : context.state.clients) {
+            auto it = context.state.secureLayers.find(client.socket);
+            if (it == context.state.secureLayers.end() || !it->second) continue;
 
             Role role = roleFromString(client.user.role());
 
@@ -95,9 +95,9 @@ void PresenceController::broadcastActiveUsers() const {
     }
 
     for (auto& [sock, sl] : admins)
-        messageHandler->sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, fullObj);
+        context.messageController.sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, fullObj);
     for (auto& [sock, sl] : others)
-        messageHandler->sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, redactedObj);
+        context.messageController.sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, redactedObj);
 }
 
 void PresenceController::refreshUserList() {

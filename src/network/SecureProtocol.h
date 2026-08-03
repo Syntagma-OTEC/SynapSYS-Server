@@ -74,6 +74,13 @@
 // User management action result (server → the acting admin)
 #define MAGIC_USER_MGMT_ACTION_RESPONSE 0x10DD0001
 
+// Requests (client → server)
+#define MAGIC_DM_KEY_UPLOAD     0x00EE0001  // client uploads its DM public key after login
+#define MAGIC_DM_KEY_REQUEST    0x00EE0002  // client asks for another user's DM public key by username
+
+// Responses (server → client)
+#define MAGIC_DM_KEY_RESPONSE   0x10EE0002
+
 /**
  * @brief Maximum size for ChaCha20-Poly1305 AEAD nonce.
  */

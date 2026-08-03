@@ -6,50 +6,35 @@
 #pragma once
 
 #include <QThreadPool>
-#include "../controller/MessageController.h"
 #include "../controller/ClientController.h"
-#include "../services/UserDatabase.h"
 #include "../controller/PresenceController.h"
-#include "../model/ServerServices.h"
+#include "../model/ServerContext.h"
 
-using synapsys::controller::MessageController;
 using synapsys::controller::PresenceController;
-using synapsys::services::UserDatabase;
-using synapsys::model::ServerServices;
+using synapsys::controller::ClientController;
+using synapsys::model::ServerContext;
 
 namespace synapsys::network {
     class ClientTask : public QRunnable {
     public:
-        /**
-         * @param identity Pointer to the server's long-term identity, used to
-         *                 sign the handshake so clients can authenticate the server.
-         */
         ClientTask(
             int clientSocket,
-            MessageController* handler,
-            UserDatabase* db,
-            ServerState* ctx,
-            PresenceController* manager,
-            const ServerServices& services
+            ServerContext& context,
+            PresenceController* manager
         ) :
             socket(clientSocket),
-            messageHandler(handler),
-            userDb(db),
-            context(ctx),
-            presenceManager(manager),
-            services(services) {
+            context(context),
+            presenceManager(manager) {
         }
 
         void run() override {
-            handleClient(socket, *context, *messageHandler, *userDb, presenceManager, services);
+            ClientController controller(socket, context, presenceManager);
+            controller.run();
         }
 
     private:
         int socket;
-        MessageController* messageHandler;
-        UserDatabase* userDb;
-        ServerState* context;
+        ServerContext& context;
         PresenceController* presenceManager = nullptr;
-        ServerServices services;
     };
 }

@@ -140,6 +140,9 @@ namespace synapsys::services {
 
         QHash<uint64_t, User> getUsersByIds(const QSet<uint64_t>& userIds);
 
+        bool setDmPublicKey(uint64_t userId, const QString& pubKeyHex);
+        QString getDmPublicKeyByUsername(const QString& username);
+
     private:
         void release(QSqlDatabase* conn);
 

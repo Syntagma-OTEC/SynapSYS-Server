@@ -105,6 +105,7 @@ bool UserDatabase::initializeDatabase() {
           `profile_picture`     LONGTEXT,
           `hashed_password`     VARCHAR(255) NOT NULL,
           `recovery_public_key` VARCHAR(64)  DEFAULT NULL,
+          `dm_public_key`       VARCHAR(64)  DEFAULT NULL,
           `role`                VARCHAR(128) NOT NULL DEFAULT 'member',
           `created_at`          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
           `is_active`           TINYINT(1)   NOT NULL DEFAULT 1,
@@ -536,4 +537,30 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(const QSet<uint64_t>& userIds)
         result.insert(static_cast<uint64_t>(user.userId()), user);
     }
     return result;
+}
+
+bool UserDatabase::setDmPublicKey(uint64_t userId, const QString& pubKeyHex) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(
+        "UPDATE users SET dm_public_key = :pubkey WHERE user_id = :user_id"
+    );
+    query.bindValue(":pubkey",  pubKeyHex);
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec()) {
+        qWarning() << "setDmPublicKey failed:" << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+QString UserDatabase::getDmPublicKeyByUsername(const QString& username) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(
+        "SELECT dm_public_key FROM users WHERE username = :username AND is_active = 1"
+    );
+    query.bindValue(":username", username);
+    if (!query.exec() || !query.next()) return {};
+    return query.value("dm_public_key").toString();
 }

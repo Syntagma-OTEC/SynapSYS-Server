@@ -8,8 +8,8 @@ synapsys::controller::ConsoleController* synapsys::controller::g_console = nullp
 Server::Server(int port)
     : port_(port),
       serverSocket_(-1),
-      messageHandler_(nullptr),
-      presenceManager_(nullptr)
+      messageController_(nullptr),
+      presenceController_(nullptr)
 {}
 
 Server::~Server() {
@@ -17,11 +17,11 @@ Server::~Server() {
     if (!context_.shuttingDown) {
         SocketUtils::closeSocket(serverSocket_);
     }
-    if (presenceManager_) presenceManager_->deleteLater();
+    if (presenceController_) presenceController_->deleteLater();
 }
 
 int Server::run(QCoreApplication& app) {
-    if (!userDb_.initializeDatabase()) {
+    if (!userDatabase_.initializeDatabase()) {
         std::cerr << "Failed to initialize DB\n";
         return -1;
     }
@@ -44,6 +44,16 @@ int Server::run(QCoreApplication& app) {
     serverIcon_ = std::make_unique<ServerIcon>();
     if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
 
+    // All five long-lived services now exist - bundle them once instead of
+    // reconstructing a ServerServices temporary on every accept() like before.
+    services_.emplace(ServerServices{
+        *serverIdentity_,
+        *inviteCodeService_,
+        *loginLimiter_,
+        *inviteLimiter_,
+        *serverIcon_
+    });
+
     serverSocket_ = SocketUtils::createSocket();
     if (serverSocket_ == -1) return -1;
 
@@ -51,13 +61,24 @@ int Server::run(QCoreApplication& app) {
     if (!SocketUtils::bindSocket(serverSocket_, port_)) return -2;
     if (!SocketUtils::listenSocket(serverSocket_)) return -3;
 
-    messageHandler_ = new MessageController(context_);
-    presenceManager_ = new PresenceController(context_, messageHandler_, &userDb_);
-    QThread* statusThread = new QThread();
-    presenceManager_->moveToWorkerThread(statusThread);
+    messageController_ = new MessageController(context_);
 
-    QObject::connect(presenceManager_, &PresenceController::userConnectedSignal, [](){});
-    QObject::connect(presenceManager_, &PresenceController::userDisconnectedSignal, [](){});
+    // messageController_ and services_ are both ready now - build the shared
+    // context bundle before anything downstream (PresenceController,
+    // ClientTask, ClientController, CommandController) needs it.
+    serverContext_.emplace(ServerContext{
+        context_,
+        userDatabase_,
+        *messageController_,
+        *services_
+    });
+
+    presenceController_ = new PresenceController(*serverContext_);
+    QThread* statusThread = new QThread();
+    presenceController_->moveToWorkerThread(statusThread);
+
+    QObject::connect(presenceController_, &PresenceController::userConnectedSignal, [](){});
+    QObject::connect(presenceController_, &PresenceController::userDisconnectedSignal, [](){});
 
     ConsoleController console(context_, serverSocket_, *inviteCodeService_);
     synapsys::controller::g_console = &console;
@@ -117,21 +138,10 @@ void Server::acceptClients() {
             context_.sockets.push_back(clientSocket);
         }
 
-        ServerServices services{
-            *serverIdentity_,
-            *inviteCodeService_,
-            *loginLimiter_,
-            *inviteLimiter_,
-            *serverIcon_
-        };
-
         ClientTask* task = new ClientTask(
             clientSocket,
-            messageHandler_,
-            &userDb_,
-            &context_,
-            presenceManager_,
-            services
+            *serverContext_,
+            presenceController_
         );
 
         task->setAutoDelete(true);
