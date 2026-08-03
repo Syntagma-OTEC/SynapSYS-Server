@@ -36,42 +36,31 @@ running.
 cpack --preset linux-release
 ```
 
-This produces a single relocatable archive,
-`build/linux-release/synapsys-server-0.1.0-Linux.tar.gz`. There's no
-installer, no post-install hooks, and nothing touches your system outside
-wherever you choose to extract it:
+This produces `build/linux-release/synapsys-server-0.1.0-Linux.tar.gz`.
+Extract it wherever you like:
 
 ```bash
-mkdir -p /opt/synapsys-server
-tar -xzf build/linux-release/synapsys-server-0.1.0-Linux.tar.gz \
-    -C /opt/synapsys-server --strip-components=1
+tar -xzf build/linux-release/synapsys-server-0.1.0-Linux.tar.gz
+cd synapsys-server-0.1.0-Linux
 ```
 
-You'll end up with:
+That gives you a single flat directory:
 
 ```
-/opt/synapsys-server/usr/bin/SynapSYS-Server
-/opt/synapsys-server/usr/share/synapsys-server/assets/
-/opt/synapsys-server/etc/synapsys-server/.env.example
+synapsys-server-0.1.0-Linux/
+├── SynapSYS-Server
+├── assets/
+│   ├── icon.png
+│   └── user.png
+└── .env.example
 ```
 
-Extract it wherever you like (`/opt`, your home directory, a container
-image, it doesn't matter) - none of the paths inside are hardcoded to a
-particular prefix.
-
-There's no dedicated system user, no dependency auto-install, and no
-service manager integration. If you want the server to survive reboots or
-restart on crash, that's now entirely up to you: a systemd unit, a runit
-service, a supervisord entry, tmux/screen, whatever your setup already
-uses. Just point it at wherever you extracted the archive.
-
-Set up a real `.env` before running:
+Copy the template to a real `.env` and edit it before running:
 
 ```bash
-cp /opt/synapsys-server/etc/synapsys-server/.env.example \
-   /opt/synapsys-server/etc/synapsys-server/.env
-$EDITOR /opt/synapsys-server/etc/synapsys-server/.env
-chmod 600 /opt/synapsys-server/etc/synapsys-server/.env
+cp .env.example .env
+$EDITOR .env
+chmod 600 .env
 ```
 
 `SERVER_IDENTITY_SEED_B64` needs a real value before the server will start -
@@ -85,33 +74,27 @@ cmake --build --preset linux-release --target idKeygen
 
 ### Running it
 
-Unlike the client, this app resolves `.env` and `invite_codes.json` as
-paths relative to the process's **current working directory**, not
-`applicationDirPath()` (see `dotenv.h` / `Server.cpp`). So wherever you run
-the binary from needs to actually contain (or symlink to) your real `.env`.
-With nothing left to enforce a fixed working directory for you (no
-systemd unit, no desktop launcher `cd`-ing first), that's now on you to get
-right at invocation time. The simplest approach:
+`.env` and `invite_codes.json` are both resolved as paths relative to the
+process's **current working directory**, not `applicationDirPath()` (see
+`dotenv.h` / `Server.cpp`). Since everything lives in one flat directory,
+that's automatic as long as you run the binary from inside it:
 
 ```bash
-cd /opt/synapsys-server/etc/synapsys-server
-/opt/synapsys-server/usr/bin/SynapSYS-Server
+./SynapSYS-Server
 ```
 
-or wrap that in whatever service definition you end up writing.
+`invite_codes.json` is a runtime-generated *state* file, and it'll be
+created right there next to `.env` the first time the server needs it.
 
-One known wrinkle worth knowing about: `invite_codes.json` is a
-runtime-generated *state* file but it'll land wherever you run the binary
-from, because its path is hardcoded as `"invite_codes.json"` in
-`Server.cpp` with no override, same as `.env`'s lookup. If you'd rather it
-live somewhere like `/var/lib` instead of next to your config, that's a
-small source change (accept a configurable path, or `chdir()` differently
-before opening it) rather than a build system one.
+If you want this running as a long-lived service (survives reboots,
+restarts on crash), that's on you to wire up with whatever your host
+already uses, systemd, runit, supervisord, tmux, a container entrypoint.
+Point it at this directory and run `SynapSYS-Server` from inside it.
 
 ### Uninstalling
 
 ```bash
-rm -rf /opt/synapsys-server
+rm -rf synapsys-server-0.1.0-Linux
 ```
 
-Nothing else on the system was touched, so that's the whole thing.
+That's the whole footprint. Nothing else on the system gets touched.

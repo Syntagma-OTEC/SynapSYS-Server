@@ -135,34 +135,21 @@ add_custom_command(TARGET SynapSYS-Server POST_BUILD
 #
 # invite_codes.json and .env are both resolved as CWD-relative paths by the
 # application (see dotenv.h and Server.cpp) rather than applicationDirPath(),
-# so whoever extracts the tarball is expected to run the binary from a
-# working directory that contains (or symlinks to) a real .env. We install
-# only .env.example (never a live .env) into a config/ dir relative to the
-# install prefix, so the whole package is self-contained and relocatable.
+# so whoever extracts the tarball is expected to run the binary from
+# wherever it landed. To make that the path of least resistance, everything
+# installs flat into the package root instead of mimicking an FHS layout
+# (usr/bin, etc/, ...) that only mattered when this doubled as a .deb
+# payload - extract the tarball, cd into the one directory it makes, run
+# the binary right there next to its .env.
 # ---------------------------------------------------------------------------
-include(GNUInstallDirs)
-
-install(TARGETS SynapSYS-Server RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS SynapSYS-Server RUNTIME DESTINATION .)
 
 install(FILES assets/icon.png assets/user.png
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/assets)
+        DESTINATION assets)
 
 install(FILES packaging/linux/env.example
-        DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/synapsys-server
+        DESTINATION .
         RENAME .env.example)
-
-if(EXISTS ${CMAKE_SOURCE_DIR}/packaging/linux/synapsys-server.desktop)
-    install(FILES packaging/linux/synapsys-server.desktop
-            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-endif()
-
-if(EXISTS ${CMAKE_SOURCE_DIR}/assets/icon.png)
-    install(FILES assets/icon.png
-            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
-            RENAME synapsys-server.png)
-else()
-    message(STATUS "assets/icon.png not present yet - desktop launcher icon will be missing until it's added")
-endif()
 
 # ---------------------------------------------------------------------------
 # Packaging (CPack, .tar.gz only)
