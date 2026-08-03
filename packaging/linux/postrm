@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "purge" ]; then
+    rm -rf /etc/synapsys-server
+    if getent passwd synapsys >/dev/null; then
+        deluser synapsys >/dev/null 2>&1 || true
+    fi
+    if getent group synapsys >/dev/null; then
+        delgroup synapsys >/dev/null 2>&1 || true
+    fi
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+fi
+
+exit 0
