@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=SynapSYS Server
-Comment=Run the SynapSYS chat server
-Exec=sh -c 'cd /etc/synapsys-server && exec /usr/bin/SynapSYS-Server'
-Icon=synapsys-server
-Terminal=true
-Categories=Network;

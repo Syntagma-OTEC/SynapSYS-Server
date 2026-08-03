@@ -84,12 +84,12 @@ target_link_libraries(SynapSYS-Server PRIVATE
         ${CURSES_LIBRARIES}
 )
 
-# Note: MariaDB/MySQL access goes through Qt's QMYSQ L SQL driver plugin
+# Note: MariaDB/MySQL access goes through Qt's QMYSQL SQL driver plugin
 # (QSqlDatabase::addDatabase("QMYSQL"), see UserDatabase.cpp) - there's no
 # direct libmariadb/mysqlclient C API call anywhere in this codebase, so
 # there's nothing to link here. The plugin is a *runtime* dependency
-# instead (the libqt6sql6-mysql package on Debian/Ubuntu) - see the
-# packaging section below and BUILD.md.
+# instead (the libqt6sql6-mysql package on Debian/Ubuntu, or equivalent),
+# and it's up to whoever deploys the tarball to make sure it's present.
 
 # ---------------------------------------------------------------------------
 # Optional dev tools (tools/idKeygen.cpp) - not part of the default build
@@ -102,13 +102,12 @@ endif()
 # ---------------------------------------------------------------------------
 # Bundled read-only assets (default server icon, default user avatar)
 #
-# These ship as read-only package data (/usr/share on Linux), not next to
-# the binary - unlike the client's assets/, which are all embedded via a
-# Qt resource file, these are loaded from disk at runtime by path (see
-# ServerIcon.h's SERVER_ICON_PATH), so they need a real on-disk home. The
-# packaged .env.example points SERVER_ICON_PATH at the installed copy.
-# For local (non-packaged) builds we still copy them next to the binary so
-# `cmake --build` + `./SynapSYS-Server` keeps working out of the box.
+# These ship as package data relative to the install prefix (see the
+# install() rules below), and are loaded from disk at runtime by path (see
+# ServerIcon.h's SERVER_ICON_PATH). The packaged .env.example points
+# SERVER_ICON_PATH at the installed copy. For local (non-packaged) builds
+# we still copy them next to the binary so `cmake --build` +
+# `./SynapSYS-Server` keeps working out of the box.
 # ---------------------------------------------------------------------------
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -135,10 +134,11 @@ add_custom_command(TARGET SynapSYS-Server POST_BUILD
 # Install
 #
 # invite_codes.json and .env are both resolved as CWD-relative paths by the
-# application (see dotenv.h and Server.cpp) rather than applicationDirPath()
-# - so, unlike the client, "next to the binary" is the wrong install target.
-# The packaged systemd unit sets WorkingDirectory=/etc/synapsys-server so
-# both land there; see packaging/linux/synapsys-server.service.
+# application (see dotenv.h and Server.cpp) rather than applicationDirPath(),
+# so whoever extracts the tarball is expected to run the binary from a
+# working directory that contains (or symlinks to) a real .env. We install
+# only .env.example (never a live .env) into a config/ dir relative to the
+# install prefix, so the whole package is self-contained and relocatable.
 # ---------------------------------------------------------------------------
 include(GNUInstallDirs)
 
@@ -148,13 +148,8 @@ install(FILES assets/icon.png assets/user.png
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/assets)
 
 install(FILES packaging/linux/env.example
-        DESTINATION /etc/synapsys-server
+        DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/synapsys-server
         RENAME .env.example)
-
-if(EXISTS ${CMAKE_SOURCE_DIR}/packaging/linux/synapsys-server.service)
-    install(FILES packaging/linux/synapsys-server.service
-            DESTINATION lib/systemd/system)
-endif()
 
 if(EXISTS ${CMAKE_SOURCE_DIR}/packaging/linux/synapsys-server.desktop)
     install(FILES packaging/linux/synapsys-server.desktop
@@ -170,7 +165,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Packaging (CPack)
+# Packaging (CPack, .tar.gz only)
 # ---------------------------------------------------------------------------
 if(ENABLE_PACKAGING)
     include(Packaging)
