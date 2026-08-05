@@ -81,6 +81,8 @@
 // Responses (server → client)
 #define MAGIC_DM_KEY_RESPONSE   0x10EE0002
 
+#define MAGIC_SERVER_BROADCAST 0x20EE0001 // Server broadcasts to all users.
+
 /**
  * @brief Maximum size for ChaCha20-Poly1305 AEAD nonce.
  */
