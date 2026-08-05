@@ -103,20 +103,32 @@ namespace dotenv {
         template<typename T>
         T get(const std::string& key, T defaultValue) const {
             auto opt = get(key);
-            if (!opt) return defaultValue;
+            if (!opt)
+                return defaultValue;
 
-            if constexpr(std::is_same_v<T, bool>) {
+            if constexpr (std::is_same_v<T, std::string>) {
+                return *opt;
+            }
+
+            if constexpr (std::is_same_v<T, bool>) {
                 std::string valLower = *opt;
                 std::transform(valLower.begin(), valLower.end(), valLower.begin(), ::tolower);
-                if (valLower == "true" || valLower == "1") return true;
-                if (valLower == "false" || valLower == "0") return false;
+
+                if (valLower == "true" || valLower == "1")
+                    return true;
+                if (valLower == "false" || valLower == "0")
+                    return false;
+
                 return defaultValue;
             }
 
             std::istringstream iss(*opt);
             T value;
             iss >> value;
-            if (iss.fail()) return defaultValue;
+
+            if (iss.fail())
+                return defaultValue;
+
             return value;
         }
     };

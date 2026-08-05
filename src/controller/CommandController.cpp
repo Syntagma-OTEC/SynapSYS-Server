@@ -72,6 +72,11 @@ void CommandController::handleLogin(const std::string& message, SocketType clien
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
+    payload["message"] = QString("[SERVER]: ") + QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
+    secureLayer->sendSecure(clientSocket, MAGIC_SERVER_BROADCAST, 0, payload);
+
+    std::cout << "MOTD: '" << dotenv::config.get<std::string>("MOTD", "Welcome!") << "'" << std::endl;
+
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         ctx.state.clients.push_back(client);

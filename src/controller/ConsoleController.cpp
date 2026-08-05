@@ -514,7 +514,7 @@ void ConsoleController::broadcastMsg(const QStringList& args) {
     }
 
     QJsonObject payload;
-    payload["message"] = "[SRV] " + msg;
+    payload["message"] = "[SERVER]: " + msg;
     for (auto& [sock, sl] : snapshot)
         sl->sendSecure(sock, MAGIC_SERVER_BROADCAST, 0, payload);
 
