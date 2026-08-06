@@ -81,6 +81,19 @@
 // Responses (server → client)
 #define MAGIC_DM_KEY_RESPONSE   0x10EE0002
 
+// PreKey management (client → server)
+#define MAGIC_PREKEY_UPLOAD          0x00EE0003  // upload signed prekey + one-time prekeys
+#define MAGIC_PREKEY_BUNDLE_REQUEST  0x00EE0004  // request another user's prekey bundle
+#define MAGIC_PREKEY_COUNT           0x00EE0005  // request remaining one-time prekey count
+
+// PreKey management (server → client)
+#define MAGIC_PREKEY_BUNDLE_RESPONSE 0x10EE0004  // returns identity key, signed prekey, signature, one-time prekey
+
+#define MAGIC_DM_IDENTITY_REQUEST 0x00EE0006
+#define MAGIC_DM_IDENTITY_RESPONSE 0x10EE0006
+
+#define MAGIC_DM_HANDSHAKE_INIT 0x00EE0007
+
 #define MAGIC_SERVER_BROADCAST 0x20EE0001 // Server broadcasts to all users.
 
 /**

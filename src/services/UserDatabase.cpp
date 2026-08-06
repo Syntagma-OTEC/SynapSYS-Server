@@ -95,31 +95,91 @@ void UserDatabase::release(QSqlDatabase* conn) {
 bool UserDatabase::initializeDatabase() {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    bool success = query.exec(R"(
-        CREATE TABLE IF NOT EXISTS `users` (
-          `id`                  BIGINT       AUTO_INCREMENT,
-          `user_id`             BIGINT       NOT NULL UNIQUE,
-          `account_id`          VARCHAR(32)  NOT NULL UNIQUE,
-          `username`            VARCHAR(255) NOT NULL,
-          `backup_codes`        TEXT,
-          `profile_picture`     LONGTEXT,
-          `hashed_password`     VARCHAR(255) NOT NULL,
-          `recovery_public_key` VARCHAR(64)  DEFAULT NULL,
-          `dm_public_key`       VARCHAR(64)  DEFAULT NULL,
-          `role`                VARCHAR(128) NOT NULL DEFAULT 'member',
-          `created_at`          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          `is_active`           TINYINT(1)   NOT NULL DEFAULT 1,
-          PRIMARY KEY (`id`),
-          KEY `IDX_USER_ID`   (`user_id`),
-          KEY `IDX_ACCOUNT_ID`(`account_id`),
-          KEY `IDX_USERNAME`  (`username`),
-          KEY `IDX_IS_ACTIVE` (`is_active`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
-    )");
-    if (!success)
-        std::cerr << "initializeDatabase failed: "
-                  << query.lastError().text().toStdString() << "\n";
-    return success;
+
+    struct TableDef {const char* name; const char* sql;};
+    const TableDef tables[] = {
+        {
+            "users",
+            R"(
+                CREATE TABLE IF NOT EXISTS `users` (
+                  `id`                  BIGINT       AUTO_INCREMENT,
+                  `user_id`             BIGINT       NOT NULL UNIQUE,
+                  `account_id`          VARCHAR(32)  NOT NULL UNIQUE,
+                  `username`            VARCHAR(255) NOT NULL,
+                  `backup_codes`        TEXT,
+                  `profile_picture`     LONGTEXT,
+                  `hashed_password`     VARCHAR(255) NOT NULL,
+                  `recovery_public_key` VARCHAR(64)  DEFAULT NULL,
+                  `dm_public_key`       VARCHAR(64)  DEFAULT NULL,
+                  `dm_sign_public_key`  VARCHAR(64)  DEFAULT NULL,
+                  `role`                VARCHAR(128) NOT NULL DEFAULT 'member',
+                  `created_at`          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  `is_active`           TINYINT(1)   NOT NULL DEFAULT 1,
+                  PRIMARY KEY (`id`),
+                  KEY `IDX_USER_ID`   (`user_id`),
+                  KEY `IDX_ACCOUNT_ID`(`account_id`),
+                  KEY `IDX_USERNAME`  (`username`),
+                  KEY `IDX_IS_ACTIVE` (`is_active`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+            )"
+        },
+        {
+            "dm_signed_prekeys",
+            R"(
+                CREATE TABLE IF NOT EXISTS `dm_signed_prekeys` (
+                  `user_id`               BIGINT          NOT NULL,
+                  `current_key_id`        BIGINT          DEFAULT NULL,
+                  `current_public_key`    VARCHAR(64)     DEFAULT NULL,
+                  `current_signature`     VARCHAR(128)    DEFAULT NULL,
+                  `current_created_at`    BIGINT          DEFAULT NULL,
+                  `previous_key_id`       BIGINT          DEFAULT NULL,
+                  `previous_public_key`   VARCHAR(64)     DEFAULT NULL,
+                  `previous_signature`    VARCHAR(128)    DEFAULT NULL,
+                  PRIMARY KEY (`user_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+            )"
+        },
+        {
+            "dm_one_time_prekeys",
+            R"(
+                CREATE TABLE IF NOT EXISTS `dm_one_time_prekeys` (
+                  `id`          BIGINT      AUTO_INCREMENT,
+                  `user_id`     BIGINT      NOT NULL,
+                  `key_id`      BIGINT      NOT NULL,
+                  `public_key`  VARCHAR(64) NOT NULL,
+                  PRIMARY KEY (`id`),
+                  UNIQUE KEY `UNIQ_USER_KEY` (`user_id`, `key_id`),
+                  KEY `IDX_USER_ID` (`user_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+            )"
+        },
+        {
+            "dm_handshake_mailbox",
+            R"(
+                CREATE TABLE IF NOT EXISTS `dm_handshake_mailbox` (
+                  `id`                      BIGINT      AUTO_INCREMENT,
+                  `to_user_id`              BIGINT      NOT NULL,
+                  `from_user_id`            BIGINT      NOT NULL,
+                  `ephemeral_public_key`    VARCHAR(64) NOT NULL,
+                  `spk_key_id`              BIGINT      NOT NULL,
+                  `opk_key_id`              BIGINT      DEFAULT NULL,
+                  `created_at`              DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  PRIMARY KEY (`id`),
+                  KEY `IDX_TO_USER_ID` (`to_user_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+            )"
+        },
+    };
+
+    for (const auto& t : tables) {
+        if (!query.exec(t.sql)) {
+            std::cerr << "initializeDatabase failed on `" << t.name << "`: "
+                      << query.lastError().text().toStdString() << "\n";
+            return false;
+        }
+    }
+
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -539,28 +599,225 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(const QSet<uint64_t>& userIds)
     return result;
 }
 
-bool UserDatabase::setDmPublicKey(uint64_t userId, const QString& pubKeyHex) {
+bool UserDatabase::setDmIdentityKeys(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyHex) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
     query.prepare(
-        "UPDATE users SET dm_public_key = :pubkey WHERE user_id = :user_id"
+        "UPDATE users SET dm_public_key = :dh, dm_sign_public_key = :sign WHERE user_id = :user_id"
     );
-    query.bindValue(":pubkey",  pubKeyHex);
+    query.bindValue(":dh",      dhPubKeyHex);
+    query.bindValue(":sign",    signPubKeyHex);
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
     if (!query.exec()) {
-        qWarning() << "setDmPublicKey failed:" << query.lastError().text();
+        qWarning() << "setDmIdentityKeys failed:" << query.lastError().text();
         return false;
     }
     return query.numRowsAffected() > 0;
 }
 
-QString UserDatabase::getDmPublicKeyByUsername(const QString& username) {
+bool UserDatabase::upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    // Roll current -> previous, set new current, in one statement.
+    // MySQL upsert: if a row exists, shift; if not, insert fresh with no previous.
+    query.prepare(
+        "INSERT INTO dm_signed_prekeys "
+        "  (user_id, current_key_id, current_public_key, current_signature, current_created_at) "
+        "VALUES (:user_id, :key_id, :pubkey, :sig, :created_at) "
+        "ON DUPLICATE KEY UPDATE "
+        "  previous_key_id = current_key_id, "
+        "  previous_public_key = current_public_key, "
+        "  previous_signature = current_signature, "
+        "  current_key_id = VALUES(current_key_id), "
+        "  current_public_key = VALUES(current_public_key), "
+        "  current_signature = VALUES(current_signature), "
+        "  current_created_at = VALUES(current_created_at)"
+    );
+    query.bindValue(":user_id",    QVariant::fromValue<quint64>(userId));
+    query.bindValue(":key_id",     keyId);
+    query.bindValue(":pubkey",     pubKeyHex);
+    query.bindValue(":sig",        sigHex);
+    query.bindValue(":created_at", QDateTime::currentMSecsSinceEpoch());
+
+    if (!query.exec()) {
+        qWarning() << "upsertSignedPrekey failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool UserDatabase::insertOneTimePrekeys(uint64_t userId, const QVector<QPair<qint64, QString>>& keys) {
+    if (keys.isEmpty()) return true;
+    auto guard = acquire();
+
+    guard.db().transaction();
+    QSqlQuery query(guard.db());
+    query.prepare("INSERT IGNORE INTO dm_one_time_prekeys (user_id, key_id, public_key) VALUES (:user_id, :key_id, :pubkey)");
+
+    for (const auto& [keyId, pubKeyHex] : keys) {
+        query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        query.bindValue(":key_id",  keyId);
+        query.bindValue(":pubkey",  pubKeyHex);
+        if (!query.exec()) {
+            qWarning() << "insertOneTimePrekeys failed:" << query.lastError().text();
+            guard.db().rollback();
+            return false;
+        }
+    }
+    guard.db().commit();
+    return true;
+}
+
+int UserDatabase::countOneTimePrekeys(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare("SELECT COUNT(*) FROM dm_one_time_prekeys WHERE user_id = :user_id");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec() || !query.next()) return 0;
+    return query.value(0).toInt();
+}
+
+UserDatabase::DmIdentityKeys UserDatabase::getDmIdentityKeys(uint64_t targetUserId) {
+    DmIdentityKeys result;
     auto guard = acquire();
     QSqlQuery query(guard.db());
     query.prepare(
-        "SELECT dm_public_key FROM users WHERE username = :username AND is_active = 1"
+        "SELECT dm_public_key, dm_sign_public_key FROM users WHERE user_id = :user_id AND is_active = 1"
     );
-    query.bindValue(":username", username);
-    if (!query.exec() || !query.next()) return {};
-    return query.value("dm_public_key").toString();
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
+    if (!query.exec() || !query.next()) return result;
+
+    result.dhPublicKey   = query.value("dm_public_key").toString();
+    result.signPublicKey = query.value("dm_sign_public_key").toString();
+    result.found = !result.dhPublicKey.isEmpty() && !result.signPublicKey.isEmpty();
+    return result;
+}
+
+// This is the one that has to be atomic: identity + SPK lookup, plus popping
+// exactly one OPK row, all inside a single transaction so two simultaneous
+// bundle requests for the same target can never walk away with the same OPK.
+UserDatabase::DmBundle UserDatabase::fetchDmBundleAndConsumeOpk(uint64_t targetUserId) {
+    DmBundle result;
+    auto guard = acquire();
+
+    guard.db().transaction();
+
+    QSqlQuery idQuery(guard.db());
+    idQuery.prepare(
+        "SELECT dm_public_key, dm_sign_public_key FROM users WHERE user_id = :user_id AND is_active = 1"
+    );
+    idQuery.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
+    if (!idQuery.exec() || !idQuery.next()) {
+        guard.db().rollback();
+        return result;
+    }
+    result.dhPublicKey   = idQuery.value("dm_public_key").toString();
+    result.signPublicKey = idQuery.value("dm_sign_public_key").toString();
+    if (result.dhPublicKey.isEmpty() || result.signPublicKey.isEmpty()) {
+        guard.db().rollback();
+        return result;
+    }
+
+    QSqlQuery spkQuery(guard.db());
+    spkQuery.prepare(
+        "SELECT current_key_id, current_public_key, current_signature "
+        "FROM dm_signed_prekeys WHERE user_id = :user_id"
+    );
+    spkQuery.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
+    if (!spkQuery.exec() || !spkQuery.next() || spkQuery.value("current_public_key").toString().isEmpty()) {
+        guard.db().rollback();
+        return result;   // target hasn't uploaded a signed prekey yet
+    }
+    result.spkKeyId      = spkQuery.value("current_key_id").toLongLong();
+    result.spkPublicKey  = spkQuery.value("current_public_key").toString();
+    result.spkSignature  = spkQuery.value("current_signature").toString();
+
+    // SELECT ... FOR UPDATE locks the row so a concurrent transaction can't
+    // pick the same one before we DELETE it below.
+    QSqlQuery opkSelect(guard.db());
+    opkSelect.prepare(
+        "SELECT id, key_id, public_key FROM dm_one_time_prekeys "
+        "WHERE user_id = :user_id ORDER BY id ASC LIMIT 1 FOR UPDATE"
+    );
+    opkSelect.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
+    if (opkSelect.exec() && opkSelect.next()) {
+        qint64 rowId = opkSelect.value("id").toLongLong();
+
+        QSqlQuery opkDelete(guard.db());
+        opkDelete.prepare("DELETE FROM dm_one_time_prekeys WHERE id = :id");
+        opkDelete.bindValue(":id", rowId);
+        if (opkDelete.exec()) {
+            result.hasOpk      = true;
+            result.opkKeyId    = opkSelect.value("key_id").toLongLong();
+            result.opkPublicKey = opkSelect.value("public_key").toString();
+        }
+    }
+    // No OPK available: hasOpk stays false, bundle still valid, handshake just
+    // degrades gracefully without DH4.
+
+    guard.db().commit();
+    result.found = true;
+    return result;
+}
+
+bool UserDatabase::queueHandshakeMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ephemeralPubKeyHex,
+                                          qint64 spkKeyId, bool hasOpk, qint64 opkKeyId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(
+        "INSERT INTO dm_handshake_mailbox (to_user_id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id) "
+        "VALUES (:to, :from, :ek, :spk, :opk)"
+    );
+    query.bindValue(":to",   QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+    query.bindValue(":ek",   ephemeralPubKeyHex);
+    query.bindValue(":spk",  spkKeyId);
+    query.bindValue(":opk",  hasOpk ? QVariant(opkKeyId) : QVariant(QVariant::LongLong));
+    if (!query.exec()) {
+        qWarning() << "queueHandshakeMailbox failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+QVector<UserDatabase::MailboxedHandshake> UserDatabase::drainHandshakeMailbox(uint64_t toUserId) {
+    QVector<MailboxedHandshake> result;
+    auto guard = acquire();
+
+    guard.db().transaction();
+    QSqlQuery selectQuery(guard.db());
+    selectQuery.prepare(
+        "SELECT id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id "
+        "FROM dm_handshake_mailbox WHERE to_user_id = :to ORDER BY id ASC"
+    );
+    selectQuery.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+    if (!selectQuery.exec()) {
+        guard.db().rollback();
+        return result;
+    }
+
+    QVector<qint64> ids;
+    while (selectQuery.next()) {
+        MailboxedHandshake h;
+        h.fromUserId          = selectQuery.value("from_user_id").toULongLong();
+        h.ephemeralPublicKey  = selectQuery.value("ephemeral_public_key").toString();
+        h.spkKeyId            = selectQuery.value("spk_key_id").toLongLong();
+        h.hasOpk               = !selectQuery.value("opk_key_id").isNull();
+        h.opkKeyId             = h.hasOpk ? selectQuery.value("opk_key_id").toLongLong() : 0;
+        result.push_back(h);
+        ids.push_back(selectQuery.value("id").toLongLong());
+    }
+
+    if (!ids.isEmpty()) {
+        QStringList placeholders;
+        for (int i = 0; i < ids.size(); ++i) placeholders << QString(":id%1").arg(i);
+        QSqlQuery deleteQuery(guard.db());
+        deleteQuery.prepare(QString("DELETE FROM dm_handshake_mailbox WHERE id IN (%1)").arg(placeholders.join(",")));
+        for (int i = 0; i < ids.size(); ++i) deleteQuery.bindValue(QString(":id%1").arg(i), ids[i]);
+        deleteQuery.exec();
+    }
+
+    guard.db().commit();
+    return result;
 }

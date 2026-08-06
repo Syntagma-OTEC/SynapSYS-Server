@@ -60,8 +60,16 @@ namespace synapsys::controller {
 
         void handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping);
 
-        void handleDmKeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleDmKeyRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleHandshakeInit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        // Called once, right after a successful login: pushes the OPK count and
+        // flushes anything that arrived for this user while they were offline.
+        void sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
 
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */

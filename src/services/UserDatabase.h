@@ -140,8 +140,45 @@ namespace synapsys::services {
 
         QHash<uint64_t, User> getUsersByIds(const QSet<uint64_t>& userIds);
 
-        bool setDmPublicKey(uint64_t userId, const QString& pubKeyHex);
-        QString getDmPublicKeyByUsername(const QString& username);
+        bool setDmIdentityKeys(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyHex);
+
+        struct DmBundle {
+            bool found = false;
+            QString dhPublicKey;
+            QString signPublicKey;
+            qint64 spkKeyId = 0;
+            QString spkPublicKey;
+            QString spkSignature;
+            bool hasOpk = false;
+            qint64 opkKeyId = 0;
+            QString opkPublicKey;
+        };
+
+        DmBundle fetchDmBundleAndConsumeOpk(uint64_t targetUserId);   // atomic: pops one OPK
+
+        struct DmIdentityKeys {
+            bool found = false;
+            QString dhPublicKey;
+            QString signPublicKey;
+        };
+
+        DmIdentityKeys getDmIdentityKeys(uint64_t targetUserId);
+
+        bool upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex);
+        bool insertOneTimePrekeys(uint64_t userId, const QVector<QPair<qint64, QString>>& keys);
+        int  countOneTimePrekeys(uint64_t userId);
+
+        bool queueHandshakeMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ephemeralPubKeyHex,
+                                    qint64 spkKeyId, bool hasOpk, qint64 opkKeyId);
+        struct MailboxedHandshake {
+            uint64_t fromUserId = 0;
+            QString ephemeralPublicKey;
+            qint64 spkKeyId = 0;
+            bool hasOpk = false;
+            qint64 opkKeyId = 0;
+        };
+
+        QVector<MailboxedHandshake> drainHandshakeMailbox(uint64_t toUserId);
 
     private:
         void release(QSqlDatabase* conn);

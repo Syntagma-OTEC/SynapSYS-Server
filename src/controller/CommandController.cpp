@@ -825,40 +825,213 @@ void CommandController::handleTypingStatus(const std::string &message, SocketTyp
     ctx.messageController.broadcastTypingStatus(payload);
 }
 
-void CommandController::handleDmKeyUpload(const std::string &message, SocketType clientSocket, Client &client, SecureLayer *secureLayer) {
+void CommandController::handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!loginCheck(clientSocket, secureLayer)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) return;
 
-    QString pubKeyHex = doc.object()["publicKey"].toString().trimmed();
-    if (pubKeyHex.isEmpty()) return;
+    QString dhPubKeyHex   = doc.object()["publicKey"].toString().trimmed();
+    QString signPubKeyB64 = doc.object()["signPublicKey"].toString().trimmed();
+    if (dhPubKeyHex.isEmpty() || signPubKeyB64.isEmpty()) return;
 
-    ctx.userDatabase.setDmPublicKey(static_cast<uint64_t>(client.user.userId()), pubKeyHex);
+    ctx.userDatabase.setDmIdentityKeys(static_cast<uint64_t>(client.user.userId()), dhPubKeyHex, signPubKeyB64);
 }
 
-void CommandController::handleDmKeyRequest(const std::string &message, SocketType clientSocket, SecureLayer *secureLayer) {
+void CommandController::handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    uint64_t userId = static_cast<uint64_t>(client.user.userId());
+
+    if (obj.contains("spk") && obj["spk"].isObject()) {
+        QJsonObject spkObj = obj["spk"].toObject();
+        qint64 keyId       = spkObj["keyId"].toString().toLongLong();
+        QString pubKey     = spkObj["publicKey"].toString();
+        QString sig        = spkObj["signature"].toString();
+        if (keyId != 0 && !pubKey.isEmpty() && !sig.isEmpty())
+            ctx.userDatabase.upsertSignedPrekey(userId, keyId, pubKey, sig);
+    }
+
+    if (obj.contains("opks") && obj["opks"].isArray()) {
+        QVector<QPair<qint64, QString>> keys;
+        for (const QJsonValue& v : obj["opks"].toArray()) {
+            if (!v.isObject()) continue;
+            QJsonObject o = v.toObject();
+            qint64 keyId   = o["keyId"].toString().toLongLong();
+            QString pubKey = o["publicKey"].toString();
+            if (keyId != 0 && !pubKey.isEmpty())
+                keys.push_back({keyId, pubKey});
+        }
+        if (!keys.isEmpty())
+            ctx.userDatabase.insertOneTimePrekeys(userId, keys);
+    }
+}
+
+void CommandController::handleDmIdentityRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
     if (!loginCheck(clientSocket, secureLayer)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
         return;
     }
 
-    QString targetUsername = doc.object()["username"].toString().trimmed();
-    if (targetUsername.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 1, {{"error", "MISSING_USERNAME"}});
-    }
-
-    QString pubKeyHex = ctx.userDatabase.getDmPublicKeyByUsername(targetUsername);
-    if (pubKeyHex.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 1, {{"error", "NO_DM_KEY"}});
+    QString userIdStr = doc.object()["userId"].toString().trimmed();
+    bool ok = false;
+    uint64_t targetUserId = userIdStr.toULongLong(&ok);
+    if (!ok || targetUserId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
         return;
     }
 
-    QJsonObject payload;
-    payload["username"] = targetUsername;
-    payload["publicKey"] = pubKeyHex;
-    secureLayer->sendSecure(clientSocket, MAGIC_DM_KEY_RESPONSE, 0, payload);
+    auto identity = ctx.userDatabase.getDmIdentityKeys(targetUserId);
+    if (!identity.found) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "NO_DM_IDENTITY"}});
+        return;
+    }
+
+    qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
+
+    QByteArray payload;
+    payload += userIdStr.toUtf8();
+    payload += QByteArray::fromHex(identity.dhPublicKey.toLatin1());
+    payload += QByteArray::fromBase64(identity.signPublicKey.toLatin1());
+    payload += QByteArray::number(timestampMs);
+    QByteArray signature = ctx.services.identity.sign(payload);
+
+    QJsonObject out;
+    out["userId"]          = userIdStr;
+    out["dhPublicKey"]     = identity.dhPublicKey;               // hex, matches legacy format
+    out["signPublicKey"]   = identity.signPublicKey;              // base64
+    out["timestamp"]       = QString::number(timestampMs);
+    out["serverSignature"] = QString::fromLatin1(signature.toBase64());
+
+    secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 0, out);
+}
+
+void CommandController::handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    qDebug() << "handlePrekeyBundleRequest ENTERED, raw:" << QString::fromStdString(message);
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QString userIdStr = doc.object()["userId"].toString().trimmed();
+    bool ok = false;
+    uint64_t targetUserId = userIdStr.toULongLong(&ok);
+    if (!ok || targetUserId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
+        return;
+    }
+
+    auto bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId);
+    if (!bundle.found) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}});
+        return;
+    }
+
+    qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
+
+    QByteArray payload;
+    payload += userIdStr.toUtf8();
+    payload += QByteArray::fromHex(bundle.dhPublicKey.toLatin1());
+    payload += QByteArray::fromBase64(bundle.signPublicKey.toLatin1());
+    payload += QByteArray::fromBase64(bundle.spkPublicKey.toLatin1());
+    payload += QByteArray::fromBase64(bundle.spkSignature.toLatin1());
+    payload += QByteArray::number(bundle.spkKeyId);
+    if (bundle.hasOpk) {
+        payload += QByteArray::fromBase64(bundle.opkPublicKey.toLatin1());
+        payload += QByteArray::number(bundle.opkKeyId);
+    }
+    payload += QByteArray::number(timestampMs);
+    QByteArray signature = ctx.services.identity.sign(payload);
+
+    QJsonObject spkOut;
+    spkOut["keyId"]     = QString::number(bundle.spkKeyId);
+    spkOut["publicKey"] = bundle.spkPublicKey;
+    spkOut["signature"] = bundle.spkSignature;
+
+    QJsonObject out;
+    out["userId"]        = userIdStr;
+    out["dhPublicKey"]   = bundle.dhPublicKey;
+    out["signPublicKey"] = bundle.signPublicKey;
+    out["spk"]           = spkOut;
+    if (bundle.hasOpk) {
+        QJsonObject opkOut;
+        opkOut["keyId"]     = QString::number(bundle.opkKeyId);
+        opkOut["publicKey"] = bundle.opkPublicKey;
+        out["opk"] = opkOut;
+    }
+    out["timestamp"]       = QString::number(timestampMs);
+    out["serverSignature"] = QString::fromLatin1(signature.toBase64());
+
+    secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 0, out);
+}
+
+void CommandController::handleHandshakeInit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    QString ekB64        = obj["ephemeralPublicKey"].toString();
+    qint64 spkKeyId       = obj["spkKeyId"].toString().toLongLong();
+    bool hasOpk           = obj.contains("opkKeyId");
+    qint64 opkKeyId        = hasOpk ? obj["opkKeyId"].toString().toLongLong() : 0;
+
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0 || ekB64.isEmpty()) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"]          = QString::number(fromUserId);
+    relayPayload["ephemeralPublicKey"]  = ekB64;
+    relayPayload["spkKeyId"]            = QString::number(spkKeyId);
+    if (hasOpk) relayPayload["opkKeyId"] = QString::number(opkKeyId);
+
+    // Try live delivery first; fall back to mailbox if the target isn't connected.
+    bool delivered = false;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
+            auto it = ctx.state.secureLayers.find(c.socket);
+            if (it == ctx.state.secureLayers.end()) break;
+            it->second->sendSecure(c.socket, MAGIC_DM_HANDSHAKE_INIT, 0, relayPayload);
+            delivered = true;
+            break;
+        }
+    }
+
+    if (!delivered) {
+        ctx.userDatabase.queueHandshakeMailbox(toUserId, fromUserId, ekB64, spkKeyId, hasOpk, opkKeyId);
+    }
+}
+
+void CommandController::sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    uint64_t userId = static_cast<uint64_t>(client.user.userId());
+
+    int opkCount = ctx.userDatabase.countOneTimePrekeys(userId);
+    secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
+
+    auto pending = ctx.userDatabase.drainHandshakeMailbox(userId);
+    for (const auto& h : pending) {
+        QJsonObject relayPayload;
+        relayPayload["fromUserId"]         = QString::number(h.fromUserId);
+        relayPayload["ephemeralPublicKey"] = h.ephemeralPublicKey;
+        relayPayload["spkKeyId"]           = QString::number(h.spkKeyId);
+        if (h.hasOpk) relayPayload["opkKeyId"] = QString::number(h.opkKeyId);
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_HANDSHAKE_INIT, 0, relayPayload);
+    }
 }
