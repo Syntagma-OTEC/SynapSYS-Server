@@ -1002,10 +1002,11 @@ void CommandController::handleHandshakeInit(const std::string& message, SocketTy
     QJsonObject obj = doc.object();
 
     QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    QString ekB64        = obj["ephemeralPublicKey"].toString();
-    qint64 spkKeyId       = obj["spkKeyId"].toString().toLongLong();
-    bool hasOpk           = obj.contains("opkKeyId");
-    qint64 opkKeyId        = hasOpk ? obj["opkKeyId"].toString().toLongLong() : 0;
+    QString ekB64       = obj["ephemeralPublicKey"].toString();
+    qint64 spkKeyId     = obj["spkKeyId"].toString().toLongLong();
+    bool hasOpk         = obj.contains("opkKeyId");
+    qint64 opkKeyId     = hasOpk ? obj["opkKeyId"].toString().toLongLong() : 0;
+    bool historyHint    = obj["historyHint"].toBool(true);
 
     bool ok = false;
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
@@ -1018,6 +1019,7 @@ void CommandController::handleHandshakeInit(const std::string& message, SocketTy
     relayPayload["ephemeralPublicKey"]  = ekB64;
     relayPayload["spkKeyId"]            = QString::number(spkKeyId);
     if (hasOpk) relayPayload["opkKeyId"] = QString::number(opkKeyId);
+    relayPayload["historyHint"]         = historyHint;
 
     // Try live delivery first; fall back to mailbox if the target isn't connected.
     bool delivered = false;
@@ -1034,7 +1036,7 @@ void CommandController::handleHandshakeInit(const std::string& message, SocketTy
     }
 
     if (!delivered) {
-        ctx.userDatabase.queueHandshakeMailbox(toUserId, fromUserId, ekB64, spkKeyId, hasOpk, opkKeyId);
+        ctx.userDatabase.queueHandshakeMailbox(toUserId, fromUserId, ekB64, spkKeyId, hasOpk, opkKeyId, historyHint);
     }
 }
 
@@ -1109,6 +1111,7 @@ void CommandController::sendDmPostLoginData(SocketType clientSocket, Client& cli
         relayPayload["ephemeralPublicKey"] = h.ephemeralPublicKey;
         relayPayload["spkKeyId"]           = QString::number(h.spkKeyId);
         if (h.hasOpk) relayPayload["opkKeyId"] = QString::number(h.opkKeyId);
+        relayPayload["historyHint"]        = h.historyHint;
         secureLayer->sendSecure(clientSocket, MAGIC_DM_HANDSHAKE_INIT, 0, relayPayload);
     }
 

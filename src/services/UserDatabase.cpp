@@ -165,6 +165,7 @@ bool UserDatabase::initializeDatabase() {
                   `spk_key_id`              BIGINT      NOT NULL,
                   `opk_key_id`              BIGINT      DEFAULT NULL,
                   `created_at`              DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  `history_hint`            TINYINT(1)  NOT NULL DEFAULT 1,
                   PRIMARY KEY (`id`),
                   KEY `IDX_TO_USER_ID` (`to_user_id`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -781,18 +782,19 @@ UserDatabase::DmBundle UserDatabase::fetchDmBundleAndConsumeOpk(uint64_t targetU
 }
 
 bool UserDatabase::queueHandshakeMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ephemeralPubKeyHex,
-                                          qint64 spkKeyId, bool hasOpk, qint64 opkKeyId) {
+                                          qint64 spkKeyId, bool hasOpk, qint64 opkKeyId, bool historyHint) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
     query.prepare(
-        "INSERT INTO dm_handshake_mailbox (to_user_id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id) "
-        "VALUES (:to, :from, :ek, :spk, :opk)"
+        "INSERT INTO dm_handshake_mailbox (to_user_id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id, history_hint) "
+        "VALUES (:to, :from, :ek, :spk, :opk, :hint)"
     );
     query.bindValue(":to",   QVariant::fromValue<quint64>(toUserId));
     query.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
     query.bindValue(":ek",   ephemeralPubKeyHex);
     query.bindValue(":spk",  spkKeyId);
     query.bindValue(":opk",  hasOpk ? QVariant(opkKeyId) : QVariant(QMetaType(QMetaType::LongLong)));
+    query.bindValue(":hint", historyHint ? 1 : 0);
     if (!query.exec()) {
         qWarning() << "queueHandshakeMailbox failed:" << query.lastError().text();
         return false;
@@ -807,7 +809,7 @@ QVector<UserDatabase::MailboxedHandshake> UserDatabase::drainHandshakeMailbox(ui
     guard.db().transaction();
     QSqlQuery selectQuery(guard.db());
     selectQuery.prepare(
-        "SELECT id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id "
+        "SELECT id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id, history_hint"
         "FROM dm_handshake_mailbox WHERE to_user_id = :to ORDER BY id ASC"
     );
     selectQuery.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
@@ -822,8 +824,9 @@ QVector<UserDatabase::MailboxedHandshake> UserDatabase::drainHandshakeMailbox(ui
         h.fromUserId          = selectQuery.value("from_user_id").toULongLong();
         h.ephemeralPublicKey  = selectQuery.value("ephemeral_public_key").toString();
         h.spkKeyId            = selectQuery.value("spk_key_id").toLongLong();
-        h.hasOpk               = !selectQuery.value("opk_key_id").isNull();
-        h.opkKeyId             = h.hasOpk ? selectQuery.value("opk_key_id").toLongLong() : 0;
+        h.hasOpk              = !selectQuery.value("opk_key_id").isNull();
+        h.opkKeyId            = h.hasOpk ? selectQuery.value("opk_key_id").toLongLong() : 0;
+        h.historyHint         = selectQuery.value("history_hint").toInt() != 0;
         result.push_back(h);
         ids.push_back(selectQuery.value("id").toLongLong());
     }

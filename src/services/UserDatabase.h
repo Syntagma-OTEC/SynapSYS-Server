@@ -169,13 +169,14 @@ namespace synapsys::services {
         int  countOneTimePrekeys(uint64_t userId);
 
         bool queueHandshakeMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ephemeralPubKeyHex,
-                                    qint64 spkKeyId, bool hasOpk, qint64 opkKeyId);
+                                    qint64 spkKeyId, bool hasOpk, qint64 opkKeyId, bool historyHint);
         struct MailboxedHandshake {
             uint64_t fromUserId = 0;
             QString ephemeralPublicKey;
             qint64 spkKeyId = 0;
             bool hasOpk = false;
             qint64 opkKeyId = 0;
+            bool historyHint = true;
         };
 
         QVector<MailboxedHandshake> drainHandshakeMailbox(uint64_t toUserId);
