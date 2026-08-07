@@ -852,8 +852,9 @@ void CommandController::handlePrekeyUpload(const std::string& message, SocketTyp
         qint64 keyId       = spkObj["keyId"].toString().toLongLong();
         QString pubKey     = spkObj["publicKey"].toString();
         QString sig        = spkObj["signature"].toString();
+        qint64 createdAtMs = spkObj["createdAtMs"].toString().toLongLong();
         if (keyId != 0 && !pubKey.isEmpty() && !sig.isEmpty())
-            ctx.userDatabase.upsertSignedPrekey(userId, keyId, pubKey, sig);
+            ctx.userDatabase.upsertSignedPrekey(userId, keyId, pubKey, sig, createdAtMs);
     }
 
     if (obj.contains("opks") && obj["opks"].isArray()) {

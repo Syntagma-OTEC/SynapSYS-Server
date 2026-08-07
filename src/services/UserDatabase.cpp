@@ -615,7 +615,7 @@ bool UserDatabase::setDmIdentityKeys(uint64_t userId, const QString& dhPubKeyHex
     return query.numRowsAffected() > 0;
 }
 
-bool UserDatabase::upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex) {
+bool UserDatabase::upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex, qint64 createdAtMs) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
@@ -638,7 +638,7 @@ bool UserDatabase::upsertSignedPrekey(uint64_t userId, qint64 keyId, const QStri
     query.bindValue(":key_id",     keyId);
     query.bindValue(":pubkey",     pubKeyHex);
     query.bindValue(":sig",        sigHex);
-    query.bindValue(":created_at", QDateTime::currentMSecsSinceEpoch());
+    query.bindValue(":created_at", createdAtMs);
 
     if (!query.exec()) {
         qWarning() << "upsertSignedPrekey failed:" << query.lastError().text();

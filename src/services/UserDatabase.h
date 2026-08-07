@@ -164,7 +164,7 @@ namespace synapsys::services {
 
         DmIdentityKeys getDmIdentityKeys(uint64_t targetUserId);
 
-        bool upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex);
+        bool upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex, qint64 createdAtMs);
         bool insertOneTimePrekeys(uint64_t userId, const QVector<QPair<qint64, QString>>& keys);
         int  countOneTimePrekeys(uint64_t userId);
 
