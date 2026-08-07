@@ -115,6 +115,7 @@ bool UserDatabase::initializeDatabase() {
                   `role`                VARCHAR(128) NOT NULL DEFAULT 'member',
                   `created_at`          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
                   `is_active`           TINYINT(1)   NOT NULL DEFAULT 1,
+                  `dm_mailbox_on`       TINYINT(1)   NOT NULL DEFAULT 1,
                   PRIMARY KEY (`id`),
                   KEY `IDX_USER_ID`   (`user_id`),
                   KEY `IDX_ACCOUNT_ID`(`account_id`),
@@ -169,6 +170,22 @@ bool UserDatabase::initializeDatabase() {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
             )"
         },
+        {
+            "dm_message_mailbox",
+            R"(
+                CREATE TABLE IF NOT EXISTS `dm_message_mailbox` (
+                  `id`            BIGINT      AUTO_INCREMENT,
+                  `to_user_id`    BIGINT      NOT NULL,
+                  `from_user_id`  BIGINT      NOT NULL,
+                  `ciphertext`    TEXT        NOT NULL,
+                  `nonce`         VARCHAR(64) NOT NULL,
+                  `timestamp`     BIGINT      NOT NULL,
+                  `created_at`    DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  PRIMARY KEY (`id`),
+                  KEY `IDX_TO_USER_ID` (`to_user_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+            )"
+        }
     };
 
     for (const auto& t : tables) {
@@ -236,7 +253,8 @@ User UserDatabase::getUser(const qint64& userId, const std::string& username) {
     QSqlQuery query(guard.db());
     query.prepare(R"(
         SELECT id, user_id, account_id, username, backup_codes,
-               profile_picture, hashed_password, role, created_at, is_active
+               profile_picture, hashed_password, role, created_at,
+               is_active, dm_mailbox_on
         FROM users
         WHERE (user_id = :user_id OR username = :username OR account_id = :account_id)
           AND is_active = 1
@@ -270,7 +288,8 @@ User UserDatabase::getUser(const qint64& userId, const std::string& username) {
             query.value("role").toString(),
             QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
             query.value("is_active").toBool(),
-            backupCodes
+            backupCodes,
+            query.value("dm_mailbox_on").toBool()
         );
     }
     return user;
@@ -773,7 +792,7 @@ bool UserDatabase::queueHandshakeMailbox(uint64_t toUserId, uint64_t fromUserId,
     query.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
     query.bindValue(":ek",   ephemeralPubKeyHex);
     query.bindValue(":spk",  spkKeyId);
-    query.bindValue(":opk",  hasOpk ? QVariant(opkKeyId) : QVariant(QVariant::LongLong));
+    query.bindValue(":opk",  hasOpk ? QVariant(opkKeyId) : QVariant(QMetaType(QMetaType::LongLong)));
     if (!query.exec()) {
         qWarning() << "queueHandshakeMailbox failed:" << query.lastError().text();
         return false;
@@ -814,6 +833,88 @@ QVector<UserDatabase::MailboxedHandshake> UserDatabase::drainHandshakeMailbox(ui
         for (int i = 0; i < ids.size(); ++i) placeholders << QString(":id%1").arg(i);
         QSqlQuery deleteQuery(guard.db());
         deleteQuery.prepare(QString("DELETE FROM dm_handshake_mailbox WHERE id IN (%1)").arg(placeholders.join(",")));
+        for (int i = 0; i < ids.size(); ++i) deleteQuery.bindValue(QString(":id%1").arg(i), ids[i]);
+        deleteQuery.exec();
+    }
+
+    guard.db().commit();
+    return result;
+}
+
+bool UserDatabase::setDmMailboxPreference(uint64_t userId, bool enabled) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare("UPDATE users SET dm_mailbox_on = :val WHERE user_id = :user_id");
+    query.bindValue(":val",     enabled ? 1 : 0);
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec()) {
+        qWarning() << "setDmMailboxPreference failed:" << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+bool UserDatabase::getDmMailboxPreference(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare("SELECT dm_mailbox_on FROM users WHERE user_id = :user_id");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec() || !query.next()) return true;
+    return query.value(0).toInt() != 0;
+}
+
+bool UserDatabase::queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
+                                          const QString& nonceB64, qint64 timestampMs) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(
+        "INSERT INTO dm_message_mailbox (to_user_id, from_user_id, ciphertext, nonce, timestamp) "
+        "VALUES (:to, :from, :ct, :nonce, :ts)"
+    );
+    query.bindValue(":to",    QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":from",  QVariant::fromValue<quint64>(fromUserId));
+    query.bindValue(":ct",    ciphertextB64);
+    query.bindValue(":nonce", nonceB64);
+    query.bindValue(":ts",    timestampMs);
+    if (!query.exec()) {
+        qWarning() << "queueDmMessageMailbox failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+QVector<UserDatabase::MailboxedDmMessage> UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
+    QVector<MailboxedDmMessage> result;
+    auto guard = acquire();
+
+    guard.db().transaction();
+    QSqlQuery selectQuery(guard.db());
+    selectQuery.prepare(
+        "SELECT id, from_user_id, ciphertext, nonce, timestamp "
+        "FROM dm_message_mailbox WHERE to_user_id = :to ORDER BY id ASC"
+    );
+    selectQuery.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+    if (!selectQuery.exec()) {
+        guard.db().rollback();
+        return result;
+    }
+
+    QVector<qint64> ids;
+    while (selectQuery.next()) {
+        MailboxedDmMessage m;
+        m.fromUserId  = selectQuery.value("from_user_id").toULongLong();
+        m.ciphertext  = selectQuery.value("ciphertext").toString();
+        m.nonce       = selectQuery.value("nonce").toString();
+        m.timestampMs = selectQuery.value("timestamp").toLongLong();
+        result.push_back(m);
+        ids.push_back(selectQuery.value("id").toLongLong());
+    }
+
+    if (!ids.isEmpty()) {
+        QStringList placeholders;
+        for (int i = 0; i < ids.size(); ++i) placeholders << QString(":id%1").arg(i);
+        QSqlQuery deleteQuery(guard.db());
+        deleteQuery.prepare(QString("DELETE FROM dm_message_mailbox WHERE id IN (%1)").arg(placeholders.join(",")));
         for (int i = 0; i < ids.size(); ++i) deleteQuery.bindValue(QString(":id%1").arg(i), ids[i]);
         deleteQuery.exec();
     }

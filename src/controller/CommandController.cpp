@@ -1038,19 +1038,87 @@ void CommandController::handleHandshakeInit(const std::string& message, SocketTy
     }
 }
 
+void CommandController::handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    QString ciphertext   = obj["ciphertext"].toString();
+    QString nonce        = obj["nonce"].toString();
+    qint64 timestampMs   = obj["timestamp"].toString().toLongLong();
+
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0 || ciphertext.isEmpty() || nonce.isEmpty()) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"] = QString::number(fromUserId);
+    relayPayload["ciphertext"] = ciphertext;
+    relayPayload["nonce"]      = nonce;
+    relayPayload["timestamp"]  = QString::number(timestampMs);
+
+    bool delivered = false;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
+            auto it = ctx.state.secureLayers.find(c.socket);
+            if (it == ctx.state.secureLayers.end()) break;
+            it->second->sendSecure(c.socket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
+            delivered = true;
+            break;
+        }
+    }
+
+    if (!delivered) {
+        if (ctx.userDatabase.getDmMailboxPreference(toUserId)) {
+            ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs);
+        } else {
+            secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+                {{"error", "RECIPIENT_OFFLINE_NO_MAILBOX"}, {"toUserId", toUserIdStr}});
+        }
+    }
+}
+
+void CommandController::handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+
+    bool enabled = doc.object()["enabled"].toBool(true);
+    ctx.userDatabase.setDmMailboxPreference(static_cast<uint64_t>(client.user.userId()), enabled);
+    client.user.setDmMailboxEnabled(enabled);   // keep the in-memory Client copy in sync too
+}
+
 void CommandController::sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     uint64_t userId = static_cast<uint64_t>(client.user.userId());
 
     int opkCount = ctx.userDatabase.countOneTimePrekeys(userId);
     secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
 
-    auto pending = ctx.userDatabase.drainHandshakeMailbox(userId);
-    for (const auto& h : pending) {
+    auto pendingHandshakes = ctx.userDatabase.drainHandshakeMailbox(userId);
+    for (const auto& h : pendingHandshakes) {
         QJsonObject relayPayload;
         relayPayload["fromUserId"]         = QString::number(h.fromUserId);
         relayPayload["ephemeralPublicKey"] = h.ephemeralPublicKey;
         relayPayload["spkKeyId"]           = QString::number(h.spkKeyId);
         if (h.hasOpk) relayPayload["opkKeyId"] = QString::number(h.opkKeyId);
         secureLayer->sendSecure(clientSocket, MAGIC_DM_HANDSHAKE_INIT, 0, relayPayload);
+    }
+
+    auto pendingMessages = ctx.userDatabase.drainDmMessageMailbox(userId);
+    for (const auto& m : pendingMessages) {
+        QJsonObject relayPayload;
+        relayPayload["fromUserId"] = QString::number(m.fromUserId);
+        relayPayload["ciphertext"] = m.ciphertext;
+        relayPayload["nonce"]      = m.nonce;
+        relayPayload["timestamp"]  = QString::number(m.timestampMs);
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
     }
 }

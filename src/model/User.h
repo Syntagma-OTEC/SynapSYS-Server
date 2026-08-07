@@ -25,13 +25,14 @@ namespace synapsys::model {
             const QString& role = "",
             const QDateTime& createdAt = QDateTime::currentDateTime(),
             bool isActive = true,
-            const QStringList& backupCodes = {}
+            const QStringList& backupCodes = {},
+            bool dmMailboxOn = true
         ) :
             id_(id), userId_(userId), username_(username),
             accountId_(accountId), profilePicture_(profilePicture),
             hashedPassword_(hashedPassword), role_(role),
             createdAt_(createdAt), isActive_(isActive),
-            backupCodes_(backupCodes)
+            backupCodes_(backupCodes), dmMailboxOn_(dmMailboxOn)
         {}
 
         qint64      id()             const { return id_; }
@@ -44,6 +45,7 @@ namespace synapsys::model {
         QDateTime   createdAt()      const { return createdAt_; }
         bool        isActive()       const { return isActive_; }
         QStringList backupCodes()    const { return backupCodes_; }
+        bool   dmMailboxEnabled()    const { return dmMailboxOn_; }
 
         void setUsername(const QString& v)       { username_ = v; }
         void setAccountId(const QString& v)      { accountId_ = v; }
@@ -53,6 +55,7 @@ namespace synapsys::model {
         void setCreatedAt(const QDateTime& v)    { createdAt_ = v; }
         void setIsActive(bool v)                 { isActive_ = v; }
         void setBackupCodes(const QStringList& v){ backupCodes_ = v; }
+        void setDmMailboxEnabled(bool v)         { dmMailboxOn_ = v; }
 
         QJsonObject toJsonObject() const {
             QJsonObject obj;
@@ -64,6 +67,7 @@ namespace synapsys::model {
             obj["role"]       = role_;
             obj["createdAt"]  = createdAt_.toString(Qt::ISODate);
             obj["isActive"]   = isActive_;
+            obj["dmMailboxOn"]= dmMailboxOn_;
             // backup codes and password are excluded from transport
             return obj;
         }
@@ -78,6 +82,7 @@ namespace synapsys::model {
             u.role_           = obj["role"].toString();
             u.createdAt_      = QDateTime::fromString(obj["createdAt"].toString(), Qt::ISODate);
             u.isActive_       = obj["isActive"].toBool();
+            u.dmMailboxOn_    = obj["dmMailboxOn"].toBool(true);
             return u;
         }
 
@@ -104,5 +109,6 @@ namespace synapsys::model {
         QDateTime   createdAt_;
         bool        isActive_       = false;
         QStringList backupCodes_;
+        bool dmMailboxOn_           = true;
     };
 }

@@ -65,6 +65,8 @@ namespace synapsys::controller {
         void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleHandshakeInit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         // Called once, right after a successful login: pushes the OPK count and
         // flushes anything that arrived for this user while they were offline.

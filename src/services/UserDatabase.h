@@ -180,6 +180,19 @@ namespace synapsys::services {
 
         QVector<MailboxedHandshake> drainHandshakeMailbox(uint64_t toUserId);
 
+        bool setDmMailboxPreference(uint64_t userId, bool enabled);
+        bool getDmMailboxPreference(uint64_t userId);
+
+        bool queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
+                                    const QString& nonceB64, qint64 timestampMs);
+        struct MailboxedDmMessage {
+            uint64_t fromUserId = 0;
+            QString ciphertext;
+            QString nonce;
+            qint64 timestampMs = 0;
+        };
+        QVector<MailboxedDmMessage> drainDmMessageMailbox(uint64_t toUserId);
+
     private:
         void release(QSqlDatabase* conn);
 
