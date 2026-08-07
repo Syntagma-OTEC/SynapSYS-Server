@@ -40,6 +40,7 @@ int Server::run(QCoreApplication& app) {
 
     loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
     inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
+    prekeyLimiter_ = std::make_unique<RateLimiter>(30, 60, 30); // 30 requests / 60s -> 30s lockout
 
     serverIcon_ = std::make_unique<ServerIcon>();
     if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
@@ -51,6 +52,7 @@ int Server::run(QCoreApplication& app) {
         *inviteCodeService_,
         *loginLimiter_,
         *inviteLimiter_,
+        *prekeyLimiter_,
         *serverIcon_
     });
 

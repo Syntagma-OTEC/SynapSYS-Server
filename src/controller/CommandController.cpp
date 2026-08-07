@@ -872,8 +872,18 @@ void CommandController::handlePrekeyUpload(const std::string& message, SocketTyp
     }
 }
 
-void CommandController::handleDmIdentityRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+void CommandController::handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QString requesterKey = QString::number(client.user.userId());
+    if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
+        int wait = ctx.services.prekeyLimiter.secondsUntilUnlocked(requesterKey);
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1,
+            {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
+        return;
+    }
+    ctx.services.prekeyLimiter.recordFailure(requesterKey);   // count this request toward the window
+
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
@@ -915,8 +925,17 @@ void CommandController::handleDmIdentityRequest(const std::string& message, Sock
     secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 0, out);
 }
 
-void CommandController::handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+void CommandController::handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QString requesterKey = QString::number(client.user.userId());
+    if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
+        int wait = ctx.services.prekeyLimiter.secondsUntilUnlocked(requesterKey);
+        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1,
+            {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
+        return;
+    }
+    ctx.services.prekeyLimiter.recordFailure(requesterKey);
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {

@@ -62,8 +62,8 @@ namespace synapsys::controller {
 
         void handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
-        void handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleHandshakeInit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         // Called once, right after a successful login: pushes the OPK count and

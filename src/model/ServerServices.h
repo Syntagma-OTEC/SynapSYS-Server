@@ -24,6 +24,7 @@ namespace synapsys::model {
         InviteCodeService& invites;
         RateLimiter& loginLimiter;
         RateLimiter& inviteLimiter;
+        RateLimiter& prekeyLimiter;
         ServerIcon&  icon;
     };
 }

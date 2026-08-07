@@ -65,6 +65,7 @@ private:
 
     std::unique_ptr<RateLimiter> loginLimiter_;
     std::unique_ptr<RateLimiter> inviteLimiter_;
+    std::unique_ptr<RateLimiter> prekeyLimiter_;
 
     std::unique_ptr<ServerIcon> serverIcon_;
 
