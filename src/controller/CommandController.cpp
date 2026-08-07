@@ -904,6 +904,7 @@ void CommandController::handleDmIdentityRequest(const std::string& message, Sock
     QByteArray signature = ctx.services.identity.sign(payload);
 
     QJsonObject out;
+    out["status"]          = "success";
     out["userId"]          = userIdStr;
     out["dhPublicKey"]     = identity.dhPublicKey;               // hex, matches legacy format
     out["signPublicKey"]   = identity.signPublicKey;              // base64
@@ -914,7 +915,6 @@ void CommandController::handleDmIdentityRequest(const std::string& message, Sock
 }
 
 void CommandController::handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    qDebug() << "handlePrekeyBundleRequest ENTERED, raw:" << QString::fromStdString(message);
     if (!loginCheck(clientSocket, secureLayer)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
@@ -959,6 +959,7 @@ void CommandController::handlePrekeyBundleRequest(const std::string& message, So
     spkOut["signature"] = bundle.spkSignature;
 
     QJsonObject out;
+    out["status"]        = "success";
     out["userId"]        = userIdStr;
     out["dhPublicKey"]   = bundle.dhPublicKey;
     out["signPublicKey"] = bundle.signPublicKey;
