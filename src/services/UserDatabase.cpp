@@ -163,7 +163,7 @@ bool UserDatabase::initializeDatabase() {
                   `from_user_id`        BIGINT      NOT NULL,
                   `kind`                VARCHAR(16) NOT NULL,
                   `payload`             TEXT        NOT NULL,
-                  `created_at`          DATETIME    NOT NULL DEFAULT CURREN_TIMESTAMP,
+                  `created_at`          DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
                   PRIMARY KEY (`id`),
                   KEY `IDX_TO_USER_ID` (`to_user_id`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
