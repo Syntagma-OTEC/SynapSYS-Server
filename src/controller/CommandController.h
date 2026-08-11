@@ -73,7 +73,7 @@ namespace synapsys::controller {
         void handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
 
-        void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, quint32 liveMagic, const QJsonObject& relayPayload)
+        void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, quint32 liveMagic, const QJsonObject& relayPayload);
 
         // Called once, right after a successful login: pushes the OPK count and
         // flushes anything that arrived for this user while they were offline.
