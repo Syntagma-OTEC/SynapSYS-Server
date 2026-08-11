@@ -198,13 +198,16 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_MSG_DELETE:       commandController.handleMessageDelete(messageStr, socket, secureLayer.get());                          break;
         case MAGIC_TYPING_START:     commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), true);  break;
         case MAGIC_TYPING_STOP:      commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), false); break;
-        case MAGIC_DM_KEY_UPLOAD:         commandController.handleDmIdentityUpload(messageStr, socket, client, secureLayer.get());       break;
-        case MAGIC_PREKEY_UPLOAD:         commandController.handlePrekeyUpload(messageStr, socket, client, secureLayer.get());           break;
-        case MAGIC_DM_IDENTITY_REQUEST:   commandController.handleDmIdentityRequest(messageStr, socket, client, secureLayer.get());      break;
-        case MAGIC_PREKEY_BUNDLE_REQUEST: commandController.handlePrekeyBundleRequest(messageStr, socket, client, secureLayer.get());    break;
-        case MAGIC_DM_HANDSHAKE_INIT:     commandController.handleHandshakeInit(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_DM_KEY_UPLOAD:          commandController.handleDmIdentityUpload(messageStr, socket, client, secureLayer.get());      break;
+        case MAGIC_PREKEY_UPLOAD:          commandController.handlePrekeyUpload(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_DM_IDENTITY_REQUEST:    commandController.handleDmIdentityRequest(messageStr, socket, client, secureLayer.get());     break;
+        case MAGIC_PREKEY_BUNDLE_REQUEST:  commandController.handlePrekeyBundleRequest(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_DM_MESSAGE_SEND:        commandController.handleDmMessageSend(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_DM_MAILBOX_PREF_UPDATE: commandController.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());   break;
+        case MAGIC_DM_REQUEST:             commandController.handleDmRequest(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_DM_REQUEST_ACCEPT:      commandController.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());       break;
+        case MAGIC_DM_REQUEST_REJECT:      commandController.handleDmRequestReject(messageStr, socket, client, secureLayer.get());       break;
+        case MAGIC_DM_SESSION_END:         commandController.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_USER_MGMT_ACTION: handleUserManagementCommand(messageStr);                                                               break;
         default: {
             std::string error = "SERVER ERROR: Unknown command\n";

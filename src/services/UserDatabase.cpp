@@ -155,17 +155,15 @@ bool UserDatabase::initializeDatabase() {
             )"
         },
         {
-            "dm_handshake_mailbox",
+            "dm_control_mailbox",
             R"(
-                CREATE TABLE IF NOT EXISTS `dm_handshake_mailbox` (
-                  `id`                      BIGINT      AUTO_INCREMENT,
-                  `to_user_id`              BIGINT      NOT NULL,
-                  `from_user_id`            BIGINT      NOT NULL,
-                  `ephemeral_public_key`    VARCHAR(64) NOT NULL,
-                  `spk_key_id`              BIGINT      NOT NULL,
-                  `opk_key_id`              BIGINT      DEFAULT NULL,
-                  `created_at`              DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                  `history_hint`            TINYINT(1)  NOT NULL DEFAULT 1,
+                CREATE TABLE IF NOT EXISTS `dm_control_mailbox` (
+                  `id`                  BIGINT      AUTO_INCREMENT,
+                  `to_user_id`          BIGINT      NOT NULL,
+                  `from_user_id`        BIGINT      NOT NULL,
+                  `kind`                VARCHAR(16) NOT NULL,
+                  `payload`             TEXT        NOT NULL,
+                  `created_at`          DATETIME    NOT NULL DEFAULT CURREN_TIMESTAMP,
                   PRIMARY KEY (`id`),
                   KEY `IDX_TO_USER_ID` (`to_user_id`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -781,36 +779,33 @@ UserDatabase::DmBundle UserDatabase::fetchDmBundleAndConsumeOpk(uint64_t targetU
     return result;
 }
 
-bool UserDatabase::queueHandshakeMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ephemeralPubKeyHex,
-                                          qint64 spkKeyId, bool hasOpk, qint64 opkKeyId, bool historyHint) {
+bool UserDatabase::queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
     query.prepare(
-        "INSERT INTO dm_handshake_mailbox (to_user_id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id, history_hint) "
-        "VALUES (:to, :from, :ek, :spk, :opk, :hint)"
+        "INSERT INTO dm_control_mailbox (to_user_id, from_user_id, kind, payload) "
+        "VALUES (:to, :from, :kind, :payload)"
     );
-    query.bindValue(":to",   QVariant::fromValue<quint64>(toUserId));
-    query.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
-    query.bindValue(":ek",   ephemeralPubKeyHex);
-    query.bindValue(":spk",  spkKeyId);
-    query.bindValue(":opk",  hasOpk ? QVariant(opkKeyId) : QVariant(QMetaType(QMetaType::LongLong)));
-    query.bindValue(":hint", historyHint ? 1 : 0);
+    query.bindValue(":to",      QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":from",    QVariant::fromValue<quint64>(fromUserId));
+    query.bindValue(":kind",    kind);
+    query.bindValue(":payload", QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
     if (!query.exec()) {
-        qWarning() << "queueHandshakeMailbox failed:" << query.lastError().text();
+        qWarning() << "queueDmControl failed:" << query.lastError().text();
         return false;
     }
     return true;
 }
 
-QVector<UserDatabase::MailboxedHandshake> UserDatabase::drainHandshakeMailbox(uint64_t toUserId) {
-    QVector<MailboxedHandshake> result;
+QVector<UserDatabase::DmControlMessage> UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
+    QVector<DmControlMessage> result;
     auto guard = acquire();
 
     guard.db().transaction();
     QSqlQuery selectQuery(guard.db());
     selectQuery.prepare(
-        "SELECT id, from_user_id, ephemeral_public_key, spk_key_id, opk_key_id, history_hint"
-        "FROM dm_handshake_mailbox WHERE to_user_id = :to ORDER BY id ASC"
+        "SELECT id, from_user_id, kind, payload FROM dm_control_mailbox "
+        "WHERE to_user_id = :to ORDER BY id ASC"
     );
     selectQuery.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
     if (!selectQuery.exec()) {
@@ -820,14 +815,11 @@ QVector<UserDatabase::MailboxedHandshake> UserDatabase::drainHandshakeMailbox(ui
 
     QVector<qint64> ids;
     while (selectQuery.next()) {
-        MailboxedHandshake h;
-        h.fromUserId          = selectQuery.value("from_user_id").toULongLong();
-        h.ephemeralPublicKey  = selectQuery.value("ephemeral_public_key").toString();
-        h.spkKeyId            = selectQuery.value("spk_key_id").toLongLong();
-        h.hasOpk              = !selectQuery.value("opk_key_id").isNull();
-        h.opkKeyId            = h.hasOpk ? selectQuery.value("opk_key_id").toLongLong() : 0;
-        h.historyHint         = selectQuery.value("history_hint").toInt() != 0;
-        result.push_back(h);
+        DmControlMessage m;
+        m.fromUserId = selectQuery.value("from_user_id").toULongLong();
+        m.kind       = selectQuery.value("kind").toString();
+        m.payload    = QJsonDocument::fromJson(selectQuery.value("payload").toString().toUtf8()).object();
+        result.push_back(m);
         ids.push_back(selectQuery.value("id").toLongLong());
     }
 
@@ -835,7 +827,7 @@ QVector<UserDatabase::MailboxedHandshake> UserDatabase::drainHandshakeMailbox(ui
         QStringList placeholders;
         for (int i = 0; i < ids.size(); ++i) placeholders << QString(":id%1").arg(i);
         QSqlQuery deleteQuery(guard.db());
-        deleteQuery.prepare(QString("DELETE FROM dm_handshake_mailbox WHERE id IN (%1)").arg(placeholders.join(",")));
+        deleteQuery.prepare(QString("DELETE FROM dm_control_mailbox WHERE id IN (%1)").arg(placeholders.join(",")));
         for (int i = 0; i < ids.size(); ++i) deleteQuery.bindValue(QString(":id%1").arg(i), ids[i]);
         deleteQuery.exec();
     }

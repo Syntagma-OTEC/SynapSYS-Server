@@ -994,52 +994,6 @@ void CommandController::handlePrekeyBundleRequest(const std::string& message, So
     secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 0, out);
 }
 
-void CommandController::handleHandshakeInit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    QString ekB64       = obj["ephemeralPublicKey"].toString();
-    qint64 spkKeyId     = obj["spkKeyId"].toString().toLongLong();
-    bool hasOpk         = obj.contains("opkKeyId");
-    qint64 opkKeyId     = hasOpk ? obj["opkKeyId"].toString().toLongLong() : 0;
-    bool historyHint    = obj["historyHint"].toBool(true);
-
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || ekB64.isEmpty()) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"]          = QString::number(fromUserId);
-    relayPayload["ephemeralPublicKey"]  = ekB64;
-    relayPayload["spkKeyId"]            = QString::number(spkKeyId);
-    if (hasOpk) relayPayload["opkKeyId"] = QString::number(opkKeyId);
-    relayPayload["historyHint"]         = historyHint;
-
-    // Try live delivery first; fall back to mailbox if the target isn't connected.
-    bool delivered = false;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
-            auto it = ctx.state.secureLayers.find(c.socket);
-            if (it == ctx.state.secureLayers.end()) break;
-            it->second->sendSecure(c.socket, MAGIC_DM_HANDSHAKE_INIT, 0, relayPayload);
-            delivered = true;
-            break;
-        }
-    }
-
-    if (!delivered) {
-        ctx.userDatabase.queueHandshakeMailbox(toUserId, fromUserId, ekB64, spkKeyId, hasOpk, opkKeyId, historyHint);
-    }
-}
-
 void CommandController::handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!loginCheck(clientSocket, secureLayer)) return;
 
@@ -1104,15 +1058,13 @@ void CommandController::sendDmPostLoginData(SocketType clientSocket, Client& cli
     int opkCount = ctx.userDatabase.countOneTimePrekeys(userId);
     secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
 
-    auto pendingHandshakes = ctx.userDatabase.drainHandshakeMailbox(userId);
-    for (const auto& h : pendingHandshakes) {
-        QJsonObject relayPayload;
-        relayPayload["fromUserId"]         = QString::number(h.fromUserId);
-        relayPayload["ephemeralPublicKey"] = h.ephemeralPublicKey;
-        relayPayload["spkKeyId"]           = QString::number(h.spkKeyId);
-        if (h.hasOpk) relayPayload["opkKeyId"] = QString::number(h.opkKeyId);
-        relayPayload["historyHint"]        = h.historyHint;
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_HANDSHAKE_INIT, 0, relayPayload);
+    auto pendingControl = ctx.userDatabase.drainDmControlMailbox(userId);
+    for (const auto& m : pendingControl) {
+        quint32 magic = MAGIC_DM_REQUEST;
+        if (m.kind == "ACCEPT")      magic = MAGIC_DM_REQUEST_ACCEPT;
+        else if (m.kind == "REJECT") magic = MAGIC_DM_REQUEST_REJECT;
+        else if (m.kind == "END")    magic = MAGIC_DM_SESSION_END;
+        secureLayer->sendSecure(clientSocket, magic, 0, m.payload);
     }
 
     auto pendingMessages = ctx.userDatabase.drainDmMessageMailbox(userId);
@@ -1124,4 +1076,111 @@ void CommandController::sendDmPostLoginData(SocketType clientSocket, Client& cli
         relayPayload["timestamp"]  = QString::number(m.timestampMs);
         secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
     }
+}
+
+
+// Shared by all four DM control handlers below.
+void CommandController::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
+                                               const QString& kind, quint32 liveMagic,
+                                               const QJsonObject& relayPayload) {
+    bool delivered = false;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
+            auto it = ctx.state.secureLayers.find(c.socket);
+            if (it == ctx.state.secureLayers.end()) break;
+            it->second->sendSecure(c.socket, liveMagic, 0, relayPayload);
+            delivered = true;
+            break;
+        }
+    }
+    if (!delivered) {
+        ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload);
+    }
+}
+
+void CommandController::handleDmRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0) return;
+    if (!obj.contains("ephemeralPublicKey") || !obj.contains("spkKeyId")) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"]          = QString::number(fromUserId);
+    relayPayload["ephemeralPublicKey"]  = obj["ephemeralPublicKey"].toString();
+    relayPayload["spkKeyId"]            = obj["spkKeyId"].toString();
+    if (obj.contains("opkKeyId")) relayPayload["opkKeyId"] = obj["opkKeyId"].toString();
+    relayPayload["ephemeral"]           = obj["ephemeral"].toBool(false);
+
+    relayOrQueueDmControl(toUserId, fromUserId, "REQUEST", MAGIC_DM_REQUEST, relayPayload);
+}
+
+void CommandController::handleDmRequestAccept(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"] = QString::number(fromUserId);
+
+    relayOrQueueDmControl(toUserId, fromUserId, "ACCEPT", MAGIC_DM_REQUEST_ACCEPT, relayPayload);
+}
+
+void CommandController::handleDmRequestReject(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"] = QString::number(fromUserId);
+
+    relayOrQueueDmControl(toUserId, fromUserId, "REJECT", MAGIC_DM_REQUEST_REJECT, relayPayload);
+}
+
+void CommandController::handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"] = QString::number(fromUserId);
+
+    relayOrQueueDmControl(toUserId, fromUserId, "END", MAGIC_DM_SESSION_END, relayPayload);
 }

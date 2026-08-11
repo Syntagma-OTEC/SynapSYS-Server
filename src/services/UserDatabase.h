@@ -168,18 +168,15 @@ namespace synapsys::services {
         bool insertOneTimePrekeys(uint64_t userId, const QVector<QPair<qint64, QString>>& keys);
         int  countOneTimePrekeys(uint64_t userId);
 
-        bool queueHandshakeMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ephemeralPubKeyHex,
-                                    qint64 spkKeyId, bool hasOpk, qint64 opkKeyId, bool historyHint);
-        struct MailboxedHandshake {
+        bool queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload);
+
+        struct DmControlMessage {
             uint64_t fromUserId = 0;
-            QString ephemeralPublicKey;
-            qint64 spkKeyId = 0;
-            bool hasOpk = false;
-            qint64 opkKeyId = 0;
-            bool historyHint = true;
+            QString kind;
+            QJsonObject payload;
         };
 
-        QVector<MailboxedHandshake> drainHandshakeMailbox(uint64_t toUserId);
+        QVector<DmControlMessage> drainDmControlMailbox(uint64_t toUserId);
 
         bool setDmMailboxPreference(uint64_t userId, bool enabled);
         bool getDmMailboxPreference(uint64_t userId);

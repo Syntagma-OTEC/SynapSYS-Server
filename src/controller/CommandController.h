@@ -64,9 +64,16 @@ namespace synapsys::controller {
         void handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-        void handleHandshakeInit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        void handleDmRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDmRequestAccept(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDmRequestReject(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+
+        void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, quint32 liveMagic, const QJsonObject& relayPayload)
 
         // Called once, right after a successful login: pushes the OPK count and
         // flushes anything that arrived for this user while they were offline.
