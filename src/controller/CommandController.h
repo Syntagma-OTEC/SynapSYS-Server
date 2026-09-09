@@ -72,6 +72,11 @@ namespace synapsys::controller {
         void handleDmRequestReject(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        void handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleDmMessageDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
 
         void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, quint32 liveMagic, const QJsonObject& relayPayload);
 

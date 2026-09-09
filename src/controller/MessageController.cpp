@@ -351,3 +351,19 @@ void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
 uint64_t MessageController::getMessageAuthorUserId(const QString& messageId) {
     return msgDb.getMessageAuthorUserId(messageId);
 }
+
+void MessageController::broadcastBulkDelete(const QJsonObject& payload) {
+    broadcastPayload(payload, MAGIC_MSG_BULK_DELETE_BROADCAST);
+}
+
+void MessageController::broadcastBulkMove(const QJsonObject& payload) {
+    broadcastPayload(payload, MAGIC_MSG_BULK_MOVE_BROADCAST);
+}
+
+QString MessageController::getChannelIdForMessage(const QString& messageId) {
+    return msgDb.getChannelIdForMessage(messageId);
+}
+
+std::vector<QString> MessageController::bulkMoveMessages(const QStringList& messageIds, const QString& targetChannelId) {
+    return msgDb.bulkMoveMessages(messageIds, targetChannelId);
+}

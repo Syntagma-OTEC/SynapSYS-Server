@@ -128,6 +128,11 @@ namespace synapsys::controller {
 
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
+        void broadcastBulkDelete(const QJsonObject& payload);
+        void broadcastBulkMove(const QJsonObject& payload);
+        QString getChannelIdForMessage(const QString& messageId);
+        std::vector<QString> bulkMoveMessages(const QStringList& messageIds, const QString& targetChannelId);
+
 
     private:
         /** @brief Reference to the global server state. */

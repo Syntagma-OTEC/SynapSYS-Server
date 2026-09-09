@@ -1064,6 +1064,8 @@ void CommandController::sendDmPostLoginData(SocketType clientSocket, Client& cli
         if (m.kind == "ACCEPT")      magic = MAGIC_DM_REQUEST_ACCEPT;
         else if (m.kind == "REJECT") magic = MAGIC_DM_REQUEST_REJECT;
         else if (m.kind == "END")    magic = MAGIC_DM_SESSION_END;
+        else if (m.kind == "EDIT")   magic = MAGIC_DM_MESSAGE_EDIT_RECEIVE;
+        else if (m.kind == "DELETE") magic = MAGIC_DM_MESSAGE_DELETE_RECEIVE;
         secureLayer->sendSecure(clientSocket, magic, 0, m.payload);
     }
 
@@ -1183,4 +1185,138 @@ void CommandController::handleDmSessionEnd(const std::string& message, SocketTyp
     relayPayload["fromUserId"] = QString::number(fromUserId);
 
     relayOrQueueDmControl(toUserId, fromUserId, "END", MAGIC_DM_SESSION_END, relayPayload);
+}
+
+void CommandController::handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    QString messageId   = obj["messageId"].toString().trimmed();
+    QString ciphertext  = obj["ciphertext"].toString();
+    QString nonce       = obj["nonce"].toString();
+
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0 || messageId.isEmpty() || ciphertext.isEmpty() || nonce.isEmpty()) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"] = QString::number(fromUserId);
+    relayPayload["messageId"]  = messageId;
+    relayPayload["ciphertext"] = ciphertext;
+    relayPayload["nonce"]      = nonce;
+    relayPayload["timestamp"]  = obj["timestamp"].toString();
+
+    relayOrQueueDmControl(toUserId, fromUserId, "EDIT", MAGIC_DM_MESSAGE_EDIT_RECEIVE, relayPayload);
+}
+
+void CommandController::handleDmMessageDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString toUserIdStr = obj["toUserId"].toString().trimmed();
+    QString messageId   = obj["messageId"].toString().trimmed();
+
+    bool ok = false;
+    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
+    if (!ok || toUserId == 0 || messageId.isEmpty()) return;
+
+    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    QJsonObject relayPayload;
+    relayPayload["fromUserId"] = QString::number(fromUserId);
+    relayPayload["messageId"]  = messageId;
+
+    relayOrQueueDmControl(toUserId, fromUserId, "DELETE", MAGIC_DM_MESSAGE_DELETE_RECEIVE, relayPayload);
+}
+
+void CommandController::handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString channelId = obj["channelId"].toString();
+    QJsonArray idsArray = obj["messageIds"].toArray();
+    if (channelId.isEmpty() || idsArray.isEmpty()) return;
+
+    constexpr int kMaxBulk = 200;
+    if (idsArray.size() > kMaxBulk) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_DELETE, 1, {{"error", "TOO_MANY_IDS"}});
+        return;
+    }
+
+    using namespace synapsys::model;
+    Role requesterRole = roleFromString(client.user.role());
+    uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
+
+    for (const auto& v : idsArray) {
+        QString messageId = v.toString();
+        if (messageId.isEmpty()) continue;
+
+        uint64_t authorUserId = ctx.messageController.getMessageAuthorUserId(messageId);
+        if (authorUserId == 0) continue;
+
+        if (authorUserId != requesterUserId) {
+            User author = ctx.userDatabase.getUserAnyStatus(authorUserId);
+            if (author.userId() == 0 || !roleCanTarget(requesterRole, roleFromString(author.role())))
+                continue;
+        }
+
+        ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete);
+    }
+
+    QJsonObject broadcast;
+    broadcast["channelId"] = channelId;
+    broadcast["hard"]      = ctx.state.hardDelete;
+    ctx.messageController.broadcastBulkDelete(broadcast);
+}
+
+void CommandController::handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString targetChannelId = obj["targetChannelId"].toString();
+    QJsonArray idsArray = obj["messageIds"].toArray();
+    if (targetChannelId.isEmpty() || idsArray.isEmpty()) return;
+
+    constexpr int kMaxBulk = 200;
+    if (idsArray.size() > kMaxBulk) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "TOO_MANY_IDS"}});
+        return;
+    }
+
+    using namespace synapsys::model;
+    if (!roleAtLeast(roleFromString(client.user.role()), Role::Moderator)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
+    QStringList ids;
+    for (const auto& v : idsArray) {
+        QString id = v.toString();
+        if (!id.isEmpty()) ids << id;
+    }
+    if (ids.isEmpty()) return;
+
+    QString sourceChannelId = ctx.messageController.getChannelIdForMessage(ids.first());
+    auto movedIds = ctx.messageController.bulkMoveMessages(ids, targetChannelId);
+    if (movedIds.empty()) return;
+
+    QJsonObject broadcast;
+    broadcast["sourceChannelId"] = sourceChannelId;
+    broadcast["targetChannelId"] = targetChannelId;
+    ctx.messageController.broadcastBulkMove(broadcast);
 }

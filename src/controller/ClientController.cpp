@@ -208,7 +208,11 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DM_REQUEST_ACCEPT:      commandController.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());       break;
         case MAGIC_DM_REQUEST_REJECT:      commandController.handleDmRequestReject(messageStr, socket, client, secureLayer.get());       break;
         case MAGIC_DM_SESSION_END:         commandController.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_USER_MGMT_ACTION: handleUserManagementCommand(messageStr);                                                               break;
+        case MAGIC_USER_MGMT_ACTION:  handleUserManagementCommand(messageStr);                                                               break;
+        case MAGIC_DM_MESSAGE_EDIT:   commandController.handleDmMessageEdit(messageStr, socket, client, secureLayer.get());   break;
+        case MAGIC_DM_MESSAGE_DELETE: commandController.handleDmMessageDelete(messageStr, socket, client, secureLayer.get()); break;
+        case MAGIC_MSG_BULK_DELETE:   commandController.handleMessageBulkDelete(messageStr, socket, client, secureLayer.get()); break;
+        case MAGIC_MSG_BULK_MOVE:     commandController.handleMessageBulkMove(messageStr, socket, client, secureLayer.get());   break;
         default: {
             std::string error = "SERVER ERROR: Unknown command\n";
             send(socket, error.c_str(), error.size(), 0);

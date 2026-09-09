@@ -239,6 +239,21 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
     });
 }
 
+std::vector<QString> MessageDatabase::bulkMoveMessages(const QStringList& messageIds, const QString& targetChannelId) {
+    std::vector<QString> movedIds;
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        for (const QString& idStr : messageIds) {
+            int64_t msgId = 0;
+            if (!parseId(idStr, msgId)) continue;
+            auto filter = make_document(kvp("_id", asB64(msgId)));
+            auto update = make_document(kvp("$set", make_document(kvp("channelId", targetChannelId.toStdString()))));
+            auto result = coll.update_one(filter.view(), update.view());
+            if (result && result->modified_count() > 0) movedIds.push_back(idStr);
+        }
+    });
+    return movedIds;
+}
+
 std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& channelIdStr, const QString& before, int limit) {
     if (channelIdStr.isEmpty()) return {};
 
@@ -433,4 +448,16 @@ std::string MessageDatabase::dbName()   const {
 
 std::string MessageDatabase::collName() const {
     return collName_;
+}
+
+
+QString MessageDatabase::getChannelIdForMessage(const QString& messageId) {
+    int64_t msgId = 0;
+    if (!parseId(messageId, msgId)) return {};
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
+        auto filter = make_document(kvp("_id", asB64(msgId)));
+        auto result = coll.find_one(filter.view());
+        return result ? getStr(result->view(), "channelId") : QString();
+    });
 }
