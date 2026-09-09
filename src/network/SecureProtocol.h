@@ -76,8 +76,12 @@
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
-#define MAGIC_MSG_EDIT_BROADCAST         0x10CC0001  // server -> clients
-#define MAGIC_MSG_DELETE_BROADCAST       0x10CC0002  // server -> clients
+#define MAGIC_MSG_EDIT_BROADCAST         0x20CC0001  // server -> clients
+#define MAGIC_MSG_DELETE_BROADCAST       0x20CC0002  // server -> clients
+#define MAGIC_MSG_BULK_DELETE            0x00CC0003  // client -> server
+#define MAGIC_MSG_BULK_MOVE              0x00CC0004  // client -> server
+#define MAGIC_MSG_BULK_DELETE_BROADCAST  0x20CC0003  // server -> clients
+#define MAGIC_MSG_BULK_MOVE_BROADCAST    0x20CC0004  // server -> clients
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID
@@ -121,26 +125,33 @@
 #define MAGIC_DM_REQUEST_REJECT           0x00EE000D  // client -> server, reject an incoming DM request
 #define MAGIC_DM_SESSION_END              0x00EE000E  // client -> server, close a DM session
 
+// DM message edit/delete
+#define MAGIC_DM_MESSAGE_EDIT             0x00EE000F  // client -> server
+#define MAGIC_DM_MESSAGE_EDIT_RECEIVE     0x10EE000F  // server -> recipient
+#define MAGIC_DM_MESSAGE_DELETE           0x00EE0010  // client -> server
+#define MAGIC_DM_MESSAGE_DELETE_RECEIVE   0x10EE0010  // server -> recipient
+
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients
+
+
 
 /**
  * @brief Maximum size for ChaCha20-Poly1305 AEAD nonce.
  */
 constexpr int AEAD_NONCE_SIZE = 24;
+/**
+ * @brief Layer flags for encryption layers.
+ *
+ * Can be combined as a bitmask.
+ */
+enum LayerFlags : quint8 {
+    LAYER_NONE = 0x00,
+    LAYER_AEAD = 0x01,
+    LAYER_PGP =  0x02
+};
 
 namespace synapsys::network {
-    /**
-     * @brief Layer flags for encryption layers.
-     *
-     * Can be combined as a bitmask.
-     */
-    enum LayerFlags : quint8 {
-        LAYER_NONE = 0x00,
-        LAYER_AEAD = 0x01,
-        LAYER_PGP =  0x02
-    };
-
     /**
      * @struct RequestHeader
      * @brief Represents the header of a secure request.
@@ -206,7 +217,7 @@ namespace synapsys::network {
          * @param bytesConsumed Set to the byte length of the parsed request on success.
          * @return true if a full request was found at offset; false if not enough data yet.
          */
-        static bool deserializeAt(const QByteArray &buffer, int offset, SecureRequest &req, int &bytesConsumed) {
+        static bool deserializeAt(const QByteArray& buffer, int offset, SecureRequest& req, int& bytesConsumed) {
             constexpr int kHeaderSize = sizeof(quint32) + sizeof(quint8) + sizeof(quint32) + sizeof(quint8); // magic+status+bodySize+flags = 10
 
             if (buffer.size() - offset < kHeaderSize + AEAD_NONCE_SIZE) return false; // header + nonce
