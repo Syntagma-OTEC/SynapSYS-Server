@@ -364,6 +364,6 @@ QString MessageController::getChannelIdForMessage(const QString& messageId) {
     return msgDb.getChannelIdForMessage(messageId);
 }
 
-std::vector<QString> MessageController::bulkMoveMessages(const QStringList& messageIds, const QString& targetChannelId) {
-    return msgDb.bulkMoveMessages(messageIds, targetChannelId);
+std::vector<QString> MessageController::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
+    return msgDb.bulkMoveMessages(items, targetChannelId);
 }

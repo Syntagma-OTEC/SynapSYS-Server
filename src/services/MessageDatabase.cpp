@@ -239,14 +239,21 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
     });
 }
 
-std::vector<QString> MessageDatabase::bulkMoveMessages(const QStringList& messageIds, const QString& targetChannelId) {
+std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
     std::vector<QString> movedIds;
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        for (const QString& idStr : messageIds) {
+        for (const auto& item : items) {
+            const QString& idStr      = item.first;
+            const QString& newContent = item.second;
+
             int64_t msgId = 0;
             if (!parseId(idStr, msgId)) continue;
+
             auto filter = make_document(kvp("_id", asB64(msgId)));
-            auto update = make_document(kvp("$set", make_document(kvp("channelId", targetChannelId.toStdString()))));
+            auto update = make_document(kvp("$set", make_document(
+                kvp("channelId", targetChannelId.toStdString()),
+                kvp("content", newContent.toStdString())
+            )));
             auto result = coll.update_one(filter.view(), update.view());
             if (result && result->modified_count() > 0) movedIds.push_back(idStr);
         }

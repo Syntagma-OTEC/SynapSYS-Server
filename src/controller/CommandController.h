@@ -77,7 +77,6 @@ namespace synapsys::controller {
         void handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-
         void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, quint32 liveMagic, const QJsonObject& relayPayload);
 
         // Called once, right after a successful login: pushes the OPK count and

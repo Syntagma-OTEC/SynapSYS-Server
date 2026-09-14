@@ -70,10 +70,7 @@ namespace synapsys::services {
             bool hardDelete
         );
 
-        std::vector<QString> bulkMoveMessages(
-            const QStringList& messageIds,
-            const QString& targetChannelId
-        );
+        std::vector<QString> bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId);
 
         /**
          * @brief Fetches messages for a channel with pagination.

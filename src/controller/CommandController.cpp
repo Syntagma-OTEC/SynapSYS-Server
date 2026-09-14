@@ -1289,11 +1289,11 @@ void CommandController::handleMessageBulkMove(const std::string& message, Socket
     QJsonObject obj = doc.object();
 
     QString targetChannelId = obj["targetChannelId"].toString();
-    QJsonArray idsArray = obj["messageIds"].toArray();
-    if (targetChannelId.isEmpty() || idsArray.isEmpty()) return;
+    QJsonArray itemsArray = obj["items"].toArray();
+    if (targetChannelId.isEmpty() || itemsArray.isEmpty()) return;
 
     constexpr int kMaxBulk = 200;
-    if (idsArray.size() > kMaxBulk) {
+    if (itemsArray.size() > kMaxBulk) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "TOO_MANY_IDS"}});
         return;
     }
@@ -1304,15 +1304,19 @@ void CommandController::handleMessageBulkMove(const std::string& message, Socket
         return;
     }
 
-    QStringList ids;
-    for (const auto& v : idsArray) {
-        QString id = v.toString();
-        if (!id.isEmpty()) ids << id;
+    QVector<QPair<QString, QString>> items; // messageId -> new (target-channel) ciphertext
+    for (const auto& v : itemsArray) {
+        if (!v.isObject()) continue;
+        QJsonObject itemObj = v.toObject();
+        QString id      = itemObj["messageId"].toString();
+        QString content = itemObj["content"].toString();
+        if (id.isEmpty() || content.isEmpty()) continue;
+        items.push_back({id, content});
     }
-    if (ids.isEmpty()) return;
+    if (items.isEmpty()) return;
 
-    QString sourceChannelId = ctx.messageController.getChannelIdForMessage(ids.first());
-    auto movedIds = ctx.messageController.bulkMoveMessages(ids, targetChannelId);
+    QString sourceChannelId = ctx.messageController.getChannelIdForMessage(items.first().first);
+    auto movedIds = ctx.messageController.bulkMoveMessages(items, targetChannelId);
     if (movedIds.empty()) return;
 
     QJsonObject broadcast;
