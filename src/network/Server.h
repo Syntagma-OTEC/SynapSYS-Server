@@ -21,6 +21,7 @@
 #include <QCoreApplication>
 #include <QThreadPool>
 #include <QSocketNotifier>
+#include <QDateTime>
 #include <thread>
 #include <atomic>
 #include <memory>
@@ -50,9 +51,34 @@ public:
 private:
     void acceptClients();
 
+    /** @brief Rejects clientSocket with SERVER_FULL and closes it. */
+    void rejectAtCapacity(SocketType clientSocket);
+
     int port_;
     SocketType serverSocket_;
     std::atomic<bool> running_{false};
+
+    // --- Connection capacity ------------------------------------------------
+    //
+    // ClientTask blocks in recv() for the entire life of a connection, so a
+    // pool thread is never given back until that client disconnects. The
+    // pool's size is therefore a hard ceiling on concurrent clients, and it is
+    // deliberately the SAME number as the admission gate below: a task that
+    // gets started always finds a free thread, so the pool queue stays empty
+    // and nobody ever waits invisibly.
+    //
+    // This previously used QThreadPool::globalInstance(), whose default
+    // maxThreadCount is QThread::idealThreadCount() - so client N+1 completed
+    // its TCP connect, got queued behind tasks that never return, and hung at
+    // the crypto handshake forever with nothing logged on either side.
+    QThreadPool      clientPool_;
+    int              maxClients_ = 0;
+    std::atomic<int> activeConnections_{0};
+
+    // Refusals are summarised rather than logged one line each - see
+    // rejectAtCapacity().
+    std::atomic<int> rejectedSinceLog_{0};
+    qint64           lastRejectLogMs_ = 0;
 
     ServerState context_;
     UserDatabase userDatabase_;

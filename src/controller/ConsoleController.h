@@ -16,6 +16,8 @@
 #include <thread>
 #include <atomic>
 #include <ncurses.h>
+#include <QThreadPool>
+
 #include "../model/ServerState.h"
 #include "../services/InviteCodeService.h"
 #include "../network/SecureProtocol.h"
@@ -34,7 +36,7 @@ namespace synapsys::controller {
     public:
         using CommandFunc = std::function<void(const QStringList&)>;
 
-        explicit ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites);
+        explicit ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool);
         ~ConsoleController();
 
         // Non-copyable, non-movable: owns ncurses windows and a background thread.
@@ -55,6 +57,7 @@ namespace synapsys::controller {
         SocketType   serverSocket;
         std::unordered_map<QString, CommandFunc> commands;
         InviteCodeService& inviteCodeService;
+        QThreadPool& clientPool;
 
         // ncurses windows
         WINDOW* logWin_     = nullptr;

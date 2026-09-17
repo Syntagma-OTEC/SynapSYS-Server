@@ -65,8 +65,8 @@ std::string ConsoleController::utf8TruncateBack(const std::string& s, size_t max
 // Construction / destruction
 // ---------------------------------------------------------------------------
 
-ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites)
-    : context(ctx), serverSocket(serverSock), inviteCodeService(invites)
+ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool)
+    : context(ctx), serverSocket(serverSock), inviteCodeService(invites), clientPool(clientPool)
 {
     commands["shutdown"] = [&](const QStringList &) { poweroff(); };
     commands["clients"] = [&](const QStringList &) { listClients(); };
@@ -433,7 +433,7 @@ void ConsoleController::poweroff() {
         context.secureLayers.clear();
     }
 
-    QThreadPool::globalInstance()->waitForDone(3000);
+    clientPool.waitForDone(3000);
 
     ::shutdown(serverSocket, SHUT_RDWR);
     ::close(serverSocket);

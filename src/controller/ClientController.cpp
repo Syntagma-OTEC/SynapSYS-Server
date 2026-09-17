@@ -31,11 +31,9 @@ ClientController::ClientController(
 void ClientController::run() {
     resolvePeerAddress();
 
-    if (!performHandshake()) {
-        return; // socket already closed inside performHandshake()
+    if (performHandshake()) {
+        processMessages();
     }
-
-    processMessages(); // closes the socket itself when the loop ends
 
     cleanupOnDisconnect();
 }

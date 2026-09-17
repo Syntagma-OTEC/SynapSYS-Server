@@ -21,6 +21,26 @@ Server::~Server() {
 }
 
 int Server::run(QCoreApplication& app) {
+    maxClients_ = dotenv::config.get<int>("MAX_CLIENTS", 200);
+    if (maxClients_ <= 0) {
+        std::cerr << "FATAL: MAX_CLIENTS must be greater than zero (got " << maxClients_ << ")\n";
+        return -1;
+    }
+
+    clientPool_.setMaxThreadCount(maxClients_);
+
+    // Each ClientController keeps two 64 KiB read buffers on its stack. The
+    // 8 MiB default stack would reserve ~1.6 GiB of address space at 200
+    // clients for no benefit; 1 MiB leaves ample headroom.
+    clientPool_.setStackSize(1024 * 1024);
+
+    // Never expire idle threads: every one of them is either serving a client
+    // or waiting for the next accept, and letting them die just churns thread
+    // creation during reconnect storms.
+    clientPool_.setExpiryTimeout(-1);
+
+    std::cout << "[INFO] Client capacity: " << maxClients_ << " concurrent connections\n";
+
     if (!userDatabase_.initializeDatabase()) {
         std::cerr << "Failed to initialize DB\n";
         return -1;
@@ -87,7 +107,7 @@ int Server::run(QCoreApplication& app) {
     QObject::connect(presenceController_, &PresenceController::userConnectedSignal, [](){});
     QObject::connect(presenceController_, &PresenceController::userDisconnectedSignal, [](){});
 
-    ConsoleController console(context_, serverSocket_, *inviteCodeService_);
+    ConsoleController console(context_, serverSocket_, *inviteCodeService_, clientPool_);
     synapsys::controller::g_console = &console;
 
     static synapsys::controller::LogStreamBuf coutBuf(console);
@@ -134,9 +154,20 @@ void Server::acceptClients() {
         socklen_t clientSize = sizeof(clientAddr);
 
         SocketType clientSocket = accept(serverSocket_, reinterpret_cast<sockaddr*>(&clientAddr), &clientSize);
+
         if (clientSocket == -1) {
             if (!running_) break;
             std::cerr << "Problem with client connecting!\n";
+            continue;
+        }
+
+
+        // Admission control. Refusing here - with a message the client can
+        // render - is the whole point: the alternative is handing the socket
+        // to a saturated pool, where it sits in a queue that will not drain
+        // until somebody else disconnects.
+        if (activeConnections_.load(std::memory_order_relaxed) >= maxClients_) {
+            rejectAtCapacity(clientSocket);
             continue;
         }
 
@@ -148,10 +179,33 @@ void Server::acceptClients() {
         ClientTask* task = new ClientTask(
             clientSocket,
             *serverContext_,
-            presenceController_
+            presenceController_,
+            activeConnections_
         );
 
         task->setAutoDelete(true);
         QThreadPool::globalInstance()->start(task);
+    }
+}
+
+void Server::rejectAtCapacity(SocketType clientSocket) {
+    // Plain JSON, not a SecureRequest: this happens before the handshake, so
+    // there is no session key to frame anything with. The client's
+    // pre-handshake reader already parses plain JSON, which is how it reads
+    // HANDSHAKE_OK.
+    static constexpr char kFull[] = R"({"type":"SERVER_FULL})";
+    ::send(clientSocket, kFull, sizeof(kFull) - 1, MSG_NOSIGNAL);
+    SocketUtils::closeSocket(clientSocket);
+
+    // A refused client will retry, so this path can fire as fast as sockets
+    // can be opened. Summarise on a timer instead of one line per refusal,
+    // otherwise the first capacity event scrolls the log pane into uselessness.
+    const int n = rejectedSinceLog_.fetch_add(1, std::memory_order_relaxed) + 1;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - lastRejectLogMs_ >= 10000) {
+        lastRejectLogMs_ = now;
+        rejectedSinceLog_.store(0, std::memory_order_relaxed);
+        std::cerr << "At capacity (" << maxClients_ << " clients): refused "
+                  << n << " connection(s) in the last 10s\n";
     }
 }
