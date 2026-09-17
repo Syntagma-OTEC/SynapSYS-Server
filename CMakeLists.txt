@@ -74,6 +74,9 @@ target_include_directories(SynapSYS-Server PRIVATE
         ${CURSES_INCLUDE_DIRS}
 )
 
+target_compile_definitions(SynapSYS-Server PRIVATE
+        SYNAPSYS_VERSION="${PROJECT_VERSION}")
+
 target_link_libraries(SynapSYS-Server PRIVATE
         Qt6::Core
         Qt6::Network
@@ -163,6 +166,9 @@ install(FILES assets/icon.png assets/user.png
 
 install(FILES packaging/linux/env.example
         DESTINATION .)
+
+install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION .)
+install(DIRECTORY LICENSES/ DESTINATION licenses)
 
 # ---------------------------------------------------------------------------
 # Packaging (CPack, .tar.gz only)

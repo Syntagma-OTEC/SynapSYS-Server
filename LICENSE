@@ -1,0 +1,130 @@
+SynapSYS Server — End User License Agreement
+
+Copyright (c) 2026 Syntagma. All rights reserved.
+
+This is a legal agreement between you ("You") and Syntagma ("the Licensor")
+for the SynapSYS Client software, including its executables, data files,
+documentation and any updates provided to You (the "Software").
+
+By installing, copying or using the Software, You agree to be bound by this
+Agreement. If You do not agree, do not install or use the Software.
+
+
+1. GRANT OF LICENSE
+
+The Licensor grants You a non-exclusive, non-transferable, revocable license
+to install and operate the Software as a server for users You authorise.
+
+You may make copies of the Software for backup purposes. You may not
+distribute the Software to third parties.
+
+You are solely responsible for the operation of any server instance You run,
+including compliance with all laws applicable to the service You provide to
+its users, and for the security and lawful processing of any data it handles.
+
+
+2. OWNERSHIP
+
+The Software is licensed, not sold. The Licensor retains all right, title and
+interest in and to the Software, including all intellectual property rights.
+This Agreement grants You no rights other than those expressly stated.
+
+Third-party components incorporated in the Software remain the property of
+their respective copyright holders and are governed by their own licenses
+(see Section 4).
+
+
+3. RESTRICTIONS
+
+Except as permitted in Section 1, as permitted by Section 4, or as permitted
+by applicable law that cannot be excluded by agreement, You may not:
+
+  (a) sell, rent, lease, sublicense or otherwise commercially exploit the
+      Software;
+  (b) modify, adapt or create derivative works of the Software;
+  (c) reverse engineer, decompile or disassemble the Software, or attempt to
+      derive its source code;
+  (d) remove, obscure or alter any copyright, trademark or license notice.
+
+
+4. THIRD-PARTY COMPONENTS AND PERMITTED REVERSE ENGINEERING
+
+The Software incorporates third-party components, listed with their licenses
+in the accompanying THIRD_PARTY_LICENSES document. Those components are
+governed by their own license terms, which prevail over this Agreement with
+respect to those components.
+
+The Software dynamically links the Qt framework under the GNU Lesser General
+Public License version 3 ("LGPL"). Accordingly, and notwithstanding Section 3:
+
+  (a) You may replace the Qt libraries distributed with the Software with
+      modified or alternative versions of those libraries;
+  (b) You may reverse engineer and debug the Software to the extent necessary
+      to make and debug such modifications to those libraries; and
+  (c) Nothing in this Agreement restricts any right You have under the LGPL
+      in respect of those components.
+
+Nothing in this Agreement limits any right of decompilation for the purpose
+of interoperability granted to You by mandatory provisions of applicable law,
+including § 69e of the German Copyright Act (UrhG) and Article 6 of Directive
+2009/24/EC.
+
+
+5. NO WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+
+The Software provides encryption features. The Licensor does not warrant that
+the Software is free of defects, that communications conducted through it
+cannot be intercepted or decrypted, or that it is suitable for protecting any
+particular category of information. You are responsible for assessing its
+suitability for Your circumstances.
+
+
+6. LIMITATION OF LIABILITY
+
+To the maximum extent permitted by applicable law, the Licensor shall not be
+liable for any indirect, incidental, special, consequential or punitive
+damages, or for any loss of data, profits, or communications, arising out of
+or relating to the Software or this Agreement.
+
+Nothing in this Agreement excludes or limits liability for damages caused
+intentionally or by gross negligence, for injury to life, body or health, or
+under any liability that cannot be excluded by mandatory applicable law.
+
+
+7. TERM AND TERMINATION
+
+This Agreement takes effect when You first install or use the Software and
+continues until terminated. It terminates automatically if You breach any of
+its terms. On termination You must cease all use of the Software and destroy
+all copies in Your possession.
+
+Sections 2, 5, 6 and 9 survive termination.
+
+
+8. EXPORT COMPLIANCE
+
+The Software contains cryptographic functionality and may be subject to export
+control laws, including Regulation (EU) 2021/821 and the export control laws
+of other jurisdictions. You are responsible for complying with all applicable
+export and import laws when using, transferring or re-exporting the Software.
+
+
+9. GOVERNING LAW
+
+This Agreement is governed by the laws of the Federal Republic of Germany,
+excluding its conflict of law provisions and the UN Convention on Contracts
+for the International Sale of Goods (CISG).
+
+
+10. SEVERABILITY
+
+If any provision of this Agreement is held unenforceable, that provision shall
+be modified only to the extent necessary to make it enforceable, and the
+remaining provisions shall remain in full force and effect.
+
+
+Contact: <your contact address>
