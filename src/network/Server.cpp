@@ -63,7 +63,12 @@ int Server::run(QCoreApplication& app) {
     if (!SocketUtils::bindSocket(serverSocket_, port_)) return -2;
     if (!SocketUtils::listenSocket(serverSocket_)) return -3;
 
-    messageController_ = new MessageController(context_);
+    try {
+        messageController_ = new MessageController(context_);
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to initialize message database: " << e.what() << "\n";
+        return -1;
+    }
 
     // messageController_ and services_ are both ready now - build the shared
     // context bundle before anything downstream (PresenceController,

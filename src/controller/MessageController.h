@@ -10,6 +10,7 @@
 #include "../network/SecureLayer.h"
 #include "../model/ServerState.h"
 #include "../model/Message.h"
+#include "../services/MessageDatabase.h"
 
 using synapsys::model::Message;
 using synapsys::network::SecureLayer;
@@ -136,6 +137,9 @@ namespace synapsys::controller {
     private:
         /** @brief Reference to the global server state. */
         ServerState& context;
+
+        /** @brief Owns the Mongo connection pool. Was a file-scope global, which ran a throwing constructor before main(). */
+        services::MessageDatabase msgDb;
 
         /**
          * @brief Converts a string operation type into a ChannelOpType enum.

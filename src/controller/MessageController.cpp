@@ -1,5 +1,4 @@
 #include "MessageController.h"
-#include "../services/MessageDatabase.h"
 #include "../model/Message.h"
 #include "../network/SecureProtocol.h"
 #include <iostream>
@@ -9,11 +8,7 @@
 #include "src/utils/CoreUtils.h"
 
 using synapsys::controller::MessageController;
-using synapsys::services::MessageDatabase;
 using synapsys::model::Message;
-
-// Global instance of MsgDatabase to store chat messages
-MessageDatabase msgDb;
 
 // Constructor for MessageController
 MessageController::MessageController(ServerState& ctx) : context(ctx) {}

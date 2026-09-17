@@ -43,6 +43,7 @@ namespace synapsys::services {
         /** Generates a new single-use invite code, persists it, returns the code string. */
         QString generate(int validForHours = 72) {
             std::lock_guard<std::mutex> lock(mutex_);
+            pruneStale();
             InviteCode ic;
             ic.code = randomCode();
             ic.createdAt = QDateTime::currentDateTimeUtc();
@@ -69,6 +70,26 @@ namespace synapsys::services {
                 }
             }
             return InviteResult::NotFound;
+        }
+
+        /**
+         * @brief Returns a consumed code to the unused pool.
+         *
+         * Only for rolling back a registration that failed after the code was consumed
+         * (username taken, hashing fail). Deliberately not a general purpose "unuse".
+         * It no-ops on a code that isn't currently marked unused, so a double rollback
+         * can't resurrect anything.
+         */
+        void release(const QString& code) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto& ic : codes_) {
+                if (ic.code != code) continue;
+                if (!ic.used) return;
+                ic.used = false;
+                ic.usedBy.clear();
+                save();
+                return;
+            }
         }
 
     private:

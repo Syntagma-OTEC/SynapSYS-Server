@@ -131,6 +131,7 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
         argon2Hash = hashPassword(passwordHash.toStdString());
     } catch (const std::exception& e) {
         qWarning() << "Password hashing failed: " << e.what() << "\n";
+        ctx.services.invites.release(inviteCode);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
@@ -166,6 +167,7 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
                 crypto_pwhash_OPSLIMIT_INTERACTIVE,
                 crypto_pwhash_MEMLIMIT_INTERACTIVE
             ) != 0) {
+            ctx.services.invites.release(inviteCode);
             secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
             return;
         }
@@ -212,6 +214,7 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
 
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 0, payload);
     } else {
+        ctx.services.invites.release(inviteCode);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
         close(clientSocket);
     }

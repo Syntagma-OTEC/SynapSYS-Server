@@ -109,8 +109,9 @@ MessageDatabase::MessageDatabase() {
 
     const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 4);
 
-    uri += "?minPoolSize=" + std::to_string(poolSize);
-    uri += "?maxPoolSize=" + std::to_string(poolSize * 2);
+    uri += (uri.find('?') == std::string::npos) ? '?' : '&';
+    uri += "minPoolSize=" + std::to_string(poolSize);
+    uri += "&maxPoolSize=" + std::to_string(poolSize * 2);
 
     mongocxx::uri mongoUri{uri};
 

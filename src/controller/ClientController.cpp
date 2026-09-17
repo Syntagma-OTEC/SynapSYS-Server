@@ -214,8 +214,7 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_MSG_BULK_DELETE:   commandController.handleMessageBulkDelete(messageStr, socket, client, secureLayer.get()); break;
         case MAGIC_MSG_BULK_MOVE:     commandController.handleMessageBulkMove(messageStr, socket, client, secureLayer.get());   break;
         default: {
-            std::string error = "SERVER ERROR: Unknown command\n";
-            send(socket, error.c_str(), error.size(), 0);
+            qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
             break;
         }
     }
