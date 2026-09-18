@@ -26,7 +26,7 @@ cmake --preset linux-release
 cmake --build --preset linux-release -j$(nproc)
 ```
 
-This copies `assets/` and a starter `.env` (from `example-dotenv.txt`) next
+This copies `assets/` and a starter `.env` (from `env.example`) next
 to the binary, same as before - edit `build/linux-release/.env` before
 running.
 
