@@ -9,6 +9,25 @@ anything that could affect running instances.
 Expect an acknowledgement within 72 hours. If a fix is warranted, you will be
 told when it ships. Credit is offered unless you'd rather stay anonymous.
 
+## Supported versions
+
+Security fixes go to the **latest release** and to the previous minor release
+for **90 days** after it is superseded. Older releases get nothing. Before 1.0
+that window is the intention rather than a commitment — SynapSYS is pre-1.0 and
+maintained by one person, which is worth knowing before you deploy it somewhere
+that matters.
+
+If you run a server, watch the repository for releases. Nothing phones home to
+tell you an update exists.
+
+## The source is the specification
+
+SynapSYS is AGPL-3.0. Everything claimed below is checkable against the code at
+<https://git.syntagma.site/sashex/SynapSYS-Client> and
+<https://git.syntagma.site/sashex/SynapSYS-Server>, and you are encouraged to
+check rather than take it on trust. That is most of the reason the project is
+open.
+
 ---
 
 ## What the server can and cannot see
@@ -53,17 +72,23 @@ trusting them with your channel messages.
 
 ### What is stored on your own device
 
-Under your user data directory, sealed at rest with Argon2id + XSalsa20-Poly1305
-keyed from your account password:
+Under your user data directory, sealed at rest with XSalsa20-Poly1305 under a
+random 32-byte master key:
 
 | File | Contents |
 |---|---|
+| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id from your account password |
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_session_<accountId>_<peer>.json` | Agreed session key per conversation |
 | `dm_history_<accountId>_<peer>.json` | Message history, if the conversation is not ephemeral |
 | `known_servers.json` | Pinned server identity keys (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
+
+The indirection matters: the password wraps the master key, and the master key
+seals everything else. Changing your password rewrites only the vault file.
+Before this existed, every file was sealed directly from the password and a
+password change silently orphaned all of it.
 
 Conversations opened in **ephemeral mode** are never written to disk — they
 exist only in memory for the lifetime of the session. That means "not
@@ -105,9 +130,16 @@ the next planned security change.
 design property, not a bug, but it is easy to assume otherwise.
 
 **Password material is reused across purposes.** The value sent to the server
-at login is also what seals your local key stores. A compromised server plus
+at login is also what unwraps your local master key. A compromised server plus
 access to your device files is therefore a full compromise, where it should
 require only one of the two.
+
+**Forgetting your password loses your direct messages.** The master key is
+wrapped by the password and by nothing else, so recovery — which by definition
+happens when the password is gone — cannot recover it. A second wrap derived
+from your seed phrase is planned and is what will fix this. Until it ships,
+recovering an account discards the DM identity, session keys and history stored
+on that device.
 
 **Metadata is not protected.** Who talks to whom, when, how often, presence,
 and channel membership are all visible to the server.

@@ -167,7 +167,16 @@ install(FILES assets/icon.png assets/user.png
 install(FILES packaging/linux/env.example
         DESTINATION .)
 
-install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION .)
+# AGPL-3.0 6 requires our own licence text to accompany the binary, and
+# LGPLv3 4(b) requires the GPL and LGPL texts for Qt. ADDITIONAL_TERMS.md and
+# TRADEMARKS.md ship too: both are referenced from --licenses output, and a
+# licence that points at a file the package does not contain is no better than
+# no licence at all.
+install(FILES LICENSE
+        ADDITIONAL_TERMS.md
+        TRADEMARKS.md
+        THIRD_PARTY_LICENSES.md
+        DESTINATION .)
 install(DIRECTORY LICENSES/ DESTINATION licenses)
 
 # ---------------------------------------------------------------------------

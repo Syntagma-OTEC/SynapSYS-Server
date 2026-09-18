@@ -14,14 +14,18 @@ int main(int argc, char* argv[]) {
         if (arg == "--licenses") {
             std::cout
                 << "SynapSYS-Server " << SYNAPSYS_VERSION << "\n"
-                << "Copyright (c) 2026 Syntagma. All rights reserved.\n\n"
+                << "Copyright (c) 2026 Syntagma\n\n"
+                << "Free software under the GNU Affero General Public License,\n"
+                << "version 3 or later. There is NO WARRANTY, to the extent\n"
+                << "permitted by law; see ADDITIONAL_TERMS.md.\n\n"
+                << "Source: https://git.syntagma.site/sashex/SynapSYS-Server\n\n"
                 << "Third-party components:\n"
                 << "  Qt 6              LGPL v3 (dynamically linked, replaceable)\n"
                 << "  libsodium         ISC License\n"
                 << "  mongo-cxx-driver  Apache License 2.0\n"
                 << "  ncurses           X11-style License\n\n"
-                << "Full texts: THIRD_PARTY_LICENSES.md and licenses/ next to "
-                   "this binary.\n";
+                << "Full texts: LICENSE, THIRD_PARTY_LICENSES.md and licenses/ "
+                   "next to this binary.\n";
             return 0;
         }
     }
