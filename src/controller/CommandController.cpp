@@ -232,18 +232,12 @@ void CommandController::handleUpdate(const std::string& message, SocketType clie
     }
 
     QJsonObject obj = doc.object();
-    QString userIdStr = obj.value("userId").toString();
+
+    const qint64 userId = client.user.userId();
     QString username = obj.value("username").toString();
     QString currentPwd = obj.value("current").toString();
     QString newPwd = obj.value("new").toString();
     QString avatar = obj.value("avatar").toString();
-
-    bool ok = false;
-    qint64 userId = userIdStr.toLongLong(&ok);
-    if (!ok) {
-        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "UPDATE_FAIL BAD_USERID"}});
-        return;
-    }
 
     std::string argon2NewPwd = "";
     if (!newPwd.isEmpty()) {
