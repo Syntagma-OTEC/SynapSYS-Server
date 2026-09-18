@@ -8,6 +8,7 @@
 #include "../model/ServerContext.h"
 #include "handlers/RecoveryHandler.h"
 #include "handlers/ModerationHandler.h"
+#include "handlers/AuthHandler.h"
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -96,14 +97,13 @@ namespace synapsys::controller {
         /** @brief Owns role-checked actions against other accounts. */
         ModerationHandler moderation_;
 
+        /** @brief Owns login, registration and profile updates. */
+        AuthHandler auth_;
+
         /**
          * @brief Checks whether the client is authenticated.
          */
         bool loginCheck(SocketType clientSocket, SecureLayer* secureLayer);
 
-        /**
-         * @brief Builds a JSON array describing the server's channel structure.
-         */
-        QJsonArray buildChannelsArray();
     };
 }

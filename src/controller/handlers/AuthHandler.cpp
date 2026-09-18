@@ -1,0 +1,290 @@
+#include "AuthHandler.h"
+
+#include "HandlerSupport.h"
+#include "../../network/SecureProtocol.h"
+#include "../../utils/AuthUtils.h"
+#include "../../utils/CoreUtils.h"
+#include "../../utils/ImageUtils.h"
+
+#include <sodium.h>
+#include <unistd.h>          // close(), on the USER_EXISTS path
+#include <mutex>
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStringList>
+
+using synapsys::services::InviteResult;
+
+namespace synapsys::controller {
+
+AuthHandler::AuthHandler(ServerContext& context)
+    : ctx(context) {}
+
+void AuthHandler::handleLogin(const std::string& message, SocketType clientSocket,
+                               Client& client, SecureLayer* secureLayer) {
+    QByteArray jsonData = QByteArray::fromStdString(message);
+    QJsonDocument doc = QJsonDocument::fromJson(jsonData);
+
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QJsonObject obj = doc.object();
+    qint64 id = obj["id"].toInteger();
+    QString username = obj["username"].toString().trimmed();
+    QString passwordHash = obj["password"].toString().trimmed();
+
+    if (username.isEmpty() || passwordHash.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FILEDS"}});
+        return;
+    }
+
+    if (!ctx.services.loginLimiter.isAllowed(username)) {
+        int wait = ctx.services.loginLimiter.secondsUntilUnlocked(username);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return;
+    }
+
+    User storedUser = ctx.userDatabase.getUser(id, username.toStdString());
+    if (storedUser.username().isEmpty() || !storedUser.isActive()) {
+        ctx.services.loginLimiter.recordFailure(username);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "USER_NOT_FOUND"}});
+        return;
+    }
+
+    if (!validateUser(passwordHash.toStdString(), storedUser.hashedPassword().toStdString())) {
+        ctx.services.loginLimiter.recordFailure(username);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
+        return;
+    }
+
+    ctx.services.loginLimiter.recordSuccess(username);
+
+    client.user = storedUser;
+    QJsonObject payload;
+    payload["status"] = "success";
+    payload["user"] = storedUser.toJsonObject();
+
+    QJsonArray channelsArray = ctx.messageController.returnChannelStructure();
+    payload["channels"] = channelsArray;
+
+    secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
+
+    payload["message"] = QString("[SERVER]: ") + QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
+    secureLayer->sendSecure(clientSocket, MAGIC_SERVER_BROADCAST, 0, payload);
+
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        ctx.state.clients.push_back(client);
+    }
+
+    qInfo() << username << " has logged in.";
+    ctx.messageController.handleClientLoginMessage(username.toStdString());
+}
+
+void AuthHandler::handleRegister(const std::string& message, SocketType clientSocket,
+                                  const QString& peerIp, SecureLayer* secureLayer) {
+    QByteArray jsonData = QByteArray::fromStdString(message);
+    QJsonDocument doc = QJsonDocument::fromJson(jsonData);
+
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 3, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QJsonObject obj = doc.object();
+    QString username     = obj["username"].toString().trimmed();
+    QString passwordHash = obj["password"].toString().trimmed();
+    QString inviteCode   = obj["inviteCode"].toString().trimmed();
+
+    if (username.isEmpty() || passwordHash.isEmpty() || inviteCode.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    if (!ctx.services.inviteLimiter.isAllowed(peerIp)) {
+        int wait = ctx.services.inviteLimiter.secondsUntilUnlocked(peerIp);
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return;
+    }
+
+    auto inviteResult = ctx.services.invites.validateAndConsume(inviteCode, username);
+    if (inviteResult != InviteResult::Valid) {
+        ctx.services.inviteLimiter.recordFailure(peerIp);
+        QString reason;
+        switch (inviteResult) {
+            case InviteResult::Expired:     reason = "INVITE_EXPIRED";     break;
+            case InviteResult::AlreadyUsed: reason = "INVITE_ALREADY_USED"; break;
+            case InviteResult::NotFound:    reason = "INVITE_INVALID";     break;
+            default: reason = "INVITE_INVALID"; break;
+        }
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", reason}});
+        return;
+    }
+
+    ctx.services.inviteLimiter.recordSuccess(peerIp);
+
+    // Hash password with Argon2 for storage
+    std::string argon2Hash;
+    try {
+        argon2Hash = hashPassword(passwordHash.toStdString());
+    } catch (const std::exception& e) {
+        qWarning() << "Password hashing failed: " << e.what() << "\n";
+        ctx.services.invites.release(inviteCode);
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        return;
+    }
+
+    // Generate account ID — 16 random bytes as 32 hex chars
+    unsigned char rawId[16];
+    randombytes_buf(rawId, sizeof(rawId));
+    QString accountId;
+    for (int i = 0; i < 16; i++)
+        accountId += QString("%1").arg(rawId[i], 2, 16, QLatin1Char('0'));
+    accountId = accountId.toUpper();
+
+    // Generate 8 base32 backup codes, hash each with Argon2
+    static const char* base32Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    QStringList plainCodes;
+    QStringList hashedCodes;
+
+    for (int i = 0; i < 8; i++) {
+        QString code;
+        unsigned char buf[10];
+        randombytes_buf(buf, sizeof(buf));
+        for (int j = 0; j < 10; j++)
+            code += base32Chars[buf[j] % 32];
+        // Format as XXXXX-XXXXX for readability
+        code.insert(5, '-');
+        plainCodes << code;
+
+        char hash[crypto_pwhash_STRBYTES];
+        std::string codeStd = code.toStdString();
+        if (crypto_pwhash_str(
+                hash,
+                codeStd.c_str(), codeStd.size(),
+                crypto_pwhash_OPSLIMIT_INTERACTIVE,
+                crypto_pwhash_MEMLIMIT_INTERACTIVE
+            ) != 0) {
+            ctx.services.invites.release(inviteCode);
+            secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+            return;
+        }
+        hashedCodes << QString::fromStdString(std::string(hash));
+    }
+
+    uint64_t userId = generateSnowflake();
+
+    // assets/users.png does not change at runtime, so encode/decode once and reuse cached string instead of hitting disk on every registration.
+    static const QString defaultPfpBase64 = [] {
+        QByteArray encoded = imageFileToBase64("assets/user.png");
+        return encoded.isEmpty() ? QString() : QString::fromLatin1(encoded);
+    }();
+
+    User user(
+        0, userId,
+        username,
+        accountId,
+        defaultPfpBase64,
+        QString::fromStdString(argon2Hash),
+        "member",
+        QDateTime::currentDateTime(),
+        true,
+        hashedCodes
+    );
+
+    if (ctx.userDatabase.insertUser(user)) {
+        // Store recovery public key
+        QString recoveryKey = obj["recoveryKey"].toString().trimmed();
+        if (!recoveryKey.isEmpty()) {
+            ctx.userDatabase.storeRecoveryKey(userId, recoveryKey);
+        }
+
+        QJsonObject payload;
+        payload["status"]    = "success";
+        payload["user"]      = user.toJsonObject();
+        payload["accountId"] = accountId;
+
+        // Send plain codes to client — shown once, never stored
+        QJsonArray codesArray;
+        for (const QString& c : plainCodes)
+            codesArray.append(c);
+        payload["backupCodes"] = codesArray;
+
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 0, payload);
+    } else {
+        ctx.services.invites.release(inviteCode);
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
+        close(clientSocket);
+    }
+}
+
+void AuthHandler::handleUpdate(const std::string& message, SocketType clientSocket,
+                                Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(message).toUtf8());
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "UPDATE_FAIL INVALID_JSON"}});
+        return;
+    }
+
+    QJsonObject obj = doc.object();
+
+    const qint64 userId = client.user.userId();
+    QString username = obj.value("username").toString();
+    QString currentPwd = obj.value("current").toString();
+    QString newPwd = obj.value("new").toString();
+    QString avatar = obj.value("avatar").toString();
+
+    std::string argon2NewPwd = "";
+    if (!newPwd.isEmpty()) {
+        try {
+            argon2NewPwd = hashPassword(newPwd.toStdString());
+        } catch (const std::exception& e) {
+            qWarning() << "Password hashing failed: " << e.what() << "\n";
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+            return;
+        }
+    }
+
+    const UserDatabase::UpdateResult result = ctx.userDatabase.updateUser(
+       userId,
+       currentPwd.toStdString(),
+       username.isEmpty()  ? "" : username.toStdString(),
+       newPwd.isEmpty()    ? "" : argon2NewPwd,
+       avatar.isEmpty()    ? "" : avatar.toStdString()
+    );
+
+    switch (result) {
+        case UserDatabase::UpdateResult::Updated:
+            client.user = ctx.userDatabase.getUser(userId);
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
+                {{"status", "success"}, {"user", client.user.toJsonObject()}});
+            break;
+
+        case UserDatabase::UpdateResult::NoChange:
+            // Nothing to persist and nothing wrong - report the record we
+            // already hold rather than an error the user cannot act on, and
+            // skip the pointless re-read.
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
+                {{"status", "success"}, {"user", client.user.toJsonObject()}});
+            break;
+
+        case UserDatabase::UpdateResult::WrongPassword:
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+                {{"error", "WRONG_PASSWORD"}});
+            break;
+
+        case UserDatabase::UpdateResult::NotFound:
+        case UserDatabase::UpdateResult::Failed:
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+                {{"error", "UPDATE_FAIL"}});
+            break;
+    }
+}
+
+} // namespace synapsys::controller
