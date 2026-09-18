@@ -10,6 +10,7 @@
 #include "handlers/ModerationHandler.h"
 #include "handlers/AuthHandler.h"
 #include "handlers/DMHandler.h"
+#include "handlers/ChatHandler.h"
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -102,6 +103,9 @@ namespace synapsys::controller {
 
         /** @brief Owns DM key distribution, session lifecycle and relay. */
         DMHandler dm_;
+
+        /** @brief Owns channel messages, history, structure and typing. */
+        ChatHandler chat_;
 
         /**
          * @brief Checks whether the client is authenticated.

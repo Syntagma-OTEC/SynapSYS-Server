@@ -1,0 +1,78 @@
+/**
+ * @file ChatHandler.h
+ * @brief Channel messages: sending, history, editing, deletion and structure.
+ * @author SashexSRB
+ *
+ * The last of the five clusters extracted from CommandController.
+ *
+ * Named ChatHandler rather than MessageHandler to avoid reading as a sibling
+ * of MessageController, which is a different layer - this class validates and
+ * authorises requests, MessageController persists and broadcasts the results.
+ *
+ * Unlike DMHandler, everything here passes through the server in a form the
+ * server can read: the per-channel obfuscation key is issued by the server, so
+ * channel content is not end-to-end encrypted. See SECURITY.md.
+ */
+
+#pragma once
+
+#include "../../model/ServerContext.h"
+
+#include <string>
+
+using synapsys::model::ServerContext;
+using synapsys::model::Client;
+
+namespace synapsys::controller {
+
+    using SocketType = int;
+
+    /**
+     * @class ChatHandler
+     * @brief Handles channel-scoped message and structure requests.
+     */
+    class ChatHandler {
+    public:
+        explicit ChatHandler(ServerContext& context);
+
+        // --- Messages ----------------------------------------------------------
+
+        /** @brief Accepts a message and hands it to MessageController to store and broadcast. */
+        void handleChat(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Returns a page of channel history, resolving author names in one batched lookup. */
+        void handleMessageHistoryRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
+        /** @brief Edits a message. Ownership is enforced by the database filter. */
+        void handleMessageEdit(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
+        /**
+         * @brief Deletes a message, soft or hard per MSG_DELETE_MODE.
+         *
+         * Own messages are always deletable; deleting someone else's requires
+         * outranking its author.
+         */
+        void handleMessageDelete(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
+        // --- Bulk moderation ---------------------------------------------------
+
+        /** @brief Deletes up to 200 messages, rank-checking each one individually. */
+        void handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Moves up to 200 messages to another channel. Moderator or above. */
+        void handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        // --- Structure and presence --------------------------------------------
+
+        /** @brief Applies a batch of category/channel create, rename and delete operations. */
+        void handleChannelUpdates(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
+        /** @brief Relays a typing indicator to the rest of the channel. */
+        void handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping);
+
+    private:
+        /** @brief Shared server context: state, user DB, message handler, services. */
+        ServerContext& ctx;
+    };
+
+}

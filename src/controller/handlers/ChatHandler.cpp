@@ -1,0 +1,331 @@
+#include "ChatHandler.h"
+
+#include "HandlerSupport.h"
+#include "../../model/Role.h"
+#include "../../network/SecureProtocol.h"
+
+#include <mutex>
+#include <QDateTime>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPair>
+#include <QSet>
+#include <QVector>
+
+namespace synapsys::controller {
+
+ChatHandler::ChatHandler(ServerContext& context)
+    : ctx(context) {}
+
+void ChatHandler::handleChat(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    Message msg(client.user.username(), obj["content"].toString(), obj["channelId"].toString());
+    msg.setUserId(static_cast<uint64_t>(client.user.userId()));
+    msg.setAuthorRole(client.user.role());
+
+    ctx.messageController.handleClientMessage(msg);
+}
+
+void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject() || !doc.object().contains("ops") || !doc.object()["ops"].isArray()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+
+    QJsonArray opsArray = doc.object()["ops"].toArray();
+    QHash<QString, uint64_t> tempToReal;
+    QString errorReason;
+
+    bool success = ctx.messageController.applyChannelBatch(opsArray, tempToReal, errorReason);
+
+    QJsonObject res;
+    if (success) {
+        res["success"] = true;
+        QJsonObject mappings;
+        for (auto it = tempToReal.constBegin(); it != tempToReal.constEnd(); ++it) {
+            mappings[it.key()] = QString::number(it.value());
+        }
+        res["mappings"] = mappings;
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 0, res);
+    } else {
+        res["success"] = false;
+        res["error"] = errorReason;
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, res);
+    }
+}
+
+void ChatHandler::handleMessageHistoryRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject() || !doc.object().contains("channelId")) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 1, {{"error", "NO_CHANNELID"}});
+        return;
+    }
+
+    QJsonObject obj = doc.object();
+    QString channelId = obj["channelId"].toString();
+    QString before = obj["before"].toString();
+    int limit = obj.value("limit").toInt(50);
+
+    auto messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
+
+    // Resolve display usernames from user_id at read time, one batched lookup insteadl of one getUserAnyStatus per message.
+    QSet<uint64_t> authorIds;
+    for (const auto& msg : messages)
+        if (msg.userId() != 0) authorIds.insert(msg.userId());
+
+    QHash<uint64_t, User> authors = ctx.userDatabase.getUsersByIds(authorIds);
+
+    QJsonArray msgArray;
+    for (auto& msg : messages) {
+        auto it = authors.find(msg.userId());
+        if (it != authors.end()) {
+            msg.setUsername(it->username());
+            msg.setAuthorRole(it->role());
+        }
+        msgArray.append(msg.toJsonObject());
+    }
+
+    QJsonObject payload;
+    payload["channelId"] = channelId;
+    payload["messages"] = msgArray;
+    payload["hasMore"] = (static_cast<int>(messages.size()) == std::min(limit, 100));
+    payload["before"] = before;
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 0, payload);
+}
+
+void ChatHandler::handleMessageEdit(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QJsonObject obj    = doc.object();
+    QString messageId  = obj["messageId"].toString();
+    QString newContent = obj["content"].toString();
+    QString channelId  = obj["channelId"].toString();
+
+    if (messageId.isEmpty() || newContent.isEmpty() || channelId.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    uint64_t requesterUserId = 0;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
+            if (c.socket == clientSocket) {
+                requesterUserId = static_cast<uint64_t>(c.user.userId());
+                break;
+            }
+        }
+    }
+    if (requesterUserId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "NOT_LOGGED_IN"}});
+        return;
+    }
+
+    if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
+        return;
+    }
+
+    QJsonObject broadcast;
+    broadcast["messageId"]  = messageId;
+    broadcast["channelId"]  = channelId;
+    broadcast["content"]    = newContent;
+    broadcast["editedAt"]   = QDateTime::currentDateTime().toString(Qt::ISODate);
+    ctx.messageController.broadcastMessageEdit(broadcast);
+}
+
+void ChatHandler::handleMessageDelete(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QJsonObject obj   = doc.object();
+    QString messageId = obj["messageId"].toString();
+    QString channelId = obj["channelId"].toString();
+
+    if (messageId.isEmpty() || channelId.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    uint64_t requesterUserId = 0;
+    QString requesterRoleStr;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
+            if (c.socket == clientSocket) {
+                requesterUserId  = static_cast<uint64_t>(c.user.userId());
+                requesterRoleStr = c.user.role();
+                break;
+            }
+        }
+    }
+    if (requesterUserId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "NOT_LOGGED_IN"}});
+        return;
+    }
+
+    uint64_t authorUserId = ctx.messageController.getMessageAuthorUserId(messageId);
+    if (authorUserId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
+        return;
+    }
+
+    bool isOwnMessage = (authorUserId == requesterUserId);
+
+    if (!isOwnMessage) {
+        User author = ctx.userDatabase.getUserAnyStatus(authorUserId);
+        if (author.userId() == 0) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
+            return;
+        }
+
+        using namespace synapsys::model;
+        Role requesterRole = roleFromString(requesterRoleStr);
+        Role authorRole    = roleFromString(author.role());
+
+        if (!roleCanTarget(requesterRole, authorRole)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
+            return;
+        }
+    }
+
+    if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
+        return;
+    }
+
+    QJsonObject broadcast;
+    broadcast["messageId"] = messageId;
+    broadcast["channelId"] = channelId;
+    broadcast["hard"]      = ctx.state.hardDelete;
+    ctx.messageController.broadcastMessageDelete(broadcast);
+}
+
+void ChatHandler::handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping) {
+     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+
+    QString channelId = doc.object()["channelId"].toString();
+    if (channelId.isEmpty()) return;
+
+    QJsonObject payload;
+    payload["channelId"] = channelId;
+    payload["username"]  = client.user.username();
+    payload["isTyping"]  = isTyping;
+    ctx.messageController.broadcastTypingStatus(payload);
+}
+
+void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString channelId = obj["channelId"].toString();
+    QJsonArray idsArray = obj["messageIds"].toArray();
+    if (channelId.isEmpty() || idsArray.isEmpty()) return;
+
+    constexpr int kMaxBulk = 200;
+    if (idsArray.size() > kMaxBulk) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_DELETE, 1, {{"error", "TOO_MANY_IDS"}});
+        return;
+    }
+
+    using namespace synapsys::model;
+    Role requesterRole = roleFromString(client.user.role());
+    uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
+
+    for (const auto& v : idsArray) {
+        QString messageId = v.toString();
+        if (messageId.isEmpty()) continue;
+
+        uint64_t authorUserId = ctx.messageController.getMessageAuthorUserId(messageId);
+        if (authorUserId == 0) continue;
+
+        if (authorUserId != requesterUserId) {
+            User author = ctx.userDatabase.getUserAnyStatus(authorUserId);
+            if (author.userId() == 0 || !roleCanTarget(requesterRole, roleFromString(author.role())))
+                continue;
+        }
+
+        ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete);
+    }
+
+    QJsonObject broadcast;
+    broadcast["channelId"] = channelId;
+    broadcast["hard"]      = ctx.state.hardDelete;
+    ctx.messageController.broadcastBulkDelete(broadcast);
+}
+
+void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) return;
+    QJsonObject obj = doc.object();
+
+    QString targetChannelId = obj["targetChannelId"].toString();
+    QJsonArray itemsArray = obj["items"].toArray();
+    if (targetChannelId.isEmpty() || itemsArray.isEmpty()) return;
+
+    constexpr int kMaxBulk = 200;
+    if (itemsArray.size() > kMaxBulk) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "TOO_MANY_IDS"}});
+        return;
+    }
+
+    using namespace synapsys::model;
+    if (!roleAtLeast(roleFromString(client.user.role()), Role::Moderator)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
+    QVector<QPair<QString, QString>> items; // messageId -> new (target-channel) ciphertext
+    for (const auto& v : itemsArray) {
+        if (!v.isObject()) continue;
+        QJsonObject itemObj = v.toObject();
+        QString id      = itemObj["messageId"].toString();
+        QString content = itemObj["content"].toString();
+        if (id.isEmpty() || content.isEmpty()) continue;
+        items.push_back({id, content});
+    }
+    if (items.isEmpty()) return;
+
+    QString sourceChannelId = ctx.messageController.getChannelIdForMessage(items.first().first);
+    auto movedIds = ctx.messageController.bulkMoveMessages(items, targetChannelId);
+    if (movedIds.empty()) return;
+
+    QJsonObject broadcast;
+    broadcast["sourceChannelId"] = sourceChannelId;
+    broadcast["targetChannelId"] = targetChannelId;
+    ctx.messageController.broadcastBulkMove(broadcast);
+}
+
+} // namespace synapsys::controller
