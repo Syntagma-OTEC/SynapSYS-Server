@@ -542,7 +542,7 @@ bool UserDatabase::deleteUser(const qint64 &userId) {
     return query.numRowsAffected() > 0;
 }
 
-bool UserDatabase::updateUser(
+UserDatabase::UpdateResult UserDatabase::updateUser(
     uint64_t userId,
     const std::string &oldPassword,
     const std::string &newUsername,
@@ -553,7 +553,7 @@ bool UserDatabase::updateUser(
     QSqlDatabase &db = guard.db();
 
     if (!beginTransaction(db, "updateUser"))
-        return false;
+        return UpdateResult::Failed;
 
     /*
      * Lock and read the current row using the SAME connection and
@@ -572,7 +572,7 @@ bool UserDatabase::updateUser(
     if (!select.exec() || !select.next()) {
         qWarning() << "updateUser: user not found:" << userId;
         db.rollback();
-        return false;
+        return UpdateResult::NotFound;
     }
 
     const QString existingUsername =
@@ -599,7 +599,7 @@ bool UserDatabase::updateUser(
         if (oldPassword.empty()) {
             qWarning() << "updateUser: old password required";
             db.rollback();
-            return false;
+            return UpdateResult::WrongPassword;
         }
 
         if (!validateUser(
@@ -609,7 +609,7 @@ bool UserDatabase::updateUser(
                     << "updateUser: invalid current password for userId:"
                     << userId;
             db.rollback();
-            return false;
+            return UpdateResult::WrongPassword;
         }
     }
 
@@ -634,8 +634,14 @@ bool UserDatabase::updateUser(
     }
 
     if (fields.isEmpty()) {
+        /*
+         * Valid request, nothing to persist. Reported distinctly from
+         * Updated: callers used to see a plain `true` here and treat it as
+         * "the update happened", which is how a missing authorization check
+         * in handleUpdate turned into a privilege escalation.
+         */
         db.rollback();
-        return true;
+        return UpdateResult::NoChange;
     }
 
     QSqlQuery update(db);
@@ -661,10 +667,12 @@ bool UserDatabase::updateUser(
                 << update.lastError().text();
 
         db.rollback();
-        return false;
+        return UpdateResult::Failed;
     }
 
-    return commitTransaction(db, "updateUser");
+    return commitTransaction(db, "updateUser")
+        ? UpdateResult::Updated
+        : UpdateResult::Failed;
 }
 
 bool UserDatabase::verifyAndConsumeBackupCode(

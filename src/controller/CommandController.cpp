@@ -225,6 +225,8 @@ void CommandController::handleRegister(const std::string& message, SocketType cl
 }
 
 void CommandController::handleUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!loginCheck(clientSocket, secureLayer)) return;
+
     QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(message).toUtf8());
     if (doc.isNull() || !doc.isObject()) {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "UPDATE_FAIL INVALID_JSON"}});
@@ -250,7 +252,7 @@ void CommandController::handleUpdate(const std::string& message, SocketType clie
         }
     }
 
-    bool success = ctx.userDatabase.updateUser(
+    const UserDatabase::UpdateResult result = ctx.userDatabase.updateUser(
        userId,
        currentPwd.toStdString(),
        username.isEmpty()  ? "" : username.toStdString(),
@@ -258,11 +260,31 @@ void CommandController::handleUpdate(const std::string& message, SocketType clie
        avatar.isEmpty()    ? "" : avatar.toStdString()
     );
 
-    if (success) {
-        client.user = ctx.userDatabase.getUser(userId);
-        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0, {{"status", "success"}, {"user", client.user.toJsonObject()}});
-    } else {
-        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "UPDATE_FAIL"}});
+    switch (result) {
+        case UserDatabase::UpdateResult::Updated:
+            client.user = ctx.userDatabase.getUser(userId);
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
+                {{"status", "success"}, {"user", client.user.toJsonObject()}});
+            break;
+
+        case UserDatabase::UpdateResult::NoChange:
+            // Nothing to persist and nothing wrong - report the record we
+            // already hold rather than an error the user cannot act on, and
+            // skip the pointless re-read.
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
+                {{"status", "success"}, {"user", client.user.toJsonObject()}});
+            break;
+
+        case UserDatabase::UpdateResult::WrongPassword:
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+                {{"error", "WRONG_PASSWORD"}});
+            break;
+
+        case UserDatabase::UpdateResult::NotFound:
+        case UserDatabase::UpdateResult::Failed:
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+                {{"error", "UPDATE_FAIL"}});
+            break;
     }
 }
 

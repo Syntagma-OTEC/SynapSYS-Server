@@ -117,7 +117,7 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         return;
     }
 
-    bool updated = ctx.userDatabase.updateUser(
+    const bool updated = UserDatabase::UpdateResult::Updated == ctx.userDatabase.updateUser(
         user.userId(),
         "",                          // no old password required for recovery
         "",                          // no username change
@@ -173,7 +173,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         return;
     }
 
-    bool updated = ctx.userDatabase.updateUser(
+    const bool updated = UserDatabase::UpdateResult::Updated == ctx.userDatabase.updateUser(
         user.userId(),
         "",
         "",

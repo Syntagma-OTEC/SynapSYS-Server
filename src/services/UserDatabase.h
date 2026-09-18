@@ -113,7 +113,25 @@ namespace synapsys::services {
 
         User getUser(uint64_t userId);
 
-        bool updateUser(
+        /**
+         * @enum UpdateResult
+         * @brief Outcome of updateUser().
+         *
+         * A bool could not distinguish "changed nothing" from "changed
+         * something", and callers treated both as success - which is what let
+         * a missing authorization check in the profile-update handler become
+         * a privilege escalation. Callers that genuinely do not care may
+         * compare against UpdateResult::Updated.
+         */
+        enum class UpdateResult {
+            Updated,        ///< At least one field changed and was committed.
+            NoChange,       ///< Valid request, but every field already matched.
+            NotFound,       ///< No active user with that id.
+            WrongPassword,  ///< Password change requested, current password did not match.
+            Failed          ///< Transaction, constraint or query error - see the log.
+        };
+
+        UpdateResult updateUser(
             uint64_t userId,
             const std::string& oldPassword,
             const std::string& newUsername,
