@@ -1,0 +1,125 @@
+# Security
+
+## Reporting a vulnerability
+
+Email **security@syntagma.site** with a description, affected version, and
+reproduction steps if you have them. Please do not open a public issue for
+anything that could affect running instances.
+
+Expect an acknowledgement within 72 hours. If a fix is warranted, you will be
+told when it ships. Credit is offered unless you'd rather stay anonymous.
+
+---
+
+## What the server can and cannot see
+
+This is the part worth reading carefully. SynapSYS is **not uniformly
+end-to-end encrypted**, and the difference matters.
+
+### Direct messages — the server cannot read them
+
+DMs are end-to-end encrypted between the two clients. The server relays
+ciphertext and has no key material capable of decrypting it.
+
+- Session keys are agreed with an X3DH-style handshake (X25519 identity key,
+  signed prekey, and a one-time prekey where available), run entirely between
+  the two clients. The derived key never crosses the wire.
+- Message content is sealed with XChaCha20-Poly1305. Sender, recipient and
+  timestamp are bound in as associated data, so the server cannot replay a
+  message into a different conversation or alter its timestamp without the
+  recipient's client rejecting it.
+- When the recipient is offline and has mailbox delivery enabled, the
+  ciphertext is queued server-side and deleted once delivered. It is a queue,
+  not a log — it drains to empty.
+- The server does learn **metadata**: who is messaging whom, when, and roughly
+  how much. This is not hidden.
+
+### Channel messages — the server CAN read them
+
+Messages in channels are **not** end-to-end encrypted.
+
+- They are encrypted in transit: every connection runs X25519 key agreement
+  and XChaCha20-Poly1305, so a network observer sees nothing useful.
+- Message content is additionally obfuscated with an internal transform keyed
+  per channel — but **the server issues that key**, so the server can reverse
+  it. That transform is obfuscation, not a security boundary, and is not
+  intended as one.
+- Channel messages are stored server-side in MongoDB.
+
+**In plain terms: the operator of a SynapSYS server can read every channel
+message on it, and cannot read any direct message.** If you are self-hosting,
+you are that operator. If you are joining someone else's server, you are
+trusting them with your channel messages.
+
+### What is stored on your own device
+
+Under your user data directory, sealed at rest with Argon2id + XSalsa20-Poly1305
+keyed from your account password:
+
+| File | Contents |
+|---|---|
+| `dm_identity_<accountId>.json` | Your long-term DM keypairs |
+| `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
+| `dm_session_<accountId>_<peer>.json` | Agreed session key per conversation |
+| `dm_history_<accountId>_<peer>.json` | Message history, if the conversation is not ephemeral |
+| `known_servers.json` | Pinned server identity keys (not secret) |
+| `saved_servers.json` | Saved connections (not secret) |
+
+Conversations opened in **ephemeral mode** are never written to disk — they
+exist only in memory for the lifetime of the session. That means "not
+persisted", not "cryptographically unrecoverable from RAM".
+
+---
+
+## Server identity and trust
+
+Each server has a long-term Ed25519 identity key and signs a client-supplied
+nonce during the handshake, so the connection cannot be silently
+man-in-the-middled by someone who does not hold that key.
+
+Trust is **trust-on-first-use**: the first time you connect, the client shows
+the server's fingerprint and asks you to confirm it. It is pinned from then on,
+and the client refuses to connect and warns loudly if it ever changes. Compare
+that fingerprint out-of-band with the operator the first time if you can.
+
+---
+
+## Known limitations
+
+These are real and currently unaddressed. They are listed because you should
+be able to make an informed decision, not because they are acceptable forever.
+
+**No forward secrecy for DMs.** Each conversation uses one session key for its
+entire lifetime. If that key is ever compromised, every message in the
+conversation back to its start can be decrypted. A ratcheting scheme is the
+fix and is planned, not implemented.
+
+**No identity verification for DMs.** There is no safety-number or fingerprint
+comparison for another user's DM identity key. The client verifies that a key
+bundle is signed by the pinned server, but a malicious or compromised server
+operator could hand you a substituted identity key for a user and read DMs
+intended for them. This is the most significant open gap, and closing it is
+the next planned security change.
+
+**Channel messages are readable by the operator.** Covered above. This is a
+design property, not a bug, but it is easy to assume otherwise.
+
+**Password material is reused across purposes.** The value sent to the server
+at login is also what seals your local key stores. A compromised server plus
+access to your device files is therefore a full compromise, where it should
+require only one of the two.
+
+**Metadata is not protected.** Who talks to whom, when, how often, presence,
+and channel membership are all visible to the server.
+
+---
+
+## Out of scope
+
+- A compromised or malicious **device**. If someone controls your machine, they
+  have your keys.
+- A **malicious server operator reading channel messages** — that is documented
+  behaviour, not a vulnerability.
+- Denial of service through resource exhaustion by an authenticated user on an
+  instance you control. Report it anyway if it is trivial to trigger.
+- Anything requiring physical access to the server host.
