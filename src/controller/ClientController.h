@@ -67,6 +67,8 @@ private:
     /// notifies the presence manager if the client had logged in.
     void cleanupOnDisconnect();
 
+    static constexpr int kMaxBufferSize = 10 * 1024 * 1024;
+
     SocketType socket;
     ServerContext& context;
     PresenceController* presenceController;

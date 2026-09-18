@@ -67,8 +67,7 @@ bool ClientController::performHandshake() {
         }
         dataBuffer.append(buffer, bytesRecv);
 
-        constexpr size_t MAX_BUFFER_SIZE = 10 * 1024 * 1024;
-        if (static_cast<size_t>(dataBuffer.size()) > MAX_BUFFER_SIZE) {
+        if (dataBuffer.size() > kMaxBufferSize) {
             std::cerr << "Client " << socket << " exceeded buffer limit, disconnecting.";
             close(socket);
             return false;
@@ -152,6 +151,12 @@ void ClientController::processMessages() {
         }
 
         dataBuffer.append(buffer, bytesRecv);
+
+        if (dataBuffer.size() > kMaxBufferSize) {
+            std::cerr << "Client " << socket << " exceeded buffer limit, disconnecting.\n";
+            close(socket);
+            break;
+        }
 
         SecureRequest req;
 
