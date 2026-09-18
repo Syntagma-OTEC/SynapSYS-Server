@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../model/ServerContext.h"
+#include "handlers/RecoveryHandler.h"
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -88,7 +89,8 @@ namespace synapsys::controller {
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
 
-        QHash<QString, QString> pendingChallenges;
+        /** @brief Owns the recovery flows and their pending-challenge state. */
+        RecoveryHandler recovery_;
 
         /**
          * @brief Checks whether the client is authenticated.
