@@ -1,6 +1,7 @@
 #include "CommandController.h"
 #include "handlers/HandlerSupport.h"
 #include "handlers/AuthHandler.h"
+#include "handlers/DMHandler.h"
 #include "handlers/RecoveryHandler.h"
 #include "handlers/ModerationHandler.h"
 
@@ -25,7 +26,7 @@ using synapsys::controller::CommandController;
 using synapsys::services::InviteResult;
 
 CommandController::CommandController(ServerContext& context)
-    : ctx(context), recovery_(context), moderation_(context), auth_(context) {}
+    : ctx(context), recovery_(context), moderation_(context), auth_(context), dm_(context) {}
 
 void CommandController::handleLogin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     auth_.handleLogin(message, clientSocket, client, secureLayer);
@@ -297,418 +298,58 @@ void CommandController::handleTypingStatus(const std::string &message, SocketTyp
 }
 
 void CommandController::handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-
-    QString dhPubKeyHex   = doc.object()["publicKey"].toString().trimmed();
-    QString signPubKeyB64 = doc.object()["signPublicKey"].toString().trimmed();
-    if (dhPubKeyHex.isEmpty() || signPubKeyB64.isEmpty()) return;
-
-    ctx.userDatabase.setDmIdentityKeys(static_cast<uint64_t>(client.user.userId()), dhPubKeyHex, signPubKeyB64);
+    dm_.handleDmIdentityUpload(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    uint64_t userId = static_cast<uint64_t>(client.user.userId());
-
-    if (obj.contains("spk") && obj["spk"].isObject()) {
-        QJsonObject spkObj = obj["spk"].toObject();
-        qint64 keyId       = spkObj["keyId"].toString().toLongLong();
-        QString pubKey     = spkObj["publicKey"].toString();
-        QString sig        = spkObj["signature"].toString();
-        qint64 createdAtMs = spkObj["createdAtMs"].toString().toLongLong();
-        if (keyId != 0 && !pubKey.isEmpty() && !sig.isEmpty())
-            ctx.userDatabase.upsertSignedPrekey(userId, keyId, pubKey, sig, createdAtMs);
-    }
-
-    if (obj.contains("opks") && obj["opks"].isArray()) {
-        QVector<QPair<qint64, QString>> keys;
-        for (const QJsonValue& v : obj["opks"].toArray()) {
-            if (!v.isObject()) continue;
-            QJsonObject o = v.toObject();
-            qint64 keyId   = o["keyId"].toString().toLongLong();
-            QString pubKey = o["publicKey"].toString();
-            if (keyId != 0 && !pubKey.isEmpty())
-                keys.push_back({keyId, pubKey});
-        }
-        if (!keys.isEmpty())
-            ctx.userDatabase.insertOneTimePrekeys(userId, keys);
-    }
+    dm_.handlePrekeyUpload(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QString requesterKey = QString::number(client.user.userId());
-    if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
-        int wait = ctx.services.prekeyLimiter.secondsUntilUnlocked(requesterKey);
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
-        return;
-    }
-    ctx.services.prekeyLimiter.recordFailure(requesterKey);   // count this request toward the window
-
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
-
-    QString userIdStr = doc.object()["userId"].toString().trimmed();
-    bool ok = false;
-    uint64_t targetUserId = userIdStr.toULongLong(&ok);
-    if (!ok || targetUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
-        return;
-    }
-
-    auto identity = ctx.userDatabase.getDmIdentityKeys(targetUserId);
-    if (!identity.found) {
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 1, {{"error", "NO_DM_IDENTITY"}});
-        return;
-    }
-
-    qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
-
-    QByteArray payload;
-    payload += userIdStr.toUtf8();
-    payload += QByteArray::fromHex(identity.dhPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(identity.signPublicKey.toLatin1());
-    payload += QByteArray::number(timestampMs);
-    QByteArray signature = ctx.services.identity.sign(payload);
-
-    QJsonObject out;
-    out["status"]          = "success";
-    out["userId"]          = userIdStr;
-    out["dhPublicKey"]     = identity.dhPublicKey;               // hex, matches legacy format
-    out["signPublicKey"]   = identity.signPublicKey;              // base64
-    out["timestamp"]       = QString::number(timestampMs);
-    out["serverSignature"] = QString::fromLatin1(signature.toBase64());
-
-    secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 0, out);
+    dm_.handleDmIdentityRequest(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QString requesterKey = QString::number(client.user.userId());
-    if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
-        int wait = ctx.services.prekeyLimiter.secondsUntilUnlocked(requesterKey);
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfter", wait}});
-        return;
-    }
-    ctx.services.prekeyLimiter.recordFailure(requesterKey);
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
-    }
-
-    QString userIdStr = doc.object()["userId"].toString().trimmed();
-    bool ok = false;
-    uint64_t targetUserId = userIdStr.toULongLong(&ok);
-    if (!ok || targetUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
-        return;
-    }
-
-    auto bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId);
-    if (!bundle.found) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}});
-        return;
-    }
-
-    qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
-
-    QByteArray payload;
-    payload += userIdStr.toUtf8();
-    payload += QByteArray::fromHex(bundle.dhPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(bundle.signPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(bundle.spkPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(bundle.spkSignature.toLatin1());
-    payload += QByteArray::number(bundle.spkKeyId);
-    if (bundle.hasOpk) {
-        payload += QByteArray::fromBase64(bundle.opkPublicKey.toLatin1());
-        payload += QByteArray::number(bundle.opkKeyId);
-    }
-    payload += QByteArray::number(timestampMs);
-    QByteArray signature = ctx.services.identity.sign(payload);
-
-    QJsonObject spkOut;
-    spkOut["keyId"]     = QString::number(bundle.spkKeyId);
-    spkOut["publicKey"] = bundle.spkPublicKey;
-    spkOut["signature"] = bundle.spkSignature;
-
-    QJsonObject out;
-    out["status"]        = "success";
-    out["userId"]        = userIdStr;
-    out["dhPublicKey"]   = bundle.dhPublicKey;
-    out["signPublicKey"] = bundle.signPublicKey;
-    out["spk"]           = spkOut;
-    if (bundle.hasOpk) {
-        QJsonObject opkOut;
-        opkOut["keyId"]     = QString::number(bundle.opkKeyId);
-        opkOut["publicKey"] = bundle.opkPublicKey;
-        out["opk"] = opkOut;
-    }
-    out["timestamp"]       = QString::number(timestampMs);
-    out["serverSignature"] = QString::fromLatin1(signature.toBase64());
-
-    secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 0, out);
+    dm_.handlePrekeyBundleRequest(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    QString ciphertext   = obj["ciphertext"].toString();
-    QString nonce        = obj["nonce"].toString();
-    qint64 timestampMs   = obj["timestamp"].toString().toLongLong();
-
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || ciphertext.isEmpty() || nonce.isEmpty()) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"] = QString::number(fromUserId);
-    relayPayload["ciphertext"] = ciphertext;
-    relayPayload["nonce"]      = nonce;
-    relayPayload["timestamp"]  = QString::number(timestampMs);
-
-    bool delivered = false;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
-            auto it = ctx.state.secureLayers.find(c.socket);
-            if (it == ctx.state.secureLayers.end()) break;
-            it->second->sendSecure(c.socket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
-            delivered = true;
-            break;
-        }
-    }
-
-    if (!delivered) {
-        if (ctx.userDatabase.getDmMailboxPreference(toUserId)) {
-            ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs);
-        } else {
-            secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
-                {{"error", "RECIPIENT_OFFLINE_NO_MAILBOX"}, {"toUserId", toUserIdStr}});
-        }
-    }
+    dm_.handleDmMessageSend(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-
-    bool enabled = doc.object()["enabled"].toBool(true);
-    ctx.userDatabase.setDmMailboxPreference(static_cast<uint64_t>(client.user.userId()), enabled);
-    client.user.setDmMailboxEnabled(enabled);   // keep the in-memory Client copy in sync too
+    dm_.handleDmMailboxPrefUpdate(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    uint64_t userId = static_cast<uint64_t>(client.user.userId());
-
-    int opkCount = ctx.userDatabase.countOneTimePrekeys(userId);
-    secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
-
-    auto pendingControl = ctx.userDatabase.drainDmControlMailbox(userId);
-    for (const auto& m : pendingControl) {
-        quint32 magic = MAGIC_DM_REQUEST;
-        if (m.kind == "ACCEPT")      magic = MAGIC_DM_REQUEST_ACCEPT;
-        else if (m.kind == "REJECT") magic = MAGIC_DM_REQUEST_REJECT;
-        else if (m.kind == "END")    magic = MAGIC_DM_SESSION_END;
-        else if (m.kind == "EDIT")   magic = MAGIC_DM_MESSAGE_EDIT_RECEIVE;
-        else if (m.kind == "DELETE") magic = MAGIC_DM_MESSAGE_DELETE_RECEIVE;
-        secureLayer->sendSecure(clientSocket, magic, 0, m.payload);
-    }
-
-    auto pendingMessages = ctx.userDatabase.drainDmMessageMailbox(userId);
-    for (const auto& m : pendingMessages) {
-        QJsonObject relayPayload;
-        relayPayload["fromUserId"] = QString::number(m.fromUserId);
-        relayPayload["ciphertext"] = m.ciphertext;
-        relayPayload["nonce"]      = m.nonce;
-        relayPayload["timestamp"]  = QString::number(m.timestampMs);
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
-    }
+    dm_.sendDmPostLoginData(clientSocket, client, secureLayer);
 }
 
 
 // Shared by all four DM control handlers below.
-void CommandController::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
-                                               const QString& kind, quint32 liveMagic,
-                                               const QJsonObject& relayPayload) {
-    bool delivered = false;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
-            auto it = ctx.state.secureLayers.find(c.socket);
-            if (it == ctx.state.secureLayers.end()) break;
-            it->second->sendSecure(c.socket, liveMagic, 0, relayPayload);
-            delivered = true;
-            break;
-        }
-    }
-    if (!delivered) {
-        ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload);
-    }
-}
 
 void CommandController::handleDmRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0) return;
-    if (!obj.contains("ephemeralPublicKey") || !obj.contains("spkKeyId")) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"]          = QString::number(fromUserId);
-    relayPayload["ephemeralPublicKey"]  = obj["ephemeralPublicKey"].toString();
-    relayPayload["spkKeyId"]            = obj["spkKeyId"].toString();
-    if (obj.contains("opkKeyId")) relayPayload["opkKeyId"] = obj["opkKeyId"].toString();
-    relayPayload["ephemeral"]           = obj["ephemeral"].toBool(false);
-
-    relayOrQueueDmControl(toUserId, fromUserId, "REQUEST", MAGIC_DM_REQUEST, relayPayload);
+    dm_.handleDmRequest(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmRequestAccept(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"] = QString::number(fromUserId);
-
-    relayOrQueueDmControl(toUserId, fromUserId, "ACCEPT", MAGIC_DM_REQUEST_ACCEPT, relayPayload);
+    dm_.handleDmRequestAccept(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmRequestReject(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"] = QString::number(fromUserId);
-
-    relayOrQueueDmControl(toUserId, fromUserId, "REJECT", MAGIC_DM_REQUEST_REJECT, relayPayload);
+    dm_.handleDmRequestReject(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"] = QString::number(fromUserId);
-
-    relayOrQueueDmControl(toUserId, fromUserId, "END", MAGIC_DM_SESSION_END, relayPayload);
+    dm_.handleDmSessionEnd(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    QString messageId   = obj["messageId"].toString().trimmed();
-    QString ciphertext  = obj["ciphertext"].toString();
-    QString nonce       = obj["nonce"].toString();
-
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || messageId.isEmpty() || ciphertext.isEmpty() || nonce.isEmpty()) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"] = QString::number(fromUserId);
-    relayPayload["messageId"]  = messageId;
-    relayPayload["ciphertext"] = ciphertext;
-    relayPayload["nonce"]      = nonce;
-    relayPayload["timestamp"]  = obj["timestamp"].toString();
-
-    relayOrQueueDmControl(toUserId, fromUserId, "EDIT", MAGIC_DM_MESSAGE_EDIT_RECEIVE, relayPayload);
+    dm_.handleDmMessageEdit(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleDmMessageDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!loginCheck(clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    QString messageId   = obj["messageId"].toString().trimmed();
-
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || messageId.isEmpty()) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"] = QString::number(fromUserId);
-    relayPayload["messageId"]  = messageId;
-
-    relayOrQueueDmControl(toUserId, fromUserId, "DELETE", MAGIC_DM_MESSAGE_DELETE_RECEIVE, relayPayload);
+    dm_.handleDmMessageDelete(message, clientSocket, client, secureLayer);
 }
 
 void CommandController::handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

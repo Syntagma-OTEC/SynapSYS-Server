@@ -9,6 +9,7 @@
 #include "handlers/RecoveryHandler.h"
 #include "handlers/ModerationHandler.h"
 #include "handlers/AuthHandler.h"
+#include "handlers/DMHandler.h"
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -80,7 +81,6 @@ namespace synapsys::controller {
         void handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, quint32 liveMagic, const QJsonObject& relayPayload);
 
         // Called once, right after a successful login: pushes the OPK count and
         // flushes anything that arrived for this user while they were offline.
@@ -99,6 +99,9 @@ namespace synapsys::controller {
 
         /** @brief Owns login, registration and profile updates. */
         AuthHandler auth_;
+
+        /** @brief Owns DM key distribution, session lifecycle and relay. */
+        DMHandler dm_;
 
         /**
          * @brief Checks whether the client is authenticated.
