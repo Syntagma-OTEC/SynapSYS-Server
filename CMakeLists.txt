@@ -176,3 +176,13 @@ install(DIRECTORY LICENSES/ DESTINATION licenses)
 if(ENABLE_PACKAGING)
     include(Packaging)
 endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+option(SYNAPSYS_BUILD_TESTS "Build the unit test suite" ON)
+
+if(SYNAPSYS_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
