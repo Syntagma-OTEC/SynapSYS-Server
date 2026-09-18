@@ -1,7 +1,7 @@
-# Third-Party Components — SynapSYS Client
+# Third-Party Components — SynapSYS Server
 
-SynapSYS Client is proprietary software.
-Copyright (c) 2026 Syntagma. All rights reserved. See `LICENSE`.
+SynapSYS Server is free software under the GNU Affero General Public License,
+version 3 or later. Copyright (c) 2026 Syntagma. See `LICENSE`.
 
 It incorporates the third-party components listed below. Full license texts
 are in the `licenses/` directory installed alongside the application.
@@ -60,6 +60,14 @@ Database access goes through Qt's QMYSQL SQL driver plugin, which is a
 `libqt6sql6-mysql` package on Debian/Ubuntu). Neither that plugin nor any
 MySQL or MariaDB client library is shipped in this package.
 
-This is deliberate. Oracle's libmysqlclient is GPLv2-with-FOSS-exception;
-bundling it would place this proprietary binary in scope of the GPL. Do not
-add it to the package.
+This is deliberate, and it stays deliberate now that the server is AGPL-3.0.
+The reason changed rather than went away: Oracle's libmysqlclient is
+GPLv2-with-FOSS-exception, and GPLv2-only is not compatible with AGPLv3 in
+either direction. Whether the FOSS Exception covers AGPL-3.0 depends on its
+current permitted-licence list, which is Oracle's to change — so relying on it
+would mean re-checking on every release.
+
+Keeping the driver a runtime dependency avoids the question entirely: the
+operator installs whichever build their distribution ships (Debian's
+`libqt6sql6-mysql` links MariaDB Connector/C, LGPL-2.1), and nothing about it
+is conveyed with this package. Do not add it.
