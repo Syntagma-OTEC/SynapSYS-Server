@@ -7,6 +7,7 @@
 
 #include "../model/ServerContext.h"
 #include "handlers/RecoveryHandler.h"
+#include "handlers/ModerationHandler.h"
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -91,6 +92,9 @@ namespace synapsys::controller {
 
         /** @brief Owns the recovery flows and their pending-challenge state. */
         RecoveryHandler recovery_;
+
+        /** @brief Owns role-checked actions against other accounts. */
+        ModerationHandler moderation_;
 
         /**
          * @brief Checks whether the client is authenticated.
