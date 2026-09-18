@@ -92,7 +92,7 @@ int Server::run(QCoreApplication& app) {
 
     // messageController_ and services_ are both ready now - build the shared
     // context bundle before anything downstream (PresenceController,
-    // ClientTask, ClientController, CommandController) needs it.
+    // ClientTask, ClientController, the command handlers) needs it.
     serverContext_.emplace(ServerContext{
         context_,
         userDatabase_,

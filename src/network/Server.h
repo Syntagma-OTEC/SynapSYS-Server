@@ -97,7 +97,7 @@ private:
 
     // Built once, after the members above exist: bundles everything
     // long-lived so downstream constructors (ClientTask, ClientController,
-    // CommandController, PresenceController...) take one reference instead
+    // the command handlers, PresenceController...) take one reference instead
     // of threading four+ separate ones through by hand. std::optional
     // because neither ServerServices nor ServerContext is default-
     // constructible (both hold references), and their real values aren't

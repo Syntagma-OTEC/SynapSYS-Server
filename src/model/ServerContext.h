@@ -2,7 +2,7 @@
 * @file ServerContext.h
  * @brief Bundles every long-lived, server-wide dependency into one object
  *        so it can be threaded through ClientTask -> ClientController ->
- *        CommandController / PresenceController as a single reference
+ *        the command handlers / PresenceController as a single reference
  *        instead of an ever-growing parameter list.
  * @author SashexSRB
  */

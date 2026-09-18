@@ -26,9 +26,11 @@ namespace synapsys::controller {
      * Sends MAGIC_ERROR / NOT_CONNECTED to the caller when it fails, so
      * handlers can simply `if (!requireLogin(...)) return;`.
      *
-     * Named requireLogin rather than loginCheck so it does not collide with
-     * CommandController's member of that name while the decomposition is in
-     * progress; the member now forwards here.
+     * Named requireLogin rather than loginCheck, the name it had as a
+     * CommandController member: during the decomposition an unqualified
+     * loginCheck inside that class would have found the member and hidden
+     * this function, so the forwarder would have recursed into itself. The
+     * class is gone now, but the name is the clearer of the two and stays.
      *
      * @return true if the request may proceed.
      */

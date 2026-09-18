@@ -22,7 +22,11 @@ ClientController::ClientController(
 ) : socket(clientSocket),
     context(context),
     presenceController(presenceController),
-    commandController(context),
+    auth_(context),
+    chat_(context),
+    dm_(context),
+    moderation_(context),
+    recovery_(context),
     user(),
     client(clientSocket, user),
     peerIp("unknown")
@@ -188,34 +192,39 @@ void ClientController::processMessages() {
 
 void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     switch (magic) {
-        case MAGIC_REGISTER:         commandController.handleRegister(messageStr, socket, peerIp, secureLayer.get());                       break;
-        case MAGIC_LOGIN:            handleLoginCommand(messageStr);                                                                        break;
-        case MAGIC_UPDATE:           commandController.handleUpdate(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_CHAT_SEND:        commandController.handleChat(messageStr, socket, client, secureLayer.get());                        break;
-        case MAGIC_CHANNEL_UPDATE:   commandController.handleChannelUpdates(messageStr, socket, secureLayer.get());                         break;
-        case MAGIC_CHANNEL_HISTORY:  commandController.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());                  break;
-        case MAGIC_RECOVERY_REQUEST: commandController.handleRecoveryRequest(messageStr, socket, secureLayer.get());                        break;
-        case MAGIC_RECOVERY_VERIFY:  commandController.handleRecoveryVerify(messageStr, socket, secureLayer.get());                         break;
-        case MAGIC_BACKUP_RECOVERY:  commandController.handleBackupCodeRecovery(messageStr, socket, secureLayer.get());                     break;
-        case MAGIC_MSG_EDIT:         commandController.handleMessageEdit(messageStr, socket, secureLayer.get());                            break;
-        case MAGIC_MSG_DELETE:       commandController.handleMessageDelete(messageStr, socket, secureLayer.get());                          break;
-        case MAGIC_TYPING_START:     commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), true);  break;
-        case MAGIC_TYPING_STOP:      commandController.handleTypingStatus(messageStr, socket, client, secureLayer.get(), false); break;
-        case MAGIC_DM_KEY_UPLOAD:          commandController.handleDmIdentityUpload(messageStr, socket, client, secureLayer.get());      break;
-        case MAGIC_PREKEY_UPLOAD:          commandController.handlePrekeyUpload(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_DM_IDENTITY_REQUEST:    commandController.handleDmIdentityRequest(messageStr, socket, client, secureLayer.get());     break;
-        case MAGIC_PREKEY_BUNDLE_REQUEST:  commandController.handlePrekeyBundleRequest(messageStr, socket, client, secureLayer.get());   break;
-        case MAGIC_DM_MESSAGE_SEND:        commandController.handleDmMessageSend(messageStr, socket, client, secureLayer.get());         break;
-        case MAGIC_DM_MAILBOX_PREF_UPDATE: commandController.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());   break;
-        case MAGIC_DM_REQUEST:             commandController.handleDmRequest(messageStr, socket, client, secureLayer.get());             break;
-        case MAGIC_DM_REQUEST_ACCEPT:      commandController.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());       break;
-        case MAGIC_DM_REQUEST_REJECT:      commandController.handleDmRequestReject(messageStr, socket, client, secureLayer.get());       break;
-        case MAGIC_DM_SESSION_END:         commandController.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());          break;
-        case MAGIC_USER_MGMT_ACTION:  handleUserManagementCommand(messageStr);                                                               break;
-        case MAGIC_DM_MESSAGE_EDIT:   commandController.handleDmMessageEdit(messageStr, socket, client, secureLayer.get());   break;
-        case MAGIC_DM_MESSAGE_DELETE: commandController.handleDmMessageDelete(messageStr, socket, client, secureLayer.get()); break;
-        case MAGIC_MSG_BULK_DELETE:   commandController.handleMessageBulkDelete(messageStr, socket, client, secureLayer.get()); break;
-        case MAGIC_MSG_BULK_MOVE:     commandController.handleMessageBulkMove(messageStr, socket, client, secureLayer.get());   break;
+        case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
+        case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;
+        case MAGIC_UPDATE:                 auth_.handleUpdate(messageStr, socket, client, secureLayer.get());                    break;
+
+        case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, secureLayer.get());                    break;
+        case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
+        case MAGIC_MSG_EDIT:               chat_.handleMessageEdit(messageStr, socket, secureLayer.get());                       break;
+        case MAGIC_MSG_DELETE:             chat_.handleMessageDelete(messageStr, socket, secureLayer.get());                     break;
+        case MAGIC_MSG_BULK_DELETE:        chat_.handleMessageBulkDelete(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_MSG_BULK_MOVE:          chat_.handleMessageBulkMove(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_TYPING_START:           chat_.handleTypingStatus(messageStr, socket, client, secureLayer.get(), true);        break;
+        case MAGIC_TYPING_STOP:            chat_.handleTypingStatus(messageStr, socket, client, secureLayer.get(), false);       break;
+
+        case MAGIC_DM_KEY_UPLOAD:          dm_.handleDmIdentityUpload(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_PREKEY_UPLOAD:          dm_.handlePrekeyUpload(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_DM_IDENTITY_REQUEST:    dm_.handleDmIdentityRequest(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_PREKEY_BUNDLE_REQUEST:  dm_.handlePrekeyBundleRequest(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_DM_MESSAGE_SEND:        dm_.handleDmMessageSend(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_DM_MAILBOX_PREF_UPDATE: dm_.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_DM_REQUEST:             dm_.handleDmRequest(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_DM_REQUEST_ACCEPT:      dm_.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_DM_REQUEST_REJECT:      dm_.handleDmRequestReject(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_DM_SESSION_END:         dm_.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_DM_MESSAGE_EDIT:        dm_.handleDmMessageEdit(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_DM_MESSAGE_DELETE:      dm_.handleDmMessageDelete(messageStr, socket, client, secureLayer.get());             break;
+
+        case MAGIC_USER_MGMT_ACTION:       handleUserManagementCommand(messageStr);                                              break;
+
+        case MAGIC_RECOVERY_REQUEST:       recovery_.handleRecoveryRequest(messageStr, socket, secureLayer.get());               break;
+        case MAGIC_RECOVERY_VERIFY:        recovery_.handleRecoveryVerify(messageStr, socket, secureLayer.get());                break;
+        case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, secureLayer.get());            break;
+
         default: {
             qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
             break;
@@ -224,16 +233,16 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
 }
 
 void ClientController::handleLoginCommand(const std::string& messageStr) {
-    commandController.handleLogin(messageStr, socket, client, secureLayer.get());
+    auth_.handleLogin(messageStr, socket, client, secureLayer.get());
 
     if (presenceController && !client.user.username().isEmpty()) {
         presenceController->userConnected(client.user);
-        commandController.sendDmPostLoginData(socket, client, secureLayer.get());
+        dm_.sendDmPostLoginData(socket, client, secureLayer.get());
     }
 }
 
 void ClientController::handleUserManagementCommand(const std::string& messageStr) {
-    commandController.handleUserManagementAction(messageStr, socket, client, secureLayer.get());
+    moderation_.handleUserManagementAction(messageStr, socket, client, secureLayer.get());
 
     if (presenceController) {
         presenceController->refreshUserList();

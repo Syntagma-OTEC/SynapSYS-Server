@@ -76,8 +76,8 @@ namespace synapsys::controller {
          * @brief Called once after a successful login: pushes the remaining
          *        one-time-prekey count and drains both offline mailboxes.
          *
-         * Invoked by ClientController rather than dispatched from a magic
-         * value, so CommandController keeps a forwarder for it.
+         * Invoked directly by ClientController once login succeeds, rather
+         * than dispatched from a magic value of its own.
          */
         void sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 

@@ -8,6 +8,14 @@
  * One instance is constructed per accepted socket (see ClientTask) and
  * is used exclusively by the worker thread that runs it - it is not
  * intended to be shared across threads.
+ *
+ * The five handlers below are the whole of the command surface. They were
+ * one class, CommandController, until it reached 1328 lines; it survived the
+ * decomposition for a while as a facade, but once every method on it was a
+ * one-line forwarder it only meant each new handler had to be declared in
+ * three places. It is gone, and dispatch() now names the owning handler
+ * directly - which also makes the switch below readable as a map of the
+ * protocol: any magic tells you at a glance which cluster answers it.
  */
 
 #pragma once
@@ -16,7 +24,11 @@
 #include "PresenceController.h"
 #include "../model/User.h"
 #include "../network/SecureLayer.h"
-#include "CommandController.h"
+#include "handlers/AuthHandler.h"
+#include "handlers/ChatHandler.h"
+#include "handlers/DMHandler.h"
+#include "handlers/ModerationHandler.h"
+#include "handlers/RecoveryHandler.h"
 
 #include <QByteArray>
 #include <QString>
@@ -57,7 +69,7 @@ private:
     void processMessages();
 
     /// Decodes one already-decrypted request body and routes it to the
-    /// matching CommandController handler.
+    /// handler that owns that magic.
     void dispatch(quint32 magic, const std::string& messageStr);
 
     void handleLoginCommand(const std::string& messageStr);
@@ -73,7 +85,16 @@ private:
     ServerContext& context;
     PresenceController* presenceController;
 
-    CommandController commandController;
+    // The command surface, one member per request cluster. All five are
+    // stateless apart from the shared ServerContext, except RecoveryHandler,
+    // which holds its own pending-challenge table - so these are per
+    // connection, not shared, and a challenge issued on one socket cannot be
+    // answered on another.
+    AuthHandler auth_;
+    ChatHandler chat_;
+    DMHandler dm_;
+    ModerationHandler moderation_;
+    RecoveryHandler recovery_;
 
     User user;
     model::Client client;

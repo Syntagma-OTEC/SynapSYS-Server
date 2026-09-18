@@ -2,8 +2,8 @@
  * @file ServerServices.h
  * @brief Bundles references to the server's long-lived singleton services
  *        (identity, invite codes, rate limiters) so they can be threaded
- *        through ClientTask/handleClient/CommandController as one object
- *        instead of an ever-growing param list.
+ *        through ClientTask/ClientController/the command handlers as one
+ *        object instead of an ever-growing param list.
  * @author SashexSRB
  */
 #pragma once
