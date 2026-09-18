@@ -98,7 +98,7 @@ namespace synapsys::services {
         std::mutex mutex_;
 
         static QString randomCode() {
-            // Uppercase alnum, ambiguous characters (0/O, 1/I/L) excluded on purpose,
+            // Uppercase alnum, ambiguous characters (0/O, 1/I) excluded on purpose,
             // since these codes get read aloud or typed by hand.
             static const QString alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
             QString out;
