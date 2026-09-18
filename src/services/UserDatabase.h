@@ -95,6 +95,13 @@ namespace synapsys::services {
          */
         bool initializeDatabase();
 
+        /**
+        * @brief Applies every migration newer than the recorded version.
+        *
+        * Must be called with the schema advisory lock held, on @p db - the
+        * same connection the lock was taken on.
+        */
+        bool runMigrations(QSqlDatabase& db);
 
         // --- User operations ---
         bool insertUser(const User& user);

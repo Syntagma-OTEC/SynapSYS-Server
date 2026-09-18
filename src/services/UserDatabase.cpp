@@ -1,4 +1,5 @@
 #include "UserDatabase.h"
+#include "SchemaMigrations.h"
 #include "../utils/AuthUtils.h"
 
 #include <QSqlQuery>
@@ -160,167 +161,118 @@ bool UserDatabase::initializeDatabase() {
     QSqlDatabase &db = guard.db();
 
     /*
-     * Users
-     *
-     * user_id is the application's stable identity and therefore the PK.
-     * This removes the redundant internal id/user_id relationship.
+     * GET_LOCK is scoped to one connection, so the lock, the version read and
+     * every migration have to run on this same one - do not call acquire()
+     * again below. Without it two instances starting together would both read
+     * the same version and both try to apply it.
      */
-    const char *usersSql = R"SQL(
-        CREATE TABLE IF NOT EXISTS users (
-            user_id              BIGINT UNSIGNED NOT NULL,
-            account_id            VARCHAR(32)     NOT NULL,
-            username              VARCHAR(255)    NOT NULL,
-            backup_codes          TEXT,
-            profile_picture       LONGTEXT,
-            hashed_password       VARCHAR(255)    NOT NULL,
+    QSqlQuery lock(db);
+    if (!lock.exec("SELECT GET_LOCK('synapsys_schema', 30)")
+        || !lock.next()
+        || lock.value(0).toInt() != 1) {
+        std::cerr << "initializeDatabase: timed out waiting for the schema "
+                     "lock; is another instance migrating?\n";
+        return false;
+        }
 
-            recovery_public_key   VARCHAR(64)     DEFAULT NULL,
+    const bool ok = runMigrations(db);
 
-            dm_public_key         VARCHAR(64)     DEFAULT NULL,
-            dm_sign_public_key    VARCHAR(64)     DEFAULT NULL,
+    QSqlQuery unlock(db);
+    unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
 
-            role                  VARCHAR(128)    NOT NULL DEFAULT 'member',
-            created_at            DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            is_active             TINYINT(1)      NOT NULL DEFAULT 1,
-            dm_mailbox_on        TINYINT(1)      NOT NULL DEFAULT 1,
+    return ok;
+}
 
-            PRIMARY KEY (user_id),
-            UNIQUE KEY uq_users_account_id (account_id),
-            UNIQUE KEY uq_users_username (username),
-            KEY idx_users_active (is_active)
-        ) ENGINE=InnoDB
-          DEFAULT CHARSET=utf8mb4
-          COLLATE=utf8mb4_general_ci
-    )SQL";
-
-    const char *signedPrekeysSql = R"SQL(
-        CREATE TABLE IF NOT EXISTS dm_signed_prekeys (
-            user_id              BIGINT UNSIGNED NOT NULL,
-
-            current_key_id       BIGINT UNSIGNED DEFAULT NULL,
-            current_public_key   VARCHAR(64)     DEFAULT NULL,
-            current_signature    VARCHAR(128)    DEFAULT NULL,
-            current_created_at   BIGINT UNSIGNED DEFAULT NULL,
-
-            previous_key_id      BIGINT UNSIGNED DEFAULT NULL,
-            previous_public_key  VARCHAR(64)     DEFAULT NULL,
-            previous_signature   VARCHAR(128)    DEFAULT NULL,
-            previous_created_at  BIGINT UNSIGNED DEFAULT NULL,
-
-            PRIMARY KEY (user_id),
-
-            CONSTRAINT fk_spk_user
-                FOREIGN KEY (user_id)
-                REFERENCES users(user_id)
-                ON DELETE CASCADE
-        ) ENGINE=InnoDB
-          DEFAULT CHARSET=utf8mb4
-          COLLATE=utf8mb4_general_ci
-    )SQL";
-
-    const char *oneTimePrekeysSql = R"SQL(
-        CREATE TABLE IF NOT EXISTS dm_one_time_prekeys (
-            user_id      BIGINT UNSIGNED NOT NULL,
-            key_id       BIGINT UNSIGNED NOT NULL,
-            public_key   VARCHAR(64)     NOT NULL,
-
-            PRIMARY KEY (user_id, key_id),
-
-            CONSTRAINT fk_opk_user
-                FOREIGN KEY (user_id)
-                REFERENCES users(user_id)
-                ON DELETE CASCADE
-        ) ENGINE=InnoDB
-          DEFAULT CHARSET=utf8mb4
-          COLLATE=utf8mb4_general_ci
-    )SQL";
-
-    const char *controlMailboxSql = R"SQL(
-        CREATE TABLE IF NOT EXISTS dm_control_mailbox (
-            id            BIGINT UNSIGNED AUTO_INCREMENT,
-            to_user_id    BIGINT UNSIGNED NOT NULL,
-            from_user_id  BIGINT UNSIGNED NOT NULL,
-            kind          VARCHAR(16) NOT NULL,
-            payload       TEXT NOT NULL,
-            created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-            PRIMARY KEY (id),
-            KEY idx_control_mailbox_recipient (to_user_id, id),
-
-            CONSTRAINT fk_control_mailbox_to
-                FOREIGN KEY (to_user_id)
-                REFERENCES users(user_id)
-                ON DELETE CASCADE,
-
-            CONSTRAINT fk_control_mailbox_from
-                FOREIGN KEY (from_user_id)
-                REFERENCES users(user_id)
-                ON DELETE CASCADE
-        ) ENGINE=InnoDB
-          DEFAULT CHARSET=utf8mb4
-          COLLATE=utf8mb4_general_ci
-    )SQL";
-
-    const char *messageMailboxSql = R"SQL(
-        CREATE TABLE IF NOT EXISTS dm_message_mailbox (
-            id            BIGINT UNSIGNED AUTO_INCREMENT,
-            to_user_id    BIGINT UNSIGNED NOT NULL,
-            from_user_id  BIGINT UNSIGNED NOT NULL,
-
-            ciphertext    TEXT NOT NULL,
-            nonce         VARCHAR(64) NOT NULL,
-            timestamp     BIGINT UNSIGNED NOT NULL,
-
-            created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-            PRIMARY KEY (id),
-            KEY idx_message_mailbox_recipient (to_user_id, id),
-
-            CONSTRAINT fk_message_mailbox_to
-                FOREIGN KEY (to_user_id)
-                REFERENCES users(user_id)
-                ON DELETE CASCADE,
-
-            CONSTRAINT fk_message_mailbox_from
-                FOREIGN KEY (from_user_id)
-                REFERENCES users(user_id)
-                ON DELETE CASCADE
-        ) ENGINE=InnoDB
-          DEFAULT CHARSET=utf8mb4
-          COLLATE=utf8mb4_general_ci
-    )SQL";
-
-    const struct {
-        const char *name;
-        const char *sql;
-    } tables[] = {
-        {"users", usersSql},
-        {"dm_signed_prekeys", signedPrekeysSql},
-        {"dm_one_time_prekeys", oneTimePrekeysSql},
-        {"dm_control_mailbox", controlMailboxSql},
-        {"dm_message_mailbox", messageMailboxSql}
-    };
-
+bool UserDatabase::runMigrations(QSqlDatabase &db) {
     /*
-     * InnoDB DDL is transactional-ish from the server's point of view but
-     * CREATE TABLE should still be handled as individual schema operations.
+     * One row per applied migration rather than a single "current version"
+     * value, so the table doubles as a record of when each change landed.
      */
-    for (const auto &table: tables) {
-        QSqlQuery query(db);
+    QSqlQuery createLedger(db);
+    if (!createLedger.exec(R"SQL(
+        CREATE TABLE IF NOT EXISTS schema_version (
+            version    INT          NOT NULL,
+            name       VARCHAR(128) NOT NULL,
+            applied_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (version)
+        ) ENGINE=InnoDB
+          DEFAULT CHARSET=utf8mb4
+          COLLATE=utf8mb4_general_ci
+    )SQL")) {
+        std::cerr << "migrations: cannot create schema_version: "
+                << qSqlError(createLedger).toStdString() << '\n';
+        return false;
+    }
 
-        if (!query.exec(table.sql)) {
-            std::cerr
-                    << "initializeDatabase failed on `"
-                    << table.name << "`: "
-                    << qSqlError(query).toStdString()
-                    << '\n';
+    QSqlQuery readVersion(db);
+    if (!readVersion.exec("SELECT COALESCE(MAX(version), 0) FROM schema_version")
+        || !readVersion.next()) {
+        std::cerr << "migrations: cannot read current schema version: "
+                << qSqlError(readVersion).toStdString() << '\n';
+        return false;
+    }
 
+    const int currentVersion = readVersion.value(0).toInt();
+    int applied = 0;
+
+    for (const Migration &migration: schemaMigrations()) {
+        if (migration.version <= currentVersion)
+            continue;
+
+        std::cout << "[INFO] Applying schema migration " << migration.version
+                << " (" << migration.name << ")\n";
+
+        for (const char *statement: migration.statements) {
+            QSqlQuery query(db);
+            if (query.exec(statement))
+                continue;
+
+            /*
+             * DDL implicitly commits, so anything that ran before this
+             * statement has already landed and cannot be rolled back. Refuse
+             * to start rather than serve requests against a half-migrated
+             * schema.
+             *
+             * The version is deliberately NOT recorded here, so once the
+             * migration is corrected it re-runs from its first statement -
+             * which is why every statement has to be idempotent.
+             */
+            std::cerr << "migrations: migration " << migration.version << " ("
+                    << migration.name << ") failed: "
+                    << qSqlError(query).toStdString() << '\n'
+                    << "migrations: the schema may be partially applied; "
+                       "resolve this before starting the server again.\n";
             return false;
         }
+
+        QSqlQuery record(db);
+        record.prepare(
+            "INSERT INTO schema_version (version, name) VALUES (:version, :name)"
+        );
+        record.bindValue(":version", migration.version);
+        record.bindValue(":name", QString::fromUtf8(migration.name));
+
+        if (!record.exec()) {
+            std::cerr << "migrations: migration " << migration.version
+                    << " applied but could not be recorded: "
+                    << qSqlError(record).toStdString() << '\n';
+            return false;
+        }
+
+        ++applied;
+    }
+
+    if (applied > 0) {
+        std::cout << "[INFO] Schema migrated to version "
+                << schemaMigrations().back().version
+                << " (" << applied << " migration(s) applied)\n";
+    } else {
+        std::cout << "[INFO] Schema up to date (version " << currentVersion << ")\n";
     }
 
     return true;
 }
+
 
 // ---------------------------------------------------------------------------
 // User operations
