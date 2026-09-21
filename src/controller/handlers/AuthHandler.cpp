@@ -7,7 +7,6 @@
 #include "../../utils/ImageUtils.h"
 
 #include <sodium.h>
-#include <unistd.h>          // close(), on the USER_EXISTS path
 #include <mutex>
 #include <QDateTime>
 #include <QJsonArray>
@@ -196,7 +195,9 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     } else {
         ctx.services.invites.release(inviteCode);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
-        close(clientSocket);
+        // No close() here: ClientController owns this socket and closes it once
+        // its loop ends. Closing it from under itself risks a double close, and
+        // with it a close() on a descriptor another thread has since reused.
     }
 }
 

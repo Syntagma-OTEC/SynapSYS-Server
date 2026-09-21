@@ -28,8 +28,9 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
 
     Message msg(client.user.username(), obj["content"].toString(), obj["channelId"].toString());
     msg.setUserId(static_cast<uint64_t>(client.user.userId()));
-    msg.setAuthorRole(client.user.role());
-
+    // Live rather than cached: this role is stored with the message, so a
+    // stale one is wrong in the history for good, not just on screen.
+    msg.setAuthorRole(model::roleToString(currentRole(ctx, static_cast<uint64_t>(client.user.userId()))));
     ctx.messageController.handleClientMessage(msg);
 }
 
@@ -172,13 +173,11 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     }
 
     uint64_t requesterUserId = 0;
-    QString requesterRoleStr;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (const auto& c : ctx.state.clients) {
             if (c.socket == clientSocket) {
-                requesterUserId  = static_cast<uint64_t>(c.user.userId());
-                requesterRoleStr = c.user.role();
+                requesterUserId = static_cast<uint64_t>(c.user.userId());
                 break;
             }
         }
@@ -187,6 +186,9 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "NOT_LOGGED_IN"}});
         return;
     }
+
+    // Identity comes from the connection, authority from the database.
+    const QString requesterRoleStr = model::roleToString(currentRole(ctx, requesterUserId));
 
     uint64_t authorUserId = ctx.messageController.getMessageAuthorUserId(messageId);
     if (authorUserId == 0) {
@@ -259,8 +261,8 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
     }
 
     using namespace synapsys::model;
-    Role requesterRole = roleFromString(client.user.role());
     uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
+    Role requesterRole = currentRole(ctx, requesterUserId);
 
     for (const auto& v : idsArray) {
         QString messageId = v.toString();
@@ -302,8 +304,7 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     }
 
     using namespace synapsys::model;
-    if (!roleAtLeast(roleFromString(client.user.role()), Role::Moderator)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+    if (!roleAtLeast(currentRole(ctx, static_cast<uint64_t>(client.user.userId())), Role::Moderator)) {        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
 

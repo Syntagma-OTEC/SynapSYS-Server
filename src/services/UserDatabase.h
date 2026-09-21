@@ -173,6 +173,18 @@ namespace synapsys::services {
 
         QString getRecoveryKey(const QString& accountId);
 
+        /**
+         * @brief The role currently recorded for @p userId.
+         *
+         * One indexed column read, deliberately not getUser() - that builds a
+         * whole User including the base64 avatar, which is far too much to pull
+         * on an authorisation check.
+         *
+         * @return The role string, or empty if no active user has that id.
+         *         Callers treat empty as "no privileges" rather than an error.
+         */
+        QString getUserRole(uint64_t userId);
+
         bool setUserRole(uint64_t userId, const QString& newRole);
         bool reactivateUser(qint64 userId);
 

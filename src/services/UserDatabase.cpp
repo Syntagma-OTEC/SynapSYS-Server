@@ -864,6 +864,30 @@ QString UserDatabase::getRecoveryKey(
     return query.value("recovery_public_key").toString();
 }
 
+QString UserDatabase::getUserRole(uint64_t userId) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+
+    QSqlQuery query(db);
+    query.prepare(R"SQL(
+        SELECT role
+        FROM users
+        WHERE user_id = :user_id
+          AND is_active = 1
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue(userId));
+
+    if (!query.exec()) {
+        qWarning()
+                << "getUserRole: query failed:"
+                << query.lastError().text();
+        return QString();
+    }
+    if (!query.next()) return QString();
+
+    return query.value("role").toString();
+}
+
 bool UserDatabase::setUserRole(
     uint64_t userId,
     const QString &newRole) {

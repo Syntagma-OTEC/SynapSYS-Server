@@ -26,4 +26,23 @@ namespace synapsys::controller {
         return true;
     }
 
+    model::Role currentRole(ServerContext& ctx, uint64_t userId) {
+        const QString role = ctx.userDatabase.getUserRole(userId);
+        if (role.isEmpty()) return model::Role::Member;
+        return model::roleFromString(role);
+    }
+
+    int syncRoleToLiveClients(ServerContext& ctx, uint64_t userId, const QString& newRole) {
+        int updated = 0;
+
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (auto& c : ctx.state.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) == userId) {
+                c.user.setRole(newRole);
+                ++updated;
+            }
+        }
+        return updated;
+    }
+
 } // namespace synapsys::controller

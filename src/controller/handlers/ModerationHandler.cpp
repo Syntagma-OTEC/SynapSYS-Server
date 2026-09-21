@@ -39,8 +39,9 @@ void ModerationHandler::handleUserManagementAction(
         return;
     }
 
-    Role requesterRole = roleFromString(client.user.role());
-    if (!roleCanPerform(requesterRole, action)) {
+    // Read live, not from client.user: a moderator demoted five seconds ago
+    // still carries the old role on their connection.
+    Role requesterRole = currentRole(ctx, static_cast<uint64_t>(client.user.userId()));    if (!roleCanPerform(requesterRole, action)) {
         secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
@@ -79,10 +80,12 @@ void ModerationHandler::handleUserManagementAction(
     switch (action) {
         case UserAction::Promote:
             success = ctx.userDatabase.setUserRole(targetUserId, roleToString(Role::Moderator));
+            if (success) syncRoleToLiveClients(ctx, targetUserId, roleToString(Role::Moderator));
             break;
 
         case UserAction::Demote:
             success = ctx.userDatabase.setUserRole(targetUserId, roleToString(Role::Member));
+            if (success) syncRoleToLiveClients(ctx, targetUserId, roleToString(Role::Member));
             break;
 
         case UserAction::Kick:

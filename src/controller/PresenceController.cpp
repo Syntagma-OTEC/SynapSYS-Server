@@ -85,6 +85,9 @@ void PresenceController::broadcastActiveUsers() const {
             auto it = context.state.secureLayers.find(client.socket);
             if (it == context.state.secureLayers.end() || !it->second) continue;
 
+            // The cached copy is fine here, and a database read per recipient
+            // per broadcast would not be: syncRoleToLiveClients keeps these
+            // entries current, and both it and this loop hold state.mutex.
             Role role = roleFromString(client.user.role());
 
             if (role == Role::Administrator)

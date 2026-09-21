@@ -12,6 +12,9 @@
 #pragma once
 
 #include "../../model/ServerContext.h"
+#include "src/model/Role.h"
+
+#include <QString>
 
 using synapsys::model::ServerContext;
 
@@ -36,4 +39,38 @@ namespace synapsys::controller {
      */
     bool requireLogin(ServerContext& ctx, SocketType clientSocket, SecureLayer* secureLayer);
 
+
+    /**
+     * @brief The user's role as the database currently has it.
+     *
+     * Every authorisation check must go through here rather than reading
+     * Client::user::role(). That field is a snapshot taken at login and copied
+     * per connection, so a user demoted mid-session keeps their old powers
+     * until they reconnect - which is a privilege-escalation window, not a
+     * staleness annoyance.
+     *
+     * Costs one indexed column read. Authorisation happens on moderation
+     * actions and message sends, not in any hot loop, and correctness here is
+     * worth more than the query.
+     *
+     * Fails closed: an unknown, deleted or deactivated user comes back as
+     * Role::Member, the lowest privilege, never as their last known role.
+     */
+    model::Role currentRole(ServerContext& ctx, uint64_t userId);
+
+    /**
+     * @brief Writes @p newRole into every live Client record for @p userId.
+     *
+     * ServerState::clients holds copies made at login (see AuthHandler's
+     * push_back), and they drive the roster broadcast - both who is listed with
+     * which role, and who counts as an administrator for the unredacted copy.
+     * Changing a role in the database does not touch them, so this does.
+     *
+     * Not a substitute for currentRole(): this keeps the display correct, that
+     * one keeps authorisation correct.
+     *
+     * @return How many live connections were updated. Zero is normal - the
+     *         target may simply be offline.
+     */
+    int syncRoleToLiveClients(ServerContext& ctx, uint64_t userId, const QString& newRole);
 }
