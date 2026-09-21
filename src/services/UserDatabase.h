@@ -151,6 +151,21 @@ namespace synapsys::services {
             const QString& code
         );
 
+
+        /**
+         * @brief Replaces every backup code for @p userId with @p hashedCodes.
+         *
+         * Used and unused codes alike are discarded - issuing a new set
+         * invalidates the old one entirely, which is the point. @p hashedCodes
+         * are Argon2 strings; the plaintext never reaches this class.
+         *
+         * @return false if the user does not exist or the write failed.
+         */
+        bool replaceBackupCodes(
+            uint64_t userId,
+            const QStringList& hashedCodes
+        );
+
         bool storeRecoveryKey(
             uint64_t userId,
             const QString& publicHexKey

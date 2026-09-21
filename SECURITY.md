@@ -77,7 +77,7 @@ random 32-byte master key:
 
 | File | Contents |
 |---|---|
-| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id from your account password |
+| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id — once from your password, once per unused backup code |
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_session_<accountId>_<peer>.json` | Agreed session key per conversation |
@@ -89,6 +89,24 @@ The indirection matters: the password wraps the master key, and the master key
 seals everything else. Changing your password rewrites only the vault file.
 Before this existed, every file was sealed directly from the password and a
 password change silently orphaned all of it.
+
+### The two recovery paths do different things, on purpose
+
+**Backup codes keep your messages.** Each unused code wraps the same master key,
+so recovering with one reopens it and everything sealed under it stays readable.
+The code's wrap is deleted as it is used, in step with the server consuming it —
+a spent code stops working locally too.
+
+**The seed phrase destroys them.** It is the nuclear option, and that is what the
+word means: it always works and it always costs you the history. On a successful
+seed-phrase recovery the client deletes the vault and every DM file for that
+account, and a new DM identity is generated at next login. Your peers will see a
+changed fingerprint.
+
+Use a backup code if you have one. Use the seed phrase when you do not.
+
+Accounts registered before this shipped have no backup-code wraps, so for them
+both paths behave like the seed phrase until codes are regenerated.
 
 Conversations opened in **ephemeral mode** are never written to disk — they
 exist only in memory for the lifetime of the session. That means "not
@@ -134,12 +152,14 @@ at login is also what unwraps your local master key. A compromised server plus
 access to your device files is therefore a full compromise, where it should
 require only one of the two.
 
-**Forgetting your password loses your direct messages.** The master key is
-wrapped by the password and by nothing else, so recovery — which by definition
-happens when the password is gone — cannot recover it. A second wrap derived
-from your seed phrase is planned and is what will fix this. Until it ships,
-recovering an account discards the DM identity, session keys and history stored
-on that device.
+**Seed-phrase recovery destroys your direct messages.** By design — see above.
+It is documented here rather than under a heading that implies it will be fixed,
+because it will not be.
+
+**Backup codes cannot yet be regenerated.** You get eight at registration and
+there is no way to issue more, so once they are spent the only route back into a
+locked-out account is the seed phrase, which costs you the DM history. Until
+regeneration exists, treat those eight codes as finite.
 
 **Metadata is not protected.** Who talks to whom, when, how often, presence,
 and channel membership are all visible to the server.

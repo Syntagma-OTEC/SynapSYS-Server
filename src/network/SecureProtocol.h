@@ -92,6 +92,8 @@
 // --- Recovery: backup code flow (0xBB) -----------------------------------------------
 #define MAGIC_BACKUP_RECOVERY            0x00BB0001  // client -> server
 #define MAGIC_BACKUP_RECOVERY_RESPONSE   0x10BB0001  // server -> client
+#define MAGIC_BACKUP_REGENERATE          0x00BB0002  // client -> server, authenticated: issue a fresh set
+#define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, the new plaintext codes
 
 // --- User management, admin only (0xDD) -----------------------------------------------
 #define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, promote/demote/kick/ban/unban/delete

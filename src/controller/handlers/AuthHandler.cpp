@@ -146,34 +146,12 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         accountId += QString("%1").arg(rawId[i], 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
 
-    // Generate 8 base32 backup codes, hash each with Argon2
-    static const char* base32Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     QStringList plainCodes;
     QStringList hashedCodes;
-
-    for (int i = 0; i < 8; i++) {
-        QString code;
-        unsigned char buf[10];
-        randombytes_buf(buf, sizeof(buf));
-        for (int j = 0; j < 10; j++)
-            code += base32Chars[buf[j] % 32];
-        // Format as XXXXX-XXXXX for readability
-        code.insert(5, '-');
-        plainCodes << code;
-
-        char hash[crypto_pwhash_STRBYTES];
-        std::string codeStd = code.toStdString();
-        if (crypto_pwhash_str(
-                hash,
-                codeStd.c_str(), codeStd.size(),
-                crypto_pwhash_OPSLIMIT_INTERACTIVE,
-                crypto_pwhash_MEMLIMIT_INTERACTIVE
-            ) != 0) {
-            ctx.services.invites.release(inviteCode);
-            secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
-            return;
-        }
-        hashedCodes << QString::fromStdString(std::string(hash));
+    if (!generateBackupCodes(plainCodes, hashedCodes)) {
+        ctx.services.invites.release(inviteCode);
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        return;
     }
 
     uint64_t userId = generateSnowflake();
@@ -286,5 +264,73 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             break;
     }
 }
+
+    void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket,
+                                              Client& client, SecureLayer* secureLayer)
+{
+    (void) message;   // no payload: the account is the one on this connection
+
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QStringList plainCodes;
+    QStringList hashedCodes;
+    if (!generateBackupCodes(plainCodes, hashedCodes)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1,
+                                {{"error", "SERVER_ERROR"}});
+        return;
+    }
+
+    if (!ctx.userDatabase.replaceBackupCodes(client.user.userId(), hashedCodes)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1,
+                                {{"error", "SERVER_ERROR"}});
+        return;
+    }
+
+    QJsonArray codesArray;
+    for (const QString& c : plainCodes)
+        codesArray.append(c);
+
+    QJsonObject payload;
+    payload["status"]      = "success";
+    payload["backupCodes"] = codesArray;
+    secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 0, payload);
+}
+
+bool AuthHandler::generateBackupCodes(QStringList& plainOut, QStringList& hashedOut) {
+    // 8 codes of 10 base32 characters - 50 bits each. The alphabet omits the
+    // characters that are easy to confuse when read off paper.
+    static const char* base32Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+    QStringList plain;
+    QStringList hashed;
+
+    for (int i = 0; i < 8; i++) {
+        QString code;
+        unsigned char buf[10];
+        randombytes_buf(buf, sizeof(buf));
+        for (int j = 0; j < 10; j++)
+            code += base32Chars[buf[j] % 32];
+        // Format as XXXXX-XXXXX for readability
+        code.insert(5, '-');
+        plain << code;
+
+        char hash[crypto_pwhash_STRBYTES];
+        std::string codeStd = code.toStdString();
+        if (crypto_pwhash_str(
+                hash,
+                codeStd.c_str(), codeStd.size(),
+                crypto_pwhash_OPSLIMIT_INTERACTIVE,
+                crypto_pwhash_MEMLIMIT_INTERACTIVE
+            ) != 0) {
+            return false;
+        }
+        hashed << QString::fromStdString(std::string(hash));
+    }
+
+    plainOut  = plain;
+    hashedOut = hashed;
+    return true;
+}
+
 
 } // namespace synapsys::controller

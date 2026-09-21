@@ -17,6 +17,7 @@
 #include "../../model/ServerContext.h"
 
 #include <QString>
+#include <QStringList>
 #include <string>
 
 using synapsys::model::ServerContext;
@@ -59,9 +60,34 @@ namespace synapsys::controller {
         void handleUpdate(const std::string& message, SocketType clientSocket,
                            Client& client, SecureLayer* secureLayer);
 
+        /**
+         * @brief Issues a fresh set of backup codes for the authenticated account.
+         *
+         * Replaces every existing code, used or unused. The plaintext set is
+         * returned to the caller once and never again - only Argon2 hashes are
+         * stored, exactly as at registration.
+         *
+         * The account is always the one on this connection; the request payload
+         * carries no identity.
+         */
+        void handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket,
+                                         Client& client, SecureLayer* secureLayer);
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
+
+        /**
+         * @brief Generates a fresh set of backup codes.
+         *
+         * @param plainOut  Receives the codes to show the user once.
+         * @param hashedOut Receives the Argon2 hashes to store.
+         * @return false if hashing failed, in which case neither list is usable.
+         *
+         * Shared by registration and regeneration so the two cannot drift - the
+         * alphabet, length and count are security-relevant and were previously
+         * inline in handleRegister.
+         */
+        static bool generateBackupCodes(QStringList& plainOut, QStringList& hashedOut);
     };
 
 }

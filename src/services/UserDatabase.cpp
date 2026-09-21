@@ -769,6 +769,53 @@ bool UserDatabase::verifyAndConsumeBackupCode(
     );
 }
 
+bool UserDatabase::replaceBackupCodes(
+    uint64_t userId,
+    const QStringList &hashedCodes) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+
+    QJsonArray codes;
+    for (const QString &hash: hashedCodes)
+        codes.append(hash);
+
+    QSqlQuery update(db);
+    update.prepare(R"SQL(
+        UPDATE users
+        SET backup_codes = :codes
+        WHERE user_id = :user_id
+          AND is_active = 1
+    )SQL");
+
+    update.bindValue(
+        ":codes",
+        QString::fromUtf8(
+            QJsonDocument(codes)
+            .toJson(QJsonDocument::Compact)
+        )
+    );
+    update.bindValue(":user_id", QVariant::fromValue(userId));
+
+    if (!update.exec()) {
+        qWarning()
+                << "replaceBackupCodes: update failed:"
+                << update.lastError().text();
+        return false;
+    }
+
+    // numRowsAffected() is 0 when the stored JSON happens to be identical,
+    // which cannot occur here - the codes are freshly random - so 0 means the
+    // user id matched nothing active.
+    if (update.numRowsAffected() != 1) {
+        qWarning()
+                << "replaceBackupCodes: no active user with id"
+                << userId;
+        return false;
+    }
+
+    return true;
+}
+
 bool UserDatabase::storeRecoveryKey(
     uint64_t userId,
     const QString &publicKeyHex) {
