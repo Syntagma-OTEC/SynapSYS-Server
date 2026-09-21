@@ -41,7 +41,8 @@ void ModerationHandler::handleUserManagementAction(
 
     // Read live, not from client.user: a moderator demoted five seconds ago
     // still carries the old role on their connection.
-    Role requesterRole = currentRole(ctx, static_cast<uint64_t>(client.user.userId()));    if (!roleCanPerform(requesterRole, action)) {
+    Role requesterRole = currentRole(ctx, static_cast<uint64_t>(client.user.userId()));
+    if (!roleCanPerform(requesterRole, action)) {
         secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }

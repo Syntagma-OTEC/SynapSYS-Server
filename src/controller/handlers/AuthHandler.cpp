@@ -218,6 +218,17 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     QString currentPwd = obj.value("current").toString();
     QString newPwd = obj.value("new").toString();
     QString avatar = obj.value("avatar").toString();
+    
+    // An avatar is copied into every roster broadcast, so an oversized one is
+    // a cost every connected client pays on every presence change - and an
+    // unbounded one is a denial of service any account can mount. 256 KiB of
+    // base64 leaves ample room for the 256x256 PNG the client now sends.
+    static constexpr int kMaxAvatarBase64 = 256 * 1024;
+    if (avatar.size() > kMaxAvatarBase64) {
+        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+            {{"error", "AVATAR_TOO_LARGE"}});
+        return;
+    }
 
     std::string argon2NewPwd = "";
     if (!newPwd.isEmpty()) {
@@ -241,6 +252,11 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     switch (result) {
         case UserDatabase::UpdateResult::Updated:
             client.user = ctx.userDatabase.getUser(userId);
+            // The line above fixes this connection's copy. ServerState holds a
+            // separate one per login, and that is the one the roster is built
+            // from - without this, everyone else keeps seeing the old username
+            // and avatar until this user reconnects.
+            syncUserToLiveClients(ctx, static_cast<uint64_t>(userId), client.user);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
                 {{"status", "success"}, {"user", client.user.toJsonObject()}});
             break;

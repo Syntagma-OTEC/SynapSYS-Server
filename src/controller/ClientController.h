@@ -73,6 +73,11 @@ private:
     void dispatch(quint32 magic, const std::string& messageStr);
 
     void handleLoginCommand(const std::string& messageStr);
+
+    /// Applies a profile update, then rebroadcasts the roster so everyone
+    /// else's copy of this user's name and avatar catches up.
+    void handleUpdateCommand(const std::string& messageStr);
+
     void handleUserManagementCommand(const std::string& messageStr);
 
     /// Removes this connection's state from the shared ServerState and

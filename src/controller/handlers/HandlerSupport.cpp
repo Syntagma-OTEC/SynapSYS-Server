@@ -45,4 +45,17 @@ namespace synapsys::controller {
         return updated;
     }
 
+    int syncUserToLiveClients(ServerContext& ctx, uint64_t userId, const model::User& user) {
+        int updated = 0;
+
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (auto& c : ctx.state.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) == userId) {
+                c.user = user;
+                ++updated;
+            }
+        }
+        return updated;
+    }
+
 } // namespace synapsys::controller

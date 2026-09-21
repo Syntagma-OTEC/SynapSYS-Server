@@ -194,8 +194,7 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     switch (magic) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
         case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;
-        case MAGIC_UPDATE:                 auth_.handleUpdate(messageStr, socket, client, secureLayer.get());                    break;
-
+        case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
         case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, secureLayer.get());                    break;
         case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
@@ -239,6 +238,17 @@ void ClientController::handleLoginCommand(const std::string& messageStr) {
     if (presenceController && !client.user.username().isEmpty()) {
         presenceController->userConnected(client.user);
         dm_.sendDmPostLoginData(socket, client, secureLayer.get());
+    }
+}
+
+void ClientController::handleUpdateCommand(const std::string& messageStr) {
+    auth_.handleUpdate(messageStr, socket, client, secureLayer.get());
+
+    // Unconditional, like the user-management path: broadcastActiveUsers
+    // compares against the last payload it sent and returns early when nothing
+    // changed, so a rejected update or a password-only one costs nothing.
+    if (presenceController) {
+        presenceController->refreshUserList();
     }
 }
 

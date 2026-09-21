@@ -73,4 +73,19 @@ namespace synapsys::controller {
      *         target may simply be offline.
      */
     int syncRoleToLiveClients(ServerContext& ctx, uint64_t userId, const QString& newRole);
+
+
+    /**
+     * @brief Replaces the whole cached User record for every live connection
+     *        belonging to @p userId.
+     *
+     * Same problem as syncRoleToLiveClients and the same reason - the copies in
+     * ServerState::clients are what the roster is built from - but for a change
+     * the caller already holds a fresh record for. Use this when you have the
+     * updated User in hand; use syncRoleToLiveClients when only the role moved
+     * and re-reading the row would be wasted work.
+     *
+     * @return How many live connections were updated.
+     */
+    int syncUserToLiveClients(ServerContext& ctx, uint64_t userId, const model::User& user);
 }
