@@ -80,6 +80,7 @@ random 32-byte master key:
 | `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id — once from your password, once per unused backup code |
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
+| `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
 | `dm_session_<accountId>_<peer>.json` | Agreed session key per conversation |
 | `dm_history_<accountId>_<peer>.json` | Message history, if the conversation is not ephemeral |
 | `known_servers.json` | Pinned server identity keys (not secret) |
@@ -106,7 +107,9 @@ changed fingerprint.
 Use a backup code if you have one. Use the seed phrase when you do not.
 
 Accounts registered before this shipped have no backup-code wraps, so for them
-both paths behave like the seed phrase until codes are regenerated.
+both paths behave like the seed phrase. Generating a new set of codes from
+Edit Profile -> Security fixes that: the wraps are written from the fresh codes,
+and backup-code recovery starts preserving messages from then on.
 
 Conversations opened in **ephemeral mode** are never written to disk — they
 exist only in memory for the lifetime of the session. That means "not
@@ -137,12 +140,18 @@ entire lifetime. If that key is ever compromised, every message in the
 conversation back to its start can be decrypted. A ratcheting scheme is the
 fix and is planned, not implemented.
 
-**No identity verification for DMs.** There is no safety-number or fingerprint
-comparison for another user's DM identity key. The client verifies that a key
-bundle is signed by the pinned server, but a malicious or compromised server
-operator could hand you a substituted identity key for a user and read DMs
-intended for them. This is the most significant open gap, and closing it is
-the next planned security change.
+**DM identities are pinned, but first contact is still unverified.** The client
+now remembers each peer's DM identity key the first time it sees it and refuses
+to agree a new session key if it ever changes without you approving the change —
+the same trust-on-first-use rule it already applies to the server's own
+identity. A server that substitutes a key after you have talked to someone is
+caught.
+
+What pinning cannot catch is a substitution present from the very first
+exchange. A safety number is computed for every conversation and written to the
+log today; comparing it with the other person over a channel the server does
+not control is what rules that out, and surfacing it in the UI is the next
+planned change.
 
 **Channel messages are readable by the operator.** Covered above. This is a
 design property, not a bug, but it is easy to assume otherwise.
@@ -156,10 +165,10 @@ require only one of the two.
 It is documented here rather than under a heading that implies it will be fixed,
 because it will not be.
 
-**Backup codes cannot yet be regenerated.** You get eight at registration and
-there is no way to issue more, so once they are spent the only route back into a
-locked-out account is the seed phrase, which costs you the DM history. Until
-regeneration exists, treat those eight codes as finite.
+**Regenerating backup codes only rewraps this device.** The vault lives on the
+device you were logged in on when you generated them, so the new codes can only
+restore direct messages there. On any other device a recovery still starts from
+an empty vault - there is no cross-device sync of DM history.
 
 **Metadata is not protected.** Who talks to whom, when, how often, presence,
 and channel membership are all visible to the server.
