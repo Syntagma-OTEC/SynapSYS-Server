@@ -148,10 +148,12 @@ identity. A server that substitutes a key after you have talked to someone is
 caught.
 
 What pinning cannot catch is a substitution present from the very first
-exchange. A safety number is computed for every conversation and written to the
-log today; comparing it with the other person over a channel the server does
-not control is what rules that out, and surfacing it in the UI is the next
-planned change.
+exchange — there is nothing to compare the first key against. Every conversation
+therefore has a **safety number**, reachable from the conversation's context
+menu. Read it to the other person over something the server does not control; if
+you both see the same number, no key was substituted, and you can mark the
+conversation verified. Verified conversations show a tick in the list, and
+accepting a key change clears it.
 
 **Channel messages are readable by the operator.** Covered above. This is a
 design property, not a bug, but it is easy to assume otherwise.
