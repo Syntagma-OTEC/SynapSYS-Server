@@ -12,6 +12,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
+#include <QSet>
 #include <QStringList>
 
 using synapsys::services::InviteResult;
@@ -65,7 +67,7 @@ void AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     client.user = storedUser;
     QJsonObject payload;
     payload["status"] = "success";
-    payload["user"] = storedUser.toJsonObject();
+    payload["user"] = storedUser.toJsonObject(User::AvatarField::Inline);
 
     QJsonArray channelsArray = ctx.messageController.returnChannelStructure();
     payload["channels"] = channelsArray;
@@ -182,7 +184,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
         QJsonObject payload;
         payload["status"]    = "success";
-        payload["user"]      = user.toJsonObject();
+        payload["user"]      = user.toJsonObject(User::AvatarField::Inline);
         payload["accountId"] = accountId;
 
         // Send plain codes to client — shown once, never stored
@@ -258,7 +260,7 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             // and avatar until this user reconnects.
             syncUserToLiveClients(ctx, static_cast<uint64_t>(userId), client.user);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
-                {{"status", "success"}, {"user", client.user.toJsonObject()}});
+                {{"status", "success"}, {"user", client.user.toJsonObject(User::AvatarField::Inline)}});
             break;
 
         case UserDatabase::UpdateResult::NoChange:
@@ -266,7 +268,7 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             // already hold rather than an error the user cannot act on, and
             // skip the pointless re-read.
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
-                {{"status", "success"}, {"user", client.user.toJsonObject()}});
+                {{"status", "success"},{"user", client.user.toJsonObject(User::AvatarField::Inline)}});
             break;
 
         case UserDatabase::UpdateResult::WrongPassword:
@@ -282,9 +284,44 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     }
 }
 
-    void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket,
-                                              Client& client, SecureLayer* secureLayer)
-{
+void AuthHandler::handleAvatarRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(message).toUtf8());
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    QSet<QString> wanted;
+    for (const QJsonValue& v : doc.object().value("hashes").toArray()) {
+        const QString hash = v.toString();
+
+        // A hash is 64 lowercase hex characters and nothing else. Checked here
+        // rather than trusted to the bind, because a malformed entry costs a
+        // placeholder in the IN list either way and this keeps the query to
+        // values the index can actually match.
+        static const QRegularExpression hex(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+        if (!hex.match(hash).hasMatch()) continue;
+
+        wanted.insert(hash);
+        if (wanted.size() >= kMaxAvatarRequest) break;
+    }
+
+    QJsonObject avatars;
+    if (!wanted.isEmpty()) {
+        const QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(wanted);
+        for (auto it = found.constBegin(); it != found.constEnd(); ++it)
+            avatars[it.key()] = it.value();
+    }
+
+    // Hashes with no row are simply left out. The client records what it asked
+    // for and does not ask again, so an avatar that has since been replaced
+    // costs one unanswered request rather than a loop.
+    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", avatars}});
+}
+
+void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     (void) message;   // no payload: the account is the one on this connection
 
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;

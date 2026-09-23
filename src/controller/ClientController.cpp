@@ -225,6 +225,8 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, secureLayer.get());            break;
         case MAGIC_BACKUP_REGENERATE:      auth_.handleBackupCodeRegenerate(messageStr, socket, client, secureLayer.get());  break;
 
+        case MAGIC_AVATAR_REQUEST:         auth_.handleAvatarRequest(messageStr, socket, secureLayer.get());                    break;
+
         default: {
             qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
             break;

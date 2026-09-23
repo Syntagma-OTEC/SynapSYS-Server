@@ -199,15 +199,18 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     bool isOwnMessage = (authorUserId == requesterUserId);
 
     if (!isOwnMessage) {
-        User author = ctx.userDatabase.getUserAnyStatus(authorUserId);
-        if (author.userId() == 0) {
+        // The role and nothing else. This used to be getUserAnyStatus, which
+        // reads the avatar, the password hash and the backup codes to answer
+        // a question about one column.
+        const QString authorRoleStr = ctx.userDatabase.getUserRoleAnyStatus(authorUserId);
+        if (authorRoleStr.isEmpty()) {
             secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
             return;
         }
 
         using namespace synapsys::model;
         Role requesterRole = roleFromString(requesterRoleStr);
-        Role authorRole    = roleFromString(author.role());
+        Role authorRole    = roleFromString(authorRoleStr);
 
         if (!roleCanTarget(requesterRole, authorRole)) {
             secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
@@ -264,6 +267,13 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
     uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
     Role requesterRole = currentRole(ctx, requesterUserId);
 
+    // Up to kMaxBulk authorisation checks, and a bulk delete is nearly always
+    // one author's messages - so the same row would be read two hundred times.
+    // Empty string is cached too: it is the answer for a user who no longer
+    // exists, which is just as worth not re-asking.
+    QHash<uint64_t, QString> authorRoles;
+
+
     for (const auto& v : idsArray) {
         QString messageId = v.toString();
         if (messageId.isEmpty()) continue;
@@ -272,8 +282,13 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
         if (authorUserId == 0) continue;
 
         if (authorUserId != requesterUserId) {
-            User author = ctx.userDatabase.getUserAnyStatus(authorUserId);
-            if (author.userId() == 0 || !roleCanTarget(requesterRole, roleFromString(author.role())))
+            auto cached = authorRoles.constFind(authorUserId);
+            if (cached == authorRoles.constEnd())
+                cached = authorRoles.insert(
+                    authorUserId, ctx.userDatabase.getUserRoleAnyStatus(authorUserId));
+
+            if (cached.value().isEmpty() ||
+                !roleCanTarget(requesterRole, roleFromString(cached.value())))
                 continue;
         }
 

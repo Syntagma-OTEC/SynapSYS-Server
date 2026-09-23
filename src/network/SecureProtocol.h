@@ -27,11 +27,11 @@
 //   SEQ      - 2-byte sequence number, unique within DIR+CATEGORY
 //
 // Categories:
-//   0x01 auth            0x06 presence          0xBB backup recovery
+//   0x01 auth             0x06 presence          0xBB backup recovery
 //   0x02 registration     0x07 typing            0xCC message edit/delete
 //   0x03 profile/account  0x08 system/errors     0xDD user management (admin)
 //   0x04 chat/messaging   0xAA recovery (seed)   0xEE DM / E2E crypto
-//   0x05 channels
+//   0x05 channels         0xFA avatars
 // ============================================================================
 
 // --- Auth (0x01) ------------------------------------------------------------
@@ -135,6 +135,12 @@
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients
 
+// --- Avatars (0xFA) ---------------------------------------------------------
+// The roster names avatars by content hash instead of carrying them. A client
+// asks here for the images behind hashes it has never seen; everything it has
+// seen before it already holds on disk.
+#define MAGIC_AVATAR_REQUEST              0x00FA0001  // client -> server, {"hashes":[...]}
+#define MAGIC_AVATAR_RESPONSE             0x10FA0001  // server -> client, {"avatars":{hash: base64}}
 
 
 /**

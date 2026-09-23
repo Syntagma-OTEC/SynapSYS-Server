@@ -48,29 +48,6 @@ void MessageController::handleClientLoginMessage(const std::string& message) {
     broadcastPayload(payload, MAGIC_USER_STATUS_UPDATE);
 }
 
-// Handle active users update (now encrypted broadcast)
-void MessageController::handleClientSystemMessage(const std::string& rawMessage) {
-    if (rawMessage.empty()) return;
-
-    QByteArray jsonBytes = QByteArray::fromStdString(rawMessage);
-    QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
-
-    if (doc.isNull() || !doc.isObject()) {
-        qWarning() << "Invalid activity status JSON received in handler";
-        return;
-    }
-
-    QJsonObject payload = doc.object();
-
-    if (!payload.contains("activeUsers") || !payload["activeUsers"].isArray() ||
-        !payload.contains("inactiveUsers") || !payload["inactiveUsers"].isArray()) {
-        qWarning() << "Activity payload missing required arrays";
-        return;
-    }
-
-    broadcastPayload(payload, MAGIC_USER_LIST_UPDATE);
-}
-
 bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError) {
     outTempToReal.clear();
     outError.clear();

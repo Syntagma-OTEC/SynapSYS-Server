@@ -303,6 +303,7 @@ bool UserDatabase::insertUser(const User &user) {
             username,
             backup_codes,
             profile_picture,
+            profile_picture_hash,
             hashed_password,
             role,
             created_at,
@@ -314,6 +315,7 @@ bool UserDatabase::insertUser(const User &user) {
             :username,
             :backup_codes,
             :profile_picture,
+            :profile_picture_hash,
             :password,
             :role,
             :created_at,
@@ -326,6 +328,7 @@ bool UserDatabase::insertUser(const User &user) {
     query.bindValue(":username", user.username());
     query.bindValue(":backup_codes", codesJson);
     query.bindValue(":profile_picture", user.profilePicture());
+    query.bindValue(":profile_picture_hash", user.profilePictureHash());
     query.bindValue(":password", user.hashedPassword());
     query.bindValue(":role", user.role());
     query.bindValue(
@@ -453,12 +456,15 @@ std::vector<User> UserDatabase::getUsers() {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
+    // profile_picture_hash, not profile_picture. This runs on every presence
+    // change, for every user on the server; selecting the LONGTEXT here is the
+    // database half of the problem the hash exists to solve.
     query.prepare(R"SQL(
         SELECT
             user_id,
             account_id,
             username,
-            profile_picture,
+            profile_picture_hash,
             role,
             created_at,
             is_active
@@ -475,12 +481,12 @@ std::vector<User> UserDatabase::getUsers() {
     }
 
     while (query.next()) {
-        users.emplace_back(
+        User user(
             query.value("user_id").toLongLong(),
             query.value("user_id").toLongLong(),
             query.value("username").toString(),
             query.value("account_id").toString(),
-            query.value("profile_picture").toString(),
+            "",
             "",
             query.value("role").toString(),
             QDateTime::fromString(
@@ -489,9 +495,70 @@ std::vector<User> UserDatabase::getUsers() {
             ),
             query.value("is_active").toBool()
         );
+
+        user.setProfilePictureHash(
+            query.value("profile_picture_hash").toString()
+        );
+
+        users.push_back(user);
     }
 
     return users;
+}
+
+QHash<QString, QString> UserDatabase::getAvatarsByHash(
+    const QSet<QString> &hashes) {
+    QHash<QString, QString> result;
+
+    if (hashes.isEmpty())
+        return result;
+
+    QStringList placeholders;
+    placeholders.reserve(hashes.size());
+
+    int index = 0;
+
+    for (const QString &hash: hashes) {
+        Q_UNUSED(hash)
+        placeholders << QString(":h%1").arg(index++);
+    }
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    /*
+     * No DISTINCT and no GROUP BY: deduplication on a LONGTEXT would cost the
+     * server a temporary table, and the QHash below does it for free. Two
+     * users sharing a picture simply overwrite each other with the same bytes.
+     */
+    query.prepare(QString(R"SQL(
+        SELECT
+            profile_picture_hash,
+            profile_picture
+        FROM users
+        WHERE profile_picture_hash IN (%1)
+    )SQL").arg(placeholders.join(", ")));
+
+    index = 0;
+
+    for (const QString &hash: hashes)
+        query.bindValue(QString(":h%1").arg(index++), hash);
+
+    if (!query.exec()) {
+        qWarning() << "getAvatarsByHash failed:"
+                << query.lastError().text();
+        return result;
+    }
+
+    while (query.next()) {
+        const QString hash = query.value("profile_picture_hash").toString();
+        const QString image = query.value("profile_picture").toString();
+
+        if (!hash.isEmpty() && !image.isEmpty())
+            result.insert(hash, image);
+    }
+
+    return result;
 }
 
 bool UserDatabase::deactivateUser(const qint64 &userId) {
@@ -631,6 +698,12 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         qNewProfilePic != existingProfile) {
         fields << "profile_picture = ?";
         values << qNewProfilePic;
+
+        // Written here rather than left to a trigger or a computed column so
+        // that the one function both sides of the wire agree on is the only
+        // thing that ever produces this value.
+        fields << "profile_picture_hash = ?";
+        values << User::avatarHashOf(qNewProfilePic);
     }
 
     if (fields.isEmpty()) {
@@ -888,6 +961,29 @@ QString UserDatabase::getUserRole(uint64_t userId) {
     return query.value("role").toString();
 }
 
+QString UserDatabase::getUserRoleAnyStatus(uint64_t userId) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+
+    QSqlQuery query(db);
+    query.prepare(R"SQL(
+        SELECT role
+        FROM users
+        WHERE user_id = :user_id
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue(userId));
+
+    if (!query.exec()) {
+        qWarning()
+                << "getUserRoleAnyStatus: query failed:"
+                << query.lastError().text();
+        return QString();
+    }
+    if (!query.next()) return QString();
+
+    return query.value("role").toString();
+}
+
 bool UserDatabase::setUserRole(
     uint64_t userId,
     const QString &newRole) {
@@ -1032,7 +1128,7 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
             user_id,
             account_id,
             username,
-            profile_picture,
+            profile_picture_hash,
             role,
             created_at,
             is_active
@@ -1061,7 +1157,7 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
             query.value("user_id").toLongLong(),
             query.value("username").toString(),
             query.value("account_id").toString(),
-            query.value("profile_picture").toString(),
+            "",
             "",
             query.value("role").toString(),
             QDateTime::fromString(
@@ -1069,6 +1165,10 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
                 Qt::ISODate
             ),
             query.value("is_active").toBool()
+        );
+
+        user.setProfilePictureHash(
+            query.value("profile_picture_hash").toString()
         );
 
         result.insert(

@@ -64,12 +64,6 @@ namespace synapsys::controller {
         void handleClientLoginMessage(const std::string &message);
 
         /**
-         * @brief Handles system-related client messages.
-         * @param message System message payload.
-         */
-        void handleClientSystemMessage(const std::string &message);
-
-        /**
          * @brief Broadcasts a plain message to all connected clients.
          * @param message Message to broadcast.
          */

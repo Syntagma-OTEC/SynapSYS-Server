@@ -72,9 +72,27 @@ namespace synapsys::controller {
          */
         void handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket,
                                          Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Returns the avatar images behind a list of content hashes.
+         *
+         * The roster carries a hash per user rather than the image, so a client
+         * that has never seen one asks for it here and keeps it on disk
+         * afterwards. Nothing is disclosed that the caller was not already
+         * sent: the hashes come from a roster it received, and every logged-in
+         * client receives the same roster. So the only check is requireLogin().
+         *
+         * At most kMaxAvatarRequest hashes per request, so one call cannot ask
+         * the server to assemble every picture on it.
+         */
+        void handleAvatarRequest(const std::string& message, SocketType clientSocket,
+                                  SecureLayer* secureLayer);
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
+
+        /** @brief Hashes accepted in one MAGIC_AVATAR_REQUEST. */
+        static constexpr int kMaxAvatarRequest = 64;
 
         /**
          * @brief Generates a fresh set of backup codes.

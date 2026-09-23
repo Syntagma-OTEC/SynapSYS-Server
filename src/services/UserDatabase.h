@@ -144,6 +144,24 @@ namespace synapsys::services {
 
         std::vector<User> getUsers();
 
+        /**
+         * @brief The avatar images named by @p hashes.
+         *
+         * The read half of content-addressed avatars: the roster hands clients
+         * a hash per user, and a client asks here for the ones it has never
+         * seen. Nothing is secret - every hash in the request came from a
+         * roster the caller was already sent - so there is no per-user
+         * authorisation beyond being logged in.
+         *
+         * Uses idx_users_avatar_hash. Hashes nobody has are simply absent from
+         * the result; a caller must not read that as an error, only as "not
+         * here".
+         *
+         * @return hash -> base64 image, for those found.
+         */
+        QHash<QString, QString> getAvatarsByHash(const QSet<QString>& hashes);
+
+
         bool deactivateUser(const qint64& userId);
 
         bool verifyAndConsumeBackupCode(
@@ -184,6 +202,26 @@ namespace synapsys::services {
          *         Callers treat empty as "no privileges" rather than an error.
          */
         QString getUserRole(uint64_t userId);
+
+        /**
+         * @brief The role recorded for @p userId whatever its status.
+         *
+         * getUserRole answers only for active accounts, which is right for
+         * "may this connection do that" and wrong for "may this moderator
+         * touch that author": a banned or deactivated user's messages still
+         * have to be moderatable, and an active-only read would report them
+         * as nonexistent.
+         *
+         * Same one indexed column as getUserRole, and the reason both exist
+         * rather than getUserAnyStatus being used for this - that builds a
+         * whole User including the avatar, the Argon2 password hash and the
+         * backup codes, none of which an authorisation check has any business
+         * pulling into memory.
+         *
+         * @return The role string, or empty if there is no such row at all.
+         *         Empty means "no such user", not "no privileges".
+         */
+        QString getUserRoleAnyStatus(uint64_t userId);
 
         bool setUserRole(uint64_t userId, const QString& newRole);
         bool reactivateUser(qint64 userId);
