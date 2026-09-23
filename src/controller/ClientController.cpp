@@ -183,7 +183,22 @@ void ClientController::processMessages() {
                 continue;
             }
 
-            dispatch(req.header.magic, decrypted.toStdString());
+            try {
+                dispatch(req.header.magic, decrypted.toStdString());
+            } catch (const std::exception& e) {
+                // Handlers throw for real reasons - Argon2 running out of
+                // memory, a database connection that never came free - and
+                // nothing above this catches. An escaped exception leaves
+                // QRunnable::run() and calls std::terminate, so one unlucky
+                // client used to take every other client down with it.
+                qWarning().nospace()
+                    << "Handler for magic 0x" << Qt::hex << req.header.magic
+                    << Qt::dec << " on socket " << socket << " threw: " << e.what();
+            } catch (...) {
+                qWarning().nospace()
+                    << "Handler for magic 0x" << Qt::hex << req.header.magic
+                    << Qt::dec << " on socket " << socket << " threw a non-standard exception";
+            }
         }
 
         if (offset > 0) dataBuffer.remove(0, offset);

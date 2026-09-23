@@ -320,5 +320,18 @@ namespace synapsys::services {
 
         /** @brief How long a wait goes unreported, and how often it repeats. */
         static constexpr int kStallReportSeconds = 5;
+
+
+        /**
+         * @brief How long acquire() waits before giving up on the pool.
+         *
+         * Queries here take milliseconds. Half a minute without a free
+         * connection does not mean the server is busy, it means the database
+         * has stopped answering, and continuing to wait only converts that
+         * into a hang with no explanation. Throwing instead costs the one
+         * request; ClientController catches it, logs it and keeps the rest of
+         * the server running.
+         */
+        static constexpr int kAcquireTimeoutSeconds = 30;
     };
 }

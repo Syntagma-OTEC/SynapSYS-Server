@@ -145,14 +145,14 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
     std::unique_lock<std::mutex> lock(mutex_);
 
     /*
-     * Still an unbounded wait - every caller writes
-     * `auto guard = acquire(); guard.db();` with no failure path, so acquire()
-     * cannot start returning nothing without touching all of them.
+     * Bounded, and it throws when the bound is reached. Callers all write
+     * `auto guard = acquire(); guard.db();` with no failure path of their own,
+     * which is exactly why this has to be an exception rather than an empty
+     * return - an empty guard would be used without checking.
      *
-     * What changes is that the wait is no longer silent. A pool that runs dry
-     * because the database stopped answering used to park every client thread
-     * here forever, and the server simply appeared to hang with nothing in the
-     * log to say why.
+     * A pool that runs dry because the database stopped answering used to park
+     * every client thread here forever, and the server appeared to hang with
+     * nothing in the log to say why.
      */
     if (available_.empty()) {
         ++waiting_;
@@ -162,6 +162,14 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
             if (cv_.wait_for(lock, seconds(kStallReportSeconds),
                              [this] { return !available_.empty(); }))
                 break;
+
+
+            if (steady_clock::now() - started >= seconds(kAcquireTimeoutSeconds)) {
+                --waiting_;
+                throw std::runtime_error(
+                    "UserDatabase: no pooled connection became free within "
+                    + std::to_string(kAcquireTimeoutSeconds) + "s");
+            }
 
             const auto now = steady_clock::now();
             if (now - lastStallReport_ < seconds(kStallReportSeconds)) continue;
