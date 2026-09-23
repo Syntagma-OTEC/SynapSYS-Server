@@ -5,6 +5,7 @@
  */
 
 #include "ConsoleController.h"
+#include "../utils/FileLogger.h"
 #include <iostream>
 #include <chrono>
 #include <thread>
@@ -377,9 +378,12 @@ void ConsoleController::processKey(int ch) {
 // ---------------------------------------------------------------------------
 
 void ConsoleController::log(const std::string& message) {
-    std::string ts = QDateTime::currentDateTime()
-                         .toString("[HH:mm:ss] ")
-                         .toStdString();
+    // Before the console's own timestamp: the file keeps a full date of its
+    // own, and this is the one point every log line in the server passes
+    // through, whether it came from qWarning, std::cout or a direct call.
+    utils::FileLogger::instance().write(message);
+
+    std::string ts = QDateTime::currentDateTime().toString("[HH:mm:ss] ").toStdString();
     {
         std::lock_guard<std::mutex> lock(logMutex_);
         logLines_.push_back(ts + message);

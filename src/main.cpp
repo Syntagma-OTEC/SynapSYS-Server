@@ -1,6 +1,7 @@
 #include <QCoreApplication>
 #include "network/Server.h"
 #include "utils/dotenv.h"
+#include "utils/FileLogger.h"
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
@@ -34,6 +35,13 @@ int main(int argc, char* argv[]) {
         std::cerr << "FATAL: Failed to load .env file\n";
         return 1;
     }
+
+    // Before the server starts, so a failure during startup is in the file too.
+    synapsys::utils::FileLogger::instance().configure(
+        QString::fromStdString(dotenv::config.get<std::string>("LOG_FILE", "")),
+        static_cast<qint64>(dotenv::config.get<int>("LOG_MAX_MB", 16)) * 1024 * 1024,
+        dotenv::config.get<int>("LOG_KEEP", 5)
+    );
 
     int port = dotenv::config.get<int>("PORT", 1644);
     std::string deleteMode = dotenv::config.get<std::string>("MSG_DELETE_MODE", "soft");
