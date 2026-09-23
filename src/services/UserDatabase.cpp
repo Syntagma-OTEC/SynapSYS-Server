@@ -50,7 +50,7 @@ UserDatabase::UserDatabase() {
     if (!dotenv::config.load())
         throw std::runtime_error("Failed to load .env file");
 
-    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 4);
+    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 16);
 
     const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
     const auto user = dotenv::config.get<std::string>("USR_DB_USER", "localuser");
@@ -59,6 +59,21 @@ UserDatabase::UserDatabase() {
 
     if (poolSize <= 0)
         throw std::runtime_error("UserDatabase: DB_POOL_SIZE must be greater than zero");
+
+    /*
+     * A connection is held only for the length of one query, so the pool does
+     * not need one per client - but it does need to survive everybody querying
+     * at once, and since the client gained reconnect-with-backoff, a server
+     * restart means exactly that. One connection per sixteen admitted clients
+     * is the point below which that stops being survivable.
+     */
+    const int maxClients = dotenv::config.get<int>("MAX_CLIENTS", 200);
+    if (poolSize * 16 < maxClients) {
+        qWarning().nospace()
+            << "UserDatabase: DB_POOL_SIZE is " << poolSize << " for MAX_CLIENTS "
+            << maxClients << ". Every request past the " << poolSize
+            << "th waits; consider at least " << (maxClients + 15) / 16 << ".";
+    }
 
     for (int i = 0; i < poolSize; ++i) {
         std::string name =
@@ -125,11 +140,50 @@ UserDatabase::~UserDatabase() {
 // ---------------------------------------------------------------------------
 
 UserDatabase::ConnectionGuard UserDatabase::acquire() {
+    using namespace std::chrono;
+
     std::unique_lock<std::mutex> lock(mutex_);
 
-    cv_.wait(lock, [this] {
-        return !available_.empty();
-    });
+    /*
+     * Still an unbounded wait - every caller writes
+     * `auto guard = acquire(); guard.db();` with no failure path, so acquire()
+     * cannot start returning nothing without touching all of them.
+     *
+     * What changes is that the wait is no longer silent. A pool that runs dry
+     * because the database stopped answering used to park every client thread
+     * here forever, and the server simply appeared to hang with nothing in the
+     * log to say why.
+     */
+    if (available_.empty()) {
+        ++waiting_;
+        const auto started = steady_clock::now();
+
+        while (available_.empty()) {
+            if (cv_.wait_for(lock, seconds(kStallReportSeconds),
+                             [this] { return !available_.empty(); }))
+                break;
+
+            const auto now = steady_clock::now();
+            if (now - lastStallReport_ < seconds(kStallReportSeconds)) continue;
+            lastStallReport_ = now;
+
+            const auto waited  = duration_cast<seconds>(now - started).count();
+            const int  waiters = waiting_;
+            const int  size    = static_cast<int>(connections_.size());
+
+            // Released to log. The warning goes to the console and the log
+            // file, and holding the pool mutex across a terminal redraw and a
+            // file flush would make the stall worse than the report is worth.
+            lock.unlock();
+            qWarning().nospace()
+                << "UserDatabase: all " << size << " pooled connections are busy; "
+                << waiters << " request(s) queued, this one for " << waited
+                << "s. Raise DB_POOL_SIZE, or the database has stopped answering.";
+            lock.lock();
+        }
+
+        --waiting_;
+    }
 
     QSqlDatabase *conn = available_.back();
     available_.pop_back();

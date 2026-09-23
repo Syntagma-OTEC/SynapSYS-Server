@@ -21,6 +21,7 @@
 #include <QSet>
 #include <vector>
 #include <mutex>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include "../model/User.h"
@@ -289,5 +290,20 @@ namespace synapsys::services {
         std::mutex                                 mutex_;
         std::condition_variable                    cv_;
         std::vector<std::string>                   connectionNames_;
+
+        /** @brief How many callers are currently blocked in acquire(). */
+        int waiting_ = 0;
+
+        /**
+         * @brief When the last "pool exhausted" warning went out.
+         *
+         * Shared by every waiter rather than kept per thread: an exhausted pool
+         * means every client thread is queued in acquire(), and one line each
+         * would bury the reason in the log it belongs in.
+         */
+        std::chrono::steady_clock::time_point lastStallReport_{};
+
+        /** @brief How long a wait goes unreported, and how often it repeats. */
+        static constexpr int kStallReportSeconds = 5;
     };
 }
