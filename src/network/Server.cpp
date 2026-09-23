@@ -213,7 +213,7 @@ void Server::rejectAtCapacity(SocketType clientSocket) {
     // there is no session key to frame anything with. The client's
     // pre-handshake reader already parses plain JSON, which is how it reads
     // HANDSHAKE_OK.
-    static constexpr char kFull[] = R"({"type":"SERVER_FULL})";
+    static constexpr char kFull[] = R"({"type":"SERVER_FULL"})";
     ::send(clientSocket, kFull, sizeof(kFull) - 1, MSG_NOSIGNAL);
     SocketUtils::closeSocket(clientSocket);
 
