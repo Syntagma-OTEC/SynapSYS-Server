@@ -36,7 +36,15 @@ namespace synapsys::controller {
     public:
         using CommandFunc = std::function<void(const QStringList&)>;
 
-        explicit ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool);
+        /**
+         * @param ctx         Shared server state.
+         * @param serverSock  Listening socket, closed on shutdown.
+         * @param invites     Used by the /invite command.
+         * @param clientPool  Waited on during shutdown.
+         * @param headless    True to run without a terminal: no ncurses, no
+         *                    input thread, log lines to stderr. See headless_.
+         */
+        explicit ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool, bool headless = false);
         ~ConsoleController();
 
         // Non-copyable, non-movable: owns ncurses windows and a background thread.
@@ -58,6 +66,21 @@ namespace synapsys::controller {
         std::unordered_map<QString, CommandFunc> commands;
         InviteCodeService& inviteCodeService;
         QThreadPool& clientPool;
+
+        /**
+         * @brief Running without a terminal to draw on.
+         *
+         * ncurses exits the process when initscr() cannot find a terminal, so
+         * before this existed the server could not start under a service
+         * manager with redirected output, in a container, in CI, or under a
+         * test that spawns it - which is most of the places the LOG_FILE
+         * setting was added for.
+         *
+         * In this mode there is no pane, no input thread and therefore no
+         * console commands; log() writes to stderr and everything else about
+         * the server is unchanged.
+         */
+        const bool headless_;
 
         // ncurses windows
         WINDOW* logWin_     = nullptr;

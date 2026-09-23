@@ -6,6 +6,7 @@
 
 #include "ConsoleController.h"
 #include "../utils/FileLogger.h"
+#include <unistd.h>
 #include <iostream>
 #include <chrono>
 #include <thread>
@@ -66,8 +67,8 @@ std::string ConsoleController::utf8TruncateBack(const std::string& s, size_t max
 // Construction / destruction
 // ---------------------------------------------------------------------------
 
-ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool)
-    : context(ctx), serverSocket(serverSock), inviteCodeService(invites), clientPool(clientPool)
+ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool, bool headless)
+        : context(ctx), serverSocket(serverSock), inviteCodeService(invites), clientPool(clientPool), headless_(headless)
 {
     commands["shutdown"] = [&](const QStringList &) { poweroff(); };
     commands["clients"] = [&](const QStringList &) { listClients(); };
@@ -75,6 +76,14 @@ ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, In
     commands["broadcast"] = [&](const QStringList &args) { broadcastMsg(args); };
     commands["invite"] = [&](const QStringList&) {generateInvite(); };
     commands["help"] = [&](const QStringList &) { showHelp(); };
+
+    if (headless_) {
+        // Nothing to draw on and nobody to type, so neither the windows nor
+        // the input thread are created. torndown_ keeps log() and the
+        // destructor away from ncurses calls that were never initialised.
+        torndown_ = true;
+        return;
+    }
 
     initCurses();
 
@@ -378,6 +387,18 @@ void ConsoleController::processKey(int ch) {
 // ---------------------------------------------------------------------------
 
 void ConsoleController::log(const std::string& message) {
+    if (headless_) {
+        synapsys::utils::FileLogger::instance().write(message);
+
+        // Straight to the descriptor, not std::cerr: LogStreamBuf has
+        // redirected that back into this function, and calling it here would
+        // recurse until the stack ran out.
+        const std::string line = message + "\n";
+        ssize_t written = ::write(STDERR_FILENO, line.data(), line.size());
+        (void) written;
+        return;
+    }
+
     // Before the console's own timestamp: the file keeps a full date of its
     // own, and this is the one point every log line in the server passes
     // through, whether it came from qWarning, std::cout or a direct call.

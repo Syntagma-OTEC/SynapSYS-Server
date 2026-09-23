@@ -1,5 +1,7 @@
 #include "Server.h"
 
+#include <unistd.h>
+
 #include "src/utils/LogStreamBuf.h"
 #include "src/network/IdentityFingerprint.h"
 
@@ -115,7 +117,15 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    ConsoleController console(context_, serverSocket_, *inviteCodeService_, workers_);
+    // No terminal means no pane to draw one. ncurses exits the process rather
+    // than failing gracefully, so this is checked rather than attempted:
+    // without it the server cannot start under a service manager, in a
+    // container, in CI, or under a test that spawns it.
+    const bool headless = !::isatty(STDIN_FILENO) || dotenv::config.get<int>("HEADLESS", 0) != 0;
+    if (headless)
+        std::cerr << "[INFO] No terminal: running headless, console commands are unavailable\n";
+
+    ConsoleController console(context_, serverSocket_, *inviteCodeService_, workers_, headless);
     synapsys::controller::g_console = &console;
 
     static synapsys::controller::LogStreamBuf coutBuf(console);
