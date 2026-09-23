@@ -16,7 +16,7 @@
 #include "../controller/PresenceController.h"
 #include "../utils/SocketUtils.h"
 #include "../network/ServerIdentity.h"
-#include "ClientTask.h"
+#include "Reactor.h"
 
 #include <QCoreApplication>
 #include <QThreadPool>
@@ -31,7 +31,7 @@
 using synapsys::controller::MessageController;
 using synapsys::controller::ConsoleController;
 using synapsys::controller::PresenceController;
-using synapsys::network::ClientTask;
+using synapsys::network::Reactor;
 using synapsys::network::ServerIdentity;
 using synapsys::services::InviteCodeService;
 using synapsys::services::RateLimiter;
@@ -60,20 +60,21 @@ private:
 
     // --- Connection capacity ------------------------------------------------
     //
-    // ClientTask blocks in recv() for the entire life of a connection, so a
-    // pool thread is never given back until that client disconnects. The
-    // pool's size is therefore a hard ceiling on concurrent clients, and it is
-    // deliberately the SAME number as the admission gate below: a task that
-    // gets started always finds a free thread, so the pool queue stays empty
-    // and nobody ever waits invisibly.
+    // No longer a thread per client. Reactor reads every socket from one
+    // thread and hands whole reads to this pool, so a worker is held only for
+    // as long as a handler runs rather than for the life of a connection, and
+    // the pool size is a throughput knob rather than a ceiling on clients.
     //
-    // This previously used QThreadPool::globalInstance(), whose default
-    // maxThreadCount is QThread::idealThreadCount() - so client N+1 completed
-    // its TCP connect, got queued behind tasks that never return, and hung at
-    // the crypto handshake forever with nothing logged on either side.
-    QThreadPool      clientPool_;
+    // It is still sized well above the core count on purpose: handlers block,
+    // and they are meant to. Argon2 is deliberately slow and every database
+    // call waits, so sizing this to the number of cores would leave the
+    // machine idle while logins queue.
+    QThreadPool      workers_;
     int              maxClients_ = 0;
     std::atomic<int> activeConnections_{0};
+
+    /** @brief Watches every client socket and schedules work onto workers_. */
+    std::unique_ptr<Reactor> reactor_;
 
     // Refusals are summarised rather than logged one line each - see
     // rejectAtCapacity().

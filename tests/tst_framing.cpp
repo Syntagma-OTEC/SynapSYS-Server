@@ -181,7 +181,7 @@ void TestFraming::headerSplitAcrossReads() {
     const int firstLen = wire.size() - (10 + AEAD_NONCE_SIZE + 6);
 
     for (int into = 1; into < 10 + AEAD_NONCE_SIZE; ++into) {
-        const auto got = feed(wire, { firstLen + into, wire.size() });
+        const auto got = feed(wire, { firstLen + into, static_cast<int>(wire.size()) });
         QCOMPARE(got.size(), 2);
         QCOMPARE(got[0].body, two[0].body);
         QCOMPARE(got[1].body, two[1].body);

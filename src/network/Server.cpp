@@ -27,19 +27,20 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    clientPool_.setMaxThreadCount(maxClients_);
+    const int workerThreads = dotenv::config.get<int>("WORKER_THREADS", 16);
+    if (workerThreads <= 0) {
+        std::cerr << "FATAL: WORKER_THREADS must be greater than zero (got " << workerThreads << ")\n";
+        return -1;
+    }
+    workers_.setMaxThreadCount(workerThreads);
 
-    // Each ClientController keeps two 64 KiB read buffers on its stack. The
-    // 8 MiB default stack would reserve ~1.6 GiB of address space at 200
-    // clients for no benefit; 1 MiB leaves ample headroom.
-    clientPool_.setStackSize(1024 * 1024);
+    // Never expire idle workers: they are cheap to keep and letting them die
+    // only churns thread creation during a reconnect storm, which is exactly
+    // when the server is busiest.
+    workers_.setExpiryTimeout(-1);
 
-    // Never expire idle threads: every one of them is either serving a client
-    // or waiting for the next accept, and letting them die just churns thread
-    // creation during reconnect storms.
-    clientPool_.setExpiryTimeout(-1);
-
-    std::cout << "[INFO] Client capacity: " << maxClients_ << " concurrent connections\n";
+    std::cout << "[INFO] Client capacity: " << maxClients_ << " concurrent connections, "
+              << workerThreads << " worker threads\n";
 
     if (!userDatabase_.initializeDatabase()) {
         std::cerr << "Failed to initialize DB\n";
@@ -107,7 +108,14 @@ int Server::run(QCoreApplication& app) {
     QObject::connect(presenceController_, &PresenceController::userConnectedSignal, [](){});
     QObject::connect(presenceController_, &PresenceController::userDisconnectedSignal, [](){});
 
-    ConsoleController console(context_, serverSocket_, *inviteCodeService_, clientPool_);
+    reactor_ = std::make_unique<Reactor>(*serverContext_, presenceController_,
+                                      workers_, activeConnections_);
+    if (!reactor_->start()) {
+        std::cerr << "FATAL: could not start the connection reactor\n";
+        return -1;
+    }
+
+    ConsoleController console(context_, serverSocket_, *inviteCodeService_, workers_);
     synapsys::controller::g_console = &console;
 
     static synapsys::controller::LogStreamBuf coutBuf(console);
@@ -141,6 +149,12 @@ int Server::run(QCoreApplication& app) {
         SocketUtils::closeSocket(serverSocket_);
     }
     if (acceptThread.joinable()) acceptThread.join();
+
+
+    // Before the console's streambufs go away: tearing a connection down logs,
+    // and the reactor is the last thing still able to.
+    if (reactor_) reactor_->stop();
+    workers_.waitForDone();
 
     std::cout.rdbuf(oldCoutBuf);
     std::cerr.rdbuf(oldCerrBuf);
@@ -176,15 +190,11 @@ void Server::acceptClients() {
             context_.sockets.push_back(clientSocket);
         }
 
-        ClientTask* task = new ClientTask(
-            clientSocket,
-            *serverContext_,
-            presenceController_,
-            activeConnections_
-        );
-
-        task->setAutoDelete(true);
-        clientPool_.start(task);
+        // Counted here rather than by whatever ends up serving it: the gate
+        // above reads this, and a socket handed over but not yet registered is
+        // still a client the server has admitted.
+        activeConnections_.fetch_add(1, std::memory_order_relaxed);
+        reactor_->adopt(clientSocket);
     }
 }
 
