@@ -56,6 +56,7 @@ UserDatabase::UserDatabase() {
     const auto user = dotenv::config.get<std::string>("USR_DB_USER", "localuser");
     const auto pass = dotenv::config.get<std::string>("USR_DB_PASS", "localpass");
     const auto dbName = dotenv::config.get<std::string>("USR_DB_NAME", "localdb");
+    const int dbPort = dotenv::config.get<int>("USR_DB_PORT", 3306);
 
     if (poolSize <= 0)
         throw std::runtime_error("UserDatabase: DB_POOL_SIZE must be greater than zero");
@@ -90,6 +91,7 @@ UserDatabase::UserDatabase() {
         );
 
         conn->setHostName(QString::fromStdString(host));
+        conn->setPort(dbPort);
         conn->setUserName(QString::fromStdString(user));
         conn->setPassword(QString::fromStdString(pass));
         conn->setDatabaseName(QString::fromStdString(dbName));
