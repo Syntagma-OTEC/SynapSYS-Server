@@ -117,10 +117,9 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    // No terminal means no pane to draw one. ncurses exits the process rather
-    // than failing gracefully, so this is checked rather than attempted:
-    // without it the server cannot start under a service manager, in a
-    // container, in CI, or under a test that spawns it.
+    // Checked rather than attempted: ncurses exits the process when there is
+    // no terminal, which would stop the server starting under a service
+    // manager, in a container or in CI.
     const bool headless = !::isatty(STDIN_FILENO) || dotenv::config.get<int>("HEADLESS", 0) != 0;
     if (headless)
         std::cerr << "[INFO] No terminal: running headless, console commands are unavailable\n";
@@ -186,10 +185,8 @@ void Server::acceptClients() {
         }
 
 
-        // Admission control. Refusing here - with a message the client can
-        // render - is the whole point: the alternative is handing the socket
-        // to a saturated pool, where it sits in a queue that will not drain
-        // until somebody else disconnects.
+        // Refused here, with a message the client can render, rather than
+        // accepted and left to queue.
         if (activeConnections_.load(std::memory_order_relaxed) >= maxClients_) {
             rejectAtCapacity(clientSocket);
             continue;
@@ -209,10 +206,8 @@ void Server::acceptClients() {
 }
 
 void Server::rejectAtCapacity(SocketType clientSocket) {
-    // Plain JSON, not a SecureRequest: this happens before the handshake, so
-    // there is no session key to frame anything with. The client's
-    // pre-handshake reader already parses plain JSON, which is how it reads
-    // HANDSHAKE_OK.
+    // Plain JSON, not a frame: there is no session key yet, and the client's
+    // pre-handshake reader already parses plain JSON.
     static constexpr char kFull[] = R"({"type":"SERVER_FULL"})";
     ::send(clientSocket, kFull, sizeof(kFull) - 1, MSG_NOSIGNAL);
     SocketUtils::closeSocket(clientSocket);

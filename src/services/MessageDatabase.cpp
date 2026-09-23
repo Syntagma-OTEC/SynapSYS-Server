@@ -149,7 +149,7 @@ void MessageDatabase::initializeDefaultStructure() {
             qWarning() << "Failed to create default channel"; return;
         }
 
-        qDebug() << "Initialized default structure — category:" << catId
+        qDebug() << "Initialized default structure, category:" << catId
              << "channel:" << channelId;
     });
 }

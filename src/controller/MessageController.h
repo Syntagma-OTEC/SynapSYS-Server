@@ -103,29 +103,84 @@ namespace synapsys::controller {
         /**
          * @brief Retrieves message history for a specific channel.
          * @param channelIdStr Channel identifier.
-         * @param before
-         * @param limit
-         * @return Vector of Message objects for the channel.
+         * @param before Message id to page backwards from, empty for the newest.
+         * @param limit Largest number of messages to return.
+         * @return The messages, newest last.
          */
         std::vector<Message> returnChannelHistory(const QString& channelIdStr, const QString& before = {}, int limit = 50);
 
+        /**
+         * @brief Replaces a message's text and marks it edited.
+         * @param messageId The message to change.
+         * @param newContent The replacement text.
+         * @param authorUserId Who is making the change, for the audit trail.
+         * @return false if the message does not exist or the write failed.
+         */
         bool editMessage(const QString& messageId,
                  const QString& newContent,
                  uint64_t authorUserId);
 
+        /**
+         * @brief Deletes a message, or marks it deleted.
+         * @param messageId The message to remove.
+         * @param authorUserId Who is removing it, for the audit trail.
+         * @param hardDelete true to remove the record, false to only flag it.
+         * @return false if the message does not exist or the write failed.
+         */
         bool deleteMessage(const QString& messageId,
                            uint64_t authorUserId,
                            bool hardDelete);
 
+        /**
+         * @brief Tells every client a message was edited.
+         * @param payload Body to send, naming the message and its new text.
+         */
         void broadcastMessageEdit(const QJsonObject& payload);
+
+        /**
+         * @brief Tells every client a message was deleted.
+         * @param payload Body to send, naming the message.
+         */
         void broadcastMessageDelete(const QJsonObject& payload);
+
+        /**
+         * @brief Relays a typing indicator to everyone else in the channel.
+         * @param payload Body to send, naming the channel and the typist.
+         */
         void broadcastTypingStatus(const QJsonObject& payload);
 
+        /**
+         * @brief Looks up who wrote a message, for authorisation checks.
+         * @param messageId The message to look up.
+         * @return The author's user id, or 0 if there is no such message.
+         */
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
+        /**
+         * @brief Tells every client a batch of messages was deleted.
+         * @param payload Body to send, naming the channel.
+         */
         void broadcastBulkDelete(const QJsonObject& payload);
+
+        /**
+         * @brief Tells every client a batch of messages moved channel.
+         * @param payload Body to send, naming the target channel.
+         */
         void broadcastBulkMove(const QJsonObject& payload);
+
+        /**
+         * @brief Finds which channel a message belongs to.
+         * @param messageId The message to look up.
+         * @return The channel id, empty if there is no such message.
+         */
         QString getChannelIdForMessage(const QString& messageId);
+
+        /**
+         * @brief Moves several messages into one channel.
+         * @param items Message id and current channel id, per message.
+         * @param targetChannelId Where they should end up.
+         * @return The ids that were actually moved.
+         */
         std::vector<QString> bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId);
 
     private:

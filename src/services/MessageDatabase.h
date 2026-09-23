@@ -42,6 +42,11 @@ namespace synapsys::services {
          */
         void insertMessage(const Message &message);
 
+        /**
+         * @brief Stores a message under an id the caller has already chosen.
+         * @param message The message to store.
+         * @param msgId The id to store it under.
+         */
         void insertMessageWithId(const Message& message, uint64_t msgId);
 
         /**
@@ -58,7 +63,7 @@ namespace synapsys::services {
         );
 
         /**
-         * @brief Deletes a message — hard or soft depending on mode.
+         * @brief Deletes a message, hard or soft depending on mode.
          * @param messageId Snowflake ID of the message.
          * @param authorUserId ID of the message author.
          * @param hardDelete If true, removes document. If false, sets deleted=true, wipes content.
@@ -70,12 +75,18 @@ namespace synapsys::services {
             bool hardDelete
         );
 
+        /**
+         * @brief Moves several messages into one channel.
+         * @param items Message id and current channel id, per message.
+         * @param targetChannelId Where they should end up.
+         * @return The ids that were actually moved.
+         */
         std::vector<QString> bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId);
 
         /**
          * @brief Fetches messages for a channel with pagination.
          * @param channelIdStr Channel to fetch from.
-         * @param before       Snowflake ID cursor — fetch messages older than this. Empty = latest.
+         * @param before       Snowflake ID cursor: fetch messages older than this. Empty = latest.
          * @param limit        Max messages to return (capped at 100 server-side).
          * @return Vector of Message objects in ascending timestamp order.
          */
@@ -144,8 +155,18 @@ namespace synapsys::services {
          */
         uint64_t getDefaultChannelId();
 
+        /**
+         * @brief Looks up who wrote a message, for authorisation checks.
+         * @param messageId The message to look up.
+         * @return The author's user id, or 0 if there is no such message.
+         */
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
+        /**
+         * @brief Finds which channel a message belongs to.
+         * @param messageId The message to look up.
+         * @return The channel id, empty if there is no such message.
+         */
         QString getChannelIdForMessage(const QString& messageId);
 
     private:

@@ -33,6 +33,10 @@ namespace synapsys::controller {
      */
     class ChatHandler {
     public:
+        /**
+         * @brief Constructs the handler.
+         * @param context Shared server state, databases and services.
+         */
         explicit ChatHandler(ServerContext& context);
 
         // --- Messages ----------------------------------------------------------

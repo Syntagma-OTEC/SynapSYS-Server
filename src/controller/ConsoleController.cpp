@@ -1,9 +1,3 @@
-/**
- * @file ConsoleController.cpp
- * @brief TUI console implementation using ncurses.
- * @author SashexSRB
- */
-
 #include "ConsoleController.h"
 #include "../utils/FileLogger.h"
 #include <unistd.h>
@@ -78,9 +72,8 @@ ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, In
     commands["help"] = [&](const QStringList &) { showHelp(); };
 
     if (headless_) {
-        // Nothing to draw on and nobody to type, so neither the windows nor
-        // the input thread are created. torndown_ keeps log() and the
-        // destructor away from ncurses calls that were never initialised.
+        // No windows and no input thread. torndown_ keeps log() and the
+        // destructor away from ncurses calls that never happened.
         torndown_ = true;
         return;
     }
@@ -152,11 +145,9 @@ void ConsoleController::createWindows() {
     inputWin_ = newwin(3, cols, contentRows, 0);
     box(inputWin_, 0, 0);
 
-    // The input window is the one it read keys from. Give it its own keypad
-    // flag (special keys like KEY_BACKSPACE are resolved per-window) and put
-    // it in non-blocking mode so the input thread can periodically check
-    // running_ instead of blocking in wgetch() forever, which is what let a
-    // stale thread outlive the console before.
+    // Keys are read from this window, so it needs its own keypad flag.
+    // Non-blocking, so the input thread can check running_ instead of sitting
+    // in wgetch() forever and outliving the console.
     keypad(inputWin_, TRUE);
     nodelay(inputWin_, TRUE);
 }
@@ -181,9 +172,7 @@ void ConsoleController::redraw() {
     doupdate();
 }
 
-// NOTE: the three redrawXPane() helpers below assume the caller already
-// holds cursesMutex_. They are only ever called from redraw(), log(), and
-// processKey(), all of which take the lock first.
+// The three redrawXPane() helpers below require cursesMutex_ to be held.
 
 void ConsoleController::redrawLogPane() {
     if (!logWin_) return;
@@ -369,11 +358,9 @@ void ConsoleController::processKey(int ch) {
         return;
     }
 
-    // Bytes above 0x7F are part of multi-byte UTF-8 sequences (Cyrillic,
-    // German umlauts, etc). ncurses in non-wide mode hands these to itself one
-    // byte at a time via wgetch, so just append the raw byte and let the
-    // UTF-8 helpers above treat the buffer as an opaque byte string that it
-    // only ever cuts on codepoint boundaries.
+    // Part of a multi-byte UTF-8 sequence. ncurses hands these over one byte
+    // at a time, so the buffer is kept as opaque bytes and only ever cut on a
+    // codepoint boundary.
     if (ch >= 128 && ch < 256) {
         inputBuf_ += static_cast<char>(ch);
         std::lock_guard<std::mutex> lock(cursesMutex_);
@@ -390,18 +377,16 @@ void ConsoleController::log(const std::string& message) {
     if (headless_) {
         synapsys::utils::FileLogger::instance().write(message);
 
-        // Straight to the descriptor, not std::cerr: LogStreamBuf has
-        // redirected that back into this function, and calling it here would
-        // recurse until the stack ran out.
+        // Straight to the descriptor: std::cerr is redirected back into this
+        // function, so using it here would recurse.
         const std::string line = message + "\n";
         ssize_t written = ::write(STDERR_FILENO, line.data(), line.size());
         (void) written;
         return;
     }
 
-    // Before the console's own timestamp: the file keeps a full date of its
-    // own, and this is the one point every log line in the server passes
-    // through, whether it came from qWarning, std::cout or a direct call.
+    // Before the console's timestamp, since the file keeps a full date. Every
+    // log line in the server passes through here.
     utils::FileLogger::instance().write(message);
 
     std::string ts = QDateTime::currentDateTime().toString("[HH:mm:ss] ").toStdString();
@@ -413,9 +398,8 @@ void ConsoleController::log(const std::string& message) {
             logLines_.erase(logLines_.begin());
     }
 
-    // log() can be called concurrently from many threads (accept thread,
-    // QThreadPool client tasks, the Qt message handler, LogStreamBuf). Every
-    // ncurses call, not just the data append above, has to be serialized.
+    // log() runs on many threads at once, so every ncurses call below has to
+    // be serialised, not just the append above.
     if (torndown_) return; // console already shut down, nothing to draw into
     std::lock_guard<std::mutex> lock(cursesMutex_);
     if (!logWin_) return; // being torn down concurrently
@@ -465,12 +449,9 @@ void ConsoleController::poweroff() {
 
     log("[INFO] Server stopped.");
 
-    // We are running on the input thread itself here (poweroff() is invoked
-    // from processKey(), which runs inside inputLoop()). We must NOT join
-    // inputThread_ from within its own thread, that would deadlock. Instead
-    // we just flip running_ to false; inputLoop()'s while-condition check,
-    // which happens immediately after this call returns, will exit on its
-    // own. The destructor (running on the main thread, later) will join it.
+    // This runs on the input thread, so joining it here would deadlock.
+    // Clearing running_ lets inputLoop() exit on its own; the destructor
+    // joins it later from the main thread.
     running_ = false;
     teardownCurses();
 

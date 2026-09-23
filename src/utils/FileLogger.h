@@ -24,8 +24,16 @@
 
 namespace synapsys::utils {
 
+    /**
+     * @class FileLogger
+     * @brief Appends log lines to a file, rotating it by size.
+     */
     class FileLogger {
     public:
+        /**
+         * @brief The process-wide logger.
+         * @return The single instance.
+         */
         static FileLogger& instance();
 
         /**

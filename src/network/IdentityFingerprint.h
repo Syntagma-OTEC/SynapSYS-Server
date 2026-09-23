@@ -1,10 +1,11 @@
 /**
-* @file IdentityFingerprint.h
- * @brief Shared helper for turning an Ed25519 public key into a human-readable
- *        fingerprint. Used by both the server (startup log) and the client
- *        (trust prompts), so it lives in its own header with no other
- *        dependencies on either side.
+ * @file IdentityFingerprint.h
+ * @brief Turns a public key into a fingerprint a person can compare.
  * @author SashexSRB
+ *
+ * Used by the server for its startup log and by the client for trust prompts,
+ * so it depends on nothing from either side and the two always agree on the
+ * format.
  */
 
 #pragma once
@@ -16,7 +17,11 @@
 
 namespace synapsys::network {
 
-    /** Human-readable fingerprint for a public key, e.g. "a1b2:c3d4:...". */
+    /**
+     * @brief Formats a public key as colon-separated hex groups.
+     * @param identityPubKey The key to fingerprint.
+     * @return A string like "a1b2:c3d4:...", sixteen groups long.
+     */
     inline QString identityFingerprint(const QByteArray& identityPubKey) {
         unsigned char hash[32];
         crypto_generichash(hash, sizeof(hash),

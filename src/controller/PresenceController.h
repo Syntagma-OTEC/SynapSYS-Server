@@ -19,6 +19,13 @@ namespace synapsys::controller {
      * @class PresenceController
      * @brief Tracks user connections and broadcasts active user lists.
      */
+    /**
+     * @class PresenceController
+     * @brief Keeps every client's copy of the user list current.
+     *
+     * Rebuilds and sends the roster on its own thread, so a broadcast never
+     * runs on the connection that triggered it.
+     */
     class PresenceController : public QObject {
         Q_OBJECT
 
@@ -30,24 +37,57 @@ namespace synapsys::controller {
          */
         explicit PresenceController(ServerContext& context, QObject* parent = nullptr);
 
+        /**
+         * @brief Moves this object onto a thread and starts it.
+         * @param thread The thread to run on. Started by this call.
+         */
         void moveToWorkerThread(QThread* thread);
 
+        /**
+         * @brief Announces an arrival and refreshes the roster.
+         * @param user The user who just logged in.
+         */
         void userConnected(const User& user);
+
+        /**
+         * @brief Announces a departure and refreshes the roster.
+         * @param username The user who just left.
+         */
         void userDisconnected(const QString& username);
+
+        /** @brief Rebuilds and sends the roster, with no arrival or departure. */
         void refreshUserList();
 
         signals:
+            /**
+             * @brief Emitted when a user logs in.
+             * @param user The user who arrived.
+             */
             void userConnectedSignal(const User& user);
+
+        /**
+         * @brief Emitted when a user disconnects.
+         * @param username The user who left.
+         */
         void userDisconnectedSignal(const QString& username);
 
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& context;
 
+        /** @brief The last roster sent, so an unchanged one is not resent. */
         static std::string cachedJson;
+
+        /** @brief Guards cachedJson. */
         static std::mutex cacheMtx;
 
     private slots:
+        /**
+         * @brief Builds the roster and sends it to every client.
+         *
+         * Administrators receive account ids, everyone else a redacted copy.
+         * Returns early when the result matches what was last sent.
+         */
         void broadcastActiveUsers() const;
     };
 }

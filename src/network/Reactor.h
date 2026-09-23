@@ -103,6 +103,7 @@ namespace synapsys::network {
             bool closing = false;
         };
 
+        /** @brief The epoll loop. Runs on its own thread until stop(). */
         void loop();
 
         /** @brief Reads what is ready and gives a worker something to do. */

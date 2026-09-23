@@ -39,16 +39,36 @@ using synapsys::model::ServerServices;
 using synapsys::model::ServerContext;
 using synapsys::network::ServerIcon;
 
+/**
+ * @class Server
+ * @brief Owns the listening socket, the worker pool and the reactor.
+ */
 class Server {
 public:
+    /**
+     * @brief Constructs the server.
+     * @param port TCP port to listen on.
+     */
     Server(int port);
+
+    /** @brief Closes the listening socket and stops the presence controller. */
     ~Server();
 
+    /**
+     * @brief Sets everything up and runs until shutdown.
+     * @param app The application whose event loop to run.
+     * @return The application's exit code, or -1 if startup failed.
+     */
     int run(QCoreApplication& app);
 
+    /**
+     * @brief Chooses whether deleted messages are removed or only marked.
+     * @param hard true to delete rows outright.
+     */
     void setHardDelete(bool hard) { context_.hardDelete = hard; }
 
 private:
+    /** @brief Accept loop, run on its own thread, handing sockets to the reactor. */
     void acceptClients();
 
     /** @brief Rejects clientSocket with SERVER_FULL and closes it. */

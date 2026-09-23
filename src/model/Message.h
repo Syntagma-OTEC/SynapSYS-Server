@@ -1,5 +1,6 @@
 /**
  * @file Message.h
+ * @brief One chat message, as stored and as it crosses the wire.
  * @author SashexSRB
  */
 
@@ -12,23 +13,23 @@
 namespace synapsys::model {
     /**
      * @class Message
-     * @brief Represents a chat message with user, content, timestamp and optional channel ID.
+     * @brief A chat message: who sent it, what it says, when, and where.
      *
-     * The Message class encapsulates all information about a single message in the chat system.
-     * It provides constructors for creating messages, getters and setters for accessing fields,
-     * and functions to convert to/from JSON or format as a human-readable string.
+     * Carries its own edited and deleted flags, so a client can render a
+     * message that has been changed or withdrawn without a second lookup.
      */
     class Message {
     public:
+        /** @brief Constructs an empty message. */
         Message() {}
 
         /**
          * @brief Constructs a Message with the given username and content. ID assigned later by server.
          * @param username The name of the user who sent the message.
          * @param content The text content of the message.
-         * @param channelId Optional channel ID where the message was sent.
+         * @param channelId Channel the message belongs to, empty for none.
          *
-         * The timestamp is set to the current date and time.
+         * The timestamp is set to now.
          */
         Message(const QString& username, const QString& content, QString channelId = "")
             : username_(username), content_(content), timestamp_(QDateTime::currentDateTime()), channelId_(channelId){}
@@ -43,29 +44,67 @@ namespace synapsys::model {
         Message(const QString& username, const QString& content, const QDateTime& timestamp, QString channelId = "")
             : username_(username), content_(content), timestamp_(timestamp), channelId_(channelId) {}
 
-        // Getters
+        /** @return The message id, empty until the server assigns one. */
         QString id() const { return id_; }
+
+        /** @return The author's user id. */
         uint64_t userId() const { return userId_; }
+
+        /** @return The author's name as it was when the message was sent. */
         QString username() const { return username_; }
+
+        /** @return The message text. */
         QString content() const { return content_; }
+
+        /** @return When the message was sent. */
         QDateTime timestamp() const { return timestamp_; }
+
+        /** @return The channel it belongs to, empty for none. */
         QString channelId() const { return channelId_; }
+
+        /** @return The author's role, used for display only. */
         QString authorRole() const { return authorRole_; }
+
+        /** @return Whether the message has been edited since it was sent. */
         bool edited() const { return edited_; }
+
+        /** @return When it was last edited. Only meaningful if edited(). */
         QDateTime editedAt() const { return editedAt_; }
+
+        /** @return Whether the message has been withdrawn. */
         bool deleted() const { return deleted_; }
 
-        // Setters
+        /** @param id The server-assigned message id. */
         void setId(const QString& id)           { id_ = id; }
+
+        /** @param id The author's user id. */
         void setUserId(const uint64_t id)       { userId_ = id; }
+
+        /** @param username The author's name. */
         void setUsername(const QString& username) { username_ = username; }
+
+        /** @param id The channel the message belongs to. */
         void setChannelId(const QString& id)    { channelId_ = id; }
+
+        /** @param content The message text. */
         void setContent(const QString& content) { content_ = content; }
+
+        /** @param role The author's role, for display. */
         void setAuthorRole(const QString& role) { authorRole_ = role; }
+
+        /** @param edited Whether the message has been edited. */
         void setEdited(bool edited)             { edited_ = edited; }
+
+        /** @param dt When it was last edited. */
         void setEditedAt(const QDateTime& dt)   { editedAt_ = dt; }
+
+        /** @param deleted Whether the message has been withdrawn. */
         void setDeleted(bool deleted)           { deleted_ = deleted; }
 
+        /**
+         * @brief Serialises the message for transport.
+         * @return The message as a JSON object.
+         */
         QJsonObject toJsonObject() const {
             QJsonObject obj;
             obj["id"] = id_;
@@ -83,9 +122,7 @@ namespace synapsys::model {
 
         /**
          * @brief Converts the message to a JSON-formatted QByteArray
-         * @return A compact JSON representation of the message, suitable for sending or storing.
-         *
-         * The JSON contains "username", "content", "timestamp", and optionally "channelId"
+         * @return Compact JSON, suitable for sending or storing.
          */
         QByteArray toJson() const {
             return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
@@ -94,9 +131,7 @@ namespace synapsys::model {
         /**
          * @brief Creates a Message object from a JSON-formatted QByteArray
          * @param json The JSON data representing a message.
-         * @return A Message object populated from the JSON data.
-         *
-         * If the JSON is invalid, or missing fields, defaults are used.
+         * @return The message. Invalid or incomplete JSON yields defaults.
          */
         static Message fromJson(const QByteArray& json) {
             QJsonDocument doc = QJsonDocument::fromJson(json);
@@ -109,11 +144,10 @@ namespace synapsys::model {
         /**
          * @brief Creates a Message object directly from an already-parsed QJsonObject.
          * @param obj The JSON object representing a message.
-         * @return A Message object populated from the JSON data.
+         * @return The message. Missing fields yield defaults.
          *
-         * Use this instead of fromJson() whenever you already have a QJsonObject
-         * (e.g. from a QJsonArray element) — it avoids an unnecessary
-         * serialize-then-reparse round trip.
+         * Preferred over fromJson() when the object is already parsed, such as
+         * an element of a QJsonArray: it avoids a serialise and reparse.
          */
         static Message fromJsonObject(const QJsonObject& obj) {
             Message msg;
@@ -143,15 +177,34 @@ namespace synapsys::model {
         }
 
     private:
+        /** @brief Server-assigned id, empty until then. */
         QString id_;
+
+        /** @brief The author's user id. */
         uint64_t userId_ = 0;
+
+        /** @brief The author's name at the time of sending. */
         QString username_;
+
+        /** @brief The message text. */
         QString content_;
+
+        /** @brief When the message was sent. */
         QDateTime timestamp_;
+
+        /** @brief Channel it belongs to, empty for none. */
         QString channelId_;
+
+        /** @brief The author's role, for display only. */
         QString authorRole_;
+
+        /** @brief Whether the text has been changed since sending. */
         bool edited_ = false;
+
+        /** @brief When it was last edited. */
         QDateTime editedAt_;
+
+        /** @brief Whether the message has been withdrawn. */
         bool deleted_ = false;
     };
 }

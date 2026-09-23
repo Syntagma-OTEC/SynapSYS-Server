@@ -1,10 +1,11 @@
 /**
-* @file ServerContext.h
- * @brief Bundles every long-lived, server-wide dependency into one object
- *        so it can be threaded through ClientTask -> ClientController ->
- *        the command handlers / PresenceController as a single reference
- *        instead of an ever-growing parameter list.
+ * @file ServerContext.h
+ * @brief Every long-lived server-wide dependency, as one reference.
  * @author SashexSRB
+ *
+ * Passed down through the reactor, ClientController, the command handlers and
+ * PresenceController so none of them needs a parameter list that grows every
+ * time something new is added.
  */
 #pragma once
 
@@ -17,10 +18,21 @@ using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;
 
 namespace synapsys::model {
+    /**
+     * @struct ServerContext
+     * @brief References to everything a request handler may need.
+     */
     struct ServerContext {
+        /** @brief Connected clients, their sockets and secure layers. */
         ServerState& state;
+
+        /** @brief Accounts, keys and mailboxes. */
         UserDatabase& userDatabase;
+
+        /** @brief Channel messages, and the broadcast paths. */
         MessageController& messageController;
+
+        /** @brief Identity, invite codes, rate limiters and the icon. */
         ServerServices& services;
     };
 }

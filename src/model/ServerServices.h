@@ -1,10 +1,9 @@
 /**
  * @file ServerServices.h
- * @brief Bundles references to the server's long-lived singleton services
- *        (identity, invite codes, rate limiters) so they can be threaded
- *        through ClientTask/ClientController/the command handlers as one
- *        object instead of an ever-growing param list.
+ * @brief The server's long-lived singleton services, as one reference.
  * @author SashexSRB
+ *
+ * Held by ServerContext, for the same reason: one parameter instead of six.
  */
 #pragma once
 
@@ -19,12 +18,27 @@ using synapsys::services::RateLimiter;
 using synapsys::network::ServerIcon;
 
 namespace synapsys::model {
+    /**
+     * @struct ServerServices
+     * @brief References to the services that exist once per server.
+     */
     struct ServerServices {
+        /** @brief Long-term signing key used to authenticate the server. */
         ServerIdentity& identity;
+
+        /** @brief Single-use registration codes. */
         InviteCodeService& invites;
+
+        /** @brief Throttles login attempts per username. */
         RateLimiter& loginLimiter;
+
+        /** @brief Throttles invite-code guesses per source address. */
         RateLimiter& inviteLimiter;
+
+        /** @brief Throttles prekey and identity lookups per requester. */
         RateLimiter& prekeyLimiter;
+
+        /** @brief The optional server icon sent during the handshake. */
         ServerIcon&  icon;
     };
 }

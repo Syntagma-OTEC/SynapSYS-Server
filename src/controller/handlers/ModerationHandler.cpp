@@ -59,7 +59,7 @@ void ModerationHandler::handleUserManagementAction(
         return;
     }
 
-    // Every action targets someone — resolve them once, up front, so we
+    // Every action targets someone, so resolve them once up front, so we
     // can rank-check before doing anything (also covers kick, which
     // previously never looked the target up at all).
     User target = ctx.userDatabase.getUserAnyStatus(targetUserId);
@@ -112,7 +112,7 @@ void ModerationHandler::handleUserManagementAction(
             break;
 
         case UserAction::Unknown:
-            break; // unreachable — filtered above
+            break; // unreachable, filtered above
     }
 
     if (!success) {

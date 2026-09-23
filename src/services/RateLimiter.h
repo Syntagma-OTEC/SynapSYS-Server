@@ -82,8 +82,14 @@ namespace synapsys::services {
             QDateTime lockedUntil;
         };
 
-        // Drops fully-expired, non-locked entries so the map doesn't grow forever
-        // under sustained random-key attempts (e.g. spoofed usernames)
+        /**
+         * @brief Forgets an entry once it has expired and is not locked out.
+         *
+         * Without this the map grows without bound under sustained attempts
+         * against made-up keys, such as spoofed usernames.
+         *
+         * @param key The entry to consider dropping.
+         */
         void prune(const QString& key) {
             auto it = entries_.find(key);
             if (it == entries_.end()) return;

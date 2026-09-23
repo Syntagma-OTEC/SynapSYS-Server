@@ -1,6 +1,10 @@
 /**
  * @file User.h
+ * @brief One account, as the database holds it and as it crosses the wire.
  * @author SashexSRB
+ *
+ * Kept byte-identical between the server and the client, so the two can never
+ * disagree about what a user record contains.
  */
 
 #pragma once
@@ -79,20 +83,48 @@ namespace synapsys::model {
             backupCodes_(backupCodes), dmMailboxOn_(dmMailboxOn)
         {}
 
+        /** @return The account's only identifier. */
         qint64      userId()         const { return userId_; }
+
+        /** @return The display name, which the user may change. */
         QString     username()       const { return username_; }
+
+        /** @return The user-facing account id used for recovery. */
         QString     accountId()      const { return accountId_; }
+
+        /** @return The avatar as base64, empty on records loaded without it. */
         QString     profilePicture() const { return profilePicture_; }
+
+        /** @return The avatar's content hash, empty if there is no avatar. */
         QString     profilePictureHash() const { return profilePictureHash_; }
+
+        /** @return The stored Argon2 hash. Never sent to a client. */
         QString     hashedPassword() const { return hashedPassword_; }
+
+        /** @return The role name, lowercase. */
         QString     role()           const { return role_; }
+
+        /** @return When the account was created. */
         QDateTime   createdAt()      const { return createdAt_; }
+
+        /** @return false if the account is banned or deactivated. */
         bool        isActive()       const { return isActive_; }
+
+        /** @return The stored backup-code hashes. Never sent to a client. */
         QStringList backupCodes()    const { return backupCodes_; }
+
+        /** @return Whether direct messages are held while the user is offline. */
         bool   dmMailboxEnabled()    const { return dmMailboxOn_; }
 
+        /** @param v The new display name. */
         void setUsername(const QString& v)       { username_ = v; }
+
+        /** @param v The user-facing account id. */
         void setAccountId(const QString& v)      { accountId_ = v; }
+        /**
+         * @brief Sets the avatar and recomputes its hash.
+         * @param v The avatar as base64, empty to clear it.
+         */
         void setProfilePicture(const QString& v) {
             profilePicture_ = v;
             profilePictureHash_ = avatarHashOf(v);
@@ -106,13 +138,30 @@ namespace synapsys::model {
          * reads the hash off the wire with no image behind it yet.
          */
         void setProfilePictureHash(const QString& v) { profilePictureHash_ = v; }
+        /** @param v The Argon2 hash to store. */
         void setHashedPassword(const QString& v) { hashedPassword_ = v; }
+
+        /** @param v The role name, lowercase. */
         void setRole(const QString& v)           { role_ = v; }
+
+        /** @param v When the account was created. */
         void setCreatedAt(const QDateTime& v)    { createdAt_ = v; }
+
+        /** @param v false to mark the account banned or deactivated. */
         void setIsActive(bool v)                 { isActive_ = v; }
+
+        /** @param v The backup-code hashes to store. */
         void setBackupCodes(const QStringList& v){ backupCodes_ = v; }
+
+        /** @param v Whether to hold direct messages while offline. */
         void setDmMailboxEnabled(bool v)         { dmMailboxOn_ = v; }
 
+        /**
+         * @brief Serialises the record for transport.
+         * @param avatar Whether to include the avatar image or only its hash.
+         * @return The user as a JSON object. Password and backup codes are
+         *         never included.
+         */
         QJsonObject toJsonObject(AvatarField avatar = AvatarField::HashOnly) const {
             QJsonObject obj;
             obj["userId"]     = QString::number(userId_);
@@ -129,6 +178,11 @@ namespace synapsys::model {
             return obj;
         }
 
+        /**
+         * @brief Rebuilds a record from a received JSON object.
+         * @param obj The JSON to read.
+         * @return The user. Missing fields yield defaults.
+         */
         static User fromJsonObject(const QJsonObject& obj) {
             User u;
             u.userId_         = obj["userId"].toString().toULongLong();
@@ -145,10 +199,19 @@ namespace synapsys::model {
             return u;
         }
 
+        /**
+         * @brief Serialises the record without the avatar image.
+         * @return Compact JSON.
+         */
         QByteArray toJson() const {
             return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
         }
 
+        /**
+         * @brief Rebuilds a record from JSON text.
+         * @param json The JSON to parse.
+         * @return The user, or a default-constructed one if parsing fails.
+         */
         static User fromJson(const QByteArray& json) {
             QJsonDocument doc = QJsonDocument::fromJson(json);
             if (!doc.isNull() && doc.isObject()) {
@@ -158,16 +221,37 @@ namespace synapsys::model {
         }
 
     private:
+        /** @brief The account's only identifier. */
         qint64      userId_         = 0;
+
+        /** @brief The display name. */
         QString     username_;
+
+        /** @brief The user-facing account id used for recovery. */
         QString     accountId_;
+
+        /** @brief The avatar as base64, empty when loaded by hash alone. */
         QString     profilePicture_;
+
+        /** @brief The avatar's content hash. */
         QString     profilePictureHash_;
+
+        /** @brief The stored Argon2 hash. */
         QString     hashedPassword_;
+
+        /** @brief The role name, lowercase. */
         QString     role_;
+
+        /** @brief When the account was created. */
         QDateTime   createdAt_;
+
+        /** @brief false when banned or deactivated. */
         bool        isActive_       = false;
+
+        /** @brief Stored backup-code hashes. */
         QStringList backupCodes_;
+
+        /** @brief Whether direct messages are held while offline. */
         bool dmMailboxOn_           = true;
     };
 }

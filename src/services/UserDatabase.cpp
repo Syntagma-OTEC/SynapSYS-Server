@@ -61,13 +61,9 @@ UserDatabase::UserDatabase() {
     if (poolSize <= 0)
         throw std::runtime_error("UserDatabase: DB_POOL_SIZE must be greater than zero");
 
-    /*
-     * A connection is held only for the length of one query, so the pool does
-     * not need one per client - but it does need to survive everybody querying
-     * at once, and since the client gained reconnect-with-backoff, a server
-     * restart means exactly that. One connection per sixteen admitted clients
-     * is the point below which that stops being survivable.
-     */
+    // Warn when the pool is too small for MAX_CLIENTS. A restart brings every
+    // client back at once, and below one connection per sixteen of them that
+    // stops being survivable.
     const int maxClients = dotenv::config.get<int>("MAX_CLIENTS", 200);
     if (poolSize * 16 < maxClients) {
         qWarning().nospace()
@@ -124,10 +120,7 @@ UserDatabase::~UserDatabase() {
             conn->close();
     }
 
-    /*
-     * QSqlDatabase::removeDatabase() must only be called after every
-     * QSqlDatabase handle for that connection name has been destroyed.
-     */
+    // removeDatabase() is only safe once every handle to that name is gone.
     available_.clear();
     connections_.clear();
 
@@ -146,16 +139,9 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
 
     std::unique_lock<std::mutex> lock(mutex_);
 
-    /*
-     * Bounded, and it throws when the bound is reached. Callers all write
-     * `auto guard = acquire(); guard.db();` with no failure path of their own,
-     * which is exactly why this has to be an exception rather than an empty
-     * return - an empty guard would be used without checking.
-     *
-     * A pool that runs dry because the database stopped answering used to park
-     * every client thread here forever, and the server appeared to hang with
-     * nothing in the log to say why.
-     */
+    // Throws rather than returning an empty guard: callers write
+    // `auto guard = acquire(); guard.db();` with no failure path, so an empty
+    // one would be used unchecked.
     if (available_.empty()) {
         ++waiting_;
         const auto started = steady_clock::now();
@@ -181,9 +167,8 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
             const int  waiters = waiting_;
             const int  size    = static_cast<int>(connections_.size());
 
-            // Released to log. The warning goes to the console and the log
-            // file, and holding the pool mutex across a terminal redraw and a
-            // file flush would make the stall worse than the report is worth.
+            // Unlocked to log: holding the pool mutex across a terminal
+            // redraw and a file flush would make the stall worse.
             lock.unlock();
             qWarning().nospace()
                 << "UserDatabase: all " << size << " pooled connections are busy; "
@@ -212,24 +197,14 @@ void UserDatabase::release(QSqlDatabase *conn) {
 
 // ---------------------------------------------------------------------------
 // Schema initialization
-//
-// IMPORTANT:
-// This schema intentionally uses user_id as the relational primary key.
-//
-// This is a DEVELOPMENT schema. If an old schema exists, recreate the
-// database/tables before testing this version.
 // ---------------------------------------------------------------------------
 
 bool UserDatabase::initializeDatabase() {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
-    /*
-     * GET_LOCK is scoped to one connection, so the lock, the version read and
-     * every migration have to run on this same one - do not call acquire()
-     * again below. Without it two instances starting together would both read
-     * the same version and both try to apply it.
-     */
+    // GET_LOCK is scoped to one connection, so the lock, the version read and
+    // every migration must run on this one. Do not call acquire() again below.
     QSqlQuery lock(db);
     if (!lock.exec("SELECT GET_LOCK('synapsys_schema', 30)")
         || !lock.next()
@@ -248,10 +223,7 @@ bool UserDatabase::initializeDatabase() {
 }
 
 bool UserDatabase::runMigrations(QSqlDatabase &db) {
-    /*
-     * One row per applied migration rather than a single "current version"
-     * value, so the table doubles as a record of when each change landed.
-     */
+    // One row per migration, so the table records when each change landed.
     QSqlQuery createLedger(db);
     if (!createLedger.exec(R"SQL(
         CREATE TABLE IF NOT EXISTS schema_version (
@@ -291,16 +263,9 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
             if (query.exec(statement))
                 continue;
 
-            /*
-             * DDL implicitly commits, so anything that ran before this
-             * statement has already landed and cannot be rolled back. Refuse
-             * to start rather than serve requests against a half-migrated
-             * schema.
-             *
-             * The version is deliberately NOT recorded here, so once the
-             * migration is corrected it re-runs from its first statement -
-             * which is why every statement has to be idempotent.
-             */
+            // DDL commits implicitly, so a partial migration cannot be rolled
+            // back. The version is deliberately not recorded, so a corrected
+            // migration re-runs from its first statement.
             std::cerr << "migrations: migration " << migration.version << " ("
                     << migration.name << ") failed: "
                     << qSqlError(query).toStdString() << '\n'
@@ -354,11 +319,7 @@ bool UserDatabase::insertUser(const User &user) {
         QJsonDocument(codesArray).toJson(QJsonDocument::Compact)
     );
 
-    /*
-     * Do not SELECT first to check for duplicates.
-     *
-     * The UNIQUE constraints are the authoritative concurrency-safe check.
-     */
+    // No preliminary SELECT: the UNIQUE constraints are the race-free check.
     QSqlQuery query(db);
     query.prepare(R"SQL(
         INSERT INTO users (
@@ -416,11 +377,7 @@ User UserDatabase::getUser(
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    /*
-     * Preserve the existing API semantics, but build the WHERE clause
-     * dynamically instead of using OR across three different indexed
-     * columns.
-     */
+    // Built per lookup rather than OR across three indexed columns.
     if (userId != 0) {
         query.prepare(R"SQL(
             SELECT
@@ -444,11 +401,7 @@ User UserDatabase::getUser(
     } else {
         const QString lookup = QString::fromStdString(username);
 
-        /*
-         * Account IDs are also accepted through this existing overload.
-         * Username is attempted first because that is the historical
-         * behavior of this method.
-         */
+        // Accepts an account id as well as a username.
         query.prepare(R"SQL(
             SELECT
                 user_id,
@@ -519,9 +472,8 @@ std::vector<User> UserDatabase::getUsers() {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // profile_picture_hash, not profile_picture. This runs on every presence
-    // change, for every user on the server; selecting the LONGTEXT here is the
-    // database half of the problem the hash exists to solve.
+    // The hash, not the image: this runs on every presence change for every
+    // user, and the LONGTEXT is what the hash exists to avoid reading.
     query.prepare(R"SQL(
         SELECT
             user_id,
@@ -588,11 +540,8 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    /*
-     * No DISTINCT and no GROUP BY: deduplication on a LONGTEXT would cost the
-     * server a temporary table, and the QHash below does it for free. Two
-     * users sharing a picture simply overwrite each other with the same bytes.
-     */
+    // No DISTINCT: deduplicating a LONGTEXT costs a temporary table, and the
+    // QHash below does it for free.
     query.prepare(QString(R"SQL(
         SELECT
             profile_picture_hash,
@@ -649,13 +598,7 @@ bool UserDatabase::deleteUser(const qint64 &userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    /*
-     * ON DELETE CASCADE now removes:
-     *   - signed prekeys
-     *   - one-time prekeys
-     *   - control mailbox entries
-     *   - message mailbox entries
-     */
+    // ON DELETE CASCADE takes the prekeys and both mailboxes with it.
     query.prepare(
         "DELETE FROM users WHERE user_id = :user_id"
     );
@@ -684,10 +627,8 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     if (!beginTransaction(db, "updateUser"))
         return UpdateResult::Failed;
 
-    /*
-     * Lock and read the current row using the SAME connection and
-     * transaction that performs the eventual UPDATE.
-     */
+    // Same connection and transaction as the UPDATE below, so the row stays
+    // locked in between.
     QSqlQuery select(db);
     select.prepare(R"SQL(
         SELECT username, profile_picture, hashed_password
@@ -761,20 +702,15 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         fields << "profile_picture = ?";
         values << qNewProfilePic;
 
-        // Written here rather than left to a trigger or a computed column so
-        // that the one function both sides of the wire agree on is the only
-        // thing that ever produces this value.
+        // Written here, not by a trigger, so the one function both sides of
+        // the wire agree on is the only thing producing this value.
         fields << "profile_picture_hash = ?";
         values << User::avatarHashOf(qNewProfilePic);
     }
 
     if (fields.isEmpty()) {
-        /*
-         * Valid request, nothing to persist. Reported distinctly from
-         * Updated: callers used to see a plain `true` here and treat it as
-         * "the update happened", which is how a missing authorization check
-         * in handleUpdate turned into a privilege escalation.
-         */
+        // Distinct from Updated on purpose: callers reading both as success
+        // is how a missing authorisation check became a privilege escalation.
         db.rollback();
         return UpdateResult::NoChange;
     }
@@ -794,10 +730,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     );
 
     if (!update.exec()) {
-        /*
-         * In particular, this catches duplicate username attempts through
-         * the UNIQUE(username) constraint without a racy preliminary SELECT.
-         */
+        // Catches a duplicate username through the UNIQUE constraint.
         qWarning() << "updateUser: UPDATE failed:"
                 << update.lastError().text();
 
@@ -1284,12 +1217,7 @@ bool UserDatabase::upsertSignedPrekey(
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    /*
-     * Keep the two-slot model used by the protocol and preserve the
-     * existing string representation of the cryptographic material.
-     *
-     * ON DUPLICATE KEY UPDATE is atomic at the row level.
-     */
+    // ON DUPLICATE KEY UPDATE is atomic at the row level.
     query.prepare(R"SQL(
         INSERT INTO dm_signed_prekeys (
             user_id,
@@ -1355,10 +1283,7 @@ bool UserDatabase::insertOneTimePrekeys(
 
     QSqlQuery query(db);
 
-    /*
-     * The primary key prevents duplicates. INSERT IGNORE lets a retry of
-     * the same OPK batch safely succeed without an application-side SELECT.
-     */
+    // INSERT IGNORE, so retrying the same batch succeeds without a SELECT.
     query.prepare(R"SQL(
         INSERT IGNORE INTO dm_one_time_prekeys (
             user_id,
@@ -1458,13 +1383,8 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
     if (!beginTransaction(db, "fetchDmBundleAndConsumeOpk"))
         return result;
 
-    /*
-     * Identity keys.
-     *
-     * No need to separately call getDmIdentityKeys() because that would
-     * acquire a second connection and break the atomicity of the whole
-     * bundle operation.
-     */
+    // Read here rather than via getDmIdentityKeys(), which would take a
+    // second connection and break the atomicity of the bundle.
     QSqlQuery idQuery(db);
 
     idQuery.prepare(R"SQL(
@@ -1494,10 +1414,7 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
         return result;
     }
 
-    /*
-     * The signed-prekey row is one row per user, so this is a single
-     * indexed lookup.
-     */
+    // One row per user, so a single indexed lookup.
     QSqlQuery spkQuery(db);
 
     spkQuery.prepare(R"SQL(
@@ -1529,11 +1446,7 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
     result.spkPublicKey = spkQuery.value("current_public_key").toString();
     result.spkSignature = spkQuery.value("current_signature").toString();
 
-    /*
-     * Pick exactly one OPK and lock it until deletion.
-     *
-     * The composite PK starts with user_id, so this lookup is efficient.
-     */
+    // Picks one one-time prekey and locks it until it is deleted.
     QSqlQuery opkSelect(db);
 
     opkSelect.prepare(R"SQL(
@@ -1665,12 +1578,8 @@ UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
     if (!beginTransaction(db, "drainDmControlMailbox"))
         return result;
 
-    /*
-     * Establish a fixed mailbox boundary.
-     *
-     * Messages inserted while we are draining remain in the mailbox for
-     * the next drain instead of potentially being deleted by this drain.
-     */
+    // Fixed boundary, so anything arriving mid-drain is left for the next one
+    // rather than deleted unread.
     QSqlQuery boundaryQuery(db);
 
     boundaryQuery.prepare(R"SQL(
@@ -1698,11 +1607,8 @@ UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
         return result;
     }
 
-    /*
-     * Fetch only the rows belonging to this drain.
-     *
-     * The (to_user_id, id) index supports both the filter and ordering.
-     */
+    // Only the rows inside the boundary. The (to_user_id, id) index covers
+    // both the filter and the ordering.
     QSqlQuery selectQuery(db);
 
     selectQuery.prepare(R"SQL(
@@ -1750,11 +1656,7 @@ UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
         result.push_back(std::move(message));
     }
 
-    /*
-     * No giant IN(id0,id1,...) query is necessary.
-     *
-     * The mailbox recipient + boundary uniquely defines this drain.
-     */
+    // Recipient plus boundary identifies the drain, so no IN(...) list.
     QSqlQuery deleteQuery(db);
 
     deleteQuery.prepare(R"SQL(
@@ -1919,10 +1821,7 @@ UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
     if (!beginTransaction(db, "drainDmMessageMailbox"))
         return result;
 
-    /*
-     * Fixed boundary prevents messages arriving during this operation
-     * from being consumed by the current drain.
-     */
+    // Fixed boundary, so anything arriving mid-drain is left for the next one.
     QSqlQuery boundaryQuery(db);
 
     boundaryQuery.prepare(R"SQL(
@@ -2013,10 +1912,7 @@ UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
         result.push_back(std::move(message));
     }
 
-    /*
-     * Delete exactly the rows represented by this drain.
-     * No dynamic IN (...) list is required.
-     */
+    // Deletes exactly the rows this drain returned.
     QSqlQuery deleteQuery(db);
 
     deleteQuery.prepare(R"SQL(

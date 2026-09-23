@@ -215,7 +215,7 @@ namespace synapsys::network {
          *        without mutating the buffer.
          *
          * Used to drain several complete requests out of one TCP read without
-         * paying for a QByteArray::remove() shift after every single message —
+         * paying for a QByteArray::remove() shift after every single message:
          * callers loop advancing `offset` themselves and do one remove() at the end.
          *
          * @param buffer Buffer containing (potentially several) requests. Not modified.
@@ -254,7 +254,7 @@ namespace synapsys::network {
 
         /**
          * @brief Attempts to deserialize a single SecureRequest from the front of a buffer,
-         *        removing the consumed bytes. Unchanged signature/behavior — kept for any
+         *        removing the consumed bytes. Unchanged signature and behaviour: kept for any
          *        existing single-message call sites (and to stay compatible with any
          *        server-side copy of this header that calls it directly).
          * @param buffer QByteArray containing incoming data (may contain multiple requests).

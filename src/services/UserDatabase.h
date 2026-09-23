@@ -72,8 +72,16 @@ namespace synapsys::services {
                 o.conn_ = nullptr;
             }
 
-            /** @brief Access the underlying QSqlDatabase. */
+            /**
+             * @brief The borrowed connection.
+             * @return The underlying QSqlDatabase.
+             */
             QSqlDatabase& db() { return *conn_; }
+
+            /**
+             * @brief The borrowed connection, for const callers.
+             * @return The underlying QSqlDatabase.
+             */
             const QSqlDatabase& db() const { return *conn_; }
 
         private:
@@ -105,6 +113,11 @@ namespace synapsys::services {
         bool runMigrations(QSqlDatabase& db);
 
         // --- User operations ---
+        /**
+         * @brief Creates an account.
+         * @param user The record to write, including its Argon2 hash.
+         * @return false if the username or account id is taken, or on error.
+         */
         bool insertUser(const User& user);
 
         User getUser(
@@ -112,6 +125,11 @@ namespace synapsys::services {
             const std::string& username = {}
         );
 
+        /**
+         * @brief Loads one active account by id.
+         * @param userId The account to load.
+         * @return The user, or a default-constructed one if there is none.
+         */
         User getUser(uint64_t userId);
 
         /**
@@ -141,8 +159,21 @@ namespace synapsys::services {
             bool skipPasswordVerification = false
         );
 
+        /**
+         * @brief Removes an account and everything keyed to it.
+         * @param userId The account to delete.
+         * @return false if there was no such account, or on error.
+         */
         bool deleteUser(const qint64& userId);
 
+        /**
+         * @brief Every account, for the roster.
+         *
+         * Reads the avatar hash rather than the image: this runs on every
+         * presence change, for every user.
+         *
+         * @return All accounts, ordered by id.
+         */
         std::vector<User> getUsers();
 
         /**
@@ -163,6 +194,11 @@ namespace synapsys::services {
         QHash<QString, QString> getAvatarsByHash(const QSet<QString>& hashes);
 
 
+        /**
+         * @brief Marks an account inactive, which is what a ban does.
+         * @param userId The account to deactivate.
+         * @return false if it was not active, or on error.
+         */
         bool deactivateUser(const qint64& userId);
 
         bool verifyAndConsumeBackupCode(
@@ -224,52 +260,154 @@ namespace synapsys::services {
          */
         QString getUserRoleAnyStatus(uint64_t userId);
 
+        /**
+         * @brief Changes an account's role.
+         * @param userId The account to change.
+         * @param newRole The role name, lowercase.
+         * @return false if there was no such account, or on error.
+         */
         bool setUserRole(uint64_t userId, const QString& newRole);
+
+        /**
+         * @brief Marks an account active again, undoing a ban.
+         * @param userId The account to restore.
+         * @return false if it was not inactive, or on error.
+         */
         bool reactivateUser(qint64 userId);
 
+        /**
+         * @brief Loads one account whether or not it is active.
+         * @param userId The account to load.
+         * @return The user, or a default-constructed one if there is none.
+         */
         User getUserAnyStatus(uint64_t userId);
 
+        /**
+         * @brief Loads several accounts at once, for resolving author names.
+         * @param userIds The accounts to load.
+         * @return Account id to user, for those that exist.
+         */
         QHash<uint64_t, User> getUsersByIds(const QSet<uint64_t>& userIds);
 
+        /**
+         * @brief Stores a user's long-term DM identity keys.
+         * @param userId The account the keys belong to.
+         * @param dhPubKeyHex X25519 public key, hex.
+         * @param signPubKeyHex Ed25519 public key, base64.
+         * @return false on a write error.
+         */
         bool setDmIdentityKeys(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyHex);
 
+        /**
+         * @struct DmBundle
+         * @brief Everything a caller needs to open a session with one user.
+         */
         struct DmBundle {
-            bool found = false;
-            QString dhPublicKey;
-            QString signPublicKey;
-            qint64 spkKeyId = 0;
-            QString spkPublicKey;
-            QString spkSignature;
-            bool hasOpk = false;
-            qint64 opkKeyId = 0;
-            QString opkPublicKey;
+            bool found = false;        ///< false if the user has uploaded no keys.
+            QString dhPublicKey;       ///< Their X25519 identity key, hex.
+            QString signPublicKey;     ///< Their Ed25519 identity key, base64.
+            qint64 spkKeyId = 0;       ///< Signed prekey id.
+            QString spkPublicKey;      ///< Signed prekey, hex.
+            QString spkSignature;      ///< Signature over the signed prekey.
+            bool hasOpk = false;       ///< Whether a one-time prekey was available.
+            qint64 opkKeyId = 0;       ///< One-time prekey id, if any.
+            QString opkPublicKey;      ///< One-time prekey, hex, if any.
         };
 
-        DmBundle fetchDmBundleAndConsumeOpk(uint64_t targetUserId);   // atomic: pops one OPK
+        /**
+         * @brief Reads a user's prekey bundle, consuming one one-time prekey.
+         *
+         * Atomic: the prekey is removed in the same transaction it is read in,
+         * so two callers never receive the same one.
+         *
+         * @param targetUserId The user whose bundle is wanted.
+         * @return The bundle, with found false if they have uploaded no keys.
+         */
+        DmBundle fetchDmBundleAndConsumeOpk(uint64_t targetUserId);
 
+        /**
+         * @struct DmIdentityKeys
+         * @brief A user's long-term DM identity, without any prekeys.
+         */
         struct DmIdentityKeys {
-            bool found = false;
-            QString dhPublicKey;
-            QString signPublicKey;
+            bool found = false;    ///< false if the user has uploaded no keys.
+            QString dhPublicKey;   ///< X25519 identity key, hex.
+            QString signPublicKey; ///< Ed25519 identity key, base64.
         };
 
+        /**
+         * @brief Reads a user's long-term DM identity keys.
+         * @param targetUserId The user whose keys are wanted.
+         * @return The keys, with found false if they have uploaded none.
+         */
         DmIdentityKeys getDmIdentityKeys(uint64_t targetUserId);
 
+        /**
+         * @brief Stores or replaces a user's signed prekey.
+         * @param userId The account the prekey belongs to.
+         * @param keyId The prekey's id.
+         * @param pubKeyHex The prekey, hex.
+         * @param sigHex Signature over the prekey.
+         * @param createdAtMs When it was generated.
+         * @return false on a write error.
+         */
         bool upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex, qint64 createdAtMs);
+
+        /**
+         * @brief Adds one-time prekeys to a user's pool.
+         * @param userId The account they belong to.
+         * @param keys Key id and public key, per prekey.
+         * @return false on a write error.
+         */
         bool insertOneTimePrekeys(uint64_t userId, const QVector<QPair<qint64, QString>>& keys);
+
+        /**
+         * @brief How many one-time prekeys a user has left.
+         * @param userId The account to count for.
+         * @return The remaining count, which the client uses to top up.
+         */
         int  countOneTimePrekeys(uint64_t userId);
 
+        /**
+         * @brief Holds a DM control message until the recipient connects.
+         * @param toUserId Recipient.
+         * @param fromUserId Sender.
+         * @param kind Which control message this is, used to pick a magic.
+         * @param payload Body to deliver unchanged.
+         * @return false on a write error.
+         */
         bool queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload);
 
+        /**
+         * @struct DmControlMessage
+         * @brief One held control message, as it comes back out.
+         */
         struct DmControlMessage {
-            uint64_t fromUserId = 0;
-            QString kind;
-            QJsonObject payload;
+            uint64_t fromUserId = 0; ///< Who sent it.
+            QString kind;            ///< Which control message it is.
+            QJsonObject payload;     ///< The body, unchanged.
         };
 
+        /**
+         * @brief Takes every held control message for a user.
+         * @param toUserId The recipient now connecting.
+         * @return The messages, oldest first. They are deleted as they are read.
+         */
         QVector<DmControlMessage> drainDmControlMailbox(uint64_t toUserId);
 
+        /**
+         * @brief Sets whether messages are held while a user is offline.
+         * @param userId The account to change.
+         * @param enabled true to hold messages.
+         * @return false on a write error.
+         */
         bool setDmMailboxPreference(uint64_t userId, bool enabled);
+
+        /**
+         * @brief Whether a user accepts messages while offline.
+         * @param userId The account to check.
+         * @return true if messages should be held.
+         */
         bool getDmMailboxPreference(uint64_t userId);
 
         /**
@@ -295,9 +433,18 @@ namespace synapsys::services {
             quint32 messageNumber = 0;
         };
 
+        /**
+         * @brief Takes every held direct message for a user.
+         * @param toUserId The recipient now connecting.
+         * @return The messages, oldest first. They are deleted as they are read.
+         */
         QVector<MailboxedDmMessage> drainDmMessageMailbox(uint64_t toUserId);
 
     private:
+        /**
+         * @brief Returns a connection to the pool and wakes one waiter.
+         * @param conn The connection to give back.
+         */
         void release(QSqlDatabase* conn);
 
         std::vector<std::unique_ptr<QSqlDatabase>> connections_;

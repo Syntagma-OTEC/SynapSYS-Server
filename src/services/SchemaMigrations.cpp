@@ -2,21 +2,10 @@
 
 namespace synapsys::services {
     const std::vector<Migration> &schemaMigrations() {
-        // ----------------------------------------------------------------------
-        // APPEND ONLY.
-        //
-        // A migration that has ever run against a real database must never be
-        // edited - deployed instances already recorded it as applied and will
-        // not run it again, so a change here silently affects new installs only
-        // and the two schemas diverge. To change something, add a new version.
-        //
-        // Every statement must also be IDEMPOTENT. MySQL/MariaDB implicitly
-        // commits on DDL, so a migration that fails partway cannot be rolled
-        // back; the runner deliberately does not record the version in that case,
-        // which means a corrected migration re-runs from its first statement.
-        // MariaDB supports IF NOT EXISTS on CREATE TABLE, CREATE INDEX and
-        // ALTER TABLE ... ADD COLUMN, which covers most of what is needed.
-        // ----------------------------------------------------------------------
+        // APPEND ONLY. Editing a migration that has already run leaves
+        // deployed schemas diverged, because they will not run it again.
+        // Every statement must also be idempotent: DDL commits implicitly, so
+        // a corrected migration re-runs from its first statement.
         static const std::vector<Migration> migrations = {
             {
                 1,
@@ -167,11 +156,9 @@ namespace synapsys::services {
                         ON users (profile_picture_hash)
                     )SQL",
 
-                    // Backfill. SHA2(x, 256) over the base64 text is byte for byte
-                    // what User::avatarHashOf computes, so rows written before this
-                    // migration name their avatars the same way rows written after
-                    // it do - without which every existing user's picture would be
-                    // unfetchable until they next edited their profile.
+                    // Backfill. SHA2(x, 256) over the base64 matches
+                    // User::avatarHashOf, so old rows name their avatars the
+                    // same way new ones do.
                     R"SQL(
                         UPDATE users
                         SET profile_picture_hash = SHA2(profile_picture, 256)
@@ -185,16 +172,9 @@ namespace synapsys::services {
                 3,
                 "carry the Double Ratchet header on mailboxed DMs",
                 {
-                    /*
-                     * Routing metadata, not content. The server still cannot
-                     * read a direct message; it just has to hand back the same
-                     * three fields it was given, or a recipient who was offline
-                     * cannot tell which chain and which position a ciphertext
-                     * belongs to, and the conversation stops decrypting.
-                     *
-                     * Defaulted rather than plain NOT NULL, so the ALTER
-                     * succeeds on a table that already holds rows.
-                     */
+                    // Routing metadata, not content: handed back unchanged so
+                    // an offline recipient can still decrypt. Defaulted so the
+                    // ALTER succeeds on a table that already holds rows.
                     R"SQL(
                         ALTER TABLE dm_message_mailbox
                         ADD COLUMN IF NOT EXISTS ratchet_pub VARCHAR(64) NOT NULL DEFAULT ''
@@ -211,9 +191,8 @@ namespace synapsys::services {
             },
 
 
-            // Template for the next one. Note ADD COLUMN IF NOT EXISTS - without
-            // it, a re-run after a partial failure would abort on the column that
-            // already exists.
+            // Template for the next one. ADD COLUMN IF NOT EXISTS is what
+            // makes a re-run after a partial failure safe.
             //
             // {
             //     4,

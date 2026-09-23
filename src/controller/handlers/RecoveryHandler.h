@@ -32,6 +32,10 @@ namespace synapsys::controller {
      */
     class RecoveryHandler {
     public:
+        /**
+         * @brief Constructs the handler.
+         * @param context Shared server state, databases and services.
+         */
         explicit RecoveryHandler(ServerContext& context);
 
         /** @brief Issues a random challenge for an account ID holding a recovery key. */

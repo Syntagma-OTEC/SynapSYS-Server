@@ -139,7 +139,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
-    // Generate account ID — 16 random bytes as 32 hex chars
+    // Account id: 16 random bytes as 32 hex characters.
     unsigned char rawId[16];
     randombytes_buf(rawId, sizeof(rawId));
     QString accountId;
@@ -187,7 +187,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         payload["user"]      = user.toJsonObject(User::AvatarField::Inline);
         payload["accountId"] = accountId;
 
-        // Send plain codes to client — shown once, never stored
+        // Plain codes go to the client once and are never stored.
         QJsonArray codesArray;
         for (const QString& c : plainCodes)
             codesArray.append(c);
@@ -221,10 +221,8 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     QString newPwd = obj.value("new").toString();
     QString avatar = obj.value("avatar").toString();
     
-    // An avatar is copied into every roster broadcast, so an oversized one is
-    // a cost every connected client pays on every presence change - and an
-    // unbounded one is a denial of service any account can mount. 256 KiB of
-    // base64 leaves ample room for the 256x256 PNG the client now sends.
+    // Unbounded avatars are a denial of service any account can mount.
+    // 256 KiB leaves ample room for the 256x256 PNG the client sends.
     static constexpr int kMaxAvatarBase64 = 256 * 1024;
     if (avatar.size() > kMaxAvatarBase64) {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
@@ -254,10 +252,8 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     switch (result) {
         case UserDatabase::UpdateResult::Updated:
             client.user = ctx.userDatabase.getUser(userId);
-            // The line above fixes this connection's copy. ServerState holds a
-            // separate one per login, and that is the one the roster is built
-            // from - without this, everyone else keeps seeing the old username
-            // and avatar until this user reconnects.
+            // ServerState holds a separate copy per login, and that is what
+            // the roster is built from, so it has to be updated too.
             syncUserToLiveClients(ctx, static_cast<uint64_t>(userId), client.user);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
                 {{"status", "success"}, {"user", client.user.toJsonObject(User::AvatarField::Inline)}});
@@ -297,10 +293,8 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
     for (const QJsonValue& v : doc.object().value("hashes").toArray()) {
         const QString hash = v.toString();
 
-        // A hash is 64 lowercase hex characters and nothing else. Checked here
-        // rather than trusted to the bind, because a malformed entry costs a
-        // placeholder in the IN list either way and this keeps the query to
-        // values the index can actually match.
+        // 64 lowercase hex characters and nothing else, so the IN list only
+        // ever holds values the index can match.
         static const QRegularExpression hex(QStringLiteral("\\A[0-9a-f]{64}\\z"));
         if (!hex.match(hash).hasMatch()) continue;
 

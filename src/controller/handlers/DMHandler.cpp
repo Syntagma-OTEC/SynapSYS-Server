@@ -220,11 +220,9 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     relayPayload["prevChain"]  = QString::number(prevChain);
     relayPayload["msgNum"]     = QString::number(msgNum);
 
-    // Looked up under the lock, sent outside it. sendSecure blocks until the
-    // whole frame is written, and sockets are blocking by design, so a
-    // recipient that has stopped reading would otherwise hold ServerState's
-    // mutex indefinitely - and the accept thread needs that same mutex, so new
-    // connections stop being taken at all.
+    // Looked up under the lock, sent outside it. sendSecure blocks on a
+    // blocking socket, and holding state.mutex across it wedges the accept
+    // thread, which needs the same mutex.
     SocketType targetSocket = -1;
     std::shared_ptr<SecureLayer> targetLayer;
     {

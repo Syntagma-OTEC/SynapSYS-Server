@@ -74,6 +74,10 @@ namespace synapsys::network {
             return sig;
         }
 
+        /**
+         * @brief The display name clients are shown during the handshake.
+         * @return SERVER_NAME from the environment, or a default.
+         */
         QString serverName() const {
             const std::string name = dotenv::config.get<std::string>("SERVER_NAME", "Unnamed Server");
             return QString::fromUtf8(name);

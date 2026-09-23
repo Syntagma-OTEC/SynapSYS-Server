@@ -1,6 +1,11 @@
 /**
  * @file SecureLayer.h
+ * @brief Per-connection session crypto: key agreement and framed AEAD.
  * @author SashexSRB
+ *
+ * One instance per connection, on both sides. It owns the X25519 key pair used
+ * to agree a session key, then the XChaCha20-Poly1305 key derived from it, and
+ * writes framed requests to a socket.
  */
 
 #pragma once
@@ -16,10 +21,16 @@
 using synapsys::network::SecureRequest;
 
 namespace synapsys::network {
+    /** @brief Socket descriptor type. */
     using SocketType = int;
 
+    /**
+     * @class SecureLayer
+     * @brief Agrees a session key with one peer and encrypts traffic to it.
+     */
     class SecureLayer {
     public:
+        /** @brief Generates a fresh X25519 key pair ready for key agreement. */
         SecureLayer() {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
@@ -32,12 +43,18 @@ namespace synapsys::network {
             );
         }
 
+        /**
+         * @brief Adopts a session key that was agreed elsewhere.
+         * @param readyKey Session key, of AEAD key length.
+         * @throws std::runtime_error if the key is the wrong size.
+         */
         explicit SecureLayer(const QByteArray& readyKey) {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
             setKey(readyKey);
         }
 
+        /** @brief Wipes the private and session keys. */
         ~SecureLayer() {
             if (!privateKey.isEmpty())
                 sodium_memzero(privateKey.data(), privateKey.size());
@@ -50,8 +67,21 @@ namespace synapsys::network {
         SecureLayer(SecureLayer&&) = default;
         SecureLayer& operator=(SecureLayer&&) = default;
 
+        /**
+         * @brief The public half to send to the peer during the handshake.
+         * @return The X25519 public key.
+         */
         QByteArray getPublicKey() const { return publicKey; }
 
+        /**
+         * @brief Agrees the session key from the peer's public key.
+         *
+         * Discards the private key afterwards, so this can only be done once.
+         *
+         * @param peerPublicKey The peer's X25519 public key.
+         * @throws std::runtime_error on a wrong-sized or unusable key, or if
+         *         the private key has already been discarded.
+         */
         void deriveSessionKey(const QByteArray& peerPublicKey) {
             if (peerPublicKey.size() != crypto_box_PUBLICKEYBYTES)
                 throw std::runtime_error("Invalid peer public key size");
@@ -84,6 +114,12 @@ namespace synapsys::network {
             setKey(key);
         }
 
+        /**
+         * @brief Encrypts one message under the session key.
+         * @param plaintext Text to encrypt.
+         * @param nonceOut Receives the fresh random nonce used.
+         * @return The ciphertext, including its authentication tag.
+         */
         QByteArray encrypt(const QString& plaintext, QByteArray& nonceOut) {
             QByteArray plainBytes = plaintext.toUtf8();
             nonceOut = QByteArray(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES, 0);
@@ -102,6 +138,13 @@ namespace synapsys::network {
             return ciphertext;
         }
 
+        /**
+         * @brief Decrypts and authenticates one message.
+         * @param ciphertext Ciphertext with its authentication tag.
+         * @param nonce The nonce it was encrypted with.
+         * @return The recovered plaintext.
+         * @throws std::runtime_error if authentication fails.
+         */
         QString decrypt(const QByteArray& ciphertext, const QByteArray& nonce) {
             QByteArray decrypted(ciphertext.size() - crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
             unsigned long long dlen;
@@ -119,6 +162,19 @@ namespace synapsys::network {
             return QString::fromUtf8(decrypted);
         }
 
+        /**
+         * @brief Encrypts a payload and writes it to a socket as one frame.
+         *
+         * Blocks until the whole frame is written. Callers must not hold a
+         * lock across this: a peer that has stopped reading blocks it
+         * indefinitely.
+         *
+         * @param sock Socket to write to.
+         * @param magic Protocol identifier for the frame.
+         * @param status Status byte, zero for success.
+         * @param payload Body to encrypt.
+         * @return false if the socket could not take the whole frame.
+         */
         bool sendSecure(SocketType sock, quint32 magic, quint8 status, const QJsonObject& payload) {
             QByteArray plain = QJsonDocument(payload).toJson(QJsonDocument::Compact);
 
@@ -149,10 +205,20 @@ namespace synapsys::network {
         }
 
     private:
+        /** @brief Symmetric key used for every message on this connection. */
         QByteArray sessionKey;
+
+        /** @brief Our X25519 public half, sent during the handshake. */
         QByteArray publicKey;
+
+        /** @brief Our X25519 private half, wiped once the session key exists. */
         QByteArray privateKey;
 
+        /**
+         * @brief Installs a session key after checking its length.
+         * @param key Session key, of AEAD key length.
+         * @throws std::runtime_error if the key is the wrong size.
+         */
         void setKey(const QByteArray& key) {
             if (key.size() != crypto_aead_xchacha20poly1305_ietf_KEYBYTES)
                 throw std::runtime_error("Invalid session key size");

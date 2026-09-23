@@ -48,10 +48,8 @@ void ClientController::run() {
         if (!onBytes(buffer, bytesRecv)) break;
     }
 
-    // One place closes the socket, and it is here. Every error path used to
-    // close it where it was detected, which made a double close on a
-    // descriptor the kernel may already have handed to another connection a
-    // matter of adding one more return.
+    // The one place the socket is closed. Closing it per error path made a
+    // double close on a reissued descriptor one extra return away.
     SocketUtils::closeSocket(socket);
     finish();
 }
@@ -122,10 +120,9 @@ bool ClientController::consumeHandshake() {
 
     secureLayer = serverLayer;
 
-    // Anything the client pipelined behind the handshake goes with this, but
-    // the handshake is parsed by decoding the whole buffer as one JSON object,
-    // so there is no way to tell where it ended. Clients wait for HANDSHAKE_OK
-    // before sending anything else, which is what makes that safe.
+    // Discards anything pipelined behind the handshake. The whole buffer is
+    // parsed as one JSON object, so where it ended is unknowable; clients wait
+    // for HANDSHAKE_OK, which is what makes that safe.
     dataBuffer.clear();
 
     QByteArray nameBytes = context.services.identity.serverName().toUtf8();
@@ -177,11 +174,8 @@ bool ClientController::consumeFrames() {
         try {
             dispatch(req.header.magic, decrypted.toStdString());
         } catch (const std::exception& e) {
-            // Handlers throw for real reasons - Argon2 running out of memory,
-            // a database connection that never came free - and nothing above
-            // this catches. An escaped exception would leave the worker and
-            // call std::terminate, so one unlucky client used to take every
-            // other client down with it.
+            // Nothing above this catches, so an escaped exception would leave
+            // the worker and call std::terminate, taking every client with it.
             qWarning().nospace()
                 << "Handler for magic 0x" << Qt::hex << req.header.magic
                 << Qt::dec << " on socket " << socket << " threw: " << e.what();

@@ -31,6 +31,10 @@ namespace synapsys::controller {
      */
     class ModerationHandler {
     public:
+        /**
+         * @brief Constructs the handler.
+         * @param context Shared server state, databases and services.
+         */
         explicit ModerationHandler(ServerContext& context);
 
         /**

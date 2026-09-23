@@ -267,10 +267,9 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
     uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
     Role requesterRole = currentRole(ctx, requesterUserId);
 
-    // Up to kMaxBulk authorisation checks, and a bulk delete is nearly always
-    // one author's messages - so the same row would be read two hundred times.
-    // Empty string is cached too: it is the answer for a user who no longer
-    // exists, which is just as worth not re-asking.
+    // A bulk delete is nearly always one author's messages, so without this
+    // the same row is read two hundred times. Empty is cached too: it means
+    // the user no longer exists.
     QHash<uint64_t, QString> authorRoles;
 
 

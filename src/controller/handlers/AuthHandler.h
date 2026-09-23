@@ -33,6 +33,10 @@ namespace synapsys::controller {
      */
     class AuthHandler {
     public:
+        /**
+         * @brief Constructs the handler.
+         * @param context Shared server state, databases and services.
+         */
         explicit AuthHandler(ServerContext& context);
 
         /**

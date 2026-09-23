@@ -92,6 +92,7 @@ public:
     void run();
 
 private:
+    /** @brief Reads the peer's address, used for rate limiting by source. */
     void resolvePeerAddress();
 
     /**
@@ -117,6 +118,10 @@ private:
      */
     void dispatch(quint32 magic, const std::string& messageStr);
 
+    /**
+     * @brief Logs the client in, then announces it and pushes DM state.
+     * @param messageStr Decrypted request body.
+     */
     void handleLoginCommand(const std::string& messageStr);
 
     /**
@@ -126,6 +131,10 @@ private:
      */
     void handleUpdateCommand(const std::string& messageStr);
 
+    /**
+     * @brief Applies a moderation action, then rebroadcasts the roster.
+     * @param messageStr Decrypted request body.
+     */
     void handleUserManagementCommand(const std::string& messageStr);
 
     /** @brief Largest amount of unparsed input held before giving up on a client. */

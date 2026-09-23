@@ -35,41 +35,132 @@ namespace synapsys::controller {
      */
     class DMHandler {
     public:
+        /**
+         * @brief Constructs the handler.
+         * @param context Shared server state, databases and services.
+         */
         explicit DMHandler(ServerContext& context);
 
         // --- Key distribution --------------------------------------------------
 
-        /** @brief Stores the caller's long-term DM identity public keys. */
+        /**
+         * @brief Stores the caller's long-term DM identity public keys.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /** @brief Stores the caller's signed prekey and a batch of one-time prekeys. */
+        /**
+         * @brief Stores the caller's signed prekey and one-time prekeys.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /** @brief Serves another user's identity keys, signed by the server. Rate limited. */
+        /**
+         * @brief Serves another user's identity keys, signed by the server.
+         *
+         * Rate limited per requester.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief Serves another user's full prekey bundle, consuming one
-         *        one-time prekey. Signed by the server and rate limited.
+         * @brief Serves another user's prekey bundle, consuming one one-time
+         *        prekey.
+         *
+         * Signed by the server and rate limited per requester.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
          */
         void handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         // --- Message relay -----------------------------------------------------
 
-        /** @brief Relays ciphertext to the recipient, or queues it if they are offline. */
+        /**
+         * @brief Relays ciphertext to the recipient, or mailboxes it.
+         *
+         * The ratchet header is carried through unchanged; the server cannot
+         * read the message and the recipient cannot decrypt without it.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /** @brief Sets whether this user accepts mailboxed messages while offline. */
+        /**
+         * @brief Sets whether messages are held while this user is offline.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         // --- Session lifecycle -------------------------------------------------
 
+        /**
+         * @brief Relays an opening DM request to the recipient.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Relays an acceptance back to whoever asked.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmRequestAccept(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Relays a refusal back to whoever asked.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmRequestReject(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Tells the peer a conversation has been closed.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /**
+         * @brief Relays an edited direct message, ratchet header included.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Relays a direct-message deletion.
+         * @param message      Decrypted request body.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
         void handleDmMessageDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
@@ -78,6 +169,10 @@ namespace synapsys::controller {
          *
          * Invoked directly by ClientController once login succeeds, rather
          * than dispatched from a magic value of its own.
+         *
+         * @param clientSocket Socket to push to.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to send.
          */
         void sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -89,6 +184,12 @@ namespace synapsys::controller {
          * Shared by the four session-lifecycle handlers and the two edit/delete
          * handlers. Private here; it was public on CommandController but had no
          * callers outside it.
+         *
+         * @param toUserId      Recipient.
+         * @param fromUserId    Sender.
+         * @param kind          Mailbox kind, used to pick a magic on delivery.
+         * @param liveMagic     Magic to use when the recipient is online.
+         * @param relayPayload  Body to deliver.
          */
         void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
                                     const QString& kind, quint32 liveMagic,

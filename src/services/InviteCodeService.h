@@ -36,11 +36,23 @@ namespace synapsys::services {
 
     class InviteCodeService {
     public:
+        /**
+         * @brief Loads the code file, once, at construction.
+         *
+         * Nothing reloads it afterwards, so codes written by another process
+         * while the server is running are not seen.
+         *
+         * @param filePath Where the codes are kept.
+         */
         explicit InviteCodeService(const QString& filePath = "invite_codes.json") : path(filePath) {
             load();
         }
 
-        /** Generates a new single-use invite code, persists it, returns the code string. */
+        /**
+         * @brief Mints a single-use code and writes it to the file.
+         * @param validForHours How long the code may be redeemed for.
+         * @return The new code.
+         */
         QString generate(int validForHours = 72) {
             std::lock_guard<std::mutex> lock(mutex_);
             pruneStale();
@@ -93,10 +105,23 @@ namespace synapsys::services {
         }
 
     private:
+        /** @brief Where the codes are stored. */
         QString path;
+
+        /** @brief Every code, used and unused, until it is pruned. */
         QVector<InviteCode> codes_;
+
+        /** @brief Guards codes_ and the file. */
         std::mutex mutex_;
 
+        /**
+         * @brief Builds a random code.
+         *
+         * The alphabet leaves out characters that are read wrong aloud, since
+         * these get dictated and typed by hand.
+         *
+         * @return A code in the form ABCD-EFGHJ.
+         */
         static QString randomCode() {
             // Uppercase alnum, ambiguous characters (0/O, 1/I) excluded on purpose,
             // since these codes get read aloud or typed by hand.
@@ -109,6 +134,7 @@ namespace synapsys::services {
             return out;
         }
 
+        /** @brief Reads the code file. A missing file is not an error. */
         void load() {
             QFile f(path);
             if (!f.open(QIODevice::ReadOnly)) return;
@@ -125,6 +151,7 @@ namespace synapsys::services {
             }
         }
 
+        /** @brief Writes every code back to the file. Call with the lock held. */
         void save() const {
             QJsonArray arr;
             for (const auto& ic : codes_) {
@@ -141,6 +168,11 @@ namespace synapsys::services {
                 f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
         }
 
+        /**
+         * @brief Drops codes that expired long ago, so the file stops growing.
+         *
+         * Call with the lock held.
+         */
         void pruneStale() {
             static constexpr int kRetentionDays = 30;
             const QDateTime cutoff = QDateTime::currentDateTimeUtc().addDays(-kRetentionDays);

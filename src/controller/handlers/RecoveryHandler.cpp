@@ -101,7 +101,7 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         return;
     }
 
-    // Signature valid — hash new password with Argon2 and update
+    // Signature checks out, so hash the new password and store it.
     std::string argon2Hash;
     try {
         argon2Hash = hashPassword(newPasswordHash.toStdString());
