@@ -430,7 +430,6 @@ User UserDatabase::getUser(
 
     user = User(
         query.value("user_id").toLongLong(),
-        query.value("user_id").toLongLong(),
         query.value("username").toString(),
         query.value("account_id").toString(),
         query.value("profile_picture").toString(),
@@ -482,7 +481,6 @@ std::vector<User> UserDatabase::getUsers() {
 
     while (query.next()) {
         User user(
-            query.value("user_id").toLongLong(),
             query.value("user_id").toLongLong(),
             query.value("username").toString(),
             query.value("account_id").toString(),
@@ -1086,7 +1084,6 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
 
     user = User(
         query.value("user_id").toLongLong(),
-        query.value("user_id").toLongLong(),
         query.value("username").toString(),
         query.value("account_id").toString(),
         query.value("profile_picture").toString(),
@@ -1153,7 +1150,6 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
 
     while (query.next()) {
         User user(
-            query.value("user_id").toLongLong(),
             query.value("user_id").toLongLong(),
             query.value("username").toString(),
             query.value("account_id").toString(),

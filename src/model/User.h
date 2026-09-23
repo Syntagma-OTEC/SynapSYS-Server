@@ -13,6 +13,17 @@
 #include <QString>
 
 namespace synapsys::model {
+    /**
+     * @class User
+     * @brief One account, as the database holds it and as it crosses the wire.
+     *
+     * There is one identifier, userId. The table is keyed on it and nothing
+     * else; an account_id exists but is a separate, user-facing string. A
+     * second id() used to sit alongside userId() holding - depending on where
+     * the record came from - either the same number or zero, which is the kind
+     * of thing that works right up until someone passes the wrong one to a
+     * DELETE.
+     */
     class User {
     public:
         /**
@@ -49,7 +60,7 @@ namespace synapsys::model {
         User() = default;
 
         User(
-            qint64 id, qint64 userId,
+            qint64 userId,
             const QString& username,
             const QString& accountId = "",
             const QString& profilePicture = "",
@@ -60,7 +71,7 @@ namespace synapsys::model {
             const QStringList& backupCodes = {},
             bool dmMailboxOn = true
         ) :
-            id_(id), userId_(userId), username_(username),
+            userId_(userId), username_(username),
             accountId_(accountId), profilePicture_(profilePicture),
             profilePictureHash_(avatarHashOf(profilePicture)),
             hashedPassword_(hashedPassword), role_(role),
@@ -68,7 +79,6 @@ namespace synapsys::model {
             backupCodes_(backupCodes), dmMailboxOn_(dmMailboxOn)
         {}
 
-        qint64      id()             const { return id_; }
         qint64      userId()         const { return userId_; }
         QString     username()       const { return username_; }
         QString     accountId()      const { return accountId_; }
@@ -105,7 +115,6 @@ namespace synapsys::model {
 
         QJsonObject toJsonObject(AvatarField avatar = AvatarField::HashOnly) const {
             QJsonObject obj;
-            obj["id"]         = QString::number(id_);
             obj["userId"]     = QString::number(userId_);
             obj["username"]   = username_;
             obj["accountId"]  = accountId_;
@@ -122,7 +131,6 @@ namespace synapsys::model {
 
         static User fromJsonObject(const QJsonObject& obj) {
             User u;
-            u.id_             = obj["id"].toString().toULongLong();
             u.userId_         = obj["userId"].toString().toULongLong();
             u.username_       = obj["username"].toString();
             u.accountId_      = obj["accountId"].toString();
@@ -150,7 +158,6 @@ namespace synapsys::model {
         }
 
     private:
-        qint64      id_             = 0;
         qint64      userId_         = 0;
         QString     username_;
         QString     accountId_;

@@ -164,7 +164,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     }();
 
     User user(
-        0, userId,
+        userId,
         username,
         accountId,
         defaultPfpBase64,

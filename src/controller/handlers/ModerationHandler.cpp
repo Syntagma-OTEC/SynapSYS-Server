@@ -96,17 +96,17 @@ void ModerationHandler::handleUserManagementAction(
             break;
 
         case UserAction::Ban:
-            success = ctx.userDatabase.deactivateUser(target.id());
+            success = ctx.userDatabase.deactivateUser(target.userId());
             shouldDisconnectTarget = success;
             reasonCode = "BANNED_BY_ADMIN";
             break;
 
         case UserAction::Unban:
-            success = ctx.userDatabase.reactivateUser(target.id());
+            success = ctx.userDatabase.reactivateUser(target.userId());
             break;
 
         case UserAction::Delete:
-            success = ctx.userDatabase.deleteUser(target.id());
+            success = ctx.userDatabase.deleteUser(target.userId());
             shouldDisconnectTarget = success;
             reasonCode = "ACCOUNT_DELETED";
             break;
