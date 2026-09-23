@@ -121,16 +121,28 @@ void ModerationHandler::handleUserManagementAction(
     }
 
     if (shouldDisconnectTarget) {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) == targetUserId) {
-                auto it = ctx.state.secureLayers.find(c.socket);
-                if (it != ctx.state.secureLayers.end() && it->second) {
-                    it->second->sendSecure(c.socket, MAGIC_ERROR, 1, {{"error", reasonCode}});
+        // Looked up under the lock, told and disconnected outside it. A banned
+        // client that has stopped reading would otherwise block sendSecure
+        // while holding the mutex the accept thread needs.
+        SocketType targetSocket = -1;
+        std::shared_ptr<SecureLayer> targetLayer;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& c : ctx.state.clients) {
+                if (static_cast<uint64_t>(c.user.userId()) == targetUserId) {
+                    targetSocket = c.socket;
+                    targetLayer  = ctx.state.secureLayers.count(c.socket)
+                                       ? ctx.state.secureLayers.at(c.socket)
+                                       : nullptr;
+                    break;
                 }
-                shutdown(c.socket, SHUT_RDWR);
-                break;
             }
+        }
+
+        if (targetSocket != -1) {
+            if (targetLayer)
+                targetLayer->sendSecure(targetSocket, MAGIC_ERROR, 1, {{"error", reasonCode}});
+            shutdown(targetSocket, SHUT_RDWR);
         }
     }
 

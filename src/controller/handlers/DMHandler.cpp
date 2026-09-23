@@ -220,17 +220,29 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     relayPayload["prevChain"]  = QString::number(prevChain);
     relayPayload["msgNum"]     = QString::number(msgNum);
 
-    bool delivered = false;
+    // Looked up under the lock, sent outside it. sendSecure blocks until the
+    // whole frame is written, and sockets are blocking by design, so a
+    // recipient that has stopped reading would otherwise hold ServerState's
+    // mutex indefinitely - and the accept thread needs that same mutex, so new
+    // connections stop being taken at all.
+    SocketType targetSocket = -1;
+    std::shared_ptr<SecureLayer> targetLayer;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (const auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
             auto it = ctx.state.secureLayers.find(c.socket);
             if (it == ctx.state.secureLayers.end()) break;
-            it->second->sendSecure(c.socket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
-            delivered = true;
+            targetSocket = c.socket;
+            targetLayer  = it->second;   // shared, not raw: the connection may end mid-send
             break;
         }
+    }
+
+    bool delivered = false;
+    if (targetLayer) {
+        targetLayer->sendSecure(targetSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
+        delivered = true;
     }
 
     if (!delivered) {
@@ -288,18 +300,27 @@ void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, Sec
 
 void DMHandler::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
                                       const QString& kind, quint32 liveMagic,
-                                      const QJsonObject& relayPayload) {
-    bool delivered = false;
+                                      const QJsonObject& relayPayload)
+{
+    // Same as the message path: look up here, send outside the lock.
+    SocketType targetSocket = -1;
+    std::shared_ptr<SecureLayer> targetLayer;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (const auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
             auto it = ctx.state.secureLayers.find(c.socket);
             if (it == ctx.state.secureLayers.end()) break;
-            it->second->sendSecure(c.socket, liveMagic, 0, relayPayload);
-            delivered = true;
+            targetSocket = c.socket;
+            targetLayer  = it->second;
             break;
         }
+    }
+
+    bool delivered = false;
+    if (targetLayer) {
+        targetLayer->sendSecure(targetSocket, liveMagic, 0, relayPayload);
+        delivered = true;
     }
     if (!delivered) {
         ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload);

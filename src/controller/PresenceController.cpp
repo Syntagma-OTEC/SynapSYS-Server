@@ -78,7 +78,9 @@ void PresenceController::broadcastActiveUsers() const {
     redactedObj["activeUsers"]   = redact(activeUsersArray);
     redactedObj["inactiveUsers"] = redact(inactiveUsersArray);
 
-    std::vector<std::pair<SocketType, SecureLayer*>> admins, others;
+    // Held by shared_ptr for the same reason broadcastPayload does: these are
+    // used after the lock is released, and a connection may end meanwhile.
+    std::vector<std::pair<SocketType, std::shared_ptr<SecureLayer>>> admins, others;
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         for (const auto& client : context.state.clients) {
@@ -91,16 +93,16 @@ void PresenceController::broadcastActiveUsers() const {
             Role role = roleFromString(client.user.role());
 
             if (role == Role::Administrator)
-                admins.emplace_back(client.socket, it->second.get());
+                admins.emplace_back(client.socket, it->second);
             else
-                others.emplace_back(client.socket, it->second.get());
+                others.emplace_back(client.socket, it->second);
         }
     }
 
     for (auto& [sock, sl] : admins)
-        context.messageController.sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, fullObj);
+        context.messageController.sendSecure(sock, sl.get(), MAGIC_USER_LIST_UPDATE, 0, fullObj);
     for (auto& [sock, sl] : others)
-        context.messageController.sendSecure(sock, sl, MAGIC_USER_LIST_UPDATE, 0, redactedObj);
+        context.messageController.sendSecure(sock, sl.get(), MAGIC_USER_LIST_UPDATE, 0, redactedObj);
 }
 
 void PresenceController::refreshUserList() {
