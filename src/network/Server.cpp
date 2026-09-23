@@ -184,7 +184,7 @@ void Server::acceptClients() {
         );
 
         task->setAutoDelete(true);
-        QThreadPool::globalInstance()->start(task);
+        clientPool_.start(task);
     }
 }
 

@@ -2,20 +2,25 @@
  * @file ClientController.h
  * @author SashexSRB
  *
- * @brief Owns the lifetime of a single client connection: handshake,
- *        the decrypt/dispatch loop, and disconnect cleanup.
+ * @brief Owns one client connection: the handshake, the decrypt/dispatch
+ *        loop, and disconnect cleanup.
  *
- * One instance is constructed per accepted socket (see ClientTask) and
- * is used exclusively by the worker thread that runs it - it is not
- * intended to be shared across threads.
+ * The connection is driven from outside rather than driving itself. Bytes
+ * arrive through onBytes() whenever somebody has read some, and the object
+ * keeps whatever it could not use yet. That is what lets the same class run
+ * under a thread blocked in recv() and under a reactor that reads when epoll
+ * says a socket is ready, without either knowing about the other.
  *
- * The five handlers below are the whole of the command surface. They were
- * one class, CommandController, until it reached 1328 lines; it survived the
+ * Still single-threaded per connection: nothing here is safe to call for one
+ * socket from two threads at once, and whoever drives it has to guarantee that.
+ *
+ * The five handlers below are the whole of the command surface. They were one
+ * class, CommandController, until it reached 1328 lines; it survived the
  * decomposition for a while as a facade, but once every method on it was a
  * one-line forwarder it only meant each new handler had to be declared in
  * three places. It is gone, and dispatch() now names the owning handler
- * directly - which also makes the switch below readable as a map of the
- * protocol: any magic tells you at a glance which cluster answers it.
+ * directly - which also makes the switch readable as a map of the protocol:
+ * any magic tells you at a glance which cluster answers it.
  */
 
 #pragma once
@@ -52,42 +57,87 @@ public:
     ClientController(const ClientController&) = delete;
     ClientController& operator=(const ClientController&) = delete;
 
-    /// Runs the full connection lifecycle: handshake -> message loop -> cleanup.
-    /// Blocks until the client disconnects or the server is shutting down.
+    /**
+     * @brief Prepares the connection. Call once, before any bytes.
+     */
+    void begin();
+
+    /**
+     * @brief Consumes freshly read bytes, handshaking or dispatching as needed.
+     *
+     * Partial frames are kept until the rest arrives, so the caller may pass
+     * whatever one read returned without caring where frame boundaries fell.
+     *
+     * @param data   Bytes just read from the socket.
+     * @param length How many.
+     * @return false when this connection is finished and the caller should
+     *         close the socket and call finish(). Never closes it itself.
+     */
+    bool onBytes(const char* data, int length);
+
+    /**
+     * @brief Removes this connection from the shared server state.
+     *
+     * Call once, after the socket is closed. Notifies the presence manager if
+     * the client had got as far as logging in.
+     */
+    void finish();
+
+    /**
+     * @brief Drives the connection from a thread of its own, blocking in recv().
+     *
+     * Reads until the client goes away, then closes and finishes. Equivalent
+     * to a caller that loops on recv() and feeds onBytes().
+     */
     void run();
 
 private:
     void resolvePeerAddress();
 
-    /// Repeats the HANDSHAKE recv/parse/verify cycle until a SecureLayer is
-    /// established. Returns false if the socket was closed before that
-    /// happened (disconnect, malformed handshake, shutdown, buffer overflow).
-    bool performHandshake();
+    /**
+     * @brief Tries to complete the handshake from what is buffered.
+     *
+     * @return false if the handshake was malformed and the connection should
+     *         be dropped. True otherwise, whether or not it completed - an
+     *         incomplete handshake simply leaves secureLayer null and waits.
+     */
+    bool consumeHandshake();
 
-    /// Main recv loop: decrypts framed requests and dispatches them by magic.
-    /// Closes the socket itself once the loop ends.
-    void processMessages();
+    /**
+     * @brief Decrypts and dispatches every whole frame in the buffer.
+     * @return false if the connection should be dropped.
+     */
+    bool consumeFrames();
 
-    /// Decodes one already-decrypted request body and routes it to the
-    /// handler that owns that magic.
+    /**
+     * @brief Routes one already-decrypted request body to the handler that
+     *        owns its magic.
+     * @param magic      Protocol identifier of the request.
+     * @param messageStr Decrypted request body.
+     */
     void dispatch(quint32 magic, const std::string& messageStr);
 
     void handleLoginCommand(const std::string& messageStr);
 
-    /// Applies a profile update, then rebroadcasts the roster so everyone
-    /// else's copy of this user's name and avatar catches up.
+    /**
+     * @brief Applies a profile update, then rebroadcasts the roster so
+     *        everyone else's copy of this user catches up.
+     * @param messageStr Decrypted request body.
+     */
     void handleUpdateCommand(const std::string& messageStr);
 
     void handleUserManagementCommand(const std::string& messageStr);
 
-    /// Removes this connection's state from the shared ServerState and
-    /// notifies the presence manager if the client had logged in.
-    void cleanupOnDisconnect();
-
+    /** @brief Largest amount of unparsed input held before giving up on a client. */
     static constexpr int kMaxBufferSize = 10 * 1024 * 1024;
 
+    /** @brief This connection's socket. Not owned: the driver closes it. */
     SocketType socket;
+
+    /** @brief Shared server state, databases, services and the message controller. */
     ServerContext& context;
+
+    /** @brief Used to announce this client's arrival and departure. */
     PresenceController* presenceController;
 
     // The command surface, one member per request cluster. All five are
@@ -101,12 +151,23 @@ private:
     ModerationHandler moderation_;
     RecoveryHandler recovery_;
 
+    /** @brief The authenticated account, empty until login succeeds. */
     User user;
+
+    /** @brief This connection's entry as the rest of the server sees it. */
     model::Client client;
+
+    /** @brief Peer address, for rate limiting by source. */
     QString peerIp;
 
+    /** @brief Bytes read but not yet parsed into a whole frame. */
     QByteArray dataBuffer;
+
+    /** @brief Session crypto, null until the handshake completes. */
     std::shared_ptr<SecureLayer> secureLayer;
+
+    /** @brief Guards finish() against being run twice for one connection. */
+    bool finished_ = false;
 };
 
 } // namespace synapsys::controller

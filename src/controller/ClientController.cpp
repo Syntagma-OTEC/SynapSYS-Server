@@ -1,7 +1,10 @@
 #include "ClientController.h"
 #include "../network/SecureProtocol.h"
 
+#include "../utils/SocketUtils.h"
+
 #include <QByteArray>
+#include <QDebug>
 #include <iostream>
 #include <cstring>
 #include <string>
@@ -33,13 +36,47 @@ ClientController::ClientController(
 {}
 
 void ClientController::run() {
-    resolvePeerAddress();
+    begin();
 
-    if (performHandshake()) {
-        processMessages();
+    char buffer[65536];
+    while (!context.state.shuttingDown) {
+        const int bytesRecv = recv(socket, buffer, sizeof(buffer), 0);
+        if (bytesRecv <= 0) {
+            if (bytesRecv < 0) qDebug() << "recv error on socket" << socket;
+            break;
+        }
+        if (!onBytes(buffer, bytesRecv)) break;
     }
 
-    cleanupOnDisconnect();
+    // One place closes the socket, and it is here. Every error path used to
+    // close it where it was detected, which made a double close on a
+    // descriptor the kernel may already have handed to another connection a
+    // matter of adding one more return.
+    SocketUtils::closeSocket(socket);
+    finish();
+}
+
+void ClientController::begin() {
+    resolvePeerAddress();
+}
+
+bool ClientController::onBytes(const char* data, int length) {
+    if (context.state.shuttingDown) return false;
+
+    dataBuffer.append(data, length);
+
+    if (dataBuffer.size() > kMaxBufferSize) {
+        qWarning() << "Client" << socket << "exceeded the buffer limit, disconnecting";
+        return false;
+    }
+
+    if (!secureLayer) {
+        if (!consumeHandshake()) return false;
+        // Still waiting for the rest of it. Nothing to dispatch yet.
+        if (!secureLayer) return true;
+    }
+
+    return consumeFrames();
 }
 
 void ClientController::resolvePeerAddress() {
@@ -53,156 +90,110 @@ void ClientController::resolvePeerAddress() {
     }
 }
 
-bool ClientController::performHandshake() {
-    char buffer[65536];
+bool ClientController::consumeHandshake() {
+    QJsonDocument doc = QJsonDocument::fromJson(dataBuffer);
+    if (!doc.isObject()) return true;   // incomplete or not JSON yet
 
-    while (!secureLayer) {
-        if (context.state.shuttingDown) {
-            close(socket);
-            return false;
-        }
+    QJsonObject obj = doc.object();
+    if (obj.value("type").toString() != "HANDSHAKE" || !obj.contains("pubkey") || !obj.contains("nonce"))
+        return true;
 
-        memset(buffer, 0, sizeof(buffer));
-        int bytesRecv = recv(socket, buffer, sizeof(buffer), 0);
-        if (bytesRecv <= 0) {
-            std::cerr << "Client disconnected or error during handshake\n";
-            close(socket);
-            return false;
-        }
-        dataBuffer.append(buffer, bytesRecv);
+    QByteArray clientPub   = QByteArray::fromBase64(obj.value("pubkey").toString().toLatin1());
+    QByteArray clientNonce = QByteArray::fromBase64(obj.value("nonce").toString().toLatin1());
 
-        if (dataBuffer.size() > kMaxBufferSize) {
-            std::cerr << "Client " << socket << " exceeded buffer limit, disconnecting.";
-            close(socket);
-            return false;
-        }
+    if (clientPub.size() != crypto_box_PUBLICKEYBYTES) {
+        qWarning() << "Invalid client public key size in handshake from socket" << socket;
+        return false;
+    }
+    if (clientNonce.size() != 32) {
+        qWarning() << "Missing or invalid client nonce in handshake from socket" << socket;
+        return false;
+    }
 
-        QJsonDocument doc = QJsonDocument::fromJson(dataBuffer);
-        if (!doc.isObject()) continue;
+    auto serverLayer = std::make_shared<SecureLayer>();
+    QByteArray serverPub = serverLayer->getPublicKey();
 
-        QJsonObject obj = doc.object();
-        if (obj.value("type").toString() != "HANDSHAKE" || !obj.contains("pubkey") || !obj.contains("nonce"))
-            continue;
+    try {
+        serverLayer->deriveSessionKey(clientPub);
+    } catch (const std::exception& e) {
+        qWarning() << "Server DH failed on socket" << socket << ":" << e.what();
+        return false;
+    }
 
-        QByteArray clientPub = QByteArray::fromBase64(obj.value("pubkey").toString().toLatin1());
-        QByteArray clientNonce = QByteArray::fromBase64(obj.value("nonce").toString().toLatin1());
+    secureLayer = serverLayer;
 
-        if (clientPub.size() != crypto_box_PUBLICKEYBYTES) {
-            std::cerr << "Invalid client public key size in handshake\n";
-            close(socket);
-            return false;
-        }
-        if (clientNonce.size() != 32) {
-            std::cerr << "Missing or invalid client nonce in handshake\n";
-            close(socket);
-            return false;
-        }
+    // Anything the client pipelined behind the handshake goes with this, but
+    // the handshake is parsed by decoding the whole buffer as one JSON object,
+    // so there is no way to tell where it ended. Clients wait for HANDSHAKE_OK
+    // before sending anything else, which is what makes that safe.
+    dataBuffer.clear();
 
-        auto serverLayer = std::make_shared<SecureLayer>();
-        QByteArray serverPub = serverLayer->getPublicKey();
+    QByteArray nameBytes = context.services.identity.serverName().toUtf8();
+    QByteArray iconHash  = context.services.icon.iconHash();
+    QByteArray toSign    = clientNonce + serverPub + nameBytes + iconHash;
+    QByteArray signature = context.services.identity.sign(toSign);
 
-        try {
-            serverLayer->deriveSessionKey(clientPub);
-        } catch (const std::exception& e) {
-            std::cerr << "Server DH failed: " << e.what() << "\n";
-            close(socket);
-            return false;
-        }
+    QJsonObject ack;
+    ack["type"]        = "HANDSHAKE_OK";
+    ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
+    ack["identityKey"] = QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64());
+    ack["serverName"]  = context.services.identity.serverName();
+    ack["icon"]        = context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString();
+    ack["signature"]   = QString::fromLatin1(signature.toBase64());
 
-        secureLayer = serverLayer;
-        dataBuffer.clear();
+    QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
+    send(socket, ackData.constData(), ackData.size(), MSG_NOSIGNAL);
 
-        QByteArray nameBytes = context.services.identity.serverName().toUtf8();
-        QByteArray iconHash = context.services.icon.iconHash();
-        QByteArray toSign = clientNonce + serverPub + nameBytes + iconHash;
-        QByteArray signature = context.services.identity.sign(toSign);
-
-        QJsonObject ack;
-        ack["type"]        = "HANDSHAKE_OK";
-        ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
-        ack["identityKey"] = QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64());
-        ack["serverName"]  = context.services.identity.serverName();
-        ack["icon"]        = context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString();
-        ack["signature"]   = QString::fromLatin1(signature.toBase64());
-
-        QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
-        send(socket, ackData.constData(), ackData.size(), 0);
-
-        {
-            std::lock_guard<std::mutex> lock(context.state.mutex);
-            context.state.secureLayers[socket] = secureLayer;
-        }
+    {
+        std::lock_guard<std::mutex> lock(context.state.mutex);
+        context.state.secureLayers[socket] = secureLayer;
     }
 
     return true;
 }
 
-void ClientController::processMessages() {
-    char buffer[65536];
+bool ClientController::consumeFrames() {
+    SecureRequest req;
 
-    while (!context.state.shuttingDown) {
-        memset(buffer, 0, sizeof(buffer));
-        int bytesRecv = recv(socket, buffer, sizeof(buffer), 0);
+    int offset = 0;
+    int consumed = 0;
+    while (SecureRequest::deserializeAt(dataBuffer, offset, req, consumed)) {
+        offset += consumed;
 
-        if (bytesRecv <= 0) {
-            if (bytesRecv == -1) {
-                std::cerr << "Client recv error!\n";
-            } else {
-                std::cout << "Client disconnected!\n";
-            }
-            close(socket);
-            break;
+        QByteArray encryptedData = req.body;
+        QByteArray nonce = QByteArray::fromRawData(
+            reinterpret_cast<const char*>(req.header.nonce),
+            AEAD_NONCE_SIZE
+        );
+
+        QByteArray decrypted;
+        try {
+            decrypted = secureLayer->decrypt(encryptedData, nonce).toUtf8();
+        } catch (const std::exception& e) {
+            qDebug() << "Decryption failed:" << e.what();
+            continue;
         }
 
-        dataBuffer.append(buffer, bytesRecv);
-
-        if (dataBuffer.size() > kMaxBufferSize) {
-            std::cerr << "Client " << socket << " exceeded buffer limit, disconnecting.\n";
-            close(socket);
-            break;
+        try {
+            dispatch(req.header.magic, decrypted.toStdString());
+        } catch (const std::exception& e) {
+            // Handlers throw for real reasons - Argon2 running out of memory,
+            // a database connection that never came free - and nothing above
+            // this catches. An escaped exception would leave the worker and
+            // call std::terminate, so one unlucky client used to take every
+            // other client down with it.
+            qWarning().nospace()
+                << "Handler for magic 0x" << Qt::hex << req.header.magic
+                << Qt::dec << " on socket " << socket << " threw: " << e.what();
+        } catch (...) {
+            qWarning().nospace()
+                << "Handler for magic 0x" << Qt::hex << req.header.magic
+                << Qt::dec << " on socket " << socket << " threw a non-standard exception";
         }
-
-        SecureRequest req;
-
-        int offset = 0;
-        int consumed = 0;
-        while (SecureRequest::deserializeAt(dataBuffer, offset, req, consumed)) {
-            offset += consumed;
-
-            QByteArray encryptedData = req.body;
-            QByteArray nonce = QByteArray::fromRawData(
-                reinterpret_cast<const char*>(req.header.nonce),
-                AEAD_NONCE_SIZE
-            );
-
-            QByteArray decrypted;
-            try {
-                decrypted = secureLayer->decrypt(encryptedData, nonce).toUtf8();
-            } catch (const std::exception& e) {
-                qDebug() << "Decryption failed:" << e.what();
-                continue;
-            }
-
-            try {
-                dispatch(req.header.magic, decrypted.toStdString());
-            } catch (const std::exception& e) {
-                // Handlers throw for real reasons - Argon2 running out of
-                // memory, a database connection that never came free - and
-                // nothing above this catches. An escaped exception leaves
-                // QRunnable::run() and calls std::terminate, so one unlucky
-                // client used to take every other client down with it.
-                qWarning().nospace()
-                    << "Handler for magic 0x" << Qt::hex << req.header.magic
-                    << Qt::dec << " on socket " << socket << " threw: " << e.what();
-            } catch (...) {
-                qWarning().nospace()
-                    << "Handler for magic 0x" << Qt::hex << req.header.magic
-                    << Qt::dec << " on socket " << socket << " threw a non-standard exception";
-            }
-        }
-
-        if (offset > 0) dataBuffer.remove(0, offset);
     }
+
+    if (offset > 0) dataBuffer.remove(0, offset);
+    return true;
 }
 
 void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
@@ -277,7 +268,10 @@ void ClientController::handleUserManagementCommand(const std::string& messageStr
     }
 }
 
-void ClientController::cleanupOnDisconnect() {
+void ClientController::finish() {
+    if (finished_) return;
+    finished_ = true;
+
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         context.state.secureLayers.erase(socket);
