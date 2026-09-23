@@ -198,9 +198,16 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     QString nonce        = obj["nonce"].toString();
     qint64 timestampMs   = obj["timestamp"].toString().toLongLong();
 
+    // The sender's ratchet header. Carried verbatim - the server has no key to
+    // read the message with and no reason to interpret these beyond copying
+    // them, but a recipient that does not get them back cannot decrypt.
+    QString ratchetKey   = obj["ratchetKey"].toString();
+    quint32 prevChain    = static_cast<quint32>(obj["prevChain"].toString().toUInt());
+    quint32 msgNum       = static_cast<quint32>(obj["msgNum"].toString().toUInt());
+
     bool ok = false;
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || ciphertext.isEmpty() || nonce.isEmpty()) return;
+    if (!ok || toUserId == 0 || ciphertext.isEmpty() || nonce.isEmpty() || ratchetKey.isEmpty()) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
@@ -209,6 +216,9 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     relayPayload["ciphertext"] = ciphertext;
     relayPayload["nonce"]      = nonce;
     relayPayload["timestamp"]  = QString::number(timestampMs);
+    relayPayload["ratchetKey"] = ratchetKey;
+    relayPayload["prevChain"]  = QString::number(prevChain);
+    relayPayload["msgNum"]     = QString::number(msgNum);
 
     bool delivered = false;
     {
@@ -225,7 +235,8 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
 
     if (!delivered) {
         if (ctx.userDatabase.getDmMailboxPreference(toUserId)) {
-            ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs);
+            ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
+                                       ratchetKey, prevChain, msgNum);
         } else {
             secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
                 {{"error", "RECIPIENT_OFFLINE_NO_MAILBOX"}, {"toUserId", toUserIdStr}});
@@ -268,6 +279,9 @@ void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, Sec
         relayPayload["ciphertext"] = m.ciphertext;
         relayPayload["nonce"]      = m.nonce;
         relayPayload["timestamp"]  = QString::number(m.timestampMs);
+        relayPayload["ratchetKey"] = m.ratchetKey;
+        relayPayload["prevChain"]  = QString::number(m.previousChainLength);
+        relayPayload["msgNum"]     = QString::number(m.messageNumber);
         secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
     }
 }
@@ -401,6 +415,11 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
     relayPayload["ciphertext"] = ciphertext;
     relayPayload["nonce"]      = nonce;
     relayPayload["timestamp"]  = obj["timestamp"].toString();
+    // No schema change needed for these: the control mailbox stores its whole
+    // payload as JSON, so the ratchet header rides along with everything else.
+    relayPayload["ratchetKey"] = obj["ratchetKey"].toString();
+    relayPayload["prevChain"]  = obj["prevChain"].toString();
+    relayPayload["msgNum"]     = obj["msgNum"].toString();
 
     relayOrQueueDmControl(toUserId, fromUserId, "EDIT", MAGIC_DM_MESSAGE_EDIT_RECEIVE, relayPayload);
 }

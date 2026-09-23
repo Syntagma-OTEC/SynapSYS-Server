@@ -1843,7 +1843,11 @@ bool UserDatabase::queueDmMessageMailbox(
     uint64_t fromUserId,
     const QString &ciphertextB64,
     const QString &nonceB64,
-    qint64 timestampMs) {
+    qint64 timestampMs,
+    const QString &ratchetKeyB64,
+    quint32 previousChainLength,
+    quint32 messageNumber)
+{
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
@@ -1853,14 +1857,20 @@ bool UserDatabase::queueDmMessageMailbox(
             from_user_id,
             ciphertext,
             nonce,
-            timestamp
+            timestamp,
+            ratchet_pub,
+            prev_chain_len,
+            msg_num
         )
         VALUES (
             :to,
             :from,
             :ct,
             :nonce,
-            :ts
+            :ts,
+            :ratchet,
+            :prev,
+            :num
         )
     )SQL");
 
@@ -1875,6 +1885,9 @@ bool UserDatabase::queueDmMessageMailbox(
     query.bindValue(":ct", ciphertextB64);
     query.bindValue(":nonce", nonceB64);
     query.bindValue(":ts", timestampMs);
+    query.bindValue(":ratchet", ratchetKeyB64);
+    query.bindValue(":prev", previousChainLength);
+    query.bindValue(":num", messageNumber);
 
     if (!query.exec()) {
         qWarning()
@@ -1935,7 +1948,10 @@ UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
             from_user_id,
             ciphertext,
             nonce,
-            timestamp
+            timestamp,
+            ratchet_pub,
+            prev_chain_len,
+            msg_num
         FROM dm_message_mailbox
         WHERE to_user_id = :to_user_id
           AND id <= :max_id
@@ -1974,6 +1990,15 @@ UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
 
         message.timestampMs =
                 selectQuery.value("timestamp").toLongLong();
+
+        message.ratchetKey =
+                selectQuery.value("ratchet_pub").toString();
+
+        message.previousChainLength =
+                selectQuery.value("prev_chain_len").toUInt();
+
+        message.messageNumber =
+                selectQuery.value("msg_num").toUInt();
 
         result.push_back(std::move(message));
     }

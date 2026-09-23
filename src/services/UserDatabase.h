@@ -272,14 +272,29 @@ namespace synapsys::services {
         bool setDmMailboxPreference(uint64_t userId, bool enabled);
         bool getDmMailboxPreference(uint64_t userId);
 
+        /**
+ * @brief Holds a direct message until the recipient next connects.
+ *
+ * @p ratchetKeyB64, @p previousChainLength and @p messageNumber are the
+ * sender's Double Ratchet header. Opaque here - the server cannot read
+ * the message and does not try - but they have to come back out
+ * unchanged, or the recipient cannot tell which chain the ciphertext
+ * belongs to and the conversation stops decrypting.
+ */
         bool queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
-                                    const QString& nonceB64, qint64 timestampMs);
+                                    const QString& nonceB64, qint64 timestampMs,
+                                    const QString& ratchetKeyB64,
+                                    quint32 previousChainLength, quint32 messageNumber);
         struct MailboxedDmMessage {
             uint64_t fromUserId = 0;
             QString ciphertext;
             QString nonce;
             qint64 timestampMs = 0;
+            QString ratchetKey;
+            quint32 previousChainLength = 0;
+            quint32 messageNumber = 0;
         };
+
         QVector<MailboxedDmMessage> drainDmMessageMailbox(uint64_t toUserId);
 
     private:

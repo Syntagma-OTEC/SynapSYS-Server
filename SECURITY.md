@@ -43,10 +43,21 @@ ciphertext and has no key material capable of decrypting it.
 - Session keys are agreed with an X3DH-style handshake (X25519 identity key,
   signed prekey, and a one-time prekey where available), run entirely between
   the two clients. The derived key never crosses the wire.
-- Message content is sealed with XChaCha20-Poly1305. Sender, recipient and
-  timestamp are bound in as associated data, so the server cannot replay a
-  message into a different conversation or alter its timestamp without the
-  recipient's client rejecting it.
+- That agreed key is not used to encrypt anything. It seeds a Double Ratchet,
+  which gives every single message its own key. The per-message step is
+  one-way, so a key taken off a device today does not decrypt yesterday's
+  messages — that is forward secrecy. Each change of direction also mixes in a
+  fresh Diffie-Hellman exchange, so an attacker holding a complete copy of the
+  state loses the conversation again once the other side replies twice — that
+  is post-compromise recovery.
+- Message content is sealed with XChaCha20-Poly1305 under that per-message key.
+  Sender, recipient, timestamp and the ratchet header are bound in as
+  associated data, so the server cannot replay a message into a different
+  conversation, alter its timestamp, or renumber it within its chain without
+  the recipient's client rejecting it.
+- Messages that arrive out of order — the mailbox delivers a backlog alongside
+  live traffic — are handled by keeping the keys they skipped past. That store
+  is bounded, so a peer cannot make a client derive unlimited keys on demand.
 - When the recipient is offline and has mailbox delivery enabled, the
   ciphertext is queued server-side and deleted once delivered. It is a queue,
   not a log — it drains to empty.
@@ -81,7 +92,7 @@ random 32-byte master key:
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
-| `dm_session_<accountId>_<peer>.json` | Agreed session key per conversation |
+| `dm_session_<accountId>_<peer>.json` | Ratchet state per conversation |
 | `dm_history_<accountId>_<peer>.json` | Message history, if the conversation is not ephemeral |
 | `known_servers.json` | Pinned server identity keys (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
@@ -134,11 +145,6 @@ that fingerprint out-of-band with the operator the first time if you can.
 
 These are real and currently unaddressed. They are listed because you should
 be able to make an informed decision, not because they are acceptable forever.
-
-**No forward secrecy for DMs.** Each conversation uses one session key for its
-entire lifetime. If that key is ever compromised, every message in the
-conversation back to its start can be decrypted. A ratcheting scheme is the
-fix and is planned, not implemented.
 
 **DM identities are pinned, but first contact is still unverified.** The client
 now remembers each peer's DM identity key the first time it sees it and refuses

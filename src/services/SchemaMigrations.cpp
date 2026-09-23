@@ -181,13 +181,42 @@ namespace synapsys::services {
                     )SQL",
                 }
             },
+            {
+                3,
+                "carry the Double Ratchet header on mailboxed DMs",
+                {
+                    /*
+                     * Routing metadata, not content. The server still cannot
+                     * read a direct message; it just has to hand back the same
+                     * three fields it was given, or a recipient who was offline
+                     * cannot tell which chain and which position a ciphertext
+                     * belongs to, and the conversation stops decrypting.
+                     *
+                     * Defaulted rather than plain NOT NULL, so the ALTER
+                     * succeeds on a table that already holds rows.
+                     */
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        ADD COLUMN IF NOT EXISTS ratchet_pub VARCHAR(64) NOT NULL DEFAULT ''
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        ADD COLUMN IF NOT EXISTS prev_chain_len INT UNSIGNED NOT NULL DEFAULT 0
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        ADD COLUMN IF NOT EXISTS msg_num INT UNSIGNED NOT NULL DEFAULT 0
+                    )SQL",
+                }
+            },
+
 
             // Template for the next one. Note ADD COLUMN IF NOT EXISTS - without
             // it, a re-run after a partial failure would abort on the column that
             // already exists.
             //
             // {
-            //     3,
+            //     4,
             //     "short description",
             //     {
             //         R"SQL(
