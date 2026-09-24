@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <memory>
 #include <mutex>
+#include <unistd.h>
 #include "../network/SecureLayer.h"
 #include "../model/User.h"
 
@@ -43,6 +44,55 @@ namespace synapsys::model {
     };
 
     /**
+     * @struct SocketHandle
+     * @brief Owns one descriptor and closes it when the last holder lets go.
+     */
+    struct SocketHandle {
+        SocketType fd = -1; ///< The descriptor, or -1 once it has been released.
+
+        /**
+         * @brief Takes ownership of a descriptor.
+         * @param f The descriptor to own.
+         */
+        explicit SocketHandle(SocketType f) : fd(f) {}
+
+        /** @brief Closes the descriptor. */
+        ~SocketHandle() { if (fd >= 0) ::close(fd); }
+
+        /** @brief Not copyable: exactly one handle owns a descriptor. */
+        SocketHandle(const SocketHandle&) = delete;
+
+        /** @brief Not copy-assignable, for the same reason. */
+        SocketHandle& operator=(const SocketHandle&) = delete;
+    };
+
+    /**
+     * @struct ClientChannel
+     * @brief One connection's descriptor and session crypto, owned together.
+     *
+     * A broadcast snapshots this under the state mutex and sends after
+     * releasing it. Holding the channel is what keeps the descriptor from
+     * being closed and reused underneath that send, which would deliver one
+     * client's frame into another client's stream.
+     */
+    struct ClientChannel {
+        std::shared_ptr<SocketHandle> handle; ///< Keeps the descriptor open.
+        std::shared_ptr<SecureLayer>  layer;  ///< Session crypto for this connection.
+
+        /**
+         * @brief The descriptor to write to.
+         * @return The descriptor, or -1 if this channel has no handle.
+         */
+        SocketType socket() const { return handle ? handle->fd : -1; }
+
+        /**
+         * @brief Whether this channel can carry a frame.
+         * @return true if both the descriptor and the session crypto are present.
+         */
+        bool usable() const { return layer && socket() >= 0; }
+    };
+
+    /**
      * @struct ServerState
      * @brief Holds the global state of the server.
      *
@@ -51,13 +101,10 @@ namespace synapsys::model {
     struct ServerState {
         std::vector<Client> clients;                                                ///< List of currently connected clients.
         std::vector<SocketType> sockets;                                            ///< List of active socket descriptors.
-        std::unordered_map<SocketType, std::shared_ptr<SecureLayer>> secureLayers;  ///< SecureLayer instances per socket for encrypted communication.
+        std::unordered_map<SocketType, std::shared_ptr<ClientChannel>> channels;    ///< Descriptor and session crypto per connected socket.
         std::mutex mutex;                                                           ///< Mutex to protect concurrent access to server state.
         std::atomic<bool> shuttingDown{false};                                    ///< Indicates if the serer is shutting down.
 
         bool hardDelete = false;                                                    ///< If true, messages are being hard-deleted.
     };
 }
-
-
-

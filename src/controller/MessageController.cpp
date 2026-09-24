@@ -271,21 +271,21 @@ bool MessageController::sendSecure(SocketType clientSocket, SecureLayer* secureL
 }
 
 void MessageController::broadcastPayload(const QJsonObject& payload, quint32 magic) {
-    // shared_ptr, not the raw pointer inside it. The send happens after the
-    // lock is dropped, and a connection ending in between would otherwise free
-    // the SecureLayer this is about to write through.
-    std::vector<std::pair<SocketType, std::shared_ptr<SecureLayer>>> clientsSnapshot;
+    // The whole channel, not the raw pointers inside it. The send happens after
+    // the lock is dropped, and a connection ending in between would otherwise
+    // free the SecureLayer and close the descriptor this is about to use.
+    std::vector<std::shared_ptr<model::ClientChannel>> clientsSnapshot;
 
     {
         std::lock_guard<std::mutex> lock(context.mutex);
-        for (auto& [sock, slPtr] : context.secureLayers) {
-            if (slPtr) clientsSnapshot.emplace_back(sock, slPtr);
+        for (auto& [sock, channel] : context.channels) {
+            if (channel && channel->usable()) clientsSnapshot.push_back(channel);
         }
     }
 
-    for (auto& [sock, sl] : clientsSnapshot) {
-        if (!sendSecure(sock, sl.get(), magic, 0, payload)) {
-            std::cerr << "Failed sending message to socket " << sock << std::endl;
+    for (auto& channel : clientsSnapshot) {
+        if (!sendSecure(channel->socket(), channel->layer.get(), magic, 0, payload)) {
+            std::cerr << "Failed sending message to socket " << channel->socket() << std::endl;
         }
     }
 }

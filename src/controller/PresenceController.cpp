@@ -80,12 +80,12 @@ void PresenceController::broadcastActiveUsers() const {
 
     // Held by shared_ptr for the same reason broadcastPayload does: these are
     // used after the lock is released, and a connection may end meanwhile.
-    std::vector<std::pair<SocketType, std::shared_ptr<SecureLayer>>> admins, others;
+    std::vector<std::shared_ptr<model::ClientChannel>> admins, others;
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         for (const auto& client : context.state.clients) {
-            auto it = context.state.secureLayers.find(client.socket);
-            if (it == context.state.secureLayers.end() || !it->second) continue;
+            auto it = context.state.channels.find(client.socket);
+            if (it == context.state.channels.end() || !it->second || !it->second->usable()) continue;
 
             // The cached copy is fine here, and a database read per recipient
             // per broadcast would not be: syncRoleToLiveClients keeps these
@@ -93,16 +93,16 @@ void PresenceController::broadcastActiveUsers() const {
             Role role = roleFromString(client.user.role());
 
             if (role == Role::Administrator)
-                admins.emplace_back(client.socket, it->second);
+                admins.push_back(it->second);
             else
-                others.emplace_back(client.socket, it->second);
+                others.push_back(it->second);
         }
     }
 
-    for (auto& [sock, sl] : admins)
-        context.messageController.sendSecure(sock, sl.get(), MAGIC_USER_LIST_UPDATE, 0, fullObj);
-    for (auto& [sock, sl] : others)
-        context.messageController.sendSecure(sock, sl.get(), MAGIC_USER_LIST_UPDATE, 0, redactedObj);
+    for (auto& channel : admins)
+        context.messageController.sendSecure(channel->socket(), channel->layer.get(), MAGIC_USER_LIST_UPDATE, 0, fullObj);
+    for (auto& channel : others)
+        context.messageController.sendSecure(channel->socket(), channel->layer.get(), MAGIC_USER_LIST_UPDATE, 0, redactedObj);
 }
 
 void PresenceController::refreshUserList() {

@@ -223,23 +223,23 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     // Looked up under the lock, sent outside it. sendSecure blocks on a
     // blocking socket, and holding state.mutex across it wedges the accept
     // thread, which needs the same mutex.
-    SocketType targetSocket = -1;
-    std::shared_ptr<SecureLayer> targetLayer;
+    // The whole channel: it keeps the descriptor open as well as the layer
+    // alive, so the connection ending mid-send cannot reissue it underneath us.
+    std::shared_ptr<model::ClientChannel> target;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (const auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
-            auto it = ctx.state.secureLayers.find(c.socket);
-            if (it == ctx.state.secureLayers.end()) break;
-            targetSocket = c.socket;
-            targetLayer  = it->second;   // shared, not raw: the connection may end mid-send
+            auto it = ctx.state.channels.find(c.socket);
+            if (it == ctx.state.channels.end()) break;
+            target = it->second;
             break;
         }
     }
 
     bool delivered = false;
-    if (targetLayer) {
-        targetLayer->sendSecure(targetSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
+    if (target && target->usable()) {
+        target->layer->sendSecure(target->socket(), MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
         delivered = true;
     }
 
@@ -301,23 +301,21 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
                                       const QJsonObject& relayPayload)
 {
     // Same as the message path: look up here, send outside the lock.
-    SocketType targetSocket = -1;
-    std::shared_ptr<SecureLayer> targetLayer;
+    std::shared_ptr<model::ClientChannel> target;
     {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (const auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
-            auto it = ctx.state.secureLayers.find(c.socket);
-            if (it == ctx.state.secureLayers.end()) break;
-            targetSocket = c.socket;
-            targetLayer  = it->second;
+            auto it = ctx.state.channels.find(c.socket);
+            if (it == ctx.state.channels.end()) break;
+            target = it->second;
             break;
         }
     }
 
     bool delivered = false;
-    if (targetLayer) {
-        targetLayer->sendSecure(targetSocket, liveMagic, 0, relayPayload);
+    if (target && target->usable()) {
+        target->layer->sendSecure(target->socket(), liveMagic, 0, relayPayload);
         delivered = true;
     }
     if (!delivered) {

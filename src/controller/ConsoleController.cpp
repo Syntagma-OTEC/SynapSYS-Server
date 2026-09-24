@@ -420,31 +420,33 @@ void ConsoleController::poweroff() {
     // Notify all clients
     // Snapshot under the lock, send outside it. sendSecure blocks, and the
     // accept thread needs this same mutex.
-    std::vector<std::pair<SocketType, std::shared_ptr<SecureLayer>>> clientsSnapshot;
+    std::vector<std::shared_ptr<model::ClientChannel>> clientsSnapshot;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
-        for (const auto& [sock, slPtr] : context.secureLayers) {
-            if (slPtr) clientsSnapshot.emplace_back(sock, slPtr);
+        for (const auto& [sock, channel] : context.channels) {
+            if (channel && channel->usable()) clientsSnapshot.push_back(channel);
         }
     }
 
     QJsonObject msg;
     msg["message"] = "Server is shutting down.";
-    for (auto& [sock, sl] : clientsSnapshot) {
-        sl->sendSecure(sock, MAGIC_SYSTEM_MESSAGE, 0, msg);
+    for (auto& channel : clientsSnapshot) {
+        channel->layer->sendSecure(channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, msg);
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
     {
         std::lock_guard<std::mutex> lock(context.mutex);
-        for (const SocketType sock : context.sockets) {
+
+        // Shut down only. The descriptors belong to their channels and close
+        // when the last holder lets go, so closing here would be a double close.
+        for (const SocketType sock : context.sockets)
             ::shutdown(sock, SHUT_RDWR);
-            ::close(sock);
-        }
+
         context.sockets.clear();
         context.clients.clear();
-        context.secureLayers.clear();
+        context.channels.clear();
     }
 
     clientPool.waitForDone(3000);
@@ -480,15 +482,15 @@ void ConsoleController::kickUser(const QStringList& args) {
     const QString target = args.first();
 
     SocketType targetSock = -1;
-    std::shared_ptr<SecureLayer> targetLayer;
+    std::shared_ptr<model::ClientChannel> targetChannel;
 
     {
         std::lock_guard<std::mutex> lock(context.mutex);
         for (const auto& c : context.clients) {
             if (c.user.username() == target) {
-                targetSock  = c.socket;
-                auto it = context.secureLayers.find(targetSock);
-                if (it != context.secureLayers.end()) targetLayer = it->second;
+                targetSock = c.socket;
+                auto it = context.channels.find(targetSock);
+                if (it != context.channels.end()) targetChannel = it->second;
                 break;
             }
         }
@@ -499,15 +501,15 @@ void ConsoleController::kickUser(const QStringList& args) {
         return;
     }
 
-    if (targetLayer) {
+    if (targetChannel && targetChannel->usable()) {
         QJsonObject msg;
         msg["message"] = "You have been kicked from the server.";
-        targetLayer->sendSecure(targetSock, MAGIC_SYSTEM_MESSAGE, 0, msg);
+        targetChannel->layer->sendSecure(targetChannel->socket(), MAGIC_SYSTEM_MESSAGE, 0, msg);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
+    // Shut down only; the channel owns the descriptor and closes it.
     ::shutdown(targetSock, SHUT_RDWR);
-    ::close(targetSock);
 
     log("[INFO] Kicked user: " + target.toStdString());
 }
@@ -516,18 +518,18 @@ void ConsoleController::broadcastMsg(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /broadcast <message>"); return; }
     QString msg = args.join(' ');
 
-    std::vector<std::pair<SocketType, SecureLayer*>> snapshot;
+    std::vector<std::shared_ptr<model::ClientChannel>> snapshot;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
-        for (auto& [sock, slPtr] : context.secureLayers) {
-            if (slPtr) snapshot.emplace_back(sock, slPtr.get());
+        for (auto& [sock, channel] : context.channels) {
+            if (channel && channel->usable()) snapshot.push_back(channel);
         }
     }
 
     QJsonObject payload;
     payload["message"] = "[SERVER]: " + msg;
-    for (auto& [sock, sl] : snapshot)
-        sl->sendSecure(sock, MAGIC_SERVER_BROADCAST, 0, payload);
+    for (auto& channel : snapshot)
+        channel->layer->sendSecure(channel->socket(), MAGIC_SERVER_BROADCAST, 0, payload);
 
     log("[INFO] Broadcast sent: " + msg.toStdString());
 }

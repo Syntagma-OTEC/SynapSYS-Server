@@ -143,6 +143,14 @@ private:
     /** @brief This connection's socket. Not owned: the driver closes it. */
     SocketType socket;
 
+    /**
+     * @brief Owns this connection's descriptor.
+     *
+     * Shared with the channel published to ServerState, so the descriptor
+     * outlives any broadcast still writing to it.
+     */
+    std::shared_ptr<model::SocketHandle> handle_;
+
     /** @brief Shared server state, databases, services and the message controller. */
     ServerContext& context;
 

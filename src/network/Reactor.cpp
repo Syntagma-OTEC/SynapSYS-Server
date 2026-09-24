@@ -72,7 +72,6 @@ void Reactor::stop() {
 
     // The loop has gone, so this thread is now the only one touching the map.
     for (auto& [socket, conn] : connections_) {
-        SocketUtils::closeSocket(socket);
         conn->controller->finish();
         activeConnections_.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -159,7 +158,6 @@ void Reactor::adoptNow(SocketType socket) {
 
     if (epoll_ctl(epollFd_, EPOLL_CTL_ADD, socket, &ev) != 0) {
         qWarning() << "Reactor: could not watch socket" << socket << ":" << strerror(errno);
-        SocketUtils::closeSocket(socket);
         conn->controller->finish();
         activeConnections_.fetch_sub(1, std::memory_order_relaxed);
         return;
@@ -190,8 +188,11 @@ void Reactor::teardown(SocketType socket) {
     connections_.erase(it);
 
     epoll_ctl(epollFd_, EPOLL_CTL_DEL, socket, nullptr);
-    SocketUtils::closeSocket(socket);
 
+    // The descriptor is not closed here. finish() drops this connection's
+    // reference to it and it closes once no broadcast is still holding one,
+    // which is what stops a reissued descriptor being written to.
+    //
     // Safe without any further checking: teardown is only ever requested by a
     // worker that has already put inFlight back to false, and the socket has
     // been disarmed since its last event, so nothing is running on it.

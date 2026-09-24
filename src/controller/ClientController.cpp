@@ -48,13 +48,13 @@ void ClientController::run() {
         if (!onBytes(buffer, bytesRecv)) break;
     }
 
-    // The one place the socket is closed. Closing it per error path made a
-    // double close on a reissued descriptor one extra return away.
-    SocketUtils::closeSocket(socket);
+    // finish() drops this connection's reference to the descriptor; it closes
+    // once no broadcast is still holding it.
     finish();
 }
 
 void ClientController::begin() {
+    handle_ = std::make_shared<model::SocketHandle>(socket);
     resolvePeerAddress();
 }
 
@@ -142,8 +142,12 @@ bool ClientController::consumeHandshake() {
     send(socket, ackData.constData(), ackData.size(), MSG_NOSIGNAL);
 
     {
+        auto channel = std::make_shared<model::ClientChannel>();
+        channel->handle = handle_;
+        channel->layer  = secureLayer;
+
         std::lock_guard<std::mutex> lock(context.state.mutex);
-        context.state.secureLayers[socket] = secureLayer;
+        context.state.channels[socket] = std::move(channel);
     }
 
     return true;
@@ -268,7 +272,7 @@ void ClientController::finish() {
 
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
-        context.state.secureLayers.erase(socket);
+        context.state.channels.erase(socket);
 
         auto it = std::remove_if(context.state.clients.begin(), context.state.clients.end(),
             [this](const Client& c) { return c.socket == socket; });
