@@ -6,18 +6,26 @@
  * Installed over the standard streams at startup so output from code that
  * predates ConsoleController still reaches the same place as qWarning and the
  * log file, instead of being drawn over by the ncurses panes.
+ *
+ * Every thread gets its own partial line. One buffer shared between them was a
+ * data race on a std::string, which corrupted the heap when a worker appended
+ * while the reactor thread cleared, and it also interleaved half-written lines
+ * from different threads into each other.
  */
 
 #pragma once
+#include <mutex>
 #include <streambuf>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include "../controller/ConsoleController.h"
 
 namespace synapsys::controller {
 
     /**
      * @class LogStreamBuf
-     * @brief Buffers characters into lines and hands each one to the console.
+     * @brief Buffers characters into lines, per thread, and hands each one to the console.
      */
     class LogStreamBuf : public std::streambuf {
     public:
@@ -35,38 +43,48 @@ namespace synapsys::controller {
          */
         int overflow(int ch) override {
             if (ch == EOF) return EOF;
-            char c = static_cast<char>(ch);
-            if (c == '\n') {
-                flush();
-            } else {
-                buffer_ += c;
+            const char c = static_cast<char>(ch);
+
+            std::string line;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                std::string& buffer = buffers_[std::this_thread::get_id()];
+                if (c != '\n') {
+                    buffer += c;
+                    return ch;
+                }
+                line.swap(buffer);
             }
+
+            // Outside the lock: console_.log takes its own, and writes to a
+            // terminal and a file.
+            if (!line.empty()) console_.log(line);
             return ch;
         }
 
         /**
-         * @brief Flushes a partial line, for an explicit std::flush.
+         * @brief Does nothing, deliberately.
+         *
+         * std::cerr is unit-buffered, so this fires after every `<<`. Flushing
+         * a partial line here split single log lines across several console
+         * entries. Lines are emitted on their newline instead, and every
+         * logging site in the server ends its line.
+         *
          * @return Always 0.
          */
         int sync() override {
-            flush();
             return 0;
         }
 
     private:
-        /** @brief Sends the buffered line to the console and clears it. */
-        void flush() {
-            if (!buffer_.empty()) {
-                console_.log(buffer_);
-                buffer_.clear();
-            }
-        }
-
         /** @brief Where completed lines go. */
         ConsoleController& console_;
 
-        /** @brief Characters seen since the last newline. */
-        std::string buffer_;
+        /** @brief Guards @ref buffers_. */
+        std::mutex mutex_;
+
+        /** @brief Characters seen since each thread's last newline. */
+        std::unordered_map<std::thread::id, std::string> buffers_;
     };
 
 }
