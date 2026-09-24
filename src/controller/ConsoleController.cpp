@@ -418,15 +418,20 @@ void ConsoleController::poweroff() {
     context.shuttingDown = true;
 
     // Notify all clients
+    // Snapshot under the lock, send outside it. sendSecure blocks, and the
+    // accept thread needs this same mutex.
+    std::vector<std::pair<SocketType, std::shared_ptr<SecureLayer>>> clientsSnapshot;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
         for (const auto& [sock, slPtr] : context.secureLayers) {
-            if (slPtr) {
-                QJsonObject msg;
-                msg["message"] = "Server is shutting down.";
-                slPtr->sendSecure(sock, MAGIC_SYSTEM_MESSAGE, 0, msg);
-            }
+            if (slPtr) clientsSnapshot.emplace_back(sock, slPtr);
         }
+    }
+
+    QJsonObject msg;
+    msg["message"] = "Server is shutting down.";
+    for (auto& [sock, sl] : clientsSnapshot) {
+        sl->sendSecure(sock, MAGIC_SYSTEM_MESSAGE, 0, msg);
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(300));

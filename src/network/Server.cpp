@@ -184,7 +184,6 @@ void Server::acceptClients() {
             continue;
         }
 
-
         // Refused here, with a message the client can render, rather than
         // accepted and left to queue.
         if (activeConnections_.load(std::memory_order_relaxed) >= maxClients_) {

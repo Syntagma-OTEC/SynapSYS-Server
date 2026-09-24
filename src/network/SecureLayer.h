@@ -12,17 +12,16 @@
 
 #include <sodium.h>
 #include <QByteArray>
+#include <QDebug>
+#include <chrono>
 #include <stdexcept>
 #include <QJsonDocument>
-#include <sys/socket.h>
-#include "SecureProtocol.h"
-#include <QDebug>
+#include "src/network/SecureProtocol.h"
+#include "src/network/SocketCompat.h"
 
 using synapsys::network::SecureRequest;
 
 namespace synapsys::network {
-    /** @brief Socket descriptor type. */
-    using SocketType = int;
 
     /**
      * @class SecureLayer
@@ -165,9 +164,10 @@ namespace synapsys::network {
         /**
          * @brief Encrypts a payload and writes it to a socket as one frame.
          *
-         * Blocks until the whole frame is written. Callers must not hold a
-         * lock across this: a peer that has stopped reading blocks it
-         * indefinitely.
+         * Blocks until the frame is written, the socket's SO_SNDTIMEO expires,
+         * or @ref kSendDeadlineSeconds passes. Callers must still not hold a
+         * lock across this: a peer that has stopped reading holds it for the
+         * whole of that budget.
          *
          * @param sock Socket to write to.
          * @param magic Protocol identifier for the frame.
@@ -192,17 +192,47 @@ namespace synapsys::network {
 
             QByteArray packet = res.serialize();
 
+            // Bounded overall, not only per write: SO_SNDTIMEO limits one
+            // send(), but a peer draining a byte at a time would keep resetting
+            // it and hold this worker forever.
+            const auto deadline = std::chrono::steady_clock::now()
+                                + std::chrono::seconds(kSendDeadlineSeconds);
+
             size_t totalSent = 0;
             while (totalSent < static_cast<size_t>(packet.size())) {
-                int sent = send(sock, packet.constData() + totalSent, packet.size() - totalSent, 0);
-                if (sent <= 0) {
-                    qDebug() << "Secure send failed after " << totalSent << " bytes (recipient likely disconnected).";
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    qWarning().nospace()
+                        << "Secure send gave up on socket " << sock << " after " << totalSent
+                        << " of " << packet.size() << " bytes: peer is not reading fast enough.";
                     return false;
                 }
-                totalSent += sent;
+
+                const long sent = platformSend(sock, packet.constData() + totalSent,
+                                               packet.size() - totalSent);
+                if (sent > 0) {
+                    totalSent += static_cast<size_t>(sent);
+                    continue;
+                }
+                if (sent < 0 && sendInterrupted()) continue;
+                if (sent < 0 && sendTimedOut()) {
+                    qWarning().nospace()
+                        << "Secure send timed out on socket " << sock << " after " << totalSent
+                        << " bytes: peer stopped reading.";
+                    return false;
+                }
+                qDebug() << "Secure send failed after " << totalSent << " bytes (recipient likely disconnected).";
+                return false;
             }
             return true;
         }
+
+        /**
+         * @brief Longest one frame may take to write before it is abandoned.
+         *
+         * Generous on purpose: an avatar batch is megabytes, and a slow but
+         * real link has to be able to finish one.
+         */
+        static constexpr int kSendDeadlineSeconds = 120;
 
     private:
         /** @brief Symmetric key used for every message on this connection. */
