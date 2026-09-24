@@ -35,7 +35,7 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
 }
 
 void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject() || !doc.object().contains("ops") || !doc.object()["ops"].isArray()) {

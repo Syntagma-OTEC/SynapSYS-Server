@@ -26,8 +26,11 @@ namespace synapsys::controller {
      * @brief Rejects the request unless this socket belongs to a logged-in,
      *        active client.
      *
-     * Sends MAGIC_ERROR / NOT_CONNECTED to the caller when it fails, so
-     * handlers can simply `if (!requireLogin(...)) return;`.
+     * Answers the caller when it fails, so handlers can simply
+     * `if (!requireLogin(...)) return;`. A request that has a response the
+     * client waits on is answered on that response, so the wait ends; one that
+     * has none falls back to MAGIC_ERROR, because a refusal the client never
+     * sees would make the request look like it succeeded.
      *
      * Named requireLogin rather than loginCheck, the name it had as a
      * CommandController member: during the decomposition an unqualified
@@ -35,9 +38,14 @@ namespace synapsys::controller {
      * this function, so the forwarder would have recursed into itself. The
      * class is gone now, but the name is the clearer of the two and stays.
      *
+     * @param ctx The server's shared state and services.
+     * @param clientSocket The connection the request arrived on.
+     * @param secureLayer That connection's session crypto.
+     * @param responseMagic The response this request expects, or 0 for a
+     *        request the client does not wait on.
      * @return true if the request may proceed.
      */
-    bool requireLogin(ServerContext& ctx, SocketType clientSocket, SecureLayer* secureLayer);
+    bool requireLogin(ServerContext& ctx, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic = 0);
 
 
     /**

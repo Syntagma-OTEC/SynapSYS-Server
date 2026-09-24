@@ -21,7 +21,7 @@ void ModerationHandler::handleUserManagementAction(
     SecureLayer* secureLayer) {
     using namespace synapsys::model;
 
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_USER_MGMT_ACTION_RESPONSE)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {

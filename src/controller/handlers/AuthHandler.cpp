@@ -205,7 +205,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
 void AuthHandler::handleUpdate(const std::string& message, SocketType clientSocket,
                                 Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_UPDATE_RESPONSE)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(message).toUtf8());
     if (doc.isNull() || !doc.isObject()) {
@@ -281,7 +281,7 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
 }
 
 void AuthHandler::handleAvatarRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_AVATAR_RESPONSE)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(message).toUtf8());
     if (doc.isNull() || !doc.isObject()) {
@@ -318,7 +318,7 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
 void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     (void) message;   // no payload: the account is the one on this connection
 
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
 
     QStringList plainCodes;
     QStringList hashedCodes;

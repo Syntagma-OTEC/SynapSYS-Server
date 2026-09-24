@@ -63,7 +63,7 @@ void DMHandler::handlePrekeyUpload(const std::string& message, SocketType client
 }
 
 void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DM_IDENTITY_RESPONSE)) return;
 
     QString requesterKey = QString::number(client.user.userId());
     if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
@@ -116,7 +116,7 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
 }
 
 void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PREKEY_BUNDLE_RESPONSE)) return;
 
     QString requesterKey = QString::number(client.user.userId());
     if (!ctx.services.prekeyLimiter.isAllowed(requesterKey)) {
@@ -187,7 +187,7 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
 }
 
 void DMHandler::handleDmMessageSend(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DM_MESSAGE_SEND_RESPONSE)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) return;
