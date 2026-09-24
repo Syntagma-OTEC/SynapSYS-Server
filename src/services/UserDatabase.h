@@ -8,7 +8,7 @@
  * uses it through the returned guard, and the connection is automatically
  * returned when the guard goes out of scope.
  *
- * Pool size is configurable via the DB_POOL_SIZE .env variable (default: 4).
+ * Pool size is configurable via the DB_POOL_SIZE .env variable (default: 16).
  */
 
 #pragma once

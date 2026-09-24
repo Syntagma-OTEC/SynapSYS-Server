@@ -44,8 +44,15 @@ int Server::run(QCoreApplication& app) {
     std::cout << "[INFO] Client capacity: " << maxClients_ << " concurrent connections, "
               << workerThreads << " worker threads\n";
 
-    if (!userDatabase_.initializeDatabase()) {
-        std::cerr << "Failed to initialize DB\n";
+    try {
+        if (!userDatabase_.initializeDatabase()) {
+            std::cerr << "Failed to initialize DB\n";
+            return -1;
+        }
+    } catch (const std::exception& e) {
+        // acquire() throws when no pooled connection comes free. Uncaught here
+        // it would be std::terminate rather than a message and a clean exit.
+        std::cerr << "Failed to initialize DB: " << e.what() << "\n";
         return -1;
     }
 
