@@ -111,6 +111,20 @@ private:
     bool consumeFrames();
 
     /**
+     * @brief The response a request expects, if it expects one.
+     * @param requestMagic The request that was being handled.
+     * @return The response magic, or 0 for a request nothing answers.
+     */
+    static quint32 responseMagicFor(quint32 requestMagic);
+
+    /**
+     * @brief Tells the client its request failed, rather than leaving it waiting.
+     * @param requestMagic The request that failed.
+     * @param code The error code to put in the payload.
+     */
+    void replyFailed(quint32 requestMagic, const char* code);
+
+    /**
      * @brief Routes one already-decrypted request body to the handler that
      *        owns its magic.
      * @param magic      Protocol identifier of the request.

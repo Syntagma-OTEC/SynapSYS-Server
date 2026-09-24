@@ -81,6 +81,13 @@ namespace synapsys::controller {
         /** @brief Guards cachedJson. */
         static std::mutex cacheMtx;
 
+        /**
+         * @brief Builds and sends the roster, letting failures out.
+         *
+         * Separate so broadcastActiveUsers stays a slot that cannot throw.
+         */
+        void broadcastActiveUsersOrThrow() const;
+
     private slots:
         /**
          * @brief Builds the roster and sends it to every client.

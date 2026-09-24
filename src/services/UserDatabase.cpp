@@ -154,7 +154,7 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
 
             if (steady_clock::now() - started >= seconds(kAcquireTimeoutSeconds)) {
                 --waiting_;
-                throw std::runtime_error(
+                throw PoolTimeout(
                     "UserDatabase: no pooled connection became free within "
                     + std::to_string(kAcquireTimeoutSeconds) + "s");
             }

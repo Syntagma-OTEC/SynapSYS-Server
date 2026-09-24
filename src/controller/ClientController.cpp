@@ -153,6 +153,37 @@ bool ClientController::consumeHandshake() {
     return true;
 }
 
+quint32 ClientController::responseMagicFor(quint32 requestMagic) {
+    switch (requestMagic) {
+        case MAGIC_LOGIN:                   return MAGIC_LOGIN_RESPONSE;
+        case MAGIC_REGISTER:                return MAGIC_REGISTER_RESPONSE;
+        case MAGIC_UPDATE:
+        case MAGIC_UPDATE_BIN:              return MAGIC_UPDATE_RESPONSE;
+        case MAGIC_CHANNEL_UPDATE:          return MAGIC_CHANNEL_RESPONSE;
+        case MAGIC_RECOVERY_REQUEST:
+        case MAGIC_RECOVERY_VERIFY:         return MAGIC_RECOVERY_RESPONSE;
+        case MAGIC_BACKUP_RECOVERY:         return MAGIC_BACKUP_RECOVERY_RESPONSE;
+        case MAGIC_BACKUP_REGENERATE:       return MAGIC_BACKUP_REGENERATE_RESPONSE;
+        case MAGIC_USER_MGMT_ACTION:        return MAGIC_USER_MGMT_ACTION_RESPONSE;
+        case MAGIC_PREKEY_BUNDLE_REQUEST:   return MAGIC_PREKEY_BUNDLE_RESPONSE;
+        case MAGIC_DM_KEY_REQUEST:          return MAGIC_DM_KEY_RESPONSE;
+        case MAGIC_DM_IDENTITY_REQUEST:     return MAGIC_DM_IDENTITY_RESPONSE;
+        case MAGIC_DM_MESSAGE_SEND:         return MAGIC_DM_MESSAGE_SEND_RESPONSE;
+        default:                            return 0;
+    }
+}
+
+void ClientController::replyFailed(quint32 requestMagic, const char* code) {
+    // Only where the client is actually waiting for an answer. A fire-and-forget
+    // request such as typing has nothing to answer, and MAGIC_ERROR is not a
+    // substitute: the client reads that as being disconnected.
+    const quint32 responseMagic = responseMagicFor(requestMagic);
+    if (responseMagic == 0 || !secureLayer) return;
+
+    secureLayer->sendSecure(socket, responseMagic, 1,
+                            QJsonObject{{"error", QString::fromLatin1(code)}});
+}
+
 bool ClientController::consumeFrames() {
     SecureRequest req;
 
@@ -177,16 +208,24 @@ bool ClientController::consumeFrames() {
 
         try {
             dispatch(req.header.magic, decrypted.toStdString());
+        } catch (const services::PoolTimeout& e) {
+            // Transient: the pool is saturated, not the request's fault.
+            qWarning().nospace()
+                << "Handler for magic 0x" << Qt::hex << req.header.magic
+                << Qt::dec << " on socket " << socket << " gave up: " << e.what();
+            replyFailed(req.header.magic, "SERVER_BUSY");
         } catch (const std::exception& e) {
             // Nothing above this catches, so an escaped exception would leave
             // the worker and call std::terminate, taking every client with it.
             qWarning().nospace()
                 << "Handler for magic 0x" << Qt::hex << req.header.magic
                 << Qt::dec << " on socket " << socket << " threw: " << e.what();
+            replyFailed(req.header.magic, "SERVER_ERROR");
         } catch (...) {
             qWarning().nospace()
                 << "Handler for magic 0x" << Qt::hex << req.header.magic
                 << Qt::dec << " on socket " << socket << " threw a non-standard exception";
+            replyFailed(req.header.magic, "SERVER_ERROR");
         }
     }
 

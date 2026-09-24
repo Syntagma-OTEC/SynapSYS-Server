@@ -14,6 +14,7 @@
 #pragma once
 
 #include <QSqlDatabase>
+#include <stdexcept>
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QString>
@@ -30,6 +31,19 @@
 using synapsys::model::User;
 
 namespace synapsys::services {
+
+    /**
+     * @class PoolTimeout
+     * @brief Thrown by acquire() when no pooled connection comes free in time.
+     *
+     * Its own type so callers can tell "the server is saturated", which is
+     * transient and worth telling the client about, from a handler that failed
+     * for its own reasons.
+     */
+    class PoolTimeout : public std::runtime_error {
+    public:
+        using std::runtime_error::runtime_error;
+    };
 
     /**
      * @class UserDatabase

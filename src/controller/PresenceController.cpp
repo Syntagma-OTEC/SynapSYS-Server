@@ -32,6 +32,20 @@ void PresenceController::userDisconnected(const QString& username) {
 }
 
 void PresenceController::broadcastActiveUsers() const {
+    // Qt cannot carry an exception out of a queued slot: it aborts the process.
+    // getUsers() below throws when the connection pool is saturated, so a
+    // database that stops answering used to take the whole server with it. A
+    // missed roster is recoverable; the next presence change sends a fresh one.
+    try {
+        broadcastActiveUsersOrThrow();
+    } catch (const std::exception& e) {
+        qWarning() << "Roster broadcast skipped:" << e.what();
+    } catch (...) {
+        qWarning() << "Roster broadcast skipped: non-standard exception";
+    }
+}
+
+void PresenceController::broadcastActiveUsersOrThrow() const {
     QJsonArray activeUsersArray;
     QJsonArray inactiveUsersArray;
     std::set<std::string> activeUsersSet;
