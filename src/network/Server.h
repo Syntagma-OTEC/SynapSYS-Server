@@ -96,6 +96,17 @@ private:
     /** @brief Watches every client socket and schedules work onto workers_. */
     std::unique_ptr<Reactor> reactor_;
 
+    /**
+     * @brief Creates the owner account if the users table is empty.
+     *
+     * Nothing else in the server can mint an administrator. The account gets
+     * a one-time password and must set its own before it can do anything.
+     *
+     * @return The lines to show the operator, empty if nothing was created.
+     * @throws std::runtime_error if the account could not be created.
+     */
+    std::vector<std::string> bootstrapOwnerIfEmpty();
+
     // Refusals are summarised rather than logged one line each - see
     // rejectAtCapacity().
     std::atomic<int> rejectedSinceLog_{0};

@@ -77,6 +77,16 @@ namespace synapsys::controller {
          */
         void log(const std::string& message);
 
+        /**
+         * @brief Shows a line to the operator without writing it to the log file.
+         *
+         * For the one-time owner password: it belongs on the screen in front
+         * of whoever started the server, and nowhere that persists.
+         *
+         * @param message The line, without a trailing newline.
+         */
+        void logSensitive(const std::string& message);
+
         /** @brief Rebuilds and redraws every pane, after a terminal resize. */
         void redraw();
 

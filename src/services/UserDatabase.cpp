@@ -390,7 +390,8 @@ User UserDatabase::getUser(
                 role,
                 created_at,
                 is_active,
-                dm_mailbox_on
+                dm_mailbox_on,
+                must_change_password
             FROM users
             WHERE user_id = :user_id
               AND is_active = 1
@@ -413,7 +414,8 @@ User UserDatabase::getUser(
                 role,
                 created_at,
                 is_active,
-                dm_mailbox_on
+                dm_mailbox_on,
+                must_change_password
             FROM users
             WHERE (username = :lookup OR account_id = :lookup)
               AND is_active = 1
@@ -460,6 +462,7 @@ User UserDatabase::getUser(
         backupCodes,
         query.value("dm_mailbox_on").toBool()
     );
+    user.setMustChangePassword(query.value("must_change_password").toBool());
 
     return user;
 }
@@ -483,7 +486,8 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
             role,
             created_at,
             is_active,
-            dm_mailbox_on
+            dm_mailbox_on,
+            must_change_password
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
@@ -508,7 +512,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
             backupCodes << value.toString();
     }
 
-    return User(
+    user = User(
         query.value("user_id").toLongLong(),
         query.value("username").toString(),
         query.value("account_id").toString(),
@@ -520,6 +524,8 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
         backupCodes,
         query.value("dm_mailbox_on").toBool()
     );
+    user.setMustChangePassword(query.value("must_change_password").toBool());
+    return user;
 }
 
 int UserDatabase::countDmMessageMailbox(uint64_t toUserId) {
@@ -765,6 +771,8 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     if (passwordChange) {
         fields << "hashed_password = ?";
         values << qNewPassword;
+        // Choosing a password is what a bootstrapped account was waiting for.
+        fields << "must_change_password = 0";
     }
 
     if (!qNewProfilePic.isEmpty() &&
@@ -956,17 +964,20 @@ bool UserDatabase::replaceBackupCodes(
 
 bool UserDatabase::storeRecoveryKey(
     uint64_t userId,
-    const QString &publicKeyHex) {
+    const QString &publicKeyHex,
+    const QString &saltHex) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
     query.prepare(R"SQL(
         UPDATE users
-        SET recovery_public_key = :pubkey
+        SET recovery_public_key = :pubkey,
+            recovery_salt = :salt
         WHERE user_id = :user_id
     )SQL");
 
     query.bindValue(":pubkey", publicKeyHex);
+    query.bindValue(":salt", saltHex);
     query.bindValue(
         ":user_id",
         QVariant::fromValue<quint64>(userId)
@@ -2016,4 +2027,166 @@ UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
     }
 
     return result;
+}
+
+QString UserDatabase::getRecoverySalt(const QString &accountId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        SELECT recovery_salt
+        FROM users
+        WHERE account_id = :account_id
+          AND is_active = 1
+          AND recovery_public_key IS NOT NULL
+        LIMIT 1
+    )SQL");
+    query.bindValue(":account_id", accountId);
+
+    if (!query.exec() || !query.next())
+        return {};
+    return query.value("recovery_salt").toString();
+}
+
+int UserDatabase::countUsers() {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM users")) || !query.next())
+        return -1;
+    return query.value(0).toInt();
+}
+
+bool UserDatabase::setMustChangePassword(uint64_t userId, bool value) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        UPDATE users
+        SET must_change_password = :value
+        WHERE user_id = :user_id
+    )SQL");
+    query.bindValue(":value", value ? 1 : 0);
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    if (!query.exec()) {
+        qWarning() << "setMustChangePassword failed:" << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() == 1;
+}
+
+// ---------------------------------------------------------------------------
+// DM sessions. One row per pair, lower id first; the server relays direct
+// message traffic only for a pair whose request was accepted.
+// ---------------------------------------------------------------------------
+
+namespace {
+    void orderPair(uint64_t a, uint64_t b, quint64 &lo, quint64 &hi) {
+        lo = static_cast<quint64>(a < b ? a : b);
+        hi = static_cast<quint64>(a < b ? b : a);
+    }
+}
+
+bool UserDatabase::upsertDmSessionRequest(uint64_t fromUserId, uint64_t toUserId) {
+    quint64 lo, hi;
+    orderPair(fromUserId, toUserId, lo, hi);
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    // A new request over an accepted session is a re-key, and starts over.
+    query.prepare(R"SQL(
+        INSERT INTO dm_sessions (user_lo, user_hi, state, requested_by)
+        VALUES (:lo, :hi, 'requested', :by)
+        ON DUPLICATE KEY UPDATE state = 'requested', requested_by = :by2
+    )SQL");
+    query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
+    query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
+    query.bindValue(":by", QVariant::fromValue<quint64>(fromUserId));
+    query.bindValue(":by2", QVariant::fromValue<quint64>(fromUserId));
+
+    if (!query.exec()) {
+        qWarning() << "upsertDmSessionRequest failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool UserDatabase::acceptDmSession(uint64_t accepterId, uint64_t requesterId) {
+    quint64 lo, hi;
+    orderPair(accepterId, requesterId, lo, hi);
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        UPDATE dm_sessions
+        SET state = 'accepted'
+        WHERE user_lo = :lo AND user_hi = :hi
+          AND state = 'requested'
+          AND requested_by = :requester
+    )SQL");
+    query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
+    query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
+    query.bindValue(":requester", QVariant::fromValue<quint64>(requesterId));
+
+    return query.exec() && query.numRowsAffected() == 1;
+}
+
+bool UserDatabase::rejectDmSession(uint64_t rejecterId, uint64_t requesterId) {
+    quint64 lo, hi;
+    orderPair(rejecterId, requesterId, lo, hi);
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        DELETE FROM dm_sessions
+        WHERE user_lo = :lo AND user_hi = :hi
+          AND state = 'requested'
+          AND requested_by = :requester
+    )SQL");
+    query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
+    query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
+    query.bindValue(":requester", QVariant::fromValue<quint64>(requesterId));
+
+    return query.exec() && query.numRowsAffected() == 1;
+}
+
+void UserDatabase::endDmSession(uint64_t a, uint64_t b) {
+    quint64 lo, hi;
+    orderPair(a, b, lo, hi);
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        DELETE FROM dm_sessions
+        WHERE user_lo = :lo AND user_hi = :hi
+    )SQL");
+    query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
+    query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
+
+    if (!query.exec())
+        qWarning() << "endDmSession failed:" << query.lastError().text();
+}
+
+bool UserDatabase::dmSessionAccepted(uint64_t a, uint64_t b) {
+    quint64 lo, hi;
+    orderPair(a, b, lo, hi);
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        SELECT 1
+        FROM dm_sessions
+        WHERE user_lo = :lo AND user_hi = :hi
+          AND state = 'accepted'
+        LIMIT 1
+    )SQL");
+    query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
+    query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
+
+    return query.exec() && query.next();
 }

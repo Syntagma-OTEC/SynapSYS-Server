@@ -198,9 +198,15 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         // 32 bytes of Ed25519 public key as 64 hex characters, or nothing:
         // anything else could never verify and would only mislead later.
         static const QRegularExpression recoveryKeyShape(QStringLiteral("\\A[0-9a-fA-F]{64}\\z"));
-        QString recoveryKey = obj["recoveryKey"].toString().trimmed();
+        static const QRegularExpression recoverySaltShape(QStringLiteral("\\A[0-9a-fA-F]{32}\\z"));
+        QString recoveryKey  = obj["recoveryKey"].toString().trimmed();
+        QString recoverySalt = obj["recoverySalt"].toString().trimmed().toLower();
         if (recoveryKeyShape.match(recoveryKey).hasMatch()) {
-            ctx.userDatabase.storeRecoveryKey(userId, recoveryKey);
+            // A client from before salts were explicit derived with the
+            // username; that is recorded so its recovery still works.
+            if (!recoverySaltShape.match(recoverySalt).hasMatch())
+                recoverySalt = QString::fromLatin1(username.toUtf8().leftJustified(16, '\0', true).toHex());
+            ctx.userDatabase.storeRecoveryKey(userId, recoveryKey, recoverySalt);
         } else if (!recoveryKey.isEmpty()) {
             qWarning() << "Ignoring a malformed recovery key from" << username;
         }

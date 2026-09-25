@@ -18,6 +18,13 @@
 
 namespace synapsys::controller {
 
+namespace {
+    // The handshake is one small JSON object. Anything larger arriving before
+    // it is not a handshake, and letting it grow toward the frame buffer's
+    // ten megabytes before login is memory an unauthenticated peer controls.
+    constexpr int kMaxHandshakeBytes = 4096;
+}
+
 ClientController::ClientController(
     SocketType clientSocket,
     ServerContext& context,
@@ -65,6 +72,10 @@ bool ClientController::onBytes(const char* data, int length) {
 
     if (dataBuffer.size() > kMaxBufferSize) {
         qWarning() << "Client" << socket << "exceeded the buffer limit, disconnecting";
+        return false;
+    }
+    if (!secureLayer && dataBuffer.size() > kMaxHandshakeBytes) {
+        qWarning() << "Client" << socket << "sent" << dataBuffer.size() << "bytes without a handshake, disconnecting";
         return false;
     }
 
@@ -239,6 +250,16 @@ bool ClientController::consumeFrames() {
 }
 
 void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
+    // A bootstrapped account works only until it has chosen its own password.
+    // Changing it, logging out and minting backup codes are the whole surface.
+    if (client.user.mustChangePassword()
+        && magic != MAGIC_UPDATE && magic != MAGIC_LOGOUT && magic != MAGIC_BACKUP_REGENERATE) {
+        const quint32 responseMagic = responseMagicFor(magic);
+        secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1,
+                                {{"error", "PASSWORD_CHANGE_REQUIRED"}});
+        return;
+    }
+
     switch (magic) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
         case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;

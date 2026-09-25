@@ -189,17 +189,23 @@ namespace synapsys::network {
         QByteArray sealFrameUnlocked(quint32 magic, quint8 status, const QByteArray& plaintext) {
             if (!ready())
                 throw std::runtime_error("No session key: cannot seal a frame");
+            if (static_cast<quint64>(plaintext.size()) + sizeof(quint64)
+                    + crypto_aead_xchacha20poly1305_ietf_ABYTES > kMaxFrameBody)
+                throw std::runtime_error("Frame body too large to send");
 
             QByteArray sequenced(sizeof(quint64), 0);
             qToBigEndian<quint64>(sendSeq_, reinterpret_cast<uchar*>(sequenced.data()));
             sequenced.append(plaintext);
-            ++sendSeq_;
 
             SecureRequest res;
             res.header.magic  = magic;
             res.header.status = status;
             res.header.flags  = LAYER_AEAD;
-            randombytes_buf(res.header.nonce, AEAD_NONCE_SIZE);
+            // Random in the first sixteen bytes, the sequence number in the last
+            // eight: unique per key by construction, whatever the RNG does.
+            randombytes_buf(res.header.nonce, AEAD_NONCE_SIZE - sizeof(quint64));
+            qToBigEndian<quint64>(sendSeq_, res.header.nonce + AEAD_NONCE_SIZE - sizeof(quint64));
+            ++sendSeq_;
 
             const quint32 bodySize = static_cast<quint32>(sequenced.size()) + crypto_aead_xchacha20poly1305_ietf_ABYTES;
             const QByteArray aad = SecureRequest::headerBytes(magic, status, bodySize, LAYER_AEAD);
@@ -265,7 +271,9 @@ namespace synapsys::network {
             }
             ++recvSeq_;
 
-            return plain.mid(sizeof(quint64));
+            QByteArray body = plain.mid(sizeof(quint64));
+            wipe(plain);
+            return body;
         }
 
         /**

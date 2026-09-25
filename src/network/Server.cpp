@@ -3,7 +3,14 @@
 #include <unistd.h>
 
 #include "src/utils/LogStreamBuf.h"
+#include "src/utils/AuthUtils.h"
+#include "src/utils/CoreUtils.h"
+#include "src/utils/ImageUtils.h"
 #include "src/network/IdentityFingerprint.h"
+
+#include <sodium.h>
+#include <QCryptographicHash>
+#include <vector>
 
 synapsys::controller::ConsoleController* synapsys::controller::g_console = nullptr;
 
@@ -53,6 +60,14 @@ int Server::run(QCoreApplication& app) {
         // acquire() throws when no pooled connection comes free. Uncaught here
         // it would be std::terminate rather than a message and a clean exit.
         std::cerr << "Failed to initialize DB: " << e.what() << "\n";
+        return -1;
+    }
+
+    std::vector<std::string> bootstrapNotice;
+    try {
+        bootstrapNotice = bootstrapOwnerIfEmpty();
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to bootstrap the owner account: " << e.what() << "\n";
         return -1;
     }
 
@@ -163,6 +178,10 @@ int Server::run(QCoreApplication& app) {
 
     console.log("[INFO] Server listening on port " + std::to_string(port_));
 
+    // To the screen only. A one-time password has no business in a log file.
+    for (const std::string& line : bootstrapNotice)
+        console.logSensitive(line);
+
     running_ = true;
     std::thread acceptThread(&Server::acceptClients, this);
 
@@ -184,6 +203,57 @@ int Server::run(QCoreApplication& app) {
     std::cerr.rdbuf(oldCerrBuf);
 
     return result;
+}
+
+std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
+    if (userDatabase_.countUsers() != 0) return {};
+
+    // Same alphabet as the backup codes: read off a screen and typed by hand.
+    static const char* alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ234567";
+    QString password;
+    for (int i = 0; i < 20; ++i) {
+        if (i > 0 && i % 5 == 0) password += '-';
+        password += alphabet[randombytes_uniform(30)];
+    }
+
+    // What the client sends is the SHA-256 of the typed password; the server
+    // stores Argon2 over that. Same two steps here, on the same string.
+    const std::string transportHash = QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex().toStdString();
+    const std::string argon2 = hashPassword(transportHash);
+
+    unsigned char rawId[16];
+    randombytes_buf(rawId, sizeof(rawId));
+    QString accountId;
+    for (unsigned char b : rawId) accountId += QString("%1").arg(b, 2, 16, QLatin1Char('0'));
+    accountId = accountId.toUpper();
+
+    const QByteArray defaultPfp = imageFileToBase64("assets/user.png");
+
+    User owner(
+        static_cast<qint64>(generateSnowflake()),
+        QStringLiteral("admin"),
+        accountId,
+        defaultPfp.isEmpty() ? QString() : QString::fromLatin1(defaultPfp),
+        QString::fromStdString(argon2),
+        QStringLiteral("administrator"),
+        QDateTime::currentDateTime(),
+        true,
+        {},
+        true
+    );
+
+    if (!userDatabase_.insertUser(owner))
+        throw std::runtime_error("insert of the owner account failed");
+    if (!userDatabase_.setMustChangePassword(static_cast<uint64_t>(owner.userId()), true))
+        throw std::runtime_error("could not flag the owner account for a password change");
+
+    return {
+        "[BOOTSTRAP] First run: no accounts existed, so the owner account was created.",
+        "[BOOTSTRAP]   username:          admin",
+        "[BOOTSTRAP]   one-time password: " + password.toStdString(),
+        "[BOOTSTRAP]   Log in with it now. You will have to set your own password before anything else works,",
+        "[BOOTSTRAP]   and you should generate backup codes right after. This password is shown once and not saved.",
+    };
 }
 
 void Server::acceptClients() {

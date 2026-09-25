@@ -191,6 +191,51 @@ namespace synapsys::services {
             },
 
 
+            {
+                4,
+                "recovery salt, forced password change, dm sessions",
+                {
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS recovery_salt VARCHAR(32) DEFAULT NULL
+                    )SQL",
+                    // The salt used to be the username, as UTF-8 bytes cut or
+                    // zero-padded to sixteen. Frozen here, so a later rename no
+                    // longer breaks seed-phrase recovery.
+                    R"SQL(
+                        UPDATE users
+                        SET recovery_salt = RPAD(LEFT(HEX(username), 32), 32, '0')
+                        WHERE recovery_salt IS NULL
+                          AND recovery_public_key IS NOT NULL
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS must_change_password TINYINT(1) NOT NULL DEFAULT 0
+                    )SQL",
+                    // One row per pair, lower id first. The server relays DM
+                    // traffic only for a pair whose request was accepted.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS dm_sessions (
+                            user_lo       BIGINT UNSIGNED NOT NULL,
+                            user_hi       BIGINT UNSIGNED NOT NULL,
+                            state         VARCHAR(16)     NOT NULL,
+                            requested_by  BIGINT UNSIGNED NOT NULL,
+                            updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                                         ON UPDATE CURRENT_TIMESTAMP,
+
+                            PRIMARY KEY (user_lo, user_hi),
+
+                            CONSTRAINT fk_dm_sessions_lo
+                                FOREIGN KEY (user_lo) REFERENCES users(user_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_dm_sessions_hi
+                                FOREIGN KEY (user_hi) REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

@@ -247,10 +247,133 @@ namespace synapsys::services {
             const QStringList& hashedCodes
         );
 
-        bool storeRecoveryKey(
-            uint64_t userId,
-            const QString& publicHexKey
-        );
+        /**
+
+         * @brief Records the account's recovery public key and the salt it was derived with.
+
+         * @param userId The account.
+
+         * @param publicKeyHex The Ed25519 public key, 64 hex characters.
+
+         * @param saltHex The 16-byte Argon2 salt, 32 hex characters.
+
+         * @return false if the row was not updated.
+
+         */
+
+        bool storeRecoveryKey(uint64_t userId, const QString& publicKeyHex, const QString& saltHex);
+
+
+        /**
+
+         * @brief The salt an account's recovery key was derived with.
+
+         * @param accountId The account id.
+
+         * @return 32 hex characters, or empty if the account has no recovery key.
+
+         */
+
+        QString getRecoverySalt(const QString& accountId);
+
+
+        /**
+
+         * @brief How many accounts exist, active or not.
+
+         * @return The count, or -1 on error.
+
+         */
+
+        int countUsers();
+
+
+        /**
+
+         * @brief Marks whether an account must choose a password before doing anything else.
+
+         * @param userId The account.
+
+         * @param value true to require a change.
+
+         * @return false if the row was not updated.
+
+         */
+
+        bool setMustChangePassword(uint64_t userId, bool value);
+
+
+        /**
+
+         * @brief Records a DM request from one user to another.
+
+         * @param fromUserId Who asked.
+
+         * @param toUserId Who was asked.
+
+         * @return false on a database error.
+
+         */
+
+        bool upsertDmSessionRequest(uint64_t fromUserId, uint64_t toUserId);
+
+
+        /**
+
+         * @brief Marks a request accepted, if @p accepterId was the one asked.
+
+         * @param accepterId Who is accepting.
+
+         * @param requesterId Who asked.
+
+         * @return false if there was no such open request.
+
+         */
+
+        bool acceptDmSession(uint64_t accepterId, uint64_t requesterId);
+
+
+        /**
+
+         * @brief Drops a request, if @p rejecterId was the one asked.
+
+         * @param rejecterId Who is rejecting.
+
+         * @param requesterId Who asked.
+
+         * @return false if there was no such open request.
+
+         */
+
+        bool rejectDmSession(uint64_t rejecterId, uint64_t requesterId);
+
+
+        /**
+
+         * @brief Drops whatever session state the pair has.
+
+         * @param a One user.
+
+         * @param b The other.
+
+         */
+
+        void endDmSession(uint64_t a, uint64_t b);
+
+
+        /**
+
+         * @brief Whether the pair has an accepted session.
+
+         * @param a One user.
+
+         * @param b The other.
+
+         * @return true if traffic between them may be relayed.
+
+         */
+
+        bool dmSessionAccepted(uint64_t a, uint64_t b);
 
         QString getRecoveryKey(const QString& accountId);
 

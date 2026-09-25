@@ -373,6 +373,30 @@ void ConsoleController::processKey(int ch) {
 // Logging
 // ---------------------------------------------------------------------------
 
+void ConsoleController::logSensitive(const std::string& message) {
+    if (headless_) {
+        const std::string line = message + "\n";
+        ssize_t written = ::write(STDERR_FILENO, line.data(), line.size());
+        (void) written;
+        return;
+    }
+
+    std::string ts = QDateTime::currentDateTime().toString("[HH:mm:ss] ").toStdString();
+    {
+        std::lock_guard<std::mutex> lock(logMutex_);
+        logLines_.push_back(ts + message);
+        if (logLines_.size() > 1000)
+            logLines_.erase(logLines_.begin());
+    }
+
+    if (torndown_) return;
+    std::lock_guard<std::mutex> lock(cursesMutex_);
+    if (!logWin_) return;
+    redrawLogPane();
+    redrawInputPane();
+    doupdate();
+}
+
 void ConsoleController::log(const std::string& message) {
     if (headless_) {
         synapsys::utils::FileLogger::instance().write(message);

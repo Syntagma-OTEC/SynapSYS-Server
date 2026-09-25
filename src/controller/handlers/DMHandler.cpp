@@ -217,6 +217,14 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
+    // Only between two people who agreed to talk. Without this any account
+    // could push ciphertext, and fill the mailbox, of anyone on the server.
+    if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+            {{"error", "NO_DM_SESSION"}, {"toUserId", toUserIdStr}});
+        return;
+    }
+
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);
     relayPayload["ciphertext"] = ciphertext;
@@ -350,6 +358,12 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     if (!obj.contains("ephemeralPublicKey") || !obj.contains("spkKeyId")) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (fromUserId == toUserId) return;
+
+    if (!ctx.userDatabase.upsertDmSessionRequest(fromUserId, toUserId)) {
+        qWarning() << "Could not record a DM request from" << fromUserId << "to" << toUserId;
+        return;
+    }
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"]          = QString::number(fromUserId);
@@ -375,6 +389,12 @@ void DMHandler::handleDmRequestAccept(const std::string& message, SocketType cli
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
+    // Only the person the request was sent to can accept it, and only once.
+    if (!ctx.userDatabase.acceptDmSession(fromUserId, toUserId)) {
+        qWarning() << "Ignoring a DM accept from" << fromUserId << "for" << toUserId << "with no matching request";
+        return;
+    }
+
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);
 
@@ -395,6 +415,8 @@ void DMHandler::handleDmRequestReject(const std::string& message, SocketType cli
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
+    if (!ctx.userDatabase.rejectDmSession(fromUserId, toUserId)) return;
+
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);
 
@@ -414,6 +436,8 @@ void DMHandler::handleDmSessionEnd(const std::string& message, SocketType client
     if (!ok || toUserId == 0) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    ctx.userDatabase.endDmSession(fromUserId, toUserId);
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);
@@ -439,6 +463,7 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
     if (ciphertext.size() > kMaxDmCiphertextLength) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);
@@ -470,6 +495,7 @@ void DMHandler::handleDmMessageDelete(const std::string& message, SocketType cli
     if (!ok || toUserId == 0 || messageId.isEmpty()) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);

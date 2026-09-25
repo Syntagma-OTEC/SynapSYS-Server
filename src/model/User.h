@@ -116,6 +116,9 @@ namespace synapsys::model {
         /** @return Whether direct messages are held while the user is offline. */
         bool   dmMailboxEnabled()    const { return dmMailboxOn_; }
 
+        /** @return Whether the account must choose a password before doing anything else. */
+        bool   mustChangePassword()  const { return mustChangePassword_; }
+
         /** @param v The new display name. */
         void setUsername(const QString& v)       { username_ = v; }
 
@@ -156,6 +159,9 @@ namespace synapsys::model {
         /** @param v Whether to hold direct messages while offline. */
         void setDmMailboxEnabled(bool v)         { dmMailboxOn_ = v; }
 
+        /** @param v Whether a password change is required before anything else. */
+        void setMustChangePassword(bool v)       { mustChangePassword_ = v; }
+
         /**
          * @brief Serialises the record for transport.
          * @param avatar Whether to include the avatar image or only its hash.
@@ -174,6 +180,7 @@ namespace synapsys::model {
             obj["createdAt"]  = createdAt_.toString(Qt::ISODate);
             obj["isActive"]   = isActive_;
             obj["dmMailboxOn"]= dmMailboxOn_;
+            obj["mustChangePassword"] = mustChangePassword_;
             // backup codes and password are excluded from transport
             return obj;
         }
@@ -196,6 +203,7 @@ namespace synapsys::model {
             u.createdAt_      = QDateTime::fromString(obj["createdAt"].toString(), Qt::ISODate);
             u.isActive_       = obj["isActive"].toBool();
             u.dmMailboxOn_    = obj["dmMailboxOn"].toBool(true);
+            u.mustChangePassword_ = obj["mustChangePassword"].toBool(false);
             return u;
         }
 
@@ -253,5 +261,7 @@ namespace synapsys::model {
 
         /** @brief Whether direct messages are held while offline. */
         bool dmMailboxOn_           = true;
+        /** @brief Set on a bootstrapped account until it sets its own password. */
+        bool mustChangePassword_ = false;
     };
 }

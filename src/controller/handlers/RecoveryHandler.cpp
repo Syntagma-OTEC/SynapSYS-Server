@@ -22,6 +22,13 @@ namespace {
         return false;
     }
 
+    // A stable, unguessable salt for an account id that has no stored one, so
+    // the request answers identically whether or not the account exists.
+    QString decoySaltFor(ServerContext& ctx, const QString& accountId) {
+        return ctx.services.identity.sign(QByteArrayLiteral("recovery-salt-decoy|") + accountId.toUtf8())
+                   .left(16).toHex();
+    }
+
     QString randomChallengeHex() {
         unsigned char challengeBytes[32];
         randombytes_buf(challengeBytes, sizeof(challengeBytes));
@@ -58,8 +65,14 @@ void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketTy
     const QString challengeHex = randomChallengeHex();
     pendingChallenges[accountId] = challengeHex;
 
+    // The salt the recovery key was derived with. Stored at registration, so
+    // a later rename cannot change it out from under the seed phrase.
+    QString salt = ctx.userDatabase.getRecoverySalt(accountId);
+    if (salt.size() != 32) salt = decoySaltFor(ctx, accountId);
+
     QJsonObject payload;
     payload["challenge"] = challengeHex;
+    payload["salt"]      = salt;
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_CHALLENGE, 0, payload);
 }
 
