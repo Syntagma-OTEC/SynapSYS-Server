@@ -70,6 +70,11 @@ void Reactor::stop() {
     wake();
     if (thread_.joinable()) thread_.join();
 
+    // Workers can still be mid-handler, and they call wake() on the way out.
+    // Draining them here is what makes the sweep below, and closing wakeFd_,
+    // safe from this thread.
+    workers_.waitForDone();
+
     // The loop has gone, so this thread is now the only one touching the map.
     for (auto& [socket, conn] : connections_) {
         conn->controller->finish();
@@ -224,6 +229,10 @@ void Reactor::handleReadable(const std::shared_ptr<Connection>& conn) {
     // Deliberately not re-armed here. EPOLLONESHOT has disarmed the socket and
     // the worker asks for it back once it has caught up, so a client cannot
     // outrun its own handler and pile bytes up without bound.
+    // TSAN flags this hand-off. QThreadPool does order it. The lock is a futex
+    // inside an uninstrumented libQt6Core, which TSAN cannot see. Do not add a
+    // suppression - every worker stack passes through qrunnable.h, so it would
+    // hide real races too.
     if (schedule) {
         auto held = conn;
         workers_.start(QRunnable::create([this, held] { runConnection(held); }));

@@ -17,6 +17,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #else
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #endif
@@ -45,7 +46,13 @@ namespace synapsys::network {
 #endif
 
     /**
-     * @brief One send(), with the length type each platform wants.
+     * @brief One send() that never waits for room.
+     *
+     * MSG_DONTWAIT makes the attempt non-blocking without touching the
+     * socket's own mode, which matters because the reactor thread is reading
+     * the same descriptor and expects its recv() to keep blocking. Windows has
+     * no such flag, so there @ref prepareSend bounds the wait instead.
+     *
      * @param sock Socket to write to.
      * @param data Bytes to write.
      * @param length How many of them.
@@ -55,7 +62,42 @@ namespace synapsys::network {
 #ifdef _WIN32
         return ::send(sock, data, static_cast<int>(length), kSendFlags);
 #else
-        return ::send(sock, data, length, kSendFlags);
+        return ::send(sock, data, length, kSendFlags | MSG_DONTWAIT);
+#endif
+    }
+
+    /**
+     * @brief Waits until @p sock has room, or the wait runs out.
+     * @param sock Socket to wait on.
+     * @param milliseconds How long to wait at most.
+     * @return false on timeout or error; true if a send is worth attempting.
+     */
+    inline bool waitWritable(SocketType sock, int milliseconds) {
+#ifdef _WIN32
+        WSAPOLLFD p{};
+        p.fd     = sock;
+        p.events = POLLWRNORM;
+        return ::WSAPoll(&p, 1, milliseconds) > 0;
+#else
+        pollfd p{};
+        p.fd     = sock;
+        p.events = POLLOUT;
+        const int ready = ::poll(&p, 1, milliseconds);
+        // EINTR counts as writable so the caller re-checks its own deadline
+        // rather than restarting this wait with a fresh full timeout.
+        return ready > 0 || (ready < 0 && errno == EINTR);
+#endif
+    }
+
+    /**
+     * @brief Closes the writing half of @p sock, leaving reads alone.
+     * @param sock Socket to half-close.
+     */
+    inline void shutdownWrite(SocketType sock) {
+#ifdef _WIN32
+        ::shutdown(sock, SD_SEND);
+#else
+        ::shutdown(sock, SHUT_WR);
 #endif
     }
 
@@ -84,29 +126,27 @@ namespace synapsys::network {
     }
 
     /**
-     * @brief Bounds how long a single write to @p sock may block.
+     * @brief Bounds how long one send() to @p sock may block.
      *
-     * Call once per connection, before anything is written. Without it a peer
-     * that stops reading blocks send() forever.
+     * Nothing to do on POSIX, where @ref platformSend never blocks. On Windows
+     * there is no MSG_DONTWAIT, so SO_SNDTIMEO is what stops a single write
+     * waiting forever on a peer that has stopped reading. Cheap enough to do
+     * per frame, which is why it is here rather than at a connection setup
+     * site someone can forget.
      *
      * @param sock Socket to configure.
-     * @param seconds How long a single write may block.
-     * @return false if the option could not be set.
      */
-    inline bool setSendTimeout(SocketType sock, int seconds) {
+    inline void prepareSend(SocketType sock) {
 #ifdef _WIN32
-        DWORD ms = static_cast<DWORD>(seconds) * 1000;
-        return ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO,
-                            reinterpret_cast<const char*>(&ms), sizeof(ms)) == 0;
+        DWORD ms = static_cast<DWORD>(kSendTimeoutSeconds) * 1000;
+        ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO,
+                     reinterpret_cast<const char*>(&ms), sizeof(ms));
 #else
-        timeval tv{};
-        tv.tv_sec = seconds;
-        tv.tv_usec = 0;
-        return ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == 0;
+        (void)sock;
 #endif
     }
 
-    /** @brief How long a single write may block before it is abandoned. */
+    /** @brief How long one write may block on Windows before it gives up. */
     inline constexpr int kSendTimeoutSeconds = 20;
 
 }

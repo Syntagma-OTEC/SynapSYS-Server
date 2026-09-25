@@ -164,10 +164,10 @@ namespace synapsys::network {
         /**
          * @brief Encrypts a payload and writes it to a socket as one frame.
          *
-         * Blocks until the frame is written, the socket's SO_SNDTIMEO expires,
-         * or @ref kSendDeadlineSeconds passes. Callers must still not hold a
-         * lock across this: a peer that has stopped reading holds it for the
-         * whole of that budget.
+         * Blocks until the frame is written or @ref kSendDeadlineSeconds
+         * passes, whichever comes first. Callers must still not hold a lock
+         * across this: a peer that has stopped reading holds it for the whole
+         * of that budget.
          *
          * @param sock Socket to write to.
          * @param magic Protocol identifier for the frame.
@@ -192,19 +192,24 @@ namespace synapsys::network {
 
             QByteArray packet = res.serialize();
 
-            // Bounded overall, not only per write: SO_SNDTIMEO limits one
-            // send(), but a peer draining a byte at a time would keep resetting
-            // it and hold this worker forever.
+            prepareSend(sock);
+
+            // One budget for the whole frame, not per write: a peer draining a
+            // byte at a time would keep resetting a per-write timeout and hold
+            // this worker forever.
             const auto deadline = std::chrono::steady_clock::now()
                                 + std::chrono::seconds(kSendDeadlineSeconds);
 
             size_t totalSent = 0;
             while (totalSent < static_cast<size_t>(packet.size())) {
-                if (std::chrono::steady_clock::now() >= deadline) {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      deadline - std::chrono::steady_clock::now()).count();
+
+                if (left <= 0 || !waitWritable(sock, static_cast<int>(left))) {
                     qWarning().nospace()
                         << "Secure send gave up on socket " << sock << " after " << totalSent
-                        << " of " << packet.size() << " bytes: peer is not reading fast enough.";
-                    return false;
+                        << " of " << packet.size() << " bytes: peer is not reading.";
+                    return abandon(sock, totalSent);
                 }
 
                 const long sent = platformSend(sock, packet.constData() + totalSent,
@@ -213,15 +218,13 @@ namespace synapsys::network {
                     totalSent += static_cast<size_t>(sent);
                     continue;
                 }
-                if (sent < 0 && sendInterrupted()) continue;
-                if (sent < 0 && sendTimedOut()) {
-                    qWarning().nospace()
-                        << "Secure send timed out on socket " << sock << " after " << totalSent
-                        << " bytes: peer stopped reading.";
-                    return false;
-                }
+                // Neither of these is an error: the socket filled up again
+                // between the wait and the write. The deadline above is what
+                // ends this loop, not a single write failing to make progress.
+                if (sent < 0 && (sendInterrupted() || sendTimedOut())) continue;
+
                 qDebug() << "Secure send failed after " << totalSent << " bytes (recipient likely disconnected).";
-                return false;
+                return abandon(sock, totalSent);
             }
             return true;
         }
@@ -235,6 +238,28 @@ namespace synapsys::network {
         static constexpr int kSendDeadlineSeconds = 120;
 
     private:
+        /**
+         * @brief Gives up on a frame, closing the stream if it was half-written.
+         *
+         * A partly written frame leaves the peer waiting on a body length that
+         * will never arrive, and every later frame is then read at the wrong
+         * offset. There is no recovering from that on a stream, so the write
+         * half is closed and the connection is allowed to die rather than
+         * carrying on silently misaligned.
+         *
+         * @param sock Socket the frame was being written to.
+         * @param totalSent How much of the frame reached the socket.
+         * @return false, always.
+         */
+        static bool abandon(SocketType sock, size_t totalSent) {
+            if (totalSent > 0) {
+                qWarning() << "Closing socket" << sock
+                           << "after a partial frame: the stream cannot be resynchronised.";
+                shutdownWrite(sock);
+            }
+            return false;
+        }
+
         /** @brief Symmetric key used for every message on this connection. */
         QByteArray sessionKey;
 
