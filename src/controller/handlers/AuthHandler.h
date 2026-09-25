@@ -78,6 +78,19 @@ namespace synapsys::controller {
                                          Client& client, SecureLayer* secureLayer);
 
         /**
+         * @brief Stores a new recovery key and salt, and issues fresh backup codes.
+         *
+         * The client derives the keypair from a seed phrase it generated and
+         * sends only the public half, as at registration. The current
+         * password has to come with it: whoever holds the recovery key can
+         * take the account, so a stolen session alone must not be enough.
+         * Every existing backup code is replaced, and the new set is returned
+         * once. The account is the one on this connection.
+         */
+        void handleRecoveryProvision(const std::string& message, SocketType clientSocket,
+                                     Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Returns the avatar images behind a list of content hashes.
          *
          * The roster carries a hash per user rather than the image, so a client

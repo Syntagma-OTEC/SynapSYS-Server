@@ -87,6 +87,8 @@
 #define MAGIC_RECOVERY_VERIFY            0x00AA0002  // client sends signed challenge + new password hash
 #define MAGIC_RECOVERY_CHALLENGE         0x10AA0001  // server sends 32-byte random challenge
 #define MAGIC_RECOVERY_RESPONSE          0x10AA0002  // server confirms recovery ok/fail
+#define MAGIC_RECOVERY_PROVISION         0x00AA0003  // client -> server, authenticated: set the recovery key, issue fresh backup codes
+#define MAGIC_RECOVERY_PROVISION_RESPONSE 0x10AA0003 // server -> client, the new plaintext backup codes
 
 // --- Recovery: backup code flow (0xBB) -----------------------------------------------
 #define MAGIC_BACKUP_RECOVERY            0x00BB0001  // client -> server

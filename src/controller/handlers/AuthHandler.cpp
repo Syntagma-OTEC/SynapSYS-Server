@@ -394,6 +394,54 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 0, payload);
 }
 
+void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+    QJsonObject obj = doc.object();
+
+    static const QRegularExpression recoveryKeyShape(QStringLiteral("\\A[0-9a-fA-F]{64}\\z"));
+    static const QRegularExpression recoverySaltShape(QStringLiteral("\\A[0-9a-fA-F]{32}\\z"));
+    const QString currentPwd   = obj.value("current").toString();
+    const QString recoveryKey  = obj.value("recoveryKey").toString().trimmed().toLower();
+    const QString recoverySalt = obj.value("recoverySalt").toString().trimmed().toLower();
+    if (!recoveryKeyShape.match(recoveryKey).hasMatch() || !recoverySaltShape.match(recoverySalt).hasMatch()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    // Read fresh: the login snapshot predates a password changed on this session.
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const User current = ctx.userDatabase.getUser(userId);
+    if (currentPwd.isEmpty() || current.hashedPassword().isEmpty()
+        || !validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString())) {
+        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "WRONG_PASSWORD"}});
+        return;
+    }
+
+    QStringList plainCodes;
+    QStringList hashedCodes;
+    if (!generateBackupCodes(plainCodes, hashedCodes)
+        || !ctx.userDatabase.storeRecoveryKey(userId, recoveryKey, recoverySalt)
+        || !ctx.userDatabase.replaceBackupCodes(client.user.userId(), hashedCodes)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        return;
+    }
+
+    QJsonArray codesArray;
+    for (const QString& c : plainCodes)
+        codesArray.append(c);
+
+    QJsonObject payload;
+    payload["status"]      = "success";
+    payload["backupCodes"] = codesArray;
+    secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 0, payload);
+}
+
 bool AuthHandler::generateBackupCodes(QStringList& plainOut, QStringList& hashedOut) {
     // 8 codes of 10 base32 characters - 50 bits each. The alphabet omits the
     // characters that are easy to confuse when read off paper.
