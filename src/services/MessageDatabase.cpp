@@ -388,7 +388,9 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory) {
         auto result = coll.delete_one(idFilter(id).view());
 
         if (isCategory && result && result->deleted_count() > 0) {
-            auto cFilter = make_document(kvp("category_id", asB64(id)));
+            // categoryId, matching what createChannel writes; category_id
+            // matched nothing and left every channel of a deleted category behind.
+            auto cFilter = make_document(kvp("categoryId", asB64(id)));
             db["channels"].delete_many(cFilter.view());
         }
         return result && result->deleted_count() > 0;

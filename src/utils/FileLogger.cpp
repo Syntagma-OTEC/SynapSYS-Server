@@ -36,6 +36,8 @@ void FileLogger::configure(const QString& path, qint64 maxBytes, int keep) {
         return;
     }
 
+    file_.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+
     path_     = path;
     maxBytes_ = maxBytes;
     keep_     = keep;
@@ -78,7 +80,9 @@ void FileLogger::rotate() {
         std::cerr << "FileLogger: could not reopen " << path_.toStdString()
                   << " after rotating - file logging is off\n";
         enabled_ = false;
+        return;
     }
+    file_.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
 }
 
 } // namespace synapsys::utils

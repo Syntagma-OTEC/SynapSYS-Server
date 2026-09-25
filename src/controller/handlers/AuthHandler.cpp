@@ -5,6 +5,7 @@
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/ImageUtils.h"
+#include "../../utils/UsernamePolicy.h"
 
 #include <sodium.h>
 #include <mutex>
@@ -23,14 +24,21 @@ namespace synapsys::controller {
 AuthHandler::AuthHandler(ServerContext& context)
     : ctx(context) {}
 
-void AuthHandler::handleLogin(const std::string& message, SocketType clientSocket,
+bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocket, const QString& peerIp,
                                Client& client, SecureLayer* secureLayer) {
     QByteArray jsonData = QByteArray::fromStdString(message);
     QJsonDocument doc = QJsonDocument::fromJson(jsonData);
 
     if (doc.isNull() || !doc.isObject()) {
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "INVALID_JSON"}});
-        return;
+        return false;
+    }
+
+    // One identity per connection. A second login would leave the first one's
+    // entry in ServerState with nothing to take it out again.
+    if (!client.user.username().isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "ALREADY_LOGGED_IN"}});
+        return false;
     }
 
     QJsonObject obj = doc.object();
@@ -39,30 +47,34 @@ void AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     QString passwordHash = obj["password"].toString().trimmed();
 
     if (username.isEmpty() || passwordHash.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FILEDS"}});
-        return;
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
+        return false;
     }
 
+    if (!ctx.services.loginIpLimiter.isAllowed(peerIp)) {
+        int wait = ctx.services.loginIpLimiter.secondsUntilUnlocked(peerIp);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return false;
+    }
     if (!ctx.services.loginLimiter.isAllowed(username)) {
         int wait = ctx.services.loginLimiter.secondsUntilUnlocked(username);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
-        return;
+        return false;
     }
 
+    // One answer for an unknown name and a wrong password: which of the two it
+    // was is exactly what an attacker enumerating accounts wants to know.
     User storedUser = ctx.userDatabase.getUser(id, username.toStdString());
-    if (storedUser.username().isEmpty() || !storedUser.isActive()) {
+    const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
+    if (!known || !validateUser(passwordHash.toStdString(), storedUser.hashedPassword().toStdString())) {
         ctx.services.loginLimiter.recordFailure(username);
-        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "USER_NOT_FOUND"}});
-        return;
-    }
-
-    if (!validateUser(passwordHash.toStdString(), storedUser.hashedPassword().toStdString())) {
-        ctx.services.loginLimiter.recordFailure(username);
+        ctx.services.loginIpLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
-        return;
+        return false;
     }
 
     ctx.services.loginLimiter.recordSuccess(username);
+    ctx.services.loginIpLimiter.recordSuccess(peerIp);
 
     client.user = storedUser;
     QJsonObject payload;
@@ -84,6 +96,7 @@ void AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
 
     qInfo() << username << " has logged in.";
     ctx.messageController.handleClientLoginMessage(username.toStdString());
+    return true;
 }
 
 void AuthHandler::handleRegister(const std::string& message, SocketType clientSocket,
@@ -103,6 +116,11 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
     if (username.isEmpty() || passwordHash.isEmpty() || inviteCode.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    if (!utils::isValidUsername(username)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "INVALID_USERNAME"}});
         return;
     }
 
@@ -177,9 +195,14 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
     if (ctx.userDatabase.insertUser(user)) {
         // Store recovery public key
+        // 32 bytes of Ed25519 public key as 64 hex characters, or nothing:
+        // anything else could never verify and would only mislead later.
+        static const QRegularExpression recoveryKeyShape(QStringLiteral("\\A[0-9a-fA-F]{64}\\z"));
         QString recoveryKey = obj["recoveryKey"].toString().trimmed();
-        if (!recoveryKey.isEmpty()) {
+        if (recoveryKeyShape.match(recoveryKey).hasMatch()) {
             ctx.userDatabase.storeRecoveryKey(userId, recoveryKey);
+        } else if (!recoveryKey.isEmpty()) {
+            qWarning() << "Ignoring a malformed recovery key from" << username;
         }
 
         QJsonObject payload;
@@ -221,6 +244,11 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     QString newPwd = obj.value("new").toString();
     QString avatar = obj.value("avatar").toString();
     
+    if (!username.isEmpty() && !utils::isValidUsername(username)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "INVALID_USERNAME"}});
+        return;
+    }
+
     // Unbounded avatars are a denial of service any account can mount.
     // 256 KiB leaves ample room for the 256x256 PNG the client sends.
     static constexpr int kMaxAvatarBase64 = 256 * 1024;
@@ -228,6 +256,18 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
             {{"error", "AVATAR_TOO_LARGE"}});
         return;
+    }
+
+    // Never stored as uploaded. What every other client decodes is a PNG this
+    // server produced under strict limits, not bytes a user chose.
+    if (!avatar.isEmpty()) {
+        QString normalized;
+        if (!normalizeAvatarBase64(avatar, normalized)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+                {{"error", "AVATAR_INVALID"}});
+            return;
+        }
+        avatar = normalized;
     }
 
     std::string argon2NewPwd = "";
@@ -257,6 +297,10 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             syncUserToLiveClients(ctx, static_cast<uint64_t>(userId), client.user);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
                 {{"status", "success"}, {"user", client.user.toJsonObject(User::AvatarField::Inline)}});
+            // A new password ends every other session: whoever else holds one
+            // holds it on the old one.
+            if (!newPwd.isEmpty())
+                disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket);
             break;
 
         case UserDatabase::UpdateResult::NoChange:

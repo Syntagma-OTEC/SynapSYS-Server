@@ -13,7 +13,7 @@
 #include <QJsonObject>
 #include <QFile>
 #include <QDateTime>
-#include <QRandomGenerator>
+#include <sodium.h>
 #include <mutex>
 #include <algorithm>
 
@@ -129,7 +129,8 @@ namespace synapsys::services {
             QString out;
             for (int i = 0; i < 9; ++i) {
                 if (i == 4) out += '-';
-                out += alphabet.at(QRandomGenerator::global()->bounded(alphabet.size()));
+                // The same generator as every other secret in the codebase.
+                out += alphabet.at(static_cast<int>(randombytes_uniform(static_cast<uint32_t>(alphabet.size()))));
             }
             return out;
         }
@@ -164,8 +165,11 @@ namespace synapsys::services {
                 arr.append(o);
             }
             QFile f(path);
-            if (f.open(QIODevice::WriteOnly))
+            if (f.open(QIODevice::WriteOnly)) {
                 f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+                // Unused codes are credentials: nobody else on the host reads them.
+                f.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+            }
         }
 
         /**

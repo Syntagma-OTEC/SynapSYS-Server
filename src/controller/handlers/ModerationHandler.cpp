@@ -120,28 +120,10 @@ void ModerationHandler::handleUserManagementAction(
         return;
     }
 
-    if (shouldDisconnectTarget) {
-        // Looked up under the lock, told and disconnected outside it. A banned
-        // client that has stopped reading would otherwise block sendSecure
-        // while holding the mutex the accept thread needs.
-        std::shared_ptr<model::ClientChannel> target;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& c : ctx.state.clients) {
-                if (static_cast<uint64_t>(c.user.userId()) == targetUserId) {
-                    auto it = ctx.state.channels.find(c.socket);
-                    if (it != ctx.state.channels.end()) target = it->second;
-                    break;
-                }
-            }
-        }
-
-        if (target && target->socket() >= 0) {
-            if (target->layer)
-                target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, {{"error", reasonCode}});
-            shutdown(target->socket(), SHUT_RDWR);
-        }
-    }
+    // Every session, not the first one found: a user may be logged in more
+    // than once, and a ban that leaves one of them authorised is not a ban.
+    if (shouldDisconnectTarget)
+        disconnectUserSessions(ctx, targetUserId, reasonCode);
 
     QJsonObject res;
     res["status"] = "success";

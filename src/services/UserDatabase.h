@@ -147,6 +147,18 @@ namespace synapsys::services {
         User getUser(uint64_t userId);
 
         /**
+         * @brief Looks a user up by account id and nothing else.
+         *
+         * Recovery verifies against the account id, so it must resolve the row
+         * by the same column: getUser() also matches usernames, and a username
+         * can be made to look like an account id.
+         *
+         * @param accountId The account id, upper-case hex.
+         * @return The user, or a default one if there is no active match.
+         */
+        User getUserByAccountId(const QString& accountId);
+
+        /**
          * @enum UpdateResult
          * @brief Outcome of updateUser().
          *
@@ -381,6 +393,13 @@ namespace synapsys::services {
          * @return The remaining count, which the client uses to top up.
          */
         int  countOneTimePrekeys(uint64_t userId);
+
+        /**
+         * @brief How many messages are queued for a recipient who is offline.
+         * @param toUserId The recipient.
+         * @return The count, zero on error.
+         */
+        int  countDmMessageMailbox(uint64_t toUserId);
 
         /**
          * @brief Holds a DM control message until the recipient connects.

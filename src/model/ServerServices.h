@@ -40,6 +40,12 @@ namespace synapsys::model {
 
         /** @brief The optional server icon sent during the handshake. */
         ServerIcon&  icon;
+
+        /** @brief Throttles login attempts per source address, so one address cannot lock accounts out. */
+        RateLimiter& loginIpLimiter;
+
+        /** @brief Throttles the unauthenticated recovery endpoints per source address. */
+        RateLimiter& recoveryLimiter;
     };
 }
 

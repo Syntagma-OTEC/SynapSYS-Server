@@ -26,7 +26,14 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     if (doc.isNull() || !doc.isObject()) return;
     QJsonObject obj = doc.object();
 
-    Message msg(client.user.username(), obj["content"].toString(), obj["channelId"].toString());
+    const QString content = obj["content"].toString();
+    if (!isAcceptableChatContent(content)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
+            {{"error", content.size() > kMaxChatContentLength ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"}});
+        return;
+    }
+
+    Message msg(client.user.username(), content, obj["channelId"].toString());
     msg.setUserId(static_cast<uint64_t>(client.user.userId()));
     // Live rather than cached: this role is stored with the message, so a
     // stale one is wrong in the history for good, not just on screen.
@@ -34,8 +41,16 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     ctx.messageController.handleClientMessage(msg);
 }
 
-void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
+
+    // The client only shows channel management to administrators. Enforced
+    // here, because the client is not where the structure is protected.
+    using namespace synapsys::model;
+    if (!roleAtLeast(currentRole(ctx, static_cast<uint64_t>(client.user.userId())), Role::Administrator)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject() || !doc.object().contains("ops") || !doc.object()["ops"].isArray()) {
@@ -123,6 +138,11 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
 
     if (messageId.isEmpty() || newContent.isEmpty() || channelId.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+    if (!isAcceptableChatContent(newContent)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1,
+            {{"error", newContent.size() > kMaxChatContentLength ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"}});
         return;
     }
 
@@ -323,17 +343,26 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     }
 
     QVector<QPair<QString, QString>> items; // messageId -> new (target-channel) ciphertext
+    QString sourceChannelId;
     for (const auto& v : itemsArray) {
         if (!v.isObject()) continue;
         QJsonObject itemObj = v.toObject();
         QString id      = itemObj["messageId"].toString();
         QString content = itemObj["content"].toString();
-        if (id.isEmpty() || content.isEmpty()) continue;
+        if (id.isEmpty() || !isAcceptableChatContent(content)) continue;
+
+        // One source channel per move. The broadcast names a single source,
+        // so a batch drawn from several would leave clients showing stale
+        // history for all but one of them.
+        const QString from = ctx.messageController.getChannelIdForMessage(id);
+        if (from.isEmpty() || from == targetChannelId) continue;
+        if (sourceChannelId.isEmpty()) sourceChannelId = from;
+        if (from != sourceChannelId) continue;
+
         items.push_back({id, content});
     }
     if (items.isEmpty()) return;
 
-    QString sourceChannelId = ctx.messageController.getChannelIdForMessage(items.first().first);
     auto movedIds = ctx.messageController.bulkMoveMessages(items, targetChannelId);
     if (movedIds.empty()) return;
 

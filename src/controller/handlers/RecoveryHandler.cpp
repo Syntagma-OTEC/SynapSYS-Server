@@ -1,5 +1,6 @@
 #include "RecoveryHandler.h"
 
+#include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
 
@@ -9,10 +10,36 @@
 
 namespace synapsys::controller {
 
+namespace {
+    // Every recovery request costs the budget, not only failures: these run
+    // before any login, and each guess makes the server do an Argon2.
+    bool withinRecoveryBudget(ServerContext& ctx, const QString& peerIp, SocketType clientSocket,
+                              SecureLayer* secureLayer, quint32 responseMagic) {
+        if (ctx.services.recoveryLimiter.isAllowed(peerIp)) return true;
+        const int wait = ctx.services.recoveryLimiter.secondsUntilUnlocked(peerIp);
+        secureLayer->sendSecure(clientSocket, responseMagic, 1,
+                                {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return false;
+    }
+
+    QString randomChallengeHex() {
+        unsigned char challengeBytes[32];
+        randombytes_buf(challengeBytes, sizeof(challengeBytes));
+        QString hex;
+        for (int i = 0; i < 32; i++)
+            hex += QString("%1").arg(challengeBytes[i], 2, 16, QLatin1Char('0'));
+        return hex;
+    }
+}
+
 RecoveryHandler::RecoveryHandler(ServerContext& context)
     : ctx(context) {}
 
-void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketType clientSocket, SecureLayer *secureLayer) {
+void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketType clientSocket,
+                                            const QString& peerIp, SecureLayer *secureLayer) {
+    if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_RECOVERY_RESPONSE)) return;
+    ctx.services.recoveryLimiter.recordFailure(peerIp);
+
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
@@ -25,30 +52,21 @@ void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketTy
         return;
     }
 
-    // Check account exists and has a recovery key
-    QString pubKeyHex = ctx.userDatabase.getRecoveryKey(accountId);
-    if (pubKeyHex.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
-        return;
-    }
-
-    // Generate 32-byte random challenge
-    unsigned char challengeBytes[32];
-    randombytes_buf(challengeBytes, sizeof(challengeBytes));
-    QString challengeHex;
-    for (int i = 0; i < 32; i++)
-        challengeHex += QString("%1").arg(challengeBytes[i], 2, 16, QLatin1Char('0'));
-
-    // Store pending challenge keyed by accountId;
+    // Issued whether or not the account exists. Answering differently would
+    // make this endpoint an oracle for which account ids are real; an unknown
+    // account simply fails at verify, like a wrong key would.
+    const QString challengeHex = randomChallengeHex();
     pendingChallenges[accountId] = challengeHex;
 
     QJsonObject payload;
     payload["challenge"] = challengeHex;
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_CHALLENGE, 0, payload);
-
 }
 
-void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketType clientSocket, SecureLayer *secureLayer) {
+void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketType clientSocket,
+                                           const QString& peerIp, SecureLayer *secureLayer) {
+    if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_RECOVERY_RESPONSE)) return;
+
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
@@ -65,7 +83,6 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         return;
     }
 
-    // check we have a pending challenge for this account
     if (!pendingChallenges.contains(accountId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "NO_PENDING_CHALLENGE"}});
         return;
@@ -73,35 +90,26 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
 
     QString challengeHex = pendingChallenges.take(accountId);
 
-    // Retrieve stored public key
     QString pubKeyHex = ctx.userDatabase.getRecoveryKey(accountId);
-    if (pubKeyHex.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
-        return;
-    }
+    QByteArray pubKey    = QByteArray::fromHex(pubKeyHex.toLatin1());
+    QByteArray signature = QByteArray::fromHex(signatureHex.toLatin1());
+    QByteArray challenge = QByteArray::fromHex(challengeHex.toLatin1());
 
-    // Decode hex strings to bytes
-    QByteArray pubKey      = QByteArray::fromHex(pubKeyHex.toLatin1());
-    QByteArray signature   = QByteArray::fromHex(signatureHex.toLatin1());
-    QByteArray challenge   = QByteArray::fromHex(challengeHex.toLatin1());
+    const bool verified =
+        pubKey.size() == crypto_sign_PUBLICKEYBYTES &&
+        signature.size() == crypto_sign_BYTES &&
+        crypto_sign_verify_detached(
+            reinterpret_cast<const unsigned char*>(signature.constData()),
+            reinterpret_cast<const unsigned char*>(challenge.constData()), challenge.size(),
+            reinterpret_cast<const unsigned char*>(pubKey.constData())
+        ) == 0;
 
-    if (pubKey.size() != crypto_sign_PUBLICKEYBYTES ||
-        signature.size() != crypto_sign_BYTES) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_KEY_OR_SIG"}});
-        return;
-    }
-
-    // Verify Ed25519 signature
-    if (crypto_sign_verify_detached(
-        reinterpret_cast<const unsigned char*>(signature.constData()),
-        reinterpret_cast<const unsigned char*>(challenge.constData()), challenge.size(),
-        reinterpret_cast<const unsigned char*>(pubKey.constData())
-    ) != 0) {
+    if (!verified) {
+        ctx.services.recoveryLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "INVALID_SIGNATURE"}});
         return;
     }
 
-    // Signature checks out, so hash the new password and store it.
     std::string argon2Hash;
     try {
         argon2Hash = hashPassword(newPasswordHash.toStdString());
@@ -110,8 +118,9 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         return;
     }
 
-    // Get user by accountId to obtain userId for updateUser
-    User user = ctx.userDatabase.getUser(0, accountId.toStdString());
+    // By account id only. getUser() also matches usernames, and a username can
+    // be registered that looks exactly like someone else's account id.
+    User user = ctx.userDatabase.getUserByAccountId(accountId);
     if (user.userId() == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
         return;
@@ -131,10 +140,17 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         return;
     }
 
+    ctx.services.recoveryLimiter.recordSuccess(peerIp);
+    // Recovery means the account was lost. Whoever still holds a session has it
+    // on the old password.
+    disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 }
 
-void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, SocketType clientSocket,
+                                               const QString& peerIp, SecureLayer* secureLayer) {
+    if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_BACKUP_RECOVERY_RESPONSE)) return;
+
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_JSON"}});
@@ -151,13 +167,13 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         return;
     }
 
-    // Verify and consume the backup code
+    // Same answer for an unknown account and a wrong code.
     if (!ctx.userDatabase.verifyAndConsumeBackupCode(accountId, code)) {
+        ctx.services.recoveryLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
         return;
     }
 
-    // Hash new password with Argon2
     std::string argon2Hash;
     try {
         argon2Hash = hashPassword(newPasswordHash.toStdString());
@@ -166,8 +182,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         return;
     }
 
-    // Get user by accountId
-    User user = ctx.userDatabase.getUser(0, accountId.toStdString());
+    User user = ctx.userDatabase.getUserByAccountId(accountId);
     if (user.userId() == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
         return;
@@ -187,6 +202,8 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         return;
     }
 
+    ctx.services.recoveryLimiter.recordSuccess(peerIp);
+    disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 }
 

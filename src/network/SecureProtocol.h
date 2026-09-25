@@ -4,7 +4,7 @@
  * @author SashexSRB
  *
  * Contains request/response magic numbers, layer flags, AEAD nonce size, and helper structs for sending and
- * receiving encrypted requests.
+ * receiving encrypted requests. Kept byte-identical between the server and the client.
  */
 
 #pragma once
@@ -159,6 +159,63 @@ enum LayerFlags : quint8 {
 };
 
 namespace synapsys::network {
+
+    /** @brief Version of the handshake and framing both sides implement. */
+    constexpr quint8 kProtocolVersion = 2;
+
+    /**
+     * @brief Largest body a frame may declare.
+     *
+     * Bounds the header arithmetic before it is trusted: a body size near the
+     * top of the 32-bit range is not a large frame, it is an attack on the
+     * parser.
+     */
+    constexpr quint32 kMaxFrameBody = 16u * 1024u * 1024u;
+
+    /**
+     * @brief Appends @p field to @p out with a 32-bit big-endian length in front.
+     *
+     * Every transcript that is signed or fed to a KDF is framed this way, so
+     * two fields of varying length cannot be split differently by the two
+     * sides and still concatenate to the same bytes.
+     *
+     * @param out Buffer being built.
+     * @param field Bytes to append.
+     */
+    inline void appendFramed(QByteArray& out, const QByteArray& field) {
+        quint32 length = qToBigEndian(static_cast<quint32>(field.size()));
+        out.append(reinterpret_cast<const char*>(&length), sizeof(length));
+        out.append(field);
+    }
+
+    /**
+     * @brief The bytes the server signs during the handshake.
+     *
+     * Covers both ephemeral public keys, so a peer cannot swap the client's
+     * half without the signature failing, and the client's nonce, so a
+     * signature cannot be replayed from an earlier connection.
+     *
+     * @param clientNonce The 32 random bytes the client opened with.
+     * @param clientPublicKey The client's ephemeral X25519 public key.
+     * @param serverPublicKey The server's ephemeral X25519 public key.
+     * @param serverName The name the server presents, as UTF-8.
+     * @param iconHash Hash of the server icon, empty for none.
+     * @return The transcript to sign or verify.
+     */
+    inline QByteArray handshakeTranscript(const QByteArray& clientNonce,
+                                          const QByteArray& clientPublicKey,
+                                          const QByteArray& serverPublicKey,
+                                          const QByteArray& serverName,
+                                          const QByteArray& iconHash) {
+        QByteArray out = QByteArrayLiteral("SynapSYS-handshake-v2");
+        appendFramed(out, clientNonce);
+        appendFramed(out, clientPublicKey);
+        appendFramed(out, serverPublicKey);
+        appendFramed(out, serverName);
+        appendFramed(out, iconHash);
+        return out;
+    }
+
     /**
      * @struct RequestHeader
      * @brief Represents the header of a secure request.
@@ -187,6 +244,31 @@ namespace synapsys::network {
     struct SecureRequest {
         RequestHeader header;   ///< Request header
         QByteArray body;        ///< Encrypted payload
+
+        /** @brief Bytes of header in front of the nonce: magic, status, bodySize, flags. */
+        static constexpr int kHeaderSize = sizeof(quint32) + sizeof(quint8) + sizeof(quint32) + sizeof(quint8);
+
+        /**
+         * @brief The header fields exactly as they go on the wire.
+         *
+         * This is what the AEAD binds as associated data, so a relay that
+         * changes any of them produces a frame that will not open.
+         *
+         * @param magic Request type.
+         * @param status Status byte.
+         * @param bodySize Length of the encrypted body.
+         * @param flags Layer flags.
+         * @return The ten header bytes, big-endian.
+         */
+        static QByteArray headerBytes(quint32 magic, quint8 status, quint32 bodySize, quint8 flags) {
+            QByteArray out(kHeaderSize, 0);
+            uchar* p = reinterpret_cast<uchar*>(out.data());
+            qToBigEndian<quint32>(magic, p);
+            p[4] = status;
+            qToBigEndian<quint32>(bodySize, p + 5);
+            p[9] = flags;
+            return out;
+        }
 
         /**
          * @brief Serializes the SecureRequest to a QByteArray for sending over a socket.
@@ -221,13 +303,18 @@ namespace synapsys::network {
          * @param buffer Buffer containing (potentially several) requests. Not modified.
          * @param offset Byte offset to start parsing at.
          * @param req Output request, populated on success.
-         * @param bytesConsumed Set to the byte length of the parsed request on success.
+         * @param bytesConsumed Set to the byte length of the parsed request on
+         *        success. Set to -1 if the header declares a body larger than
+         *        @ref kMaxFrameBody, which no amount of further input can fix:
+         *        the caller must drop the connection.
          * @return true if a full request was found at offset; false if not enough data yet.
          */
         static bool deserializeAt(const QByteArray& buffer, int offset, SecureRequest& req, int& bytesConsumed) {
-            constexpr int kHeaderSize = sizeof(quint32) + sizeof(quint8) + sizeof(quint32) + sizeof(quint8); // magic+status+bodySize+flags = 10
+            bytesConsumed = 0;
+            if (offset < 0 || offset > buffer.size()) return false;
 
-            if (buffer.size() - offset < kHeaderSize + AEAD_NONCE_SIZE) return false; // header + nonce
+            const qint64 available = static_cast<qint64>(buffer.size()) - offset;
+            if (available < kHeaderSize + AEAD_NONCE_SIZE) return false; // header + nonce
 
             const uchar* data = reinterpret_cast<const uchar*>(buffer.constData()) + offset;
 
@@ -238,7 +325,15 @@ namespace synapsys::network {
             quint32 bodySize = qFromBigEndian<quint32>(data + 5);
             quint8  flags    = data[9];
 
-            if (buffer.size() - offset < kHeaderSize + AEAD_NONCE_SIZE + static_cast<int>(bodySize)) return false; // full body not yet available
+            // Checked in 64 bits, before the cast: a body size in the top half
+            // of the range would otherwise go negative and pass the check below.
+            if (bodySize > kMaxFrameBody) {
+                bytesConsumed = -1;
+                return false;
+            }
+
+            const qint64 frameSize = static_cast<qint64>(kHeaderSize) + AEAD_NONCE_SIZE + bodySize;
+            if (available < frameSize) return false; // full body not yet available
 
             req.header.magic    = magic;
             req.header.status   = status;
@@ -246,9 +341,9 @@ namespace synapsys::network {
             req.header.flags    = flags;
             memcpy(req.header.nonce, data + kHeaderSize, AEAD_NONCE_SIZE);
 
-            req.body = buffer.mid(offset + kHeaderSize + AEAD_NONCE_SIZE, bodySize);
+            req.body = buffer.mid(offset + kHeaderSize + AEAD_NONCE_SIZE, static_cast<int>(bodySize));
 
-            bytesConsumed = kHeaderSize + AEAD_NONCE_SIZE + static_cast<int>(bodySize);
+            bytesConsumed = static_cast<int>(frameSize);
             return true;
         }
 

@@ -96,4 +96,42 @@ namespace synapsys::controller {
      * @return How many live connections were updated.
      */
     int syncUserToLiveClients(ServerContext& ctx, uint64_t userId, const model::User& user);
+
+    /**
+     * @brief Ends every session @p userId holds, except @p exceptSocket.
+     *
+     * The entries leave ServerState::clients under the lock first, so
+     * requireLogin fails for those sockets before any of them is told; then
+     * each is sent @p reasonCode on MAGIC_ERROR and shut down. A ban, a
+     * deletion and a password reset all need every session gone, not the
+     * first one found.
+     *
+     * @param ctx The server's shared state and services.
+     * @param userId Whose sessions to end.
+     * @param reasonCode What each client is told.
+     * @param exceptSocket A socket to leave alone, or -1 for none.
+     * @return How many connections were ended.
+     */
+    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket = -1);
+
+    /** @brief Longest channel message content accepted, in UTF-16 units. */
+    inline constexpr int kMaxChatContentLength = 8192;
+
+    /** @brief Longest DM ciphertext accepted, base64. */
+    inline constexpr int kMaxDmCiphertextLength = 96 * 1024;
+
+    /** @brief Most undelivered messages held for one offline recipient. */
+    inline constexpr int kMaxDmMailboxPerUser = 1000;
+
+    /**
+     * @brief Whether channel content is something every client can decode.
+     *
+     * The client's channel transform needs at least two code points, and
+     * throws on fewer, so the server refuses to store or relay anything shorter
+     * rather than let one message take every client down.
+     *
+     * @param content The content as sent.
+     * @return true if it is within bounds.
+     */
+    bool isAcceptableChatContent(const QString& content);
 }

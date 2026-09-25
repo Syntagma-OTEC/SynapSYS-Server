@@ -113,6 +113,8 @@ private:
     std::unique_ptr<RateLimiter> loginLimiter_;
     std::unique_ptr<RateLimiter> inviteLimiter_;
     std::unique_ptr<RateLimiter> prekeyLimiter_;
+    std::unique_ptr<RateLimiter> loginIpLimiter_;
+    std::unique_ptr<RateLimiter> recoveryLimiter_;
 
     std::unique_ptr<ServerIcon> serverIcon_;
 

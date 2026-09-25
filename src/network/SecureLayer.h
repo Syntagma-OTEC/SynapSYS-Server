@@ -4,8 +4,15 @@
  * @author SashexSRB
  *
  * One instance per connection, on both sides. It owns the X25519 key pair used
- * to agree a session key, then the XChaCha20-Poly1305 key derived from it, and
- * writes framed requests to a socket.
+ * to agree a session secret, derives one XChaCha20-Poly1305 key per direction
+ * from it, and writes framed requests to a socket.
+ *
+ * Every frame binds its header as associated data and carries a sequence
+ * number inside the ciphertext, so a relay can neither relabel a frame, replay
+ * one, nor reflect one back at its sender. A frame that fails any of those
+ * checks is an attack or a bug, never a transient, and ends the connection.
+ *
+ * Kept byte-identical between the server and the client.
  */
 
 #pragma once
@@ -13,9 +20,12 @@
 #include <sodium.h>
 #include <QByteArray>
 #include <QDebug>
+#include <QtEndian>
 #include <chrono>
+#include <mutex>
 #include <stdexcept>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include "src/network/SecureProtocol.h"
 #include "src/network/SocketCompat.h"
 
@@ -25,12 +35,23 @@ namespace synapsys::network {
 
     /**
      * @class SecureLayer
-     * @brief Agrees a session key with one peer and encrypts traffic to it.
+     * @brief Agrees a session secret with one peer and encrypts traffic to it.
      */
     class SecureLayer {
     public:
-        /** @brief Generates a fresh X25519 key pair ready for key agreement. */
-        SecureLayer() {
+        /**
+         * @brief Which end of the connection this instance is.
+         *
+         * Decides which of the two directional keys is used to send and which
+         * to receive, and the order the public keys take in the transcript.
+         */
+        enum class Role : quint8 { Client, Server };
+
+        /**
+         * @brief Generates a fresh X25519 key pair ready for key agreement.
+         * @param role Which end of the connection this is.
+         */
+        explicit SecureLayer(Role role = Role::Client) : role_(role) {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
 
@@ -43,28 +64,28 @@ namespace synapsys::network {
         }
 
         /**
-         * @brief Adopts a session key that was agreed elsewhere.
-         * @param readyKey Session key, of AEAD key length.
-         * @throws std::runtime_error if the key is the wrong size.
+         * @brief Adopts a session secret that was agreed elsewhere.
+         * @param readySecret Session secret, of AEAD key length.
+         * @param role Which end of the connection this is.
+         * @throws std::runtime_error if the secret is the wrong size.
          */
-        explicit SecureLayer(const QByteArray& readyKey) {
+        SecureLayer(const QByteArray& readySecret, Role role) : role_(role) {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
-            setKey(readyKey);
+            setKey(readySecret);
         }
 
-        /** @brief Wipes the private and session keys. */
+        /** @brief Wipes the private key and both directional keys. */
         ~SecureLayer() {
-            if (!privateKey.isEmpty())
-                sodium_memzero(privateKey.data(), privateKey.size());
-            if (!sessionKey.isEmpty())
-                sodium_memzero(sessionKey.data(), sessionKey.size());
+            wipe(privateKey);
+            wipe(sendKey_);
+            wipe(recvKey_);
         }
 
         SecureLayer(const SecureLayer&) = delete;
         SecureLayer& operator=(const SecureLayer&) = delete;
-        SecureLayer(SecureLayer&&) = default;
-        SecureLayer& operator=(SecureLayer&&) = default;
+        SecureLayer(SecureLayer&&) = delete;
+        SecureLayer& operator=(SecureLayer&&) = delete;
 
         /**
          * @brief The public half to send to the peer during the handshake.
@@ -73,9 +94,38 @@ namespace synapsys::network {
         QByteArray getPublicKey() const { return publicKey; }
 
         /**
-         * @brief Agrees the session key from the peer's public key.
+         * @brief Which end of the connection this is.
+         * @return The role given at construction.
+         */
+        Role role() const { return role_; }
+
+        /**
+         * @brief Whether a session has been agreed and frames can flow.
+         * @return true once keys exist.
+         */
+        bool ready() const { return !sendKey_.isEmpty() && !recvKey_.isEmpty(); }
+
+        /**
+         * @brief Derives both directional keys from an already agreed secret.
+         *
+         * The transcript is empty here: this is for callers that agreed the
+         * secret through some other authenticated channel.
+         *
+         * @param secret Session secret, of AEAD key length.
+         * @throws std::runtime_error if the secret is the wrong size.
+         */
+        void setKey(const QByteArray& secret) {
+            if (secret.size() != crypto_aead_xchacha20poly1305_ietf_KEYBYTES)
+                throw std::runtime_error("Invalid session secret size");
+            deriveDirectionalKeys(secret, QByteArray());
+        }
+
+        /**
+         * @brief Agrees the session secret from the peer's public key.
          *
          * Discards the private key afterwards, so this can only be done once.
+         * Both public keys go into the derivation, so the keys are bound to
+         * this particular exchange and not just to its shared point.
          *
          * @param peerPublicKey The peer's X25519 public key.
          * @throws std::runtime_error on a wrong-sized or unusable key, or if
@@ -97,68 +147,125 @@ namespace synapsys::network {
                 throw std::runtime_error("X25519 key exchange failed.");
             }
 
-            sodium_memzero(privateKey.data(), privateKey.size());
-            privateKey.clear();
+            wipe(privateKey);
 
-            QByteArray key(crypto_aead_xchacha20poly1305_ietf_KEYBYTES, 0);
-            crypto_generichash(
-                reinterpret_cast<unsigned char*>(key.data()),
-                key.size(),
-                reinterpret_cast<const unsigned char*>(shared.data()),
-                shared.size(),
-                nullptr,
-                0
-            );
-            sodium_memzero(shared.data(), shared.size());
-            setKey(key);
+            // Client first, server second, whichever side is deriving, so both
+            // build the same transcript.
+            const QByteArray& clientPub = (role_ == Role::Client) ? publicKey : peerPublicKey;
+            const QByteArray& serverPub = (role_ == Role::Client) ? peerPublicKey : publicKey;
+            QByteArray transcript;
+            appendFramed(transcript, clientPub);
+            appendFramed(transcript, serverPub);
+
+            deriveDirectionalKeys(shared, transcript);
+            wipe(shared);
         }
 
         /**
-         * @brief Encrypts one message under the session key.
-         * @param plaintext Text to encrypt.
-         * @param nonceOut Receives the fresh random nonce used.
-         * @return The ciphertext, including its authentication tag.
+         * @brief Encrypts a payload into one complete wire frame.
+         *
+         * The frame's header is bound as associated data and the next sequence
+         * number is prepended to the plaintext before sealing.
+         *
+         * @param magic Protocol identifier for the frame.
+         * @param status Status byte, zero for success.
+         * @param plaintext Body to encrypt.
+         * @return The serialized frame, ready to write to the socket.
+         * @throws std::runtime_error if no session has been agreed.
          */
-        QByteArray encrypt(const QString& plaintext, QByteArray& nonceOut) {
-            QByteArray plainBytes = plaintext.toUtf8();
-            nonceOut = QByteArray(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES, 0);
-            randombytes_buf(nonceOut.data(), nonceOut.size());
+        QByteArray sealFrame(quint32 magic, quint8 status, const QByteArray& plaintext) {
+            std::lock_guard<std::mutex> lock(sendMutex_);
+            return sealFrameUnlocked(magic, status, plaintext);
+        }
 
-            QByteArray ciphertext(plainBytes.size() + crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
-            unsigned long long clen;
+    private:
+        /**
+         * @brief sealFrame without taking the send lock. Caller must hold it.
+         * @param magic Protocol identifier for the frame.
+         * @param status Status byte, zero for success.
+         * @param plaintext Body to encrypt.
+         * @return The serialized frame.
+         */
+        QByteArray sealFrameUnlocked(quint32 magic, quint8 status, const QByteArray& plaintext) {
+            if (!ready())
+                throw std::runtime_error("No session key: cannot seal a frame");
+
+            QByteArray sequenced(sizeof(quint64), 0);
+            qToBigEndian<quint64>(sendSeq_, reinterpret_cast<uchar*>(sequenced.data()));
+            sequenced.append(plaintext);
+            ++sendSeq_;
+
+            SecureRequest res;
+            res.header.magic  = magic;
+            res.header.status = status;
+            res.header.flags  = LAYER_AEAD;
+            randombytes_buf(res.header.nonce, AEAD_NONCE_SIZE);
+
+            const quint32 bodySize = static_cast<quint32>(sequenced.size()) + crypto_aead_xchacha20poly1305_ietf_ABYTES;
+            const QByteArray aad = SecureRequest::headerBytes(magic, status, bodySize, LAYER_AEAD);
+
+            res.body.resize(static_cast<int>(bodySize));
+            unsigned long long clen = 0;
             crypto_aead_xchacha20poly1305_ietf_encrypt(
-                reinterpret_cast<unsigned char*>(ciphertext.data()),       &clen,
-                reinterpret_cast<const unsigned char*>(plainBytes.data()), plainBytes.size(),
-                nullptr, 0, nullptr,
-                reinterpret_cast<const unsigned char*>(nonceOut.data()),
-                reinterpret_cast<const unsigned char*>(sessionKey.data())
+                reinterpret_cast<unsigned char*>(res.body.data()), &clen,
+                reinterpret_cast<const unsigned char*>(sequenced.constData()), sequenced.size(),
+                reinterpret_cast<const unsigned char*>(aad.constData()), aad.size(),
+                nullptr,
+                res.header.nonce,
+                reinterpret_cast<const unsigned char*>(sendKey_.constData())
             );
-            ciphertext.resize(static_cast<long long>(clen));
-            return ciphertext;
+            res.body.resize(static_cast<int>(clen));
+            wipe(sequenced);
+
+            return res.serialize();
         }
 
+    public:
         /**
-         * @brief Decrypts and authenticates one message.
-         * @param ciphertext Ciphertext with its authentication tag.
-         * @param nonce The nonce it was encrypted with.
-         * @return The recovered plaintext.
-         * @throws std::runtime_error if authentication fails.
+         * @brief Authenticates and decrypts one received frame.
+         *
+         * Refuses anything that is not AEAD, anything whose header does not
+         * match what was sealed, and anything out of sequence.
+         *
+         * @param req The parsed frame.
+         * @return The body as it was given to sealFrame.
+         * @throws std::runtime_error on any failure. The connection must end.
          */
-        QString decrypt(const QByteArray& ciphertext, const QByteArray& nonce) {
-            QByteArray decrypted(ciphertext.size() - crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
-            unsigned long long dlen;
+        QByteArray openFrame(const SecureRequest& req) {
+            if (!ready())
+                throw std::runtime_error("No session key: cannot open a frame");
+            if (req.header.flags != LAYER_AEAD)
+                throw std::runtime_error("Frame is not AEAD-protected");
+
+            constexpr int kMinBody = crypto_aead_xchacha20poly1305_ietf_ABYTES + static_cast<int>(sizeof(quint64));
+            if (req.body.size() < kMinBody)
+                throw std::runtime_error("Frame too short to be authentic");
+
+            const QByteArray aad = SecureRequest::headerBytes(req.header.magic, req.header.status,
+                                                              req.header.bodySize, req.header.flags);
+
+            QByteArray plain(req.body.size() - crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
+            unsigned long long plen = 0;
             if (crypto_aead_xchacha20poly1305_ietf_decrypt(
-                reinterpret_cast<unsigned char*>(decrypted.data()), &dlen,
+                reinterpret_cast<unsigned char*>(plain.data()), &plen,
                 nullptr,
-                reinterpret_cast<const unsigned char*>(ciphertext.data()), ciphertext.size(),
-                nullptr, 0,
-                reinterpret_cast<const unsigned char*>(nonce.data()),
-                reinterpret_cast<const unsigned char*>(sessionKey.data())
+                reinterpret_cast<const unsigned char*>(req.body.constData()), req.body.size(),
+                reinterpret_cast<const unsigned char*>(aad.constData()), aad.size(),
+                req.header.nonce,
+                reinterpret_cast<const unsigned char*>(recvKey_.constData())
             ) != 0) {
                 throw std::runtime_error("AEAD decryption failed - tampered or invalid ciphertext");
             }
-            decrypted.resize(static_cast<long long>(dlen));
-            return QString::fromUtf8(decrypted);
+            plain.resize(static_cast<int>(plen));
+
+            const quint64 seq = qFromBigEndian<quint64>(reinterpret_cast<const uchar*>(plain.constData()));
+            if (seq != recvSeq_) {
+                wipe(plain);
+                throw std::runtime_error("Frame out of sequence - replayed, dropped or reordered");
+            }
+            ++recvSeq_;
+
+            return plain.mid(sizeof(quint64));
         }
 
         /**
@@ -176,21 +283,19 @@ namespace synapsys::network {
          * @return false if the socket could not take the whole frame.
          */
         bool sendSecure(SocketType sock, quint32 magic, quint8 status, const QJsonObject& payload) {
-            QByteArray plain = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+            // Seal and write as one unit. Several threads send to one
+            // connection (its own handler, the roster broadcaster, relays from
+            // other users), and a frame sealed with sequence N that reaches the
+            // socket after N+1, or interleaved with it, is a dead connection.
+            std::lock_guard<std::mutex> lock(sendMutex_);
 
-            QByteArray nonce;
-            QByteArray ciphertext = encrypt(QString::fromUtf8(plain), nonce);
-
-            SecureRequest res;
-            res.header.magic = magic;
-            res.header.status = status;
-            res.header.flags = LAYER_AEAD;
-            res.header.bodySize = ciphertext.size();
-
-            memcpy(res.header.nonce, nonce.constData(), AEAD_NONCE_SIZE);
-            res.body = ciphertext;
-
-            QByteArray packet = res.serialize();
+            QByteArray packet;
+            try {
+                packet = sealFrameUnlocked(magic, status, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+            } catch (const std::exception& e) {
+                qWarning() << "Secure send on socket" << sock << "refused:" << e.what();
+                return false;
+            }
 
             prepareSend(sock);
 
@@ -239,6 +344,56 @@ namespace synapsys::network {
 
     private:
         /**
+         * @brief Derives the two directional keys from a secret and a transcript.
+         *
+         * Client-to-server and server-to-client get unrelated keys, so a frame
+         * captured in one direction cannot be replayed in the other.
+         *
+         * @param secret The agreed secret.
+         * @param transcript Both public keys, framed, or empty for a pre-agreed secret.
+         */
+        void deriveDirectionalKeys(const QByteArray& secret, const QByteArray& transcript) {
+            QByteArray toServer = deriveKey(secret, QByteArrayLiteral("SynapSYS-transport-v2|client-to-server|") + transcript);
+            QByteArray toClient = deriveKey(secret, QByteArrayLiteral("SynapSYS-transport-v2|server-to-client|") + transcript);
+
+            wipe(sendKey_);
+            wipe(recvKey_);
+            if (role_ == Role::Client) { sendKey_ = toServer; recvKey_ = toClient; }
+            else                       { sendKey_ = toClient; recvKey_ = toServer; }
+
+            wipe(toServer);
+            wipe(toClient);
+            sendSeq_ = 0;
+            recvSeq_ = 0;
+        }
+
+        /**
+         * @brief Keyed BLAKE2b of a label, for one directional key.
+         * @param secret The key input.
+         * @param label The label and transcript.
+         * @return An AEAD key.
+         */
+        static QByteArray deriveKey(const QByteArray& secret, const QByteArray& label) {
+            QByteArray key(crypto_aead_xchacha20poly1305_ietf_KEYBYTES, 0);
+            crypto_generichash(
+                reinterpret_cast<unsigned char*>(key.data()), key.size(),
+                reinterpret_cast<const unsigned char*>(label.constData()), label.size(),
+                reinterpret_cast<const unsigned char*>(secret.constData()), secret.size()
+            );
+            return key;
+        }
+
+        /**
+         * @brief Zeroes and empties a buffer holding key material.
+         * @param buffer The buffer to wipe.
+         */
+        static void wipe(QByteArray& buffer) {
+            if (!buffer.isEmpty())
+                sodium_memzero(buffer.data(), static_cast<size_t>(buffer.size()));
+            buffer.clear();
+        }
+
+        /**
          * @brief Gives up on a frame, closing the stream if it was half-written.
          *
          * A partly written frame leaves the peer waiting on a body length that
@@ -260,25 +415,29 @@ namespace synapsys::network {
             return false;
         }
 
-        /** @brief Symmetric key used for every message on this connection. */
-        QByteArray sessionKey;
+        /** @brief Serialises sealing and writing, so frames leave in sequence order. */
+        std::mutex sendMutex_;
 
-        /** @brief Our X25519 public half, sent during the handshake. */
+        /** @brief Which end of the connection this is. */
+        Role role_;
+
+        /** @brief Key used for every frame this side sends. */
+        QByteArray sendKey_;
+
+        /** @brief Key used for every frame this side receives. */
+        QByteArray recvKey_;
+
+        /** @brief Sequence number the next sent frame carries. */
+        quint64 sendSeq_ = 0;
+
+        /** @brief Sequence number the next received frame must carry. */
+        quint64 recvSeq_ = 0;
+
+        /** @brief X25519 public key. */
         QByteArray publicKey;
 
-        /** @brief Our X25519 private half, wiped once the session key exists. */
+        /** @brief X25519 private key, wiped once the session is derived. */
         QByteArray privateKey;
-
-        /**
-         * @brief Installs a session key after checking its length.
-         * @param key Session key, of AEAD key length.
-         * @throws std::runtime_error if the key is the wrong size.
-         */
-        void setKey(const QByteArray& key) {
-            if (key.size() != crypto_aead_xchacha20poly1305_ietf_KEYBYTES)
-                throw std::runtime_error("Invalid session key size");
-            sessionKey = key;
-        }
     };
 
 }

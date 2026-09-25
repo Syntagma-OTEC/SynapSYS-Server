@@ -71,6 +71,12 @@ int Server::run(QCoreApplication& app) {
     loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
     inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
     prekeyLimiter_ = std::make_unique<RateLimiter>(30, 60, 30); // 30 requests / 60s -> 30s lockout
+    // Per address, alongside the per-username one: on its own, a limiter keyed
+    // by username lets anyone lock any account by guessing at it.
+    loginIpLimiter_ = std::make_unique<RateLimiter>(20, 300, 300);   // 20 fails / 5 min -> 5 min lockout
+    // Recovery runs before any login and costs an Argon2 per guess, so it is
+    // budgeted per address and counts every request, not only failures.
+    recoveryLimiter_ = std::make_unique<RateLimiter>(10, 600, 600);  // 10 requests / 10 min -> 10 min lockout
 
     serverIcon_ = std::make_unique<ServerIcon>();
     if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
@@ -83,7 +89,9 @@ int Server::run(QCoreApplication& app) {
         *loginLimiter_,
         *inviteLimiter_,
         *prekeyLimiter_,
-        *serverIcon_
+        *serverIcon_,
+        *loginIpLimiter_,
+        *recoveryLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();

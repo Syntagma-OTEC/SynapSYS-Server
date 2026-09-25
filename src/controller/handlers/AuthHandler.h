@@ -44,8 +44,8 @@ namespace synapsys::controller {
          *        record, channel structure and MOTD, and registers the
          *        connection in ServerState.
          */
-        void handleLogin(const std::string& message, SocketType clientSocket,
-                          Client& client, SecureLayer* secureLayer);
+        bool handleLogin(const std::string& message, SocketType clientSocket, const QString& peerIp,
+                         Client& client, SecureLayer* secureLayer);
 
         /**
          * @brief Consumes an invite code and creates an account.

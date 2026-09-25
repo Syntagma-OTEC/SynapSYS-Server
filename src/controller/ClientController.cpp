@@ -108,7 +108,7 @@ bool ClientController::consumeHandshake() {
         return false;
     }
 
-    auto serverLayer = std::make_shared<SecureLayer>();
+    auto serverLayer = std::make_shared<SecureLayer>(SecureLayer::Role::Server);
     QByteArray serverPub = serverLayer->getPublicKey();
 
     try {
@@ -127,11 +127,14 @@ bool ClientController::consumeHandshake() {
 
     QByteArray nameBytes = context.services.identity.serverName().toUtf8();
     QByteArray iconHash  = context.services.icon.iconHash();
-    QByteArray toSign    = clientNonce + serverPub + nameBytes + iconHash;
+    // Both ephemeral keys are under the signature, so a relay cannot swap
+    // the client's half without the client noticing.
+    QByteArray toSign    = synapsys::network::handshakeTranscript(clientNonce, clientPub, serverPub, nameBytes, iconHash);
     QByteArray signature = context.services.identity.sign(toSign);
 
     QJsonObject ack;
     ack["type"]        = "HANDSHAKE_OK";
+    ack["proto"]       = static_cast<int>(synapsys::network::kProtocolVersion);
     ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
     ack["identityKey"] = QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64());
     ack["serverName"]  = context.services.identity.serverName();
@@ -192,18 +195,15 @@ bool ClientController::consumeFrames() {
     while (SecureRequest::deserializeAt(dataBuffer, offset, req, consumed)) {
         offset += consumed;
 
-        QByteArray encryptedData = req.body;
-        QByteArray nonce = QByteArray::fromRawData(
-            reinterpret_cast<const char*>(req.header.nonce),
-            AEAD_NONCE_SIZE
-        );
-
+        // A frame that does not open is not a glitch: the peer holds the key
+        // and the sequence, so this is tampering, replay or a broken client.
+        // Either way the connection is over.
         QByteArray decrypted;
         try {
-            decrypted = secureLayer->decrypt(encryptedData, nonce).toUtf8();
+            decrypted = secureLayer->openFrame(req);
         } catch (const std::exception& e) {
-            qDebug() << "Decryption failed:" << e.what();
-            continue;
+            qWarning() << "Dropping socket" << socket << "- frame rejected:" << e.what();
+            return false;
         }
 
         try {
@@ -229,6 +229,11 @@ bool ClientController::consumeFrames() {
         }
     }
 
+    if (consumed < 0) {
+        qWarning() << "Dropping socket" << socket << "- frame header declares an impossible body size";
+        return false;
+    }
+
     if (offset > 0) dataBuffer.remove(0, offset);
     return true;
 }
@@ -239,7 +244,7 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
         case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
-        case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, secureLayer.get());                    break;
+        case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
         case MAGIC_MSG_EDIT:               chat_.handleMessageEdit(messageStr, socket, secureLayer.get());                       break;
         case MAGIC_MSG_DELETE:             chat_.handleMessageDelete(messageStr, socket, secureLayer.get());                     break;
@@ -263,9 +268,9 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
 
         case MAGIC_USER_MGMT_ACTION:       handleUserManagementCommand(messageStr);                                              break;
 
-        case MAGIC_RECOVERY_REQUEST:       recovery_.handleRecoveryRequest(messageStr, socket, secureLayer.get());               break;
-        case MAGIC_RECOVERY_VERIFY:        recovery_.handleRecoveryVerify(messageStr, socket, secureLayer.get());                break;
-        case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, secureLayer.get());            break;
+        case MAGIC_RECOVERY_REQUEST:       recovery_.handleRecoveryRequest(messageStr, socket, peerIp, secureLayer.get());       break;
+        case MAGIC_RECOVERY_VERIFY:        recovery_.handleRecoveryVerify(messageStr, socket, peerIp, secureLayer.get());        break;
+        case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, peerIp, secureLayer.get());    break;
         case MAGIC_BACKUP_REGENERATE:      auth_.handleBackupCodeRegenerate(messageStr, socket, client, secureLayer.get());  break;
 
         case MAGIC_AVATAR_REQUEST:         auth_.handleAvatarRequest(messageStr, socket, secureLayer.get());                    break;
@@ -278,9 +283,9 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
 }
 
 void ClientController::handleLoginCommand(const std::string& messageStr) {
-    auth_.handleLogin(messageStr, socket, client, secureLayer.get());
+    const bool loggedIn = auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
 
-    if (presenceController && !client.user.username().isEmpty()) {
+    if (loggedIn && presenceController) {
         presenceController->userConnected(client.user);
         dm_.sendDmPostLoginData(socket, client, secureLayer.get());
     }

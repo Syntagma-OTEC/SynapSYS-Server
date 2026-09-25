@@ -2,7 +2,9 @@
 
 #include "../../network/SecureProtocol.h"
 
+#include <sys/socket.h>
 #include <mutex>
+#include <vector>
 
 namespace synapsys::controller {
 
@@ -62,6 +64,39 @@ namespace synapsys::controller {
             }
         }
         return updated;
+    }
+
+    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket) {
+        // Collected under the lock, told and shut outside it: sendSecure blocks
+        // on a blocking socket, and the accept thread needs this mutex.
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (auto it = ctx.state.clients.begin(); it != ctx.state.clients.end();) {
+                if (static_cast<uint64_t>(it->user.userId()) != userId || it->socket == exceptSocket) {
+                    ++it;
+                    continue;
+                }
+                auto ch = ctx.state.channels.find(it->socket);
+                if (ch != ctx.state.channels.end()) targets.push_back(ch->second);
+                it = ctx.state.clients.erase(it);
+            }
+        }
+
+        for (const auto& target : targets) {
+            if (!target || target->socket() < 0) continue;
+            if (target->layer)
+                target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, {{"error", reasonCode}});
+            ::shutdown(target->socket(), SHUT_RDWR);
+        }
+        return static_cast<int>(targets.size());
+    }
+
+    bool isAcceptableChatContent(const QString& content) {
+        if (content.isEmpty() || content.size() > kMaxChatContentLength) return false;
+        // Code points, not UTF-16 units: one astral character is two units but
+        // still one code point to the transform.
+        return content.toUcs4().size() >= 2;
     }
 
 } // namespace synapsys::controller

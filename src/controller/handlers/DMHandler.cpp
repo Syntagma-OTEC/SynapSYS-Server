@@ -209,6 +209,12 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
     if (!ok || toUserId == 0 || ciphertext.isEmpty() || nonce.isEmpty() || ratchetKey.isEmpty()) return;
 
+    if (ciphertext.size() > kMaxDmCiphertextLength) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+            {{"error", "MESSAGE_TOO_LONG"}, {"toUserId", toUserIdStr}});
+        return;
+    }
+
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
     QJsonObject relayPayload;
@@ -245,6 +251,13 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
 
     if (!delivered) {
         if (ctx.userDatabase.getDmMailboxPreference(toUserId)) {
+            // Bounded per recipient, or one sender fills the table for one
+            // user who happens to be away.
+            if (ctx.userDatabase.countDmMessageMailbox(toUserId) >= kMaxDmMailboxPerUser) {
+                secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+                    {{"error", "MAILBOX_FULL"}, {"toUserId", toUserIdStr}});
+                return;
+            }
             ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
                                        ratchetKey, prevChain, msgNum);
         } else {
@@ -423,6 +436,7 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
     bool ok = false;
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
     if (!ok || toUserId == 0 || messageId.isEmpty() || ciphertext.isEmpty() || nonce.isEmpty()) return;
+    if (ciphertext.size() > kMaxDmCiphertextLength) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 

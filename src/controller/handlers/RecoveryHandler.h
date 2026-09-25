@@ -39,13 +39,13 @@ namespace synapsys::controller {
         explicit RecoveryHandler(ServerContext& context);
 
         /** @brief Issues a random challenge for an account ID holding a recovery key. */
-        void handleRecoveryRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleRecoveryRequest(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
         /** @brief Verifies a signed challenge and, if valid, sets a new password. */
-        void handleRecoveryVerify(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleRecoveryVerify(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
         /** @brief Consumes a single-use backup code and sets a new password. */
-        void handleBackupCodeRecovery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleBackupCodeRecovery(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */

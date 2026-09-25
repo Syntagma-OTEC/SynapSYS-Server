@@ -69,7 +69,7 @@ namespace synapsys::controller {
         // --- Structure and presence --------------------------------------------
 
         /** @brief Applies a batch of category/channel create, rename and delete operations. */
-        void handleChannelUpdates(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+        void handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief Relays a typing indicator to the rest of the channel. */
         void handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping);

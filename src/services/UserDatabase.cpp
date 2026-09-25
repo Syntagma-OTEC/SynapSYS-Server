@@ -468,6 +468,76 @@ User UserDatabase::getUser(uint64_t userId) {
     return getUser(static_cast<qint64>(userId), {});
 }
 
+User UserDatabase::getUserByAccountId(const QString &accountId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        SELECT
+            user_id,
+            account_id,
+            username,
+            backup_codes,
+            profile_picture,
+            hashed_password,
+            role,
+            created_at,
+            is_active,
+            dm_mailbox_on
+        FROM users
+        WHERE account_id = :account_id
+          AND is_active = 1
+        LIMIT 1
+    )SQL");
+    query.bindValue(":account_id", accountId);
+
+    User user;
+    if (!query.exec()) {
+        qWarning() << "getUserByAccountId failed:" << query.lastError().text();
+        return user;
+    }
+    if (!query.next())
+        return user;
+
+    QStringList backupCodes;
+    const QJsonDocument codesDoc = QJsonDocument::fromJson(
+        query.value("backup_codes").toString().toUtf8()
+    );
+    if (codesDoc.isArray()) {
+        for (const QJsonValue &value: codesDoc.array())
+            backupCodes << value.toString();
+    }
+
+    return User(
+        query.value("user_id").toLongLong(),
+        query.value("username").toString(),
+        query.value("account_id").toString(),
+        query.value("profile_picture").toString(),
+        query.value("hashed_password").toString(),
+        query.value("role").toString(),
+        QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
+        query.value("is_active").toBool(),
+        backupCodes,
+        query.value("dm_mailbox_on").toBool()
+    );
+}
+
+int UserDatabase::countDmMessageMailbox(uint64_t toUserId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        SELECT COUNT(*)
+        FROM dm_message_mailbox
+        WHERE to_user_id = :to
+    )SQL");
+    query.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+
+    if (!query.exec() || !query.next())
+        return 0;
+    return query.value(0).toInt();
+}
+
 std::vector<User> UserDatabase::getUsers() {
     auto guard = acquire();
     QSqlQuery query(guard.db());
