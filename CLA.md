@@ -15,11 +15,15 @@ because relicensing would need every contributor's agreement, and in a few years
 some of them will be unreachable. This clause keeps the option of dual-licensing
 open, and keeps it possible to fix a licence choice that turns out to be wrong.
 
-**What it is not:** it is not a promise to keep the project open, but the
-practical guarantee is stronger than a promise. Every release published under
-the AGPL stays available under the AGPL permanently. Nothing here can take back
-code that has already shipped, and anyone unhappy with a future licence change
-may fork the last AGPL release — that right cannot be revoked.
+**What it is not:** it is not a promise that every future version of SynapSYS
+will remain available under the AGPL. The Project Owner may choose different
+licensing terms for future releases where the applicable copyright rights
+permit it.
+
+However, once a particular version or release has been published under the
+AGPL, the rights granted to recipients under that licence are not retroactively
+withdrawn by this agreement. Anyone may continue to use, modify and distribute
+that version in accordance with the AGPL, including by maintaining a fork.
 
 ---
 
@@ -29,8 +33,13 @@ may fork the last AGPL release — that right cannot be revoked.
 authorised by the copyright owner, entering into this agreement. "Contribution"
 is any work of authorship you intentionally submit to the Project Owner for
 inclusion in SynapSYS — a pull request, a patch, a code snippet in an issue,
-documentation, translations. "Project Owner" is [LEGAL NAME OF LICENSOR],
-trading as Syntagma.
+documentation, translations, or other material submitted for inclusion in the
+Project.
+
+"Syntagma" is the name under which the SynapSYS project and its associated
+community operate. "Project Owner" means the person or entity that owns or
+controls the copyright and other rights in the SynapSYS project and administers
+the project under the Syntagma name.
 
 **2. Copyright licence.** You grant the Project Owner a perpetual, worldwide,
 non-exclusive, royalty-free, irrevocable copyright licence to reproduce,
@@ -45,7 +54,7 @@ the work, covering only those patent claims you own or control that are
 necessarily infringed by your Contribution alone or by its combination with
 SynapSYS. If any entity brings patent litigation alleging that SynapSYS or a
 Contribution within it constitutes patent infringement, any patent licence
-granted under this section to that entity terminates as of the date the
+granted under this section to that entity terminates as of the date thes
 litigation is filed.
 
 **4. You keep your copyright.** This agreement grants a licence. It does not
