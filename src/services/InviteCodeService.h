@@ -104,6 +104,34 @@ namespace synapsys::services {
             }
         }
 
+        /**
+         * @brief Every code still on file, for the console.
+         * @return Copies, oldest first.
+         */
+        QVector<InviteCode> list() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return codes_;
+        }
+
+        /**
+         * @brief Withdraws a code that has not been redeemed.
+         *
+         * For a code handed to the wrong person. A used code is left alone:
+         * it records who registered with it, and revoking it changes nothing.
+         *
+         * @param code The code, as printed.
+         * @return false if there is no unused code by that name.
+         */
+        bool revoke(const QString& code) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto it = std::find_if(codes_.begin(), codes_.end(),
+                [&](const InviteCode& ic) { return ic.code == code && !ic.used; });
+            if (it == codes_.end()) return false;
+            codes_.erase(it);
+            save();
+            return true;
+        }
+
     private:
         /** @brief Where the codes are stored. */
         QString path;

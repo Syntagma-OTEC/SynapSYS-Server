@@ -1,4 +1,7 @@
 #include "ConsoleController.h"
+#include "handlers/HandlerSupport.h"
+#include "../model/Role.h"
+#include "../network/IdentityFingerprint.h"
 #include "../utils/FileLogger.h"
 #include <unistd.h>
 #include <iostream>
@@ -10,18 +13,11 @@
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QDateTime>
+#include <QJsonArray>
+#include <QSet>
+#include <algorithm>
 
 namespace synapsys::controller {
-
-const std::vector<std::pair<std::string, std::string>> ConsoleController::COMMAND_LIST = {
-    { "/shutdown",        "Gracefully shut down the server"   },
-    { "/clients",         "List connected clients"            },
-    { "/kick <user>",     "Disconnect a user by username"     },
-    { "/broadcast <msg>", "Send a message to all clients"     },
-    {"/invite", "Generate a one-time registration invite code"},
-    { "/help",            "Show this command list"            },
-
-};
 
 // ---------------------------------------------------------------------------
 // UTF-8 helpers
@@ -61,15 +57,33 @@ std::string ConsoleController::utf8TruncateBack(const std::string& s, size_t max
 // Construction / destruction
 // ---------------------------------------------------------------------------
 
-ConsoleController::ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool, bool headless)
-        : context(ctx), serverSocket(serverSock), inviteCodeService(invites), clientPool(clientPool), headless_(headless)
+ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, QThreadPool& clientPool, bool headless)
+        : ctx_(ctx), context(ctx.state), serverSocket(serverSock), inviteCodeService(ctx.services.invites), clientPool(clientPool), headless_(headless)
 {
-    commands["shutdown"] = [&](const QStringList &) { poweroff(); };
-    commands["clients"] = [&](const QStringList &) { listClients(); };
-    commands["kick"] = [&](const QStringList &args) { kickUser(args); };
-    commands["broadcast"] = [&](const QStringList &args) { broadcastMsg(args); };
-    commands["invite"] = [&](const QStringList&) {generateInvite(); };
-    commands["help"] = [&](const QStringList &) { showHelp(); };
+    commands_ = {
+        { "status",      "/status",                   "Uptime, connections and workers",            [&](const QStringList&)      { showStatus(); } },
+        { "clients",     "/clients",                  "List connected clients",                     [&](const QStringList&)      { listClients(); } },
+        { "users",       "/users [filter]",           "List registered accounts",                   [&](const QStringList& args) { listUsers(args); } },
+        { "whois",       "/whois <user>",             "Show one account in detail",                 [&](const QStringList& args) { whois(args); } },
+        { "msg",         "/msg <user> <msg>",         "Send a system message to one user",          [&](const QStringList& args) { messageUser(args); } },
+        { "broadcast",   "/broadcast <msg>",          "Send a message to all clients",              [&](const QStringList& args) { broadcastMsg(args); } },
+        { "kick",        "/kick <user>",              "Disconnect every session of a user",         [&](const QStringList& args) { kickUser(args); } },
+        { "ban",         "/ban <user>",               "Deactivate an account and disconnect it",    [&](const QStringList& args) { banUser(args); } },
+        { "unban",       "/unban <user>",             "Reactivate a banned account",                [&](const QStringList& args) { unbanUser(args); } },
+        { "promote",     "/promote <user> <role>",    "Set role: member, moderator, administrator", [&](const QStringList& args) { promoteUser(args); } },
+        { "demote",      "/demote <user>",            "Set role back to member",                    [&](const QStringList& args) { demoteUser(args); } },
+        { "forcepw",     "/forcepw <user>",           "Require a new password at next login",       [&](const QStringList& args) { forcePasswordChange(args); } },
+        { "invite",      "/invite [hours]",           "Generate a one-time invite code",            [&](const QStringList& args) { generateInvite(args); } },
+        { "invites",     "/invites",                  "List unused and recently used codes",        [&](const QStringList&)      { listInvites(); } },
+        { "revoke",      "/revoke <code>",            "Withdraw an unused invite code",             [&](const QStringList& args) { revokeInvite(args); } },
+        { "lockouts",    "/lockouts",                 "List rate-limited keys",                     [&](const QStringList&)      { listLockouts(); } },
+        { "unlock",      "/unlock <key>",             "Clear a username or address lockout",        [&](const QStringList& args) { unlockKey(args); } },
+        { "channels",    "/channels",                 "Show the channel tree",                      [&](const QStringList&)      { listChannels(); } },
+        { "fingerprint", "/fingerprint",              "Show the server identity fingerprint",       [&](const QStringList&)      { showFingerprint(); } },
+        { "clear",       "/clear",                    "Clear the log pane",                         [&](const QStringList&)      { clearLog(); } },
+        { "help",        "/help",                     "Show this command list",                     [&](const QStringList&)      { showHelp(); } },
+        { "shutdown",    "/shutdown [secs] [reason]", "Warn clients, then shut down",               [&](const QStringList& args) { scheduleShutdown(args); } },
+    };
 
     if (headless_) {
         // No windows and no input thread. torndown_ keeps log() and the
@@ -217,20 +231,28 @@ void ConsoleController::redrawCmdListPane() {
     mvwprintw(cmdListWin_, 0, 2, " COMMANDS ");
     if (has_colors()) wattroff(cmdListWin_, COLOR_PAIR(2));
 
+    // Descriptions only when every command fits with one; otherwise a
+    // short terminal would cut the list off halfway. /help has them all.
+    const bool withDescriptions = rows - 3 >= 2 * static_cast<int>(commands_.size());
+    const int maxW = cols - 4;
+
     int row = 2;
-    for (const auto& [cmd, desc] : COMMAND_LIST) {
+    for (const auto& c : commands_) {
         if (row >= rows - 1) break;
+        std::string usage = c.usage;
+        if (maxW > 0 && static_cast<int>(usage.size()) > maxW)
+            usage = utf8TruncateFront(usage, static_cast<size_t>(maxW));
         if (has_colors()) wattron(cmdListWin_, COLOR_PAIR(2) | A_BOLD);
-        mvwprintw(cmdListWin_, row, 2, "%s", cmd.c_str());
+        mvwprintw(cmdListWin_, row, 2, "%s", usage.c_str());
         if (has_colors()) wattroff(cmdListWin_, COLOR_PAIR(2) | A_BOLD);
         ++row;
+        if (!withDescriptions) continue;
         if (row >= rows - 1) break;
 
-        // Wrap description (codepoint-safe truncation)
-        std::string d = desc;
-        int maxW = cols - 4;
-        if (maxW > 0 && static_cast<int>(d.size()) > maxW)
-            d = utf8TruncateFront(d, static_cast<size_t>(maxW));
+        // Codepoint-safe truncation, one column in from the usage line
+        std::string d = c.description;
+        if (maxW > 1 && static_cast<int>(d.size()) > maxW - 1)
+            d = utf8TruncateFront(d, static_cast<size_t>(maxW - 1));
         mvwprintw(cmdListWin_, row, 3, "%s", d.c_str());
         ++row;
     }
@@ -303,6 +325,11 @@ void ConsoleController::processKey(int ch) {
         std::string raw = inputBuf_;
         inputBuf_.clear();
 
+        if (history_.empty() || history_.back() != raw) history_.push_back(raw);
+        if (history_.size() > 100) history_.erase(history_.begin());
+        historyPos_ = history_.size();
+        historyDraft_.clear();
+
         log("[CMD] " + raw);
 
         QString line = QString::fromStdString(raw).trimmed();
@@ -325,8 +352,10 @@ void ConsoleController::processKey(int ch) {
         }
 
         QString cmd = parts.takeFirst().toLower();
-        if (const auto it = commands.find(cmd); it != commands.end()) {
-            it->second(parts); // may call poweroff(), which sets running_ = false
+        const auto it = std::find_if(commands_.begin(), commands_.end(),
+                                     [&](const Command& c) { return c.name == cmd; });
+        if (it != commands_.end()) {
+            it->run(parts); // may call poweroff(), which sets running_ = false
         } else {
             log("[ERR] Unknown command: /" + cmd.toStdString());
         }
@@ -339,6 +368,32 @@ void ConsoleController::processKey(int ch) {
             redrawInputPane();
             doupdate();
         }
+        return;
+    }
+
+    if (ch == KEY_UP || ch == KEY_DOWN) {
+        if (history_.empty()) return;
+        if (ch == KEY_UP) {
+            if (historyPos_ == history_.size()) historyDraft_ = inputBuf_;
+            if (historyPos_ > 0) --historyPos_;
+            inputBuf_ = history_[historyPos_];
+        } else {
+            if (historyPos_ >= history_.size()) return;
+            ++historyPos_;
+            inputBuf_ = historyPos_ == history_.size() ? historyDraft_ : history_[historyPos_];
+        }
+        std::lock_guard<std::mutex> lock(cursesMutex_);
+        redrawInputPane();
+        doupdate();
+        return;
+    }
+
+    if (ch == '\t') {
+        completeCommand();
+        std::lock_guard<std::mutex> lock(cursesMutex_);
+        redrawLogPane();
+        redrawInputPane();
+        doupdate();
         return;
     }
 
@@ -436,7 +491,7 @@ void ConsoleController::log(const std::string& message) {
 // Commands
 // ---------------------------------------------------------------------------
 
-void ConsoleController::poweroff() {
+void ConsoleController::poweroff(const QString& reason) {
     log("[INFO] Initiating graceful shutdown...");
 
     context.shuttingDown = true;
@@ -453,7 +508,8 @@ void ConsoleController::poweroff() {
     }
 
     QJsonObject msg;
-    msg["message"] = "Server is shutting down.";
+    msg["message"] = reason.isEmpty() ? QStringLiteral("Server is shutting down.")
+                                      : QStringLiteral("Server is shutting down: ") + reason;
     for (auto& channel : clientsSnapshot) {
         channel->layer->sendSecure(channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, msg);
     }
@@ -505,43 +561,79 @@ void ConsoleController::kickUser(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /kick <username>"); return; }
     const QString target = args.first();
 
-    SocketType targetSock = -1;
-    std::shared_ptr<model::ClientChannel> targetChannel;
-
+    qint64 targetId = 0;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
         for (const auto& c : context.clients) {
-            if (c.user.username() == target) {
-                targetSock = c.socket;
-                auto it = context.channels.find(targetSock);
-                if (it != context.channels.end()) targetChannel = it->second;
-                break;
-            }
+            if (c.user.username() == target) { targetId = c.user.userId(); break; }
         }
     }
 
-    if (targetSock == -1) {
-        log("[ERR] User not found: " + target.toStdString());
+    if (targetId == 0) {
+        log("[ERR] User not online: " + target.toStdString());
         return;
     }
 
-    if (targetChannel && targetChannel->usable()) {
-        QJsonObject msg;
-        msg["message"] = "You have been kicked from the server.";
-        targetChannel->layer->sendSecure(targetChannel->socket(), MAGIC_SYSTEM_MESSAGE, 0, msg);
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-
-    // Shut down only; the channel owns the descriptor and closes it.
-    ::shutdown(targetSock, SHUT_RDWR);
-
-    log("[INFO] Kicked user: " + target.toStdString());
+    // Every session, as a kick from a client does; the first match alone left
+    // a second device connected.
+    const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(targetId), "KICKED_BY_ADMIN");
+    log("[INFO] Kicked user: " + target.toStdString() + " (" + std::to_string(n) + " session(s))");
 }
 
 void ConsoleController::broadcastMsg(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /broadcast <message>"); return; }
     QString msg = args.join(' ');
 
+    QJsonObject payload;
+    payload["message"] = "[SERVER]: " + msg;
+    sendToAll(MAGIC_SERVER_BROADCAST, payload);
+
+    log("[INFO] Broadcast sent: " + msg.toStdString());
+}
+
+void ConsoleController::showHelp() {
+    log("[HELP] Available commands:");
+    for (const auto& c : commands_)
+        log("  " + c.usage + " - " + c.description);
+}
+
+void ConsoleController::clearLog() {
+    std::lock_guard<std::mutex> lock(logMutex_);
+    logLines_.clear();
+}
+
+void ConsoleController::scheduleShutdown(const QStringList& args) {
+    QStringList rest = args;
+    int delay = 0;
+    if (!rest.isEmpty()) {
+        bool isNumber = false;
+        const int v = rest.first().toInt(&isNumber);
+        if (isNumber) {
+            if (v < 0 || v > 600) { log("[ERR] Delay must be 0-600 seconds"); return; }
+            delay = v;
+            rest.removeFirst();
+        }
+    }
+    const QString reason = rest.join(' ');
+
+    const auto announce = [&](int left) {
+        QString text = "[SERVER]: Shutting down in " + QString::number(left) + " seconds.";
+        if (!reason.isEmpty()) text += " " + reason;
+        QJsonObject payload;
+        payload["message"] = text;
+        sendToAll(MAGIC_SERVER_BROADCAST, payload);
+        log("[INFO] Shutdown in " + std::to_string(left) + "s");
+    };
+
+    for (int left = delay; left > 0; --left) {
+        if (left == delay || left == 60 || left == 30 || left == 10 || left <= 5) announce(left);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+
+    poweroff(reason);
+}
+
+void ConsoleController::sendToAll(quint32 magic, const QJsonObject& payload) {
     std::vector<std::shared_ptr<model::ClientChannel>> snapshot;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
@@ -550,23 +642,303 @@ void ConsoleController::broadcastMsg(const QStringList& args) {
         }
     }
 
-    QJsonObject payload;
-    payload["message"] = "[SERVER]: " + msg;
     for (auto& channel : snapshot)
-        channel->layer->sendSecure(channel->socket(), MAGIC_SERVER_BROADCAST, 0, payload);
-
-    log("[INFO] Broadcast sent: " + msg.toStdString());
+        channel->layer->sendSecure(channel->socket(), magic, 0, payload);
 }
 
-void ConsoleController::showHelp() {
-    log("[HELP] Available commands:");
-    for (const auto& [cmd, desc] : COMMAND_LIST)
-        log("  " + cmd + " - " + desc);
+model::User ConsoleController::resolveUser(const QString& name) {
+    // getUsers() rather than getUser(): that one only finds active accounts,
+    // and /unban and /whois are mostly about the inactive ones.
+    for (const auto& u : ctx_.userDatabase.getUsers()) {
+        if (u.username() == name || u.accountId().compare(name, Qt::CaseInsensitive) == 0)
+            return ctx_.userDatabase.getUserAnyStatus(static_cast<uint64_t>(u.userId()));
+    }
+    return {};
 }
 
-void ConsoleController::generateInvite() {
-    QString code = inviteCodeService.generate();
-    log("[INVITE] Generated one-time code: " + code.toStdString());
+void ConsoleController::listUsers(const QStringList& args) {
+    const QString filter = args.join(' ');
+
+    QSet<qint64> online;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        for (const auto& c : context.clients) online.insert(c.user.userId());
+    }
+
+    int shown = 0;
+    for (const auto& u : ctx_.userDatabase.getUsers()) {
+        if (!filter.isEmpty() && !u.username().contains(filter, Qt::CaseInsensitive)) continue;
+        ++shown;
+        log("  - " + u.username().toStdString()
+            + "  [" + u.role().toStdString() + "]"
+            + (u.isActive() ? "" : "  BANNED")
+            + (online.contains(u.userId()) ? "  online" : "")
+            + "  since " + u.createdAt().toString("yyyy-MM-dd").toStdString());
+    }
+    log("[INFO] " + std::to_string(shown) + " account(s)"
+        + (filter.isEmpty() ? "" : " matching \"" + filter.toStdString() + "\""));
+}
+
+void ConsoleController::whois(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /whois <user>"); return; }
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+
+    std::string sockets;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        for (const auto& c : context.clients) {
+            if (c.user.userId() != u.userId()) continue;
+            if (!sockets.empty()) sockets += ", ";
+            sockets += std::to_string(c.socket);
+        }
+    }
+
+    log("[WHOIS] " + u.username().toStdString());
+    log("  User id:     " + std::to_string(u.userId()));
+    log("  Account id:  " + u.accountId().toStdString());
+    log("  Role:        " + u.role().toStdString());
+    log("  Status:      " + std::string(u.isActive() ? "active" : "banned"));
+    log("  Created:     " + u.createdAt().toString("yyyy-MM-dd HH:mm").toStdString());
+    log("  Must change password: " + std::string(u.mustChangePassword() ? "yes" : "no"));
+    log("  Online:      " + (sockets.empty() ? std::string("no") : "socket " + sockets));
+}
+
+void ConsoleController::banUser(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /ban <user>"); return; }
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (!u.isActive())   { log("[ERR] Already banned: " + u.username().toStdString()); return; }
+
+    if (!ctx_.userDatabase.deactivateUser(u.userId())) {
+        log("[ERR] Could not ban " + u.username().toStdString());
+        return;
+    }
+    const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "BANNED_BY_ADMIN");
+    log("[INFO] Banned " + u.username().toStdString() + " (" + std::to_string(n) + " session(s) ended)");
+}
+
+void ConsoleController::unbanUser(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /unban <user>"); return; }
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.isActive())    { log("[ERR] Not banned: " + u.username().toStdString()); return; }
+
+    if (!ctx_.userDatabase.reactivateUser(u.userId())) {
+        log("[ERR] Could not unban " + u.username().toStdString());
+        return;
+    }
+    log("[INFO] Unbanned " + u.username().toStdString());
+}
+
+void ConsoleController::promoteUser(const QStringList& args) {
+    if (args.size() < 2) { log("[ERR] Usage: /promote <user> <member|moderator|administrator>"); return; }
+    const QString role = args.at(1).toLower();
+    // roleFromString() falls back to member, so a typo would silently demote.
+    if (model::roleToString(model::roleFromString(role)) != role) {
+        log("[ERR] Unknown role: " + role.toStdString());
+        return;
+    }
+
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+
+    if (!ctx_.userDatabase.setUserRole(static_cast<uint64_t>(u.userId()), role)) {
+        log("[ERR] Could not change the role of " + u.username().toStdString());
+        return;
+    }
+    syncRoleToLiveClients(ctx_, static_cast<uint64_t>(u.userId()), role);
+    log("[INFO] " + u.username().toStdString() + ": " + u.role().toStdString() + " -> " + role.toStdString());
+}
+
+void ConsoleController::demoteUser(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /demote <user>"); return; }
+    promoteUser({ args.first(), model::roleToString(model::Role::Member) });
+}
+
+void ConsoleController::forcePasswordChange(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /forcepw <user>"); return; }
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+
+    if (!ctx_.userDatabase.setMustChangePassword(static_cast<uint64_t>(u.userId()), true)) {
+        log("[ERR] Could not flag " + u.username().toStdString());
+        return;
+    }
+    // The flag is read into the session at login, so live sessions would
+    // carry on unaffected. Ending them sends the user through the gate.
+    const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "KICKED_BY_ADMIN");
+    log("[INFO] " + u.username().toStdString() + " must change password at next login ("
+        + std::to_string(n) + " session(s) ended)");
+}
+
+void ConsoleController::messageUser(const QStringList& args) {
+    if (args.size() < 2) { log("[ERR] Usage: /msg <user> <message>"); return; }
+    const QString target = args.first();
+    const QString text = args.mid(1).join(' ');
+
+    std::vector<std::shared_ptr<model::ClientChannel>> targets;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        for (const auto& c : context.clients) {
+            if (c.user.username() != target) continue;
+            auto it = context.channels.find(c.socket);
+            if (it != context.channels.end() && it->second && it->second->usable())
+                targets.push_back(it->second);
+        }
+    }
+
+    if (targets.empty()) { log("[ERR] User not online: " + target.toStdString()); return; }
+
+    // The prefix also keeps the text clear of "DISCONNECTED" and "ERROR ",
+    // which the client treats as control strings on this channel.
+    QJsonObject payload;
+    payload["message"] = "[SERVER]: " + text;
+    for (auto& channel : targets)
+        channel->layer->sendSecure(channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, payload);
+
+    log("[INFO] Sent to " + target.toStdString() + ": " + text.toStdString());
+}
+
+void ConsoleController::showStatus() {
+    const auto up = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - startedAt_).count();
+    const std::string uptime = std::to_string(up / 86400) + "d "
+                             + std::to_string(up / 3600 % 24) + "h "
+                             + std::to_string(up / 60 % 60) + "m "
+                             + std::to_string(up % 60) + "s";
+
+    size_t clients = 0, sockets = 0;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        clients = context.clients.size();
+        sockets = context.sockets.size();
+    }
+
+    log("[STATUS] " + ctx_.services.identity.serverName().toStdString());
+    log("  Uptime:      " + uptime);
+    log("  Clients:     " + std::to_string(clients) + " logged in, " + std::to_string(sockets) + " sockets");
+    log("  Accounts:    " + std::to_string(ctx_.userDatabase.countUsers()));
+    log("  Workers:     " + std::to_string(clientPool.activeThreadCount()) + " busy of "
+        + std::to_string(clientPool.maxThreadCount()));
+    log("  Hard delete: " + std::string(context.hardDelete ? "on" : "off"));
+}
+
+void ConsoleController::showFingerprint() {
+    log("[INFO] Server identity fingerprint: "
+        + network::identityFingerprint(ctx_.services.identity.publicKeyBytes()).toStdString());
+}
+
+void ConsoleController::listLockouts() {
+    const std::pair<const char*, services::RateLimiter*> limiters[] = {
+        { "login",     &ctx_.services.loginLimiter },
+        { "login-ip",  &ctx_.services.loginIpLimiter },
+        { "invite-ip", &ctx_.services.inviteLimiter },
+        { "prekey",    &ctx_.services.prekeyLimiter },
+        { "recovery",  &ctx_.services.recoveryLimiter },
+    };
+
+    int total = 0;
+    for (const auto& [name, limiter] : limiters) {
+        for (const auto& [key, secs] : limiter->lockouts()) {
+            ++total;
+            log(std::string("  - ") + name + ": " + key.toStdString()
+                + " (" + std::to_string(secs) + "s left)");
+        }
+    }
+    log("[INFO] " + std::to_string(total) + " active lockout(s)");
+}
+
+void ConsoleController::unlockKey(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /unlock <username|address>"); return; }
+    const QString key = args.first();
+
+    // Every limiter: the operator knows who is locked out, not which limiter
+    // did it, and clearing a key a limiter never held is a no-op.
+    for (services::RateLimiter* limiter : { &ctx_.services.loginLimiter, &ctx_.services.loginIpLimiter,
+                                            &ctx_.services.inviteLimiter, &ctx_.services.prekeyLimiter,
+                                            &ctx_.services.recoveryLimiter })
+        limiter->recordSuccess(key);
+
+    log("[INFO] Cleared " + key.toStdString() + " from every rate limiter");
+}
+
+void ConsoleController::listChannels() {
+    const QString defaultId = QString::number(ctx_.messageController.getDefaultChannelId());
+    const QJsonArray categories = ctx_.messageController.returnChannelStructure();
+
+    log("[INFO] Channels:");
+    for (const auto& catVal : categories) {
+        const QJsonObject cat = catVal.toObject();
+        log("  " + cat["name"].toString().toStdString());
+        for (const auto& chVal : cat["channels"].toArray()) {
+            const QJsonObject ch = chVal.toObject();
+            const QString id = ch["id"].toString();
+            log("    #" + ch["name"].toString().toStdString() + "  (" + id.toStdString() + ")"
+                + (id == defaultId ? "  default" : ""));
+        }
+    }
+}
+
+void ConsoleController::generateInvite(const QStringList& args) {
+    int hours = 72;
+    if (!args.isEmpty()) {
+        bool isNumber = false;
+        hours = args.first().toInt(&isNumber);
+        if (!isNumber || hours < 1 || hours > 720) { log("[ERR] Usage: /invite [hours 1-720]"); return; }
+    }
+    QString code = inviteCodeService.generate(hours);
+    log("[INVITE] Generated one-time code: " + code.toStdString()
+        + " (valid " + std::to_string(hours) + "h)");
+}
+
+void ConsoleController::listInvites() {
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    int unused = 0;
+    for (const auto& ic : inviteCodeService.list()) {
+        std::string state;
+        if (ic.used)                 state = "used by " + ic.usedBy.toStdString();
+        else if (ic.expiresAt < now) state = "expired";
+        else { state = "unused, expires " + ic.expiresAt.toLocalTime().toString("yyyy-MM-dd HH:mm").toStdString(); ++unused; }
+        log("  - " + ic.code.toStdString() + "  " + state);
+    }
+    log("[INFO] " + std::to_string(unused) + " unused code(s)");
+}
+
+void ConsoleController::revokeInvite(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /revoke <code>"); return; }
+    const QString code = args.first().toUpper();
+    if (!inviteCodeService.revoke(code)) {
+        log("[ERR] No unused code " + code.toStdString());
+        return;
+    }
+    log("[INFO] Revoked invite code " + code.toStdString());
+}
+
+void ConsoleController::completeCommand() {
+    if (inputBuf_.empty() || inputBuf_[0] != '/' || inputBuf_.find(' ') != std::string::npos) return;
+    const QString prefix = QString::fromStdString(inputBuf_.substr(1)).toLower();
+
+    QStringList matches;
+    for (const auto& c : commands_)
+        if (c.name.startsWith(prefix)) matches << c.name;
+
+    if (matches.isEmpty()) return;
+    if (matches.size() == 1) {
+        inputBuf_ = "/" + matches.first().toStdString() + " ";
+        return;
+    }
+
+    // Longest prefix every match shares.
+    QString common = matches.first();
+    for (const auto& m : matches) {
+        int i = 0;
+        while (i < common.size() && i < m.size() && common[i] == m[i]) ++i;
+        common.truncate(i);
+    }
+
+    if (common.size() > prefix.size()) inputBuf_ = "/" + common.toStdString();
+    else log("[HELP] " + ("/" + matches.join("  /")).toStdString());
 }
 
 }

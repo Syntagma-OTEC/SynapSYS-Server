@@ -9,6 +9,8 @@
 #include <QString>
 #include <QHash>
 #include <QDateTime>
+#include <QVector>
+#include <QPair>
 #include <mutex>
 
 namespace synapsys::services {
@@ -73,6 +75,21 @@ namespace synapsys::services {
             auto now = QDateTime::currentDateTimeUtc();
             if (now >= it->lockedUntil) return 0;
             return static_cast<int>(now.secsTo(it->lockedUntil));
+        }
+
+        /**
+         * @brief Every key currently locked out, for the console.
+         * @return Each key with the seconds left on its lockout.
+         */
+        QVector<QPair<QString, int>> lockouts() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            QVector<QPair<QString, int>> out;
+            const auto now = QDateTime::currentDateTimeUtc();
+            for (auto it = entries_.cbegin(); it != entries_.cend(); ++it) {
+                if (it->lockedUntil.isValid() && now < it->lockedUntil)
+                    out.append({ it.key(), static_cast<int>(now.secsTo(it->lockedUntil)) });
+            }
+            return out;
         }
 
     private:

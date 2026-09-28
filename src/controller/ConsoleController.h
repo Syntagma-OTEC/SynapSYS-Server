@@ -10,6 +10,10 @@
 
 #pragma once
 
+// Ahead of <ncurses.h>: it defines wtimeout as a macro, which breaks the
+// mongocxx headers ServerContext pulls in through MessageController.
+#include "../model/ServerContext.h"
+
 #include <QCoreApplication>
 #include <QStringList>
 #include <unordered_map>
@@ -19,13 +23,13 @@
 #include <mutex>
 #include <thread>
 #include <atomic>
+#include <chrono>
 #include <ncurses.h>
 #include <QThreadPool>
 
-#include "../model/ServerState.h"
-#include "../services/InviteCodeService.h"
 #include "../network/SecureProtocol.h"
 
+using synapsys::model::ServerContext;
 using synapsys::model::ServerState;
 using synapsys::model::SocketType;
 using synapsys::services::InviteCodeService;
@@ -52,14 +56,13 @@ namespace synapsys::controller {
         using CommandFunc = std::function<void(const QStringList&)>;
 
         /**
-         * @param ctx         Shared server state.
+         * @param ctx         Shared server state and services.
          * @param serverSock  Listening socket, closed on shutdown.
-         * @param invites     Used by the /invite command.
          * @param clientPool  Waited on during shutdown.
          * @param headless    True to run without a terminal: no ncurses, no
          *                    input thread, log lines to stderr. See headless_.
          */
-        explicit ConsoleController(ServerState& ctx, SocketType serverSock, InviteCodeService& invites, QThreadPool& clientPool, bool headless = false);
+        explicit ConsoleController(ServerContext& ctx, SocketType serverSock, QThreadPool& clientPool, bool headless = false);
 
         /** @brief Stops the input thread and tears down the windows. */
         ~ConsoleController();
@@ -91,14 +94,31 @@ namespace synapsys::controller {
         void redraw();
 
     private:
+        /**
+         * @struct Command
+         * @brief One console command: how it is typed, shown and run.
+         *
+         * One table feeds dispatch, the command pane, /help and tab
+         * completion, so a command cannot exist in one and not the others.
+         */
+        struct Command {
+            QString     name;        ///< What is typed, without the slash.
+            std::string usage;       ///< As shown, arguments included.
+            std::string description; ///< One line, for the pane and /help.
+            CommandFunc run;         ///< The handler.
+        };
+
+        /** @brief The databases, services and limiters the commands act on. */
+        ServerContext& ctx_;
+
         /** @brief Connected clients and sockets, used by the commands. */
         ServerState& context;
 
         /** @brief Listening socket, closed on shutdown. */
         SocketType   serverSocket;
 
-        /** @brief Command name to handler, without the leading slash. */
-        std::unordered_map<QString, CommandFunc> commands;
+        /** @brief Every command, in the order the pane and /help list them. */
+        std::vector<Command> commands_;
 
         /** @brief Backs the /invite command. */
         InviteCodeService& inviteCodeService;
@@ -147,6 +167,18 @@ namespace synapsys::controller {
         /** @brief What has been typed so far, as raw UTF-8 bytes. */
         std::string inputBuf_;
 
+        /** @brief Lines entered this session, oldest first, for Up and Down. */
+        std::vector<std::string> history_;
+
+        /** @brief Where Up and Down are in history_; history_.size() is the line being typed. */
+        size_t historyPos_ = 0;
+
+        /** @brief The unfinished line, kept while Up and Down show older ones. */
+        std::string historyDraft_;
+
+        /** @brief When the console came up, which is when the server started listening. */
+        const std::chrono::steady_clock::time_point startedAt_ = std::chrono::steady_clock::now();
+
         /**
          * @brief Reads keys until running_ goes false.
          *
@@ -182,8 +214,42 @@ namespace synapsys::controller {
         /** @brief Redraws the input line. Call with cursesMutex_ held. */
         void redrawInputPane();
 
-        /** @brief Mints an invite code and prints it. Backs /invite. */
-        void generateInvite();
+        /**
+         * @brief Mints an invite code and prints it. Backs /invite.
+         * @param args Optionally, how many hours the code stays valid.
+         */
+        void generateInvite(const QStringList& args);
+
+        /** @brief Prints unused and recently used invite codes. Backs /invites. */
+        void listInvites();
+
+        /**
+         * @brief Withdraws an unused invite code. Backs /revoke.
+         * @param args Command arguments; the first is the code.
+         */
+        void revokeInvite(const QStringList& args);
+
+        /**
+         * @brief Completes a partly typed command name. Backs the Tab key.
+         *
+         * A single match is filled in; several are extended to their common
+         * prefix, or listed in the log when that adds nothing.
+         */
+        void completeCommand();
+
+        /**
+         * @brief Loads any account, active or banned, by username or account id.
+         * @param name The username or account id.
+         * @return The user, or a default-constructed one (userId 0) if there is none.
+         */
+        model::User resolveUser(const QString& name);
+
+        /**
+         * @brief Sends one frame to every usable connection.
+         * @param magic   Frame type.
+         * @param payload Frame body.
+         */
+        void sendToAll(quint32 magic, const QJsonObject& payload);
 
         /** @brief Background loop: polls for a key (non-blocking) and dispatches it. */
         void inputLoop();
@@ -194,8 +260,21 @@ namespace synapsys::controller {
          */
         void processKey(int ch);
 
-        /** @brief Warns every client, closes the sockets and stops. Backs /shutdown. */
-        void poweroff();
+        /**
+         * @brief Warns every client, closes the sockets and stops.
+         * @param reason Appended to the notice clients see, if not empty.
+         */
+        void poweroff(const QString& reason = {});
+
+        /**
+         * @brief Counts down, then calls poweroff(). Backs /shutdown.
+         *
+         * Blocks the input thread for the countdown, so the console takes no
+         * commands while it runs.
+         *
+         * @param args Optionally a delay in seconds, then a reason.
+         */
+        void scheduleShutdown(const QStringList& args);
 
         /** @brief Prints who is connected. Backs /clients. */
         void listClients();
@@ -214,6 +293,79 @@ namespace synapsys::controller {
 
         /** @brief Prints the command list. Backs /help. */
         void showHelp();
+
+        /** @brief Empties the log pane. The log file is untouched. Backs /clear. */
+        void clearLog();
+
+        /**
+         * @brief Lists every registered account. Backs /users.
+         * @param args Optionally, a substring the username must contain.
+         */
+        void listUsers(const QStringList& args);
+
+        /**
+         * @brief Prints one account in detail. Backs /whois.
+         * @param args Command arguments; the first is the username or account id.
+         */
+        void whois(const QStringList& args);
+
+        /**
+         * @brief Deactivates an account and ends all its sessions. Backs /ban.
+         * @param args Command arguments; the first is the username or account id.
+         */
+        void banUser(const QStringList& args);
+
+        /**
+         * @brief Reactivates a banned account. Backs /unban.
+         * @param args Command arguments; the first is the username or account id.
+         */
+        void unbanUser(const QStringList& args);
+
+        /**
+         * @brief Sets an account's role. Backs /promote.
+         *
+         * Not bound by roleCanTarget(): the console is the way back in when
+         * no administrator account is left to do this from a client.
+         *
+         * @param args The username or account id, then the role name.
+         */
+        void promoteUser(const QStringList& args);
+
+        /**
+         * @brief Sets an account's role back to member. Backs /demote.
+         * @param args Command arguments; the first is the username or account id.
+         */
+        void demoteUser(const QStringList& args);
+
+        /**
+         * @brief Requires a new password at next login, and ends current sessions. Backs /forcepw.
+         * @param args Command arguments; the first is the username or account id.
+         */
+        void forcePasswordChange(const QStringList& args);
+
+        /**
+         * @brief Sends a system message to one user's sessions. Backs /msg.
+         * @param args The username, then the message.
+         */
+        void messageUser(const QStringList& args);
+
+        /** @brief Prints uptime, connections, workers and settings. Backs /status. */
+        void showStatus();
+
+        /** @brief Prints the server identity fingerprint. Backs /fingerprint. */
+        void showFingerprint();
+
+        /** @brief Prints every key currently locked out, per limiter. Backs /lockouts. */
+        void listLockouts();
+
+        /**
+         * @brief Clears a key from every rate limiter. Backs /unlock.
+         * @param args Command arguments; the first is the key (username or address).
+         */
+        void unlockKey(const QStringList& args);
+
+        /** @brief Prints the category and channel tree. Backs /channels. */
+        void listChannels();
 
         // The UTF-8 helpers below exist so that Cyrillic and German input is
         // never cut mid-codepoint by a backspace or by pane truncation.
@@ -239,9 +391,6 @@ namespace synapsys::controller {
          * @return The kept suffix, cut on a character boundary.
          */
         static std::string utf8TruncateBack(const std::string& s, size_t maxBytes);
-
-        /** @brief Command names and descriptions, as shown in the pane. */
-        static const std::vector<std::pair<std::string, std::string>> COMMAND_LIST;
     };
 
 }

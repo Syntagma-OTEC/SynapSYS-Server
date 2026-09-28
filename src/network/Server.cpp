@@ -154,8 +154,7 @@ int Server::run(QCoreApplication& app) {
     if (headless)
         std::cerr << "[INFO] No terminal: running headless, console commands are unavailable\n";
 
-    ConsoleController console(context_, serverSocket_, *inviteCodeService_, workers_, headless);
-    synapsys::controller::g_console = &console;
+    ConsoleController console(*serverContext_, serverSocket_, workers_, headless);    synapsys::controller::g_console = &console;
 
     static synapsys::controller::LogStreamBuf coutBuf(console);
     static synapsys::controller::LogStreamBuf cerrBuf(console);
