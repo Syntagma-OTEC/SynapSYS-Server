@@ -2,6 +2,7 @@
 #include "../model/Message.h"
 #include "../network/SecureProtocol.h"
 #include <iostream>
+#include <unordered_set>
 #include <sys/socket.h>
 #include <QJsonArray>
 
@@ -290,8 +291,12 @@ void MessageController::broadcastPayload(const QJsonObject& payload, quint32 mag
 
     {
         std::lock_guard<std::mutex> lock(context.mutex);
-        for (auto& [sock, channel] : context.channels) {
-            if (channel && channel->usable()) clientsSnapshot.push_back(channel);
+        std::unordered_set<SocketType> seen;
+        for (const auto& client : context.clients) {
+            if (!seen.insert(client.socket).second) continue;
+            auto it = context.channels.find(client.socket);
+            if (it != context.channels.end() && it->second && it->second->usable())
+                clientsSnapshot.push_back(it->second);
         }
     }
 
@@ -300,6 +305,10 @@ void MessageController::broadcastPayload(const QJsonObject& payload, quint32 mag
             std::cerr << "Failed sending message to socket " << channel->socket() << std::endl;
         }
     }
+}
+
+void MessageController::broadcastChannelStructure() {
+    broadcastPayload(QJsonObject{ {"channels", returnChannelStructure()} }, MAGIC_CHANNEL_STRUCTURE);
 }
 
 void MessageController::saveMessage(const std::string& message) {

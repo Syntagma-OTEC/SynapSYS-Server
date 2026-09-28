@@ -59,6 +59,7 @@
 #define MAGIC_CHANNEL_UNREAD_QUERY      0x00050002  // client -> server, per channel: what arrived after a given message. Nothing is stored
 #define MAGIC_CHANNEL_RESPONSE          0x10050001  // server -> client
 #define MAGIC_CHANNEL_UNREAD_RESPONSE   0x10050002  // server -> client, newest id and the messages after the given one, per channel
+#define MAGIC_CHANNEL_STRUCTURE         0x10050003  // server -> logged-in clients, the channel tree with keys, after it changed
 
 // --- Presence (0x06) -----------------------------------------------------------
 #define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, active/inactive users list

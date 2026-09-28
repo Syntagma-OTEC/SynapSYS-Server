@@ -101,6 +101,10 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         }
         res["mappings"] = mappings;
         secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 0, res);
+
+        // After the answer, so the admin's client has its mappings before the
+        // tree they describe arrives.
+        ctx.messageController.broadcastChannelStructure();
     } else {
         res["success"] = false;
         res["error"] = errorReason;

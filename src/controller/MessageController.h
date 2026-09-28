@@ -193,6 +193,15 @@ namespace synapsys::controller {
         void broadcastBulkMove(const QJsonObject& payload);
 
         /**
+         * @brief Sends the channel tree, keys included, to every logged-in client.
+         *
+         * Called after a channel batch succeeds. Without it the admin who
+         * made a channel had no key for it until they logged in again, and
+         * everyone else did not see it at all.
+         */
+        void broadcastChannelStructure();
+
+        /**
          * @brief Finds which channel a message belongs to.
          * @param messageId The message to look up.
          * @return The channel id, empty if there is no such message.
@@ -240,7 +249,12 @@ namespace synapsys::controller {
         void saveMessage(const std::string &message);
 
         /**
-         * @brief Broadcasts a JSON payload to all connected clients.
+         * @brief Sends a JSON payload to every logged-in client.
+         *
+         * Logged in, not merely connected: a connection is registered at the
+         * handshake, and a peer that never authenticates must not receive
+         * channel traffic or keys.
+         *
          * @param payload JSON payload to broadcast.
          * @param magic Protocol message identifier.
          */

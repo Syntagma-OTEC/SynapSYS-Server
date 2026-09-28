@@ -3,6 +3,7 @@
 #include "../model/Role.h"
 #include "../network/IdentityFingerprint.h"
 #include "../utils/FileLogger.h"
+#include <unordered_set>
 #include <unistd.h>
 #include <iostream>
 #include <chrono>
@@ -634,11 +635,17 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
 }
 
 void ConsoleController::sendToAll(quint32 magic, const QJsonObject& payload) {
+    // Announcements are for the people on the server, not for connections
+    // that have only completed the handshake.
     std::vector<std::shared_ptr<model::ClientChannel>> snapshot;
     {
         std::lock_guard<std::mutex> lock(context.mutex);
-        for (auto& [sock, channel] : context.channels) {
-            if (channel && channel->usable()) snapshot.push_back(channel);
+        std::unordered_set<SocketType> seen;
+        for (const auto& client : context.clients) {
+            if (!seen.insert(client.socket).second) continue;
+            auto it = context.channels.find(client.socket);
+            if (it != context.channels.end() && it->second && it->second->usable())
+                snapshot.push_back(it->second);
         }
     }
 

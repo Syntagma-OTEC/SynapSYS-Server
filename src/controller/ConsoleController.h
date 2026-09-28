@@ -245,7 +245,7 @@ namespace synapsys::controller {
         model::User resolveUser(const QString& name);
 
         /**
-         * @brief Sends one frame to every usable connection.
+         * @brief Sends one frame to every logged-in connection.
          * @param magic   Frame type.
          * @param payload Frame body.
          */
