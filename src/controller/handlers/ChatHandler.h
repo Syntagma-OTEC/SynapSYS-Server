@@ -47,6 +47,23 @@ namespace synapsys::controller {
         /** @brief Returns a page of channel history, resolving author names in one batched lookup. */
         void handleMessageHistoryRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
 
+        /**
+         * @brief Tells a client what arrived in each channel after the point it last read.
+         *
+         * The client sends its own read positions and gets back, per channel,
+         * the newest message id and up to a hundred messages after the position
+         * it gave. Nothing about the request is stored: where a user has read
+         * up to never leaves their machine.
+         */
+        void handleChannelUnreadQuery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
+        /**
+         * @brief Returns messages by id, for reply previews whose parent is not loaded.
+         *
+         * Up to fifty ids; the ones that do not exist come back under "missing".
+         */
+        void handleMessageLookup(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
         /** @brief Edits a message. Ownership is enforced by the database filter. */
         void handleMessageEdit(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
 

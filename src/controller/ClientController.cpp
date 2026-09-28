@@ -174,6 +174,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_UPDATE:
         case MAGIC_UPDATE_BIN:              return MAGIC_UPDATE_RESPONSE;
         case MAGIC_CHANNEL_UPDATE:          return MAGIC_CHANNEL_RESPONSE;
+        case MAGIC_CHANNEL_UNREAD_QUERY:    return MAGIC_CHANNEL_UNREAD_RESPONSE;
+        case MAGIC_MSG_LOOKUP:              return MAGIC_MSG_LOOKUP_RESPONSE;
         case MAGIC_RECOVERY_REQUEST:
         case MAGIC_RECOVERY_VERIFY:         return MAGIC_RECOVERY_RESPONSE;
         case MAGIC_BACKUP_RECOVERY:         return MAGIC_BACKUP_RECOVERY_RESPONSE;
@@ -268,6 +270,8 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
+        case MAGIC_CHANNEL_UNREAD_QUERY:   chat_.handleChannelUnreadQuery(messageStr, socket, secureLayer.get());                break;
+        case MAGIC_MSG_LOOKUP:             chat_.handleMessageLookup(messageStr, socket, secureLayer.get());                     break;
         case MAGIC_MSG_EDIT:               chat_.handleMessageEdit(messageStr, socket, secureLayer.get());                       break;
         case MAGIC_MSG_DELETE:             chat_.handleMessageDelete(messageStr, socket, secureLayer.get());                     break;
         case MAGIC_MSG_BULK_DELETE:        chat_.handleMessageBulkDelete(messageStr, socket, client, secureLayer.get());         break;

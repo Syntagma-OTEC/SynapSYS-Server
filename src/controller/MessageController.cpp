@@ -262,6 +262,18 @@ std::vector<Message> MessageController::returnChannelHistory(const QString& chan
     return msgDb.fetchMessagesByChannel(channelIdStr, before, limit);
 }
 
+std::vector<Message> MessageController::returnMessagesAfter(const QString& channelIdStr, const QString& after, int limit, bool& more) {
+    return msgDb.fetchMessagesAfter(channelIdStr, after, limit, more);
+}
+
+QString MessageController::returnNewestMessageId(const QString& channelIdStr) {
+    return msgDb.newestMessageId(channelIdStr);
+}
+
+std::vector<Message> MessageController::returnMessagesByIds(const QVector<int64_t>& ids) {
+    return msgDb.fetchMessagesByIds(ids);
+}
+
 bool MessageController::sendSecure(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, quint8 status, const QJsonObject& payload) {
     if (!secureLayer) {
         qWarning() << "No SecureLayer for socket" << clientSocket << "- skipping send";

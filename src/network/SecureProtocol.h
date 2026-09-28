@@ -56,7 +56,9 @@
 
 // --- Channels (0x05) ----------------------------------------------------------
 #define MAGIC_CHANNEL_UPDATE            0x00050001  // client -> server
+#define MAGIC_CHANNEL_UNREAD_QUERY      0x00050002  // client -> server, per channel: what arrived after a given message. Nothing is stored
 #define MAGIC_CHANNEL_RESPONSE          0x10050001  // server -> client
+#define MAGIC_CHANNEL_UNREAD_RESPONSE   0x10050002  // server -> client, newest id and the messages after the given one, per channel
 
 // --- Presence (0x06) -----------------------------------------------------------
 #define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, active/inactive users list
@@ -81,6 +83,8 @@
 #define MAGIC_MSG_BULK_MOVE              0x00CC0004  // client -> server
 #define MAGIC_MSG_BULK_DELETE_BROADCAST  0x20CC0003  // server -> clients
 #define MAGIC_MSG_BULK_MOVE_BROADCAST    0x20CC0004  // server -> clients
+#define MAGIC_MSG_LOOKUP                 0x00CC0005  // client -> server, messages by id, for reply previews
+#define MAGIC_MSG_LOOKUP_RESPONSE        0x10CC0005  // server -> client
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID

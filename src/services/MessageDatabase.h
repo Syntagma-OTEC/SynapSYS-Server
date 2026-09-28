@@ -97,6 +97,35 @@ namespace synapsys::services {
         );
 
         /**
+         * @brief Fetches the messages in a channel that came after a given one.
+         * @param channelIdStr Channel to fetch from.
+         * @param after Snowflake id cursor: only messages newer than this.
+         * @param limit Most messages to return.
+         * @param more Set to whether there were more than @p limit.
+         * @return The messages, oldest first.
+         */
+        std::vector<Message> fetchMessagesAfter(
+            const QString& channelIdStr,
+            const QString& after,
+            int limit,
+            bool& more
+        );
+
+        /**
+         * @brief The id of the newest message in a channel.
+         * @param channelIdStr The channel.
+         * @return The id, empty if the channel has no messages.
+         */
+        QString newestMessageId(const QString& channelIdStr);
+
+        /**
+         * @brief Fetches messages by id, whatever channel they are in.
+         * @param ids The ids wanted.
+         * @return The ones that exist, in no particular order.
+         */
+        std::vector<Message> fetchMessagesByIds(const QVector<int64_t>& ids);
+
+        /**
          * @brief Creates a new category.
          * @param name Name of the category.
          * @return ID of the newly created category.

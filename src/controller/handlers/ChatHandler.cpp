@@ -16,6 +16,34 @@
 
 namespace synapsys::controller {
 
+namespace {
+    // Author names and roles are resolved at read time, from user_id, in one
+    // batched lookup rather than one per message.
+    QJsonArray messagesToJson(ServerContext& ctx, std::vector<Message>& messages) {
+        QSet<uint64_t> authorIds;
+        for (const auto& msg : messages)
+            if (msg.userId() != 0) authorIds.insert(msg.userId());
+
+        QHash<uint64_t, User> authors = ctx.userDatabase.getUsersByIds(authorIds);
+
+        QJsonArray msgArray;
+        for (auto& msg : messages) {
+            auto it = authors.find(msg.userId());
+            if (it != authors.end()) {
+                msg.setUsername(it->username());
+                msg.setAuthorRole(it->role());
+            }
+            msgArray.append(msg.toJsonObject());
+        }
+        return msgArray;
+    }
+
+    bool isMessageId(const QString& s) {
+        bool ok = false;
+        return !s.isEmpty() && s.toLongLong(&ok) > 0 && ok;
+    }
+}
+
 ChatHandler::ChatHandler(ServerContext& context)
     : ctx(context) {}
 
@@ -95,31 +123,97 @@ void ChatHandler::handleMessageHistoryRequest(const std::string& message, Socket
     int limit = obj.value("limit").toInt(50);
 
     auto messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
-
-    // Resolve display usernames from user_id at read time, one batched lookup insteadl of one getUserAnyStatus per message.
-    QSet<uint64_t> authorIds;
-    for (const auto& msg : messages)
-        if (msg.userId() != 0) authorIds.insert(msg.userId());
-
-    QHash<uint64_t, User> authors = ctx.userDatabase.getUsersByIds(authorIds);
-
-    QJsonArray msgArray;
-    for (auto& msg : messages) {
-        auto it = authors.find(msg.userId());
-        if (it != authors.end()) {
-            msg.setUsername(it->username());
-            msg.setAuthorRole(it->role());
-        }
-        msgArray.append(msg.toJsonObject());
-    }
+    const int returned = static_cast<int>(messages.size());
 
     QJsonObject payload;
     payload["channelId"] = channelId;
-    payload["messages"] = msgArray;
-    payload["hasMore"] = (static_cast<int>(messages.size()) == std::min(limit, 100));
+    payload["messages"] = messagesToJson(ctx, messages);
+    payload["hasMore"] = (returned == std::min(limit, 100));
     payload["before"] = before;
 
     secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 0, payload);
+}
+
+void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_UNREAD_RESPONSE)) return;
+
+    static constexpr int kMaxChannels   = 200;
+    static constexpr int kMaxPerChannel = 100;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject() || !doc.object()["channels"].isArray()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+
+    const QJsonArray requested = doc.object()["channels"].toArray();
+    if (requested.size() > kMaxChannels) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 1, {{"error", "TOO_MANY_CHANNELS"}});
+        return;
+    }
+
+    QJsonArray result;
+    for (const QJsonValue& v : requested) {
+        const QJsonObject entry = v.toObject();
+        const QString channelId = entry["channelId"].toString();
+        const QString after     = entry["after"].toString();
+        if (!isMessageId(channelId)) continue;
+
+        QJsonObject out;
+        out["channelId"] = channelId;
+        out["newestId"]  = ctx.messageController.returnNewestMessageId(channelId);
+
+        // No position means the client has never read this channel; it only
+        // needs the newest id to start from.
+        bool more = false;
+        std::vector<Message> messages;
+        if (isMessageId(after))
+            messages = ctx.messageController.returnMessagesAfter(channelId, after, kMaxPerChannel, more);
+
+        out["messages"] = messagesToJson(ctx, messages);
+        out["more"]     = more;
+        result.append(out);
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 0, {{"channels", result}});
+}
+
+void ChatHandler::handleMessageLookup(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_MSG_LOOKUP_RESPONSE)) return;
+
+    static constexpr int kMaxIds = 50;
+
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject() || !doc.object()["ids"].isArray()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_LOOKUP_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+
+    const QJsonArray requested = doc.object()["ids"].toArray();
+    if (requested.size() > kMaxIds) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_LOOKUP_RESPONSE, 1, {{"error", "TOO_MANY_IDS"}});
+        return;
+    }
+
+    QVector<int64_t> ids;
+    QSet<QString> wanted;
+    for (const QJsonValue& v : requested) {
+        const QString id = v.toString();
+        if (!isMessageId(id) || wanted.contains(id)) continue;
+        wanted.insert(id);
+        ids.append(id.toLongLong());
+    }
+
+    auto messages = ctx.messageController.returnMessagesByIds(ids);
+    for (const auto& msg : messages) wanted.remove(msg.id());
+
+    QJsonArray missing;
+    for (const QString& id : wanted) missing.append(id);
+
+    QJsonObject payload;
+    payload["messages"] = messagesToJson(ctx, messages);
+    payload["missing"]  = missing;
+    secureLayer->sendSecure(clientSocket, MAGIC_MSG_LOOKUP_RESPONSE, 0, payload);
 }
 
 void ChatHandler::handleMessageEdit(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {

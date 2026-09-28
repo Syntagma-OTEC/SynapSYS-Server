@@ -110,6 +110,30 @@ namespace synapsys::controller {
         std::vector<Message> returnChannelHistory(const QString& channelIdStr, const QString& before = {}, int limit = 50);
 
         /**
+         * @brief The messages in a channel after a given one.
+         * @param channelIdStr Channel identifier.
+         * @param after Message id to read forward from.
+         * @param limit Largest number of messages to return.
+         * @param more Set to whether there were more than @p limit.
+         * @return The messages, oldest first.
+         */
+        std::vector<Message> returnMessagesAfter(const QString& channelIdStr, const QString& after, int limit, bool& more);
+
+        /**
+         * @brief The newest message id in a channel.
+         * @param channelIdStr Channel identifier.
+         * @return The id, empty if the channel is empty.
+         */
+        QString returnNewestMessageId(const QString& channelIdStr);
+
+        /**
+         * @brief Messages by id, from any channel.
+         * @param ids The ids wanted.
+         * @return The ones that exist.
+         */
+        std::vector<Message> returnMessagesByIds(const QVector<int64_t>& ids);
+
+        /**
          * @brief Replaces a message's text and marks it edited.
          * @param messageId The message to change.
          * @param newContent The replacement text.

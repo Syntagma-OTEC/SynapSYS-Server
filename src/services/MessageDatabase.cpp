@@ -1,10 +1,12 @@
 #include "MessageDatabase.h"
 #include "../utils/dotenv.h"
+#include <bsoncxx/builder/basic/array.hpp>
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/builder/stream/document.hpp>
 #include <bsoncxx/types.hpp>
 #include <mongocxx/client.hpp>
 #include <mongocxx/options/find.hpp>
+#include <algorithm>
 #include <chrono>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -81,6 +83,21 @@ namespace {
         if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
             return QString::number(static_cast<qint64>(e.get_int64().value));
         return {};
+    }
+
+    Message messageFromDoc(const bsoncxx::document::view& doc) {
+        Message msg(
+            getStr(doc, "username"), getStr(doc, "content"),
+            getDate(doc, "timestamp"), getStr(doc, "channelId")
+        );
+
+        msg.setId(getIdStr(doc));
+        msg.setUserId(getU64(doc, "user_id"));
+        msg.setEdited(getBool(doc, "edited"));
+        msg.setDeleted(getBool(doc, "deleted"));
+        if (auto editedAt = getDate(doc, "editedAt"); editedAt.isValid())
+            msg.setEditedAt(editedAt);
+        return msg;
     }
 
     uint32_t generateChannelKey() {
@@ -278,28 +295,83 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
             )));
         }
 
+        // Newest first, so the limit keeps the page nearest the cursor rather
+        // than the oldest messages in the channel, then turned back around.
         mongocxx::options::find opts{};
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-        opts.sort(make_document(kvp("timestamp", 1)));
+        opts.sort(make_document(kvp("_id", -1)));
         opts.limit(static_cast<int64_t>(limit));
 #pragma GCC diagnostic pop
 
         std::vector<Message> messages;
-        for (const auto& doc : coll.find(filterDoc.view(), opts)) {
-            Message msg(
-                getStr(doc, "username"), getStr(doc, "content"),
-                getDate(doc, "timestamp"), getStr(doc, "channelId")
-            );
+        for (const auto& doc : coll.find(filterDoc.view(), opts))
+            messages.push_back(messageFromDoc(doc));
+        std::reverse(messages.begin(), messages.end());
+        return messages;
+    });
+}
 
-            msg.setId(getIdStr(doc));
-            msg.setUserId(getU64(doc, "user_id"));
-            msg.setEdited(getBool(doc, "edited"));
-            msg.setDeleted(getBool(doc, "deleted"));
-            if (auto editedAt = getDate(doc, "editedAt"); editedAt.isValid())
-                msg.setEditedAt(editedAt);
-            messages.push_back(msg);
+std::vector<Message> MessageDatabase::fetchMessagesAfter(const QString& channelIdStr, const QString& after, int limit, bool& more) {
+    more = false;
+    int64_t afterId = 0;
+    if (channelIdStr.isEmpty() || !parseId(after, afterId) || limit <= 0) return {};
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        auto filter = make_document(
+            kvp("channelId", channelIdStr.toStdString()),
+            kvp("_id", make_document(kvp("$gt", asB64(afterId))))
+        );
+
+        // One past the limit, to know whether there were more without counting.
+        mongocxx::options::find opts{};
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+        opts.sort(make_document(kvp("_id", 1)));
+        opts.limit(static_cast<int64_t>(limit) + 1);
+#pragma GCC diagnostic pop
+
+        std::vector<Message> messages;
+        for (const auto& doc : coll.find(filter.view(), opts))
+            messages.push_back(messageFromDoc(doc));
+        if (static_cast<int>(messages.size()) > limit) {
+            messages.resize(static_cast<size_t>(limit));
+            more = true;
         }
+        return messages;
+    });
+}
+
+QString MessageDatabase::newestMessageId(const QString& channelIdStr) {
+    if (channelIdStr.isEmpty()) return {};
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
+        auto filter = make_document(kvp("channelId", channelIdStr.toStdString()));
+
+        mongocxx::options::find opts{};
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+        opts.sort(make_document(kvp("_id", -1)));
+        opts.projection(make_document(kvp("_id", 1)));
+#pragma GCC diagnostic pop
+
+        auto result = coll.find_one(filter.view(), opts);
+        return result ? getIdStr(result->view()) : QString();
+    });
+}
+
+std::vector<Message> MessageDatabase::fetchMessagesByIds(const QVector<int64_t>& ids) {
+    if (ids.isEmpty()) return {};
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        bsoncxx::builder::basic::array idArray;
+        for (int64_t id : ids) idArray.append(bsoncxx::types::b_int64{id});
+
+        auto filter = make_document(kvp("_id", make_document(kvp("$in", idArray))));
+
+        std::vector<Message> messages;
+        for (const auto& doc : coll.find(filter.view()))
+            messages.push_back(messageFromDoc(doc));
         return messages;
     });
 }
