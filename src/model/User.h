@@ -177,7 +177,7 @@ namespace synapsys::model {
             if (avatar == AvatarField::Inline)
                 obj["profilePicture"] = profilePicture_;
             obj["role"]       = role_;
-            obj["createdAt"]  = createdAt_.toString(Qt::ISODate);
+            obj["createdAt"]  = createdAt_.toUTC().toString(Qt::ISODateWithMs);
             obj["isActive"]   = isActive_;
             obj["dmMailboxOn"]= dmMailboxOn_;
             obj["mustChangePassword"] = mustChangePassword_;

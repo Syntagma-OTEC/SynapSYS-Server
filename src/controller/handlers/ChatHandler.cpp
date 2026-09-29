@@ -268,7 +268,7 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
     broadcast["messageId"]  = messageId;
     broadcast["channelId"]  = channelId;
     broadcast["content"]    = newContent;
-    broadcast["editedAt"]   = QDateTime::currentDateTime().toString(Qt::ISODate);
+    broadcast["editedAt"]   = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     ctx.messageController.broadcastMessageEdit(broadcast);
 }
 

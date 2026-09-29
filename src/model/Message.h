@@ -111,12 +111,15 @@ namespace synapsys::model {
             obj["userId"] = QString::number(userId_);
             obj["username"] = username_;
             obj["content"] = content_;
-            obj["timestamp"] = timestamp_.toString(Qt::ISODate);
+            // An instant, in UTC with its "Z", never a wall-clock time: without
+            // a zone every reader took it as their own local time, and saw the
+            // server's clock instead of theirs.
+            obj["timestamp"] = timestamp_.toUTC().toString(Qt::ISODateWithMs);
             obj["authorRole"] = authorRole_;
             obj["edited"] = edited_;
             obj["deleted"] = deleted_;
             if (!channelId_.isEmpty()) obj["channelId"] = channelId_;
-            if (edited_ && editedAt_.isValid()) obj["editedAt"] = editedAt_.toString(Qt::ISODate);
+            if (edited_ && editedAt_.isValid()) obj["editedAt"] = editedAt_.toUTC().toString(Qt::ISODateWithMs);
             return obj;
         }
 
