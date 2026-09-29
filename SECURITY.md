@@ -81,6 +81,23 @@ message on it, and cannot read any direct message.** If you are self-hosting,
 you are that operator. If you are joining someone else's server, you are
 trusting them with your channel messages.
 
+### Private channels are private from members, not from the operator
+
+Roles decide who sees which channel, and the server enforces it: a channel an
+account may not view is left out of its channel tree, key included, and its
+messages, history, unread counts, typing and files are never sent to that
+account. The client hides what a role does not allow as well, but that is
+convenience; the server's check is the one that counts.
+
+None of this changes the encryption. A private channel is exactly as readable
+to the operator as a public one, and so it is to anyone holding the
+Administrator permission, to which overwrites do not apply.
+
+**Manage Roles and Manage Permissions together amount to access to every
+channel.** A holder of both can allow a role below their own into a private
+channel and then give themselves that role. Give that pair only to people you
+would let read everything.
+
 ### What is stored on your own device
 
 Under your user data directory, sealed at rest with XSalsa20-Poly1305 under a
@@ -119,7 +136,7 @@ Use a backup code if you have one. Use the seed phrase when you do not.
 
 Accounts registered before this shipped have no backup-code wraps, so for them
 both paths behave like the seed phrase. Generating a new set of codes from
-Edit Profile -> Security fixes that: the wraps are written from the fresh codes,
+Settings -> Profile & Settings -> Security fixes that: the wraps are written from the fresh codes,
 and backup-code recovery starts preserving messages from then on.
 
 Conversations opened in **ephemeral mode** are never written to disk — they
@@ -179,7 +196,8 @@ restore direct messages there. On any other device a recovery still starts from
 an empty vault - there is no cross-device sync of DM history.
 
 **Metadata is not protected.** Who talks to whom, when, how often, presence,
-and channel membership are all visible to the server.
+and channel membership are all visible to the server. Every account's roles are
+visible to every other account.
 
 ---
 

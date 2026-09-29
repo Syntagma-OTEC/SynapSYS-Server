@@ -15,8 +15,8 @@ cannot read any direct message.** Both statements matter; see
 |---|---|
 | Qt 6 (Core, Gui, Network, Sql) | Framework |
 | libsodium | Cryptography |
-| MariaDB / MySQL | Accounts, keys, DM mailboxes |
-| MongoDB | Messages, channels, categories |
+| MariaDB / MySQL | Accounts, roles and permissions, keys, DM mailboxes |
+| MongoDB | Messages, channels, categories, attachments |
 | mongo-cxx-driver | MongoDB access |
 | ncurses | Operator console |
 | Qt MySQL driver plugin | Runtime only (`libqt6sql6-mysql` on Debian/Ubuntu) |
@@ -54,16 +54,27 @@ cmake --preset linux-release && cmake --build --preset linux-release
    startup log prints your identity fingerprint — publish it so users can
    verify it on first connect.
 
-4. **Create invites.** Registration is invite-only. In the console:
+4. **Log in as the owner.** On a first start with no accounts, the server
+   creates the account `admin`, gives it the Owner role and prints a one-time
+   password to the console — to the screen only, never to `LOG_FILE`. Log in
+   with it from the client; nothing else works until you have chosen your own
+   password. Generate backup codes right after, from Settings → Profile &
+   Settings → Security. The username can be changed like any other.
+
+5. **Create invites.** Registration is invite-only. In the console:
    ```
-   /invite
+   /invite [hours]
    ```
+   or from the client, Administration → Create Invite, for anyone whose roles
+   include Create Invites.
 
 ## Configuration
 
 | Key | Default | Notes |
 |---|---|---|
 | `PORT` | `1644` | Listen port |
+| `WORKER_THREADS` | `16` | Threads that run request handlers. Above the core count on purpose: handlers block on Argon2 and the databases. |
+| `HEADLESS` | `0` | `1` runs without the ncurses console even with a terminal. Without one it goes headless on its own. |
 | `MAX_CLIENTS` | `200` | Concurrent connections. Connections beyond it are refused with an error the client shows. |
 | `MAX_CONNECTIONS_PER_ADDRESS` | `32` | Connections one address may hold at once, so a single host cannot use up `MAX_CLIENTS` on its own. Raise it behind a proxy or NAT that many users share. |
 | `PRELOGIN_TIMEOUT_SECS` | `30` | A connection that has not logged in by then is dropped. Logged-in connections are never timed out; TCP keepalive finds the dead ones. |
@@ -81,17 +92,69 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `KLIPY_API_KEY` | empty | GIF search via KLIPY; empty turns it off. Get one at klipy.com/developers |
 | `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
 | `KLIPY_LOCALE` | empty | Regional results, e.g. `de_DE`; empty for KLIPY's default |
+| `LOG_FILE` | empty | Also log to this file; empty keeps logging to the console only |
+| `LOG_MAX_MB` | `16` | Size at which the log file is rotated |
+| `LOG_KEEP` | `5` | Rotated files kept, as `<LOG_FILE>.1` onwards |
 
 ## Console
 
 | Command | Effect |
 |---|---|
 | `/help` | List commands |
-| `/clients` | Show connected users |
-| `/invite` | Generate a single-use registration code |
+| `/status` | Uptime, connections and workers |
+| `/clients` | Connected clients |
+| `/users [filter]` | Registered accounts |
+| `/whois <user>` | One account in detail, with its roles |
+| `/msg <user> <msg>` | System message to one user |
 | `/broadcast <msg>` | Message every connected client |
-| `/kick <user>` | Disconnect a user |
-| `/shutdown` | Graceful shutdown |
+| `/kick <user>` | Disconnect every session of a user |
+| `/ban <user>`, `/unban <user>` | Deactivate or reactivate an account |
+| `/roles` | The roles and their permissions |
+| `/promote <user> <role>` | Give a user a role, by name |
+| `/demote <user> <role>` | Take a role away |
+| `/owner <user>` | Make a user the owner, taking it from the current one |
+| `/forcepw <user>` | Require a new password at next login |
+| `/invite [hours]` | Single-use registration code |
+| `/invites`, `/revoke <code>` | List codes; withdraw an unused one |
+| `/lockouts`, `/unlock <key>` | Rate-limited usernames and addresses; clear one |
+| `/channels` | The channel tree |
+| `/fingerprint` | The server identity fingerprint |
+| `/clear` | Clear the log pane |
+| `/shutdown [secs] [reason]` | Warn clients, then shut down |
+
+The console acts with the server's own authority: it is not bound by the role
+hierarchy below, and it is the way to hand the owner role on.
+
+## Roles and permissions
+
+Discord-style: every account holds `@everyone` plus any roles it has been given,
+and its permissions are the union of theirs.
+
+- **Owner** is held by exactly one account and holds every permission. Nobody
+  can act on the owner, and the role cannot be given away from the client — only
+  `/owner` moves it. Its holder may rename and recolour it; nothing else about
+  it changes.
+- **@everyone** is every account. Only its permissions can be edited; the
+  default is view channels, send messages and attach files.
+- **Administrator** and **Moderator** are seeded on first start (and from the
+  old `users.role` column on upgrade, where the oldest administrator becomes the
+  owner). They are ordinary roles after that: edit, reorder or delete them.
+
+Server-wide permissions: Administrator (everything, and channel overwrites stop
+applying), Manage Roles, Manage Channels, Manage Permissions, Create Invites,
+Kick, Ban, Delete Accounts, View Account IDs. Per channel: View Channel, Send
+Messages, Attach Files, Mention @everyone, Manage Messages.
+
+**Overwrites** allow or deny the per-channel permissions for one role on a
+category or a channel. A channel's overwrite outweighs its category's, and a
+role's outweighs `@everyone`'s. Denying View Channel to `@everyone` and allowing
+it to a role makes a private channel: the server leaves it, and its key, out of
+everyone else's channel tree and sends them nothing from it.
+
+**The hierarchy** is by position. An account acts only on people and roles below
+its highest role, and grants only permissions it holds itself. Every rule is
+checked on the server; the client hides what does not apply, but that is only
+convenience.
 
 ## Operating notes
 
@@ -100,31 +163,43 @@ Existing databases adopt the baseline with no manual step. Migrations are not
 atomic — MariaDB commits DDL implicitly — so if one fails the server refuses to
 start rather than serve a half-migrated schema. Back up before upgrading.
 
-**Presence broadcasts scale poorly.** The full roster, including base64 avatars,
-is sent to every client on every join and leave. This is O(N²) in bandwidth and
-is a known issue for larger instances.
+**Presence broadcasts scale poorly.** The full roster is sent to every client
+on every join, leave and profile or role change. It carries each account's
+avatar and banner by hash only — clients fetch a picture once and cache it —
+but the roster itself is still O(N²) in bandwidth, a known issue for larger
+instances.
 
-**Logs are not persisted.** The console keeps a 1000-line in-memory buffer and
-nothing else. Capture stdout if you need a record.
+**Logs** go to the console, which keeps a 1000-line in-memory buffer. Set
+`LOG_FILE` for a persistent, rotated copy.
 
 ## Repository layout
 
 ```
 src/
-  controller/    ClientController (per-connection lifecycle), CommandController
-                 (request handlers), ConsoleController (TUI), PresenceController
-  network/       Sockets, secure transport, server identity
-  services/      UserDatabase (MariaDB pool), MessageDatabase (MongoDB),
-                 SchemaMigrations, RateLimiter, InviteCodeService
+  controller/    ClientController (per-connection dispatch), MessageController
+                 (channel tree, per-user visibility, broadcasts),
+                 PresenceController (roster), ConsoleController (TUI)
+    handlers/    One per request family: auth, chat, DMs, attachments, GIFs,
+                 moderation, roles, recovery
+  network/       Reactor, sockets, secure transport, server identity
+  services/      UserDatabase (MariaDB pool), RoleService, MessageDatabase and
+                 AttachmentDatabase (MongoDB), GifSearch, SchemaMigrations,
+                 RateLimiter, InviteCodeService
   model/         Shared data types (also mirrored in the client repo)
-  utils/         Helpers, dotenv
+  utils/         Helpers, image normalisation, dotenv
 tools/           idKeygen
 tests/           Qt Test suite, run via ctest
 ```
 
-`src/network/SecureProtocol.h`, `src/network/IdentityFingerprint.h` and
-`src/utils/CoreUtils.h` are kept **byte-identical** to their copies in the
-client repository. Change one, change the other.
+These are kept **byte-identical** to their copies in the client repository:
+
+- `src/network/SecureProtocol.h`, `SecureLayer.h`, `SocketCompat.h`,
+  `IdentityFingerprint.h`
+- `src/model/Role.h`, `src/model/Message.h`
+- `src/utils/CoreUtils.h`
+
+Change one, change the other. `src/model/User.h` is mirrored too, differing
+only in how `createdAt` is serialised.
 
 ## Licence
 
