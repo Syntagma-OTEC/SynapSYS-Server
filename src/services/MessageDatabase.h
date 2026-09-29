@@ -198,6 +198,13 @@ namespace synapsys::services {
          */
         QString getChannelIdForMessage(const QString& messageId);
 
+        /**
+         * @brief Whether a channel with this id exists.
+         * @param channelId The id.
+         * @return true if there is such a channel.
+         */
+        bool channelExists(uint64_t channelId);
+
     private:
 
         /**

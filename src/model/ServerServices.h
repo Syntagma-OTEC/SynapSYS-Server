@@ -57,6 +57,12 @@ namespace synapsys::model {
 
         /** @brief Throttles GIF searches and file requests per user. */
         RateLimiter& gifLimiter;
+
+        /** @brief Throttles channel messages per user, so one account cannot flood everyone. */
+        RateLimiter& chatLimiter;
+
+        /** @brief Throttles typing notices per user; past the limit they are dropped. */
+        RateLimiter& typingLimiter;
     };
 }
 

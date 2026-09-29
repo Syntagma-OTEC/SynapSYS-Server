@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unistd.h>
 #include "../network/SecureLayer.h"
 #include "../model/User.h"
@@ -102,6 +103,7 @@ namespace synapsys::model {
         std::vector<Client> clients;                                                ///< List of currently connected clients.
         std::vector<SocketType> sockets;                                            ///< List of active socket descriptors.
         std::unordered_map<SocketType, std::shared_ptr<ClientChannel>> channels;    ///< Descriptor and session crypto per connected socket.
+        std::unordered_map<std::string, int> connectionsPerAddress;                 ///< Open connections by peer address, for the per-address cap.
         std::mutex mutex;                                                           ///< Mutex to protect concurrent access to server state.
         std::atomic<bool> shuttingDown{false};                                    ///< Indicates if the serer is shutting down.
 

@@ -5,6 +5,7 @@
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
 
+#include <algorithm>
 #include <mutex>
 #include <QDateTime>
 #include <QHash>
@@ -55,10 +56,28 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     if (doc.isNull() || !doc.isObject()) return;
     QJsonObject obj = doc.object();
 
+    // Every message counts, accepted or not: what is being bounded is how
+    // often one account can make the server store and broadcast.
+    const QString limiterKey = QString::number(client.user.userId());
+    if (!ctx.services.chatLimiter.isAllowed(limiterKey)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
+            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", ctx.services.chatLimiter.secondsUntilUnlocked(limiterKey)}});
+        return;
+    }
+    ctx.services.chatLimiter.recordFailure(limiterKey);
+
     const QString content = obj["content"].toString();
     if (!isAcceptableChatContent(content)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
             {{"error", content.size() > kMaxChatContentLength ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"}});
+        return;
+    }
+
+    // A channel that exists. Anything else would be stored under a name no
+    // client can open and broadcast to everyone regardless.
+    const QString channelId = obj["channelId"].toString();
+    if (!isMessageId(channelId) || !ctx.messageController.channelExists(channelId.toULongLong())) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "CHANNEL_NOT_FOUND"}});
         return;
     }
 
@@ -83,7 +102,7 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
-    Message msg(client.user.username(), content, obj["channelId"].toString());
+    Message msg(client.user.username(), content, channelId);
     msg.setUserId(authorId);
     // Live rather than cached: this role is stored with the message, so a
     // stale one is wrong in the history for good, not just on screen.
@@ -146,7 +165,8 @@ void ChatHandler::handleMessageHistoryRequest(const std::string& message, Socket
     QJsonObject obj = doc.object();
     QString channelId = obj["channelId"].toString();
     QString before = obj["before"].toString();
-    int limit = obj.value("limit").toInt(50);
+    // Zero would mean "no limit" to the database.
+    const int limit = std::clamp(obj.value("limit").toInt(50), 1, 100);
 
     auto messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
     const int returned = static_cast<int>(messages.size());
@@ -281,6 +301,14 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
         return;
     }
 
+    // The channel the message is actually in, not the one the request
+    // named: the broadcast tells every client where to apply the change.
+    const QString actualChannel = ctx.messageController.getChannelIdForMessage(messageId);
+    if (actualChannel.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "MESSAGE_NOT_FOUND"}});
+        return;
+    }
+
     if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
         return;
@@ -288,7 +316,7 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
 
     QJsonObject broadcast;
     broadcast["messageId"]  = messageId;
-    broadcast["channelId"]  = channelId;
+    broadcast["channelId"]  = actualChannel;
     broadcast["content"]    = newContent;
     broadcast["editedAt"]   = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     ctx.messageController.broadcastMessageEdit(broadcast);
@@ -358,6 +386,8 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
         }
     }
 
+    const QString actualChannel = ctx.messageController.getChannelIdForMessage(messageId);
+
     if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
         return;
@@ -365,7 +395,7 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
 
     QJsonObject broadcast;
     broadcast["messageId"] = messageId;
-    broadcast["channelId"] = channelId;
+    broadcast["channelId"] = actualChannel.isEmpty() ? channelId : actualChannel;
     broadcast["hard"]      = ctx.state.hardDelete;
     ctx.messageController.broadcastMessageDelete(broadcast);
 }
@@ -378,6 +408,12 @@ void ChatHandler::handleTypingStatus(const std::string& message, SocketType clie
 
     QString channelId = doc.object()["channelId"].toString();
     if (channelId.isEmpty()) return;
+
+    // Dropped past the limit, without an answer: a typing notice is not
+    // something a client waits on, and a flood of them is a broadcast flood.
+    const QString limiterKey = QString::number(client.user.userId());
+    if (!ctx.services.typingLimiter.isAllowed(limiterKey)) return;
+    ctx.services.typingLimiter.recordFailure(limiterKey);
 
     QJsonObject payload;
     payload["channelId"] = channelId;

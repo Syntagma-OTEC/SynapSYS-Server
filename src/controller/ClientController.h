@@ -39,6 +39,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -49,10 +50,18 @@ namespace synapsys::controller {
 
 class ClientController {
 public:
+    /**
+     * @param clientSocket The accepted socket.
+     * @param context Shared server state, databases and services.
+     * @param manager Told when this client arrives and leaves.
+     * @param peerAddress The peer's address as accept() saw it, which is
+     *        also the key its connection is counted under.
+     */
     ClientController(
         SocketType clientSocket,
         ServerContext& context,
-        PresenceController* manager
+        PresenceController* manager,
+        const std::string& peerAddress
     );
 
     // Non-copyable: owns a live socket and per-connection crypto state.
@@ -86,6 +95,14 @@ public:
     void finish();
 
     /**
+     * @brief Whether a login has succeeded on this connection.
+     *
+     * Read by the reactor, from its own thread, to decide whether a silent
+     * connection is one that never got round to logging in.
+     */
+    bool loggedIn() const { return loggedIn_.load(std::memory_order_relaxed); }
+
+    /**
      * @brief Drives the connection from a thread of its own, blocking in recv().
      *
      * Reads until the client goes away, then closes and finishes. Equivalent
@@ -94,9 +111,6 @@ public:
     void run();
 
 private:
-    /** @brief Reads the peer's address, used for rate limiting by source. */
-    void resolvePeerAddress();
-
     /**
      * @brief Tries to complete the handshake from what is buffered.
      *
@@ -204,6 +218,9 @@ private:
 
     /** @brief Guards finish() against being run twice for one connection. */
     bool finished_ = false;
+
+    /** @brief Set once a login succeeds; see loggedIn(). */
+    std::atomic<bool> loggedIn_{false};
 };
 
 } // namespace synapsys::controller

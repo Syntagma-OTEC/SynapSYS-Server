@@ -21,6 +21,8 @@
 #include <QByteArray>
 #include <QDebug>
 #include <QtEndian>
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <stdexcept>
@@ -307,33 +309,45 @@ namespace synapsys::network {
 
             prepareSend(sock);
 
-            // One budget for the whole frame, not per write: a peer draining a
-            // byte at a time would keep resetting a per-write timeout and hold
-            // this worker forever.
-            const auto deadline = std::chrono::steady_clock::now()
-                                + std::chrono::seconds(kSendDeadlineSeconds);
+            // Two budgets. One for the whole frame, so a peer draining a byte
+            // at a time cannot keep resetting a per-write timeout; and one for
+            // progress, so a peer that takes nothing at all is given up on
+            // long before the frame budget runs out. A frame to a peer that
+            // has stopped reading blocks the thread sending it, and every
+            // broadcast reaches that peer in turn, so the second budget is
+            // what bounds how long one silent connection can stall the rest.
+            using namespace std::chrono;
+            const auto started  = steady_clock::now();
+            const auto deadline = started + seconds(kSendDeadlineSeconds);
+            auto lastProgress   = started;
+            const int stallSeconds = sendStallSeconds();
 
             size_t totalSent = 0;
             while (totalSent < static_cast<size_t>(packet.size())) {
-                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                      deadline - std::chrono::steady_clock::now()).count();
+                const auto now = steady_clock::now();
+                const auto left  = duration_cast<milliseconds>(deadline - now).count();
+                const auto stall = duration_cast<milliseconds>(lastProgress + seconds(stallSeconds) - now).count();
 
-                if (left <= 0 || !waitWritable(sock, static_cast<int>(left))) {
+                if (left <= 0 || stall <= 0) {
                     qWarning().nospace()
                         << "Secure send gave up on socket " << sock << " after " << totalSent
                         << " of " << packet.size() << " bytes: peer is not reading.";
-                    return abandon(sock, totalSent);
+                    return drop(sock);
                 }
+                // A wait that ends early is re-checked against both budgets
+                // above rather than treated as a failure.
+                if (!waitWritable(sock, static_cast<int>(std::min(left, stall)))) continue;
 
                 const long sent = platformSend(sock, packet.constData() + totalSent,
                                                packet.size() - totalSent);
                 if (sent > 0) {
                     totalSent += static_cast<size_t>(sent);
+                    lastProgress = steady_clock::now();
                     continue;
                 }
                 // Neither of these is an error: the socket filled up again
-                // between the wait and the write. The deadline above is what
-                // ends this loop, not a single write failing to make progress.
+                // between the wait and the write. The budgets above are what
+                // end this loop, not a single write failing to make progress.
                 if (sent < 0 && (sendInterrupted() || sendTimedOut())) continue;
 
                 qDebug() << "Secure send failed after " << totalSent << " bytes (recipient likely disconnected).";
@@ -349,6 +363,30 @@ namespace synapsys::network {
          * real link has to be able to finish one.
          */
         static constexpr int kSendDeadlineSeconds = 120;
+
+        /**
+         * @brief Longest a send waits for the peer to take a single byte.
+         *
+         * A real link, however slow, drains something every few seconds. One
+         * that drains nothing is dead or hostile, and the connection ends.
+         */
+        static constexpr int kDefaultSendStallSeconds = 15;
+
+        /**
+         * @brief The stall budget in force, in seconds.
+         * @return The value set with setSendStallSeconds, or the default.
+         */
+        static int sendStallSeconds() { return stallSeconds_.load(std::memory_order_relaxed); }
+
+        /**
+         * @brief Sets the stall budget for every layer in the process.
+         *
+         * For a server that wants it shorter, and for tests, which cannot
+         * afford to wait the default out.
+         *
+         * @param seconds The budget; anything below one is treated as one.
+         */
+        static void setSendStallSeconds(int seconds) { stallSeconds_.store(std::max(1, seconds), std::memory_order_relaxed); }
 
     private:
         /**
@@ -423,8 +461,26 @@ namespace synapsys::network {
             return false;
         }
 
+        /**
+         * @brief Ends a connection whose peer has stopped taking data.
+         *
+         * Both halves, so the reader on this side sees the end as well and
+         * the connection is torn down rather than left holding its slot with
+         * nothing ever arriving on it again.
+         *
+         * @param sock Socket the frame was being written to.
+         * @return false, always.
+         */
+        static bool drop(SocketType sock) {
+            shutdownBoth(sock);
+            return false;
+        }
+
         /** @brief Serialises sealing and writing, so frames leave in sequence order. */
         std::mutex sendMutex_;
+
+        /** @brief The stall budget, shared by every layer in the process. */
+        static inline std::atomic<int> stallSeconds_{kDefaultSendStallSeconds};
 
         /** @brief Which end of the connection this is. */
         Role role_;

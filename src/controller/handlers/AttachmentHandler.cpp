@@ -25,6 +25,18 @@ namespace {
     /** @brief Memory all connections together may hold in unfinished uploads. */
     constexpr qint64 kMaxStagedBytes = 256ll * 1024 * 1024;
 
+    /**
+     * @brief Most one user may have announced and not finished, across connections.
+     *
+     * Two full-size files at once. What is bounded here is a promise: an
+     * upload that is begun and never fed costs nothing until it is fed, but
+     * a user could begin many, and this is how many.
+     */
+    constexpr qint64 kMaxAnnouncedPerUser = 2 * kMaxAttachmentBytes + kAttachmentChunkBytes;
+
+    /** @brief How long an upload may go without a chunk before it is dropped. */
+    constexpr qint64 kUploadIdleMs = 120 * 1000;
+
     /** @brief How long a channel upload waits for the message that will name it. */
     constexpr qint64 kUnsentLifetimeSecs = 60 * 60;
 
@@ -53,13 +65,34 @@ namespace {
 }
 
 std::atomic<qint64> AttachmentHandler::stagedBytes_{0};
+QHash<uint64_t, qint64> AttachmentHandler::announcedByUser_;
+std::mutex AttachmentHandler::announcedMutex_;
 
 AttachmentHandler::AttachmentHandler(ServerContext& context)
     : ctx(context) {}
 
 AttachmentHandler::~AttachmentHandler() {
+    for (auto it = uploads_.cbegin(); it != uploads_.cend(); ++it) {
+        stagedBytes_.fetch_sub(it->received);
+        adjustAnnounced(it->owner, -it->size);
+    }
+}
+
+qint64 AttachmentHandler::adjustAnnounced(uint64_t owner, qint64 delta) {
+    std::lock_guard<std::mutex> lock(announcedMutex_);
+    qint64& total = announcedByUser_[owner];
+    total = std::max<qint64>(0, total + delta);
+    const qint64 now = total;
+    if (now == 0) announcedByUser_.remove(owner);
+    return now;
+}
+
+void AttachmentHandler::expireIdle() {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QStringList stale;
     for (auto it = uploads_.cbegin(); it != uploads_.cend(); ++it)
-        stagedBytes_.fetch_sub(it->size);
+        if (now - it->lastChunkMs > kUploadIdleMs) stale << it.key();
+    for (const QString& id : stale) abandon(id);
 }
 
 bool AttachmentHandler::isAttachmentId(const QString& id) {
@@ -77,7 +110,8 @@ bool AttachmentHandler::isOnline(uint64_t userId) {
 void AttachmentHandler::abandon(const QString& id) {
     auto it = uploads_.find(id);
     if (it == uploads_.end()) return;
-    stagedBytes_.fetch_sub(it->size);
+    stagedBytes_.fetch_sub(it->received);
+    adjustAnnounced(it->owner, -it->size);
     uploads_.erase(it);
 }
 
@@ -100,13 +134,16 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     if (!ctx.services.uploadLimiter.isAllowed(limiterKey)) return refuse("RATE_LIMITED");
     ctx.services.uploadLimiter.recordFailure(limiterKey);   // every upload counts toward the window
 
+    expireIdle();
     if (uploads_.size() >= kMaxConcurrentUploads) return refuse("TOO_MANY_UPLOADS");
     if (ctx.messageController.attachments().pendingCountForOwner(userId) >= kMaxPendingPerUser)
         return refuse("TOO_MANY_UPLOADS");
 
     Upload upload;
+    upload.owner = userId;
     upload.size = size;
     upload.chunkCount = chunkCountFor(size);
+    upload.lastChunkMs = QDateTime::currentMSecsSinceEpoch();
 
     if (scope == QLatin1String("dm")) {
         bool ok = false;
@@ -123,9 +160,11 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
         upload.recipient = to;
     }
 
-    if (stagedBytes_.fetch_add(size) + size > kMaxStagedBytes) {
-        stagedBytes_.fetch_sub(size);
-        return refuse("SERVER_BUSY");
+    // The user's promise is bounded here; the memory itself is counted as
+    // chunks arrive, so an upload begun and never fed costs nothing.
+    if (adjustAnnounced(userId, size) > kMaxAnnouncedPerUser) {
+        adjustAnnounced(userId, -size);
+        return refuse("TOO_MANY_UPLOADS");
     }
 
     const QString id = randomId();
@@ -149,6 +188,7 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 1, {{"attachmentId", id}, {"error", code}});
     };
 
+    expireIdle();
     auto it = uploads_.find(id);
     if (it == uploads_.end()) return refuse("NOT_FOUND");
 
@@ -157,6 +197,13 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
         abandon(id);
         return refuse("BAD_CHUNK");
     }
+    if (stagedBytes_.fetch_add(data.size()) + data.size() > kMaxStagedBytes) {
+        stagedBytes_.fetch_sub(data.size());
+        abandon(id);
+        return refuse("SERVER_BUSY");
+    }
+    it->received += data.size();
+    it->lastChunkMs = QDateTime::currentMSecsSinceEpoch();
     it->chunks.append(data);
 
     if (it->chunks.size() < it->chunkCount) {

@@ -88,6 +88,13 @@ namespace synapsys::controller {
          */
         void broadcastActiveUsersOrThrow() const;
 
+        /**
+         * @brief One user as the roster carries them.
+         * @param user The account.
+         * @return Its record, without fields that are the account's own business.
+         */
+        static QJsonObject rosterEntry(const User& user);
+
     private slots:
         /**
          * @brief Builds the roster and sends it to every client.

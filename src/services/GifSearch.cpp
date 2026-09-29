@@ -11,6 +11,7 @@
 #include <QNetworkRequest>
 #include <QTimer>
 #include <QUrlQuery>
+#include <functional>
 
 using synapsys::services::GifSearch;
 
@@ -35,7 +36,8 @@ namespace {
      * Runs its own event loop, so it works on a worker thread that has none
      * running. Anything larger than @p maxBytes is abandoned as it arrives.
      */
-    QVector<Fetched> fetchAll(const QVector<QUrl>& urls, qint64 maxBytes) {
+    QVector<Fetched> fetchAll(const QVector<QUrl>& urls, qint64 maxBytes,
+                              const std::function<bool(const QUrl&)>& allowed) {
         QVector<Fetched> out(urls.size());
         if (urls.isEmpty()) return out;
 
@@ -50,6 +52,12 @@ namespace {
             request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SynapSYS-Server"));
             request.setMaximumRedirectsAllowed(3);
             QNetworkReply* reply = nam.get(request);
+            // A redirect is followed only if it stays where the original was
+            // allowed to go; the provider does not get to point the server
+            // at anything else on the network.
+            QObject::connect(reply, &QNetworkReply::redirected, reply, [&allowed, reply](const QUrl& to) {
+                if (!allowed(to)) reply->abort();
+            });
             QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&out, i, reply, maxBytes](qint64 got, qint64 total) {
                 if (got > maxBytes || total > maxBytes) {
                     out[i].tooLarge = true;
@@ -163,7 +171,7 @@ GifSearch::Page GifSearch::search(const QString& query, int page) {
     if (!locale_.isEmpty()) params.addQueryItem(QStringLiteral("locale"), locale_);
     url.setQuery(params);
 
-    const Fetched fetched = fetchAll({ url }, kMaxJsonBytes).first();
+    const Fetched fetched = fetchAll({ url }, kMaxJsonBytes, [this](const QUrl& u) { return isProviderUrl(u); }).first();
     if (fetched.body.isEmpty()) {
         out.error = QStringLiteral("PROVIDER_ERROR");
         return out;
@@ -204,7 +212,8 @@ QVector<GifSearch::Media> GifSearch::media(const QStringList& ids, bool full) {
     }
     if (urls.isEmpty()) return out;
 
-    const QVector<Fetched> fetched = fetchAll(urls, full ? kMaxFileBytes : kMaxPreviewBytes);
+    const QVector<Fetched> fetched = fetchAll(urls, full ? kMaxFileBytes : kMaxPreviewBytes,
+                                              [this](const QUrl& u) { return isProviderUrl(u); });
     std::lock_guard<std::mutex> lock(mutex_);
     for (int k = 0; k < fetched.size(); ++k) {
         Media& m = out[wanted[k]];

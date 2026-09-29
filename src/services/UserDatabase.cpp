@@ -1606,7 +1606,44 @@ bool UserDatabase::queueDmControl(
     const QString &kind,
     const QJsonObject &payload) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase &db = guard.db();
+
+    if (!beginTransaction(db, "queueDmControl"))
+        return false;
+
+    // A new request from the same person replaces the one before it: the
+    // recipient answers the latest, and the table does not grow by one row
+    // per click.
+    if (kind == QLatin1String("REQUEST")) {
+        QSqlQuery supersede(db);
+        supersede.prepare(R"SQL(
+            DELETE FROM dm_control_mailbox
+            WHERE to_user_id = :to
+              AND from_user_id = :from
+              AND kind = 'REQUEST'
+        )SQL");
+        supersede.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+        supersede.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+        if (!supersede.exec()) {
+            db.rollback();
+            return false;
+        }
+    }
+
+    // Bounded per recipient, like the message mailbox.
+    QSqlQuery count(db);
+    count.prepare(R"SQL(
+        SELECT COUNT(*)
+        FROM dm_control_mailbox
+        WHERE to_user_id = :to
+    )SQL");
+    count.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+    if (!count.exec() || !count.next() || count.value(0).toInt() >= kMaxDmControlPerUser) {
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery query(db);
 
     query.prepare(R"SQL(
         INSERT INTO dm_control_mailbox (
@@ -1643,10 +1680,11 @@ bool UserDatabase::queueDmControl(
     if (!query.exec()) {
         qWarning() << "queueDmControl failed:"
                 << query.lastError().text();
+        db.rollback();
         return false;
     }
 
-    return true;
+    return commitTransaction(db, "queueDmControl");
 }
 
 QVector<UserDatabase::DmControlMessage>

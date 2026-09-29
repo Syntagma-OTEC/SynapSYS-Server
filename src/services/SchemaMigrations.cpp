@@ -236,6 +236,24 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                5,
+                "mailbox columns sized to what the handlers accept",
+                {
+                    // TEXT holds 64 KiB; the DM handler takes 96 KiB of
+                    // ciphertext, and a message past the column failed to
+                    // queue without the sender hearing about it.
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        MODIFY ciphertext MEDIUMTEXT NOT NULL
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE dm_control_mailbox
+                        MODIFY payload MEDIUMTEXT NOT NULL
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

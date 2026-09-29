@@ -102,6 +102,23 @@ namespace synapsys::network {
     }
 
     /**
+     * @brief Shuts both halves down, so whoever reads the socket sees it end.
+     *
+     * For a peer that has stopped taking what is sent to it: closing only the
+     * write side would leave it able to keep the connection, and its slot,
+     * for as long as it liked.
+     *
+     * @param sock The socket.
+     */
+    inline void shutdownBoth(SocketType sock) {
+#ifdef _WIN32
+        ::shutdown(sock, SD_BOTH);
+#else
+        ::shutdown(sock, SHUT_RDWR);
+#endif
+    }
+
+    /**
      * @brief Whether the last send() failed only because it timed out.
      * @return true if the peer simply is not reading.
      */

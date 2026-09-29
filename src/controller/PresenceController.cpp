@@ -45,6 +45,14 @@ void PresenceController::broadcastActiveUsers() const {
     }
 }
 
+QJsonObject PresenceController::rosterEntry(const User& user) {
+    QJsonObject entry = user.toJsonObject();
+    // Which accounts are waiting to choose a password is between the server
+    // and those accounts; the roster is everyone's.
+    entry.remove("mustChangePassword");
+    return entry;
+}
+
 void PresenceController::broadcastActiveUsersOrThrow() const {
     QJsonArray activeUsersArray;
     QJsonArray inactiveUsersArray;
@@ -54,7 +62,7 @@ void PresenceController::broadcastActiveUsersOrThrow() const {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         for (const auto& client : context.state.clients) {
             if (!client.user.username().isEmpty() && client.user.isActive()) {
-                activeUsersArray.append(client.user.toJsonObject());
+                activeUsersArray.append(rosterEntry(client.user));
                 activeUsersSet.insert(client.user.username().toStdString());
             }
         }
@@ -62,7 +70,7 @@ void PresenceController::broadcastActiveUsersOrThrow() const {
 
     for (const auto& user : context.userDatabase.getUsers()) {
         if (activeUsersSet.find(user.username().toStdString()) == activeUsersSet.end()) {
-            inactiveUsersArray.append(user.toJsonObject());
+            inactiveUsersArray.append(rosterEntry(user));
         }
     }
 

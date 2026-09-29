@@ -29,6 +29,7 @@
 #include <QString>
 #include <QVector>
 #include <atomic>
+#include <mutex>
 #include <string>
 
 using synapsys::model::ServerContext;
@@ -109,13 +110,27 @@ namespace synapsys::controller {
         struct Upload {
             bool     dm = false;       ///< A DM file rather than a channel one.
             uint64_t recipient = 0;    ///< For a DM file, who it is for.
+            uint64_t owner = 0;        ///< Who is sending it.
             qint64   size = 0;         ///< Announced size.
+            qint64   received = 0;     ///< Bytes that have actually arrived.
             int      chunkCount = 0;   ///< How many chunks that makes.
+            qint64   lastChunkMs = 0;  ///< When the last chunk came, for the idle limit.
             QVector<QByteArray> chunks; ///< What has arrived, in order.
         };
 
         /** @brief Drops an unfinished upload and gives its memory back. */
         void abandon(const QString& id);
+
+        /** @brief Drops every upload of this connection's that has gone quiet. */
+        void expireIdle();
+
+        /**
+         * @brief Adds to, or takes from, what one user has announced across every connection.
+         * @param owner The user.
+         * @param delta Bytes, negative to give back.
+         * @return The user's total after the change.
+         */
+        static qint64 adjustAnnounced(uint64_t owner, qint64 delta);
 
         /** @brief Whether a user has a live connection. */
         bool isOnline(uint64_t userId);
@@ -126,8 +141,12 @@ namespace synapsys::controller {
         /** @brief This connection's unfinished uploads, by attachment id. */
         QHash<QString, Upload> uploads_;
 
-        /** @brief Bytes announced by every connection's unfinished uploads together. */
+        /** @brief Bytes actually held by every connection's unfinished uploads together. */
         static std::atomic<qint64> stagedBytes_;
+
+        /** @brief Bytes announced per user across every connection, and its lock. */
+        static QHash<uint64_t, qint64> announcedByUser_;
+        static std::mutex announcedMutex_;
     };
 
 }

@@ -364,6 +364,10 @@ QString MessageController::getChannelIdForMessage(const QString& messageId) {
     return msgDb.getChannelIdForMessage(messageId);
 }
 
+bool MessageController::channelExists(uint64_t channelId) {
+    return msgDb.channelExists(channelId);
+}
+
 std::vector<QString> MessageController::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
     return msgDb.bulkMoveMessages(items, targetChannelId);
 }

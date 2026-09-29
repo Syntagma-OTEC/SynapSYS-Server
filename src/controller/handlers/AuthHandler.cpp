@@ -21,6 +21,15 @@ using synapsys::services::InviteResult;
 
 namespace synapsys::controller {
 
+namespace {
+    // The users table compares names case-insensitively, so "Alice" and
+    // "alice" are one account. The limiter has to see them as one key too,
+    // or every spelling of a name gets a budget of its own.
+    QString limiterKeyFor(const QString& username) {
+        return username.trimmed().toLower();
+    }
+}
+
 AuthHandler::AuthHandler(ServerContext& context)
     : ctx(context) {}
 
@@ -56,8 +65,9 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
         return false;
     }
-    if (!ctx.services.loginLimiter.isAllowed(username)) {
-        int wait = ctx.services.loginLimiter.secondsUntilUnlocked(username);
+    const QString limiterKey = limiterKeyFor(username);
+    if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
+        int wait = ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
         return false;
     }
@@ -67,13 +77,13 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     User storedUser = ctx.userDatabase.getUser(id, username.toStdString());
     const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
     if (!known || !validateUser(passwordHash.toStdString(), storedUser.hashedPassword().toStdString())) {
-        ctx.services.loginLimiter.recordFailure(username);
+        ctx.services.loginLimiter.recordFailure(limiterKey);
         ctx.services.loginIpLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
         return false;
     }
 
-    ctx.services.loginLimiter.recordSuccess(username);
+    ctx.services.loginLimiter.recordSuccess(limiterKey);
     ctx.services.loginIpLimiter.recordSuccess(peerIp);
 
     client.user = storedUser;
@@ -278,6 +288,16 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         avatar = normalized;
     }
 
+    // A password change is a password guess with a session attached. It
+    // shares the login limiter, under the account's key, so a session that
+    // somebody else got hold of cannot be turned into the password by trying.
+    const QString limiterKey = limiterKeyFor(client.user.username());
+    if (!newPwd.isEmpty() && !ctx.services.loginLimiter.isAllowed(limiterKey)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey)}});
+        return;
+    }
+
     std::string argon2NewPwd = "";
     if (!newPwd.isEmpty()) {
         try {
@@ -307,8 +327,10 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
                 {{"status", "success"}, {"user", client.user.toJsonObject(User::AvatarField::Inline)}});
             // A new password ends every other session: whoever else holds one
             // holds it on the old one.
-            if (!newPwd.isEmpty())
+            if (!newPwd.isEmpty()) {
+                ctx.services.loginLimiter.recordSuccess(limiterKey);
                 disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket);
+            }
             break;
 
         case UserDatabase::UpdateResult::NoChange:
@@ -320,6 +342,7 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             break;
 
         case UserDatabase::UpdateResult::WrongPassword:
+            ctx.services.loginLimiter.recordFailure(limiterKey);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
                 {{"error", "WRONG_PASSWORD"}});
             break;
@@ -367,10 +390,36 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
     secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", avatars}});
 }
 
-void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    (void) message;   // no payload: the account is the one on this connection
+bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
+                                        SecureLayer* secureLayer, quint32 responseMagic) {
+    const QString limiterKey = limiterKeyFor(client.user.username());
+    if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
+        secureLayer->sendSecure(clientSocket, responseMagic, 1,
+            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey)}});
+        return false;
+    }
 
+    // Read fresh: the login snapshot predates a password changed on this session.
+    const User current = ctx.userDatabase.getUser(static_cast<uint64_t>(client.user.userId()));
+    if (currentPwd.isEmpty() || current.hashedPassword().isEmpty()
+        || !validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString())) {
+        ctx.services.loginLimiter.recordFailure(limiterKey);
+        secureLayer->sendSecure(clientSocket, responseMagic, 1, {{"error", "WRONG_PASSWORD"}});
+        return false;
+    }
+    ctx.services.loginLimiter.recordSuccess(limiterKey);
+    return true;
+}
+
+void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
+
+    // A backup code is a password, so minting new ones takes the current one:
+    // a session on its own must not be able to give itself a way back in
+    // that outlives the password being changed.
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    const QString currentPwd = doc.isObject() ? doc.object().value("current").toString() : QString();
+    if (!verifyCurrentPassword(currentPwd, clientSocket, client, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
 
     QStringList plainCodes;
     QStringList hashedCodes;
@@ -416,14 +465,8 @@ void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType
         return;
     }
 
-    // Read fresh: the login snapshot predates a password changed on this session.
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const User current = ctx.userDatabase.getUser(userId);
-    if (currentPwd.isEmpty() || current.hashedPassword().isEmpty()
-        || !validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString())) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "WRONG_PASSWORD"}});
-        return;
-    }
+    if (!verifyCurrentPassword(currentPwd, clientSocket, client, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
 
     QStringList plainCodes;
     QStringList hashedCodes;

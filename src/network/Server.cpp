@@ -43,6 +43,21 @@ int Server::run(QCoreApplication& app) {
     }
     workers_.setMaxThreadCount(workerThreads);
 
+    // One address gets a share of the connection budget, not all of it: a
+    // single host opening sockets and sitting on them must not be able to
+    // turn everyone else away with SERVER_FULL.
+    maxPerAddress_ = dotenv::config.get<int>("MAX_CONNECTIONS_PER_ADDRESS", 32);
+    if (maxPerAddress_ <= 0) {
+        std::cerr << "FATAL: MAX_CONNECTIONS_PER_ADDRESS must be greater than zero (got " << maxPerAddress_ << ")\n";
+        return -1;
+    }
+    sendBufferBytes_ = dotenv::config.get<int>("SOCKET_SEND_BUFFER_KB", 512) * 1024;
+
+    // How long a frame waits for a peer to take a single byte of it. Shorter
+    // than the layer's default in tests, where every second counts.
+    synapsys::network::SecureLayer::setSendStallSeconds(
+        dotenv::config.get<int>("SEND_STALL_SECS", synapsys::network::SecureLayer::kDefaultSendStallSeconds));
+
     // Never expire idle workers: they are cheap to keep and letting them die
     // only churns thread creation during a reconnect storm, which is exactly
     // when the server is busiest.
@@ -98,6 +113,12 @@ int Server::run(QCoreApplication& app) {
     // A picker page is one search and one batch of previews; typing a query
     // is a search per pause. Generous for a person, short work for a script.
     gifLimiter_ = std::make_unique<RateLimiter>(120, 60, 60);        // 120 requests / min -> 1 min lockout
+    // Messages count whether or not they were stored: what is being bounded
+    // is how often one account makes the server broadcast. Configurable,
+    // because a test needs to send a great deal in a short time.
+    const int chatPerTenSeconds = std::max(1, dotenv::config.get<int>("CHAT_RATE_LIMIT", 30));
+    chatLimiter_ = std::make_unique<RateLimiter>(chatPerTenSeconds, 10, 10);   // messages / 10 s -> 10 s lockout
+    typingLimiter_ = std::make_unique<RateLimiter>(20, 10, 10);                 // notices / 10 s -> 10 s lockout
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
@@ -118,7 +139,9 @@ int Server::run(QCoreApplication& app) {
         *recoveryLimiter_,
         *uploadLimiter_,
         *gifSearch_,
-        *gifLimiter_
+        *gifLimiter_,
+        *chatLimiter_,
+        *typingLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();
@@ -154,6 +177,7 @@ int Server::run(QCoreApplication& app) {
 
     reactor_ = std::make_unique<Reactor>(*serverContext_, presenceController_,
                                       workers_, activeConnections_);
+    reactor_->setPreLoginTimeout(std::max(1, dotenv::config.get<int>("PRELOGIN_TIMEOUT_SECS", 30)));
     if (!reactor_->start()) {
         std::cerr << "FATAL: could not start the connection reactor\n";
         return -1;
@@ -287,16 +311,32 @@ void Server::acceptClients() {
             continue;
         }
 
+        const std::string peerAddress = SocketUtils::peerAddressText(clientAddr);
+        bool overAddressCap = false;
         {
             std::lock_guard<std::mutex> lock(context_.mutex);
-            context_.sockets.push_back(clientSocket);
+            // Counted in here and out in ClientController::finish(), under
+            // the same key, so the count cannot drift.
+            int& fromThisAddress = context_.connectionsPerAddress[peerAddress];
+            if (fromThisAddress >= maxPerAddress_) {
+                overAddressCap = true;
+            } else {
+                ++fromThisAddress;
+                context_.sockets.push_back(clientSocket);
+            }
         }
+        if (overAddressCap) {
+            rejectAtCapacity(clientSocket);
+            continue;
+        }
+
+        SocketUtils::tuneAcceptedSocket(clientSocket, sendBufferBytes_);
 
         // Counted here rather than by whatever ends up serving it: the gate
         // above reads this, and a socket handed over but not yet registered is
         // still a client the server has admitted.
         activeConnections_.fetch_add(1, std::memory_order_relaxed);
-        reactor_->adopt(clientSocket);
+        reactor_->adopt(clientSocket, peerAddress);
     }
 }
 

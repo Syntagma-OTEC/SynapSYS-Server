@@ -123,6 +123,22 @@ namespace synapsys::controller {
          * inline in handleRegister.
          */
         static bool generateBackupCodes(QStringList& plainOut, QStringList& hashedOut);
+
+    /**
+     * @brief Checks the current password behind an account-changing request.
+     *
+     * Throttled under the account's login key, and answered on @p responseMagic
+     * when it fails, so the caller can simply return.
+     *
+     * @param currentPwd The transport hash the client sent.
+     * @param clientSocket The connection.
+     * @param client The logged-in client.
+     * @param secureLayer Its session crypto.
+     * @param responseMagic Where a refusal goes.
+     * @return true if the password is right and the request may go on.
+     */
+    bool verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
+                               SecureLayer* secureLayer, quint32 responseMagic);
     };
 
 }

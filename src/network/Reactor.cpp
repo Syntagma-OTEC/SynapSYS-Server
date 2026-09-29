@@ -86,10 +86,10 @@ void Reactor::stop() {
     if (epollFd_ >= 0) { ::close(epollFd_); epollFd_ = -1; }
 }
 
-void Reactor::adopt(SocketType socket) {
+void Reactor::adopt(SocketType socket, const std::string& peerAddress) {
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
-        toAdopt_.push_back(socket);
+        toAdopt_.emplace_back(socket, peerAddress);
     }
     wake();
 }
@@ -105,13 +105,17 @@ void Reactor::loop() {
     std::vector<epoll_event> events(64);
 
     while (running_.load(std::memory_order_relaxed)) {
-        const int n = epoll_wait(epollFd_, events.data(), static_cast<int>(events.size()), -1);
+        // Woken at least once a second, so the idle sweep runs even while
+        // nothing is happening, which is exactly when it matters.
+        const int n = epoll_wait(epollFd_, events.data(), static_cast<int>(events.size()), 1000);
 
         if (n < 0) {
             if (errno == EINTR) continue;
             qCritical() << "Reactor: epoll_wait failed:" << strerror(errno);
             break;
         }
+
+        sweepIdle();
 
         for (int i = 0; i < n; ++i) {
             const SocketType fd = events[i].data.fd;
@@ -135,7 +139,8 @@ void Reactor::loop() {
 }
 
 void Reactor::drainRequests() {
-    std::vector<SocketType> adopting, rearming, closing;
+    std::vector<std::pair<SocketType, std::string>> adopting;
+    std::vector<SocketType> rearming, closing;
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
         adopting.swap(toAdopt_);
@@ -143,7 +148,7 @@ void Reactor::drainRequests() {
         closing.swap(toClose_);
     }
 
-    for (SocketType fd : adopting)  adoptNow(fd);
+    for (const auto& [fd, address] : adopting)  adoptNow(fd, address);
     for (SocketType fd : rearming)  rearm(fd);
 
     // Last, so a socket that was re-armed and then closed in the same round
@@ -151,10 +156,11 @@ void Reactor::drainRequests() {
     for (SocketType fd : closing)   teardown(fd);
 }
 
-void Reactor::adoptNow(SocketType socket) {
+void Reactor::adoptNow(SocketType socket, const std::string& peerAddress) {
     auto conn = std::make_shared<Connection>();
     conn->socket     = socket;
-    conn->controller = std::make_unique<ClientController>(socket, context_, presence_);
+    conn->adoptedAt  = std::chrono::steady_clock::now();
+    conn->controller = std::make_unique<ClientController>(socket, context_, presence_, peerAddress);
     conn->controller->begin();
 
     epoll_event ev{};
@@ -169,6 +175,33 @@ void Reactor::adoptNow(SocketType socket) {
     }
 
     connections_.emplace(socket, std::move(conn));
+}
+
+void Reactor::sweepIdle() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastSweep_ < std::chrono::seconds(1)) return;
+    lastSweep_ = now;
+
+    std::vector<SocketType> expired;
+    for (auto& [socket, conn] : connections_) {
+        if (conn->controller->loggedIn()) continue;
+        if (now - conn->adoptedAt < std::chrono::seconds(preLoginTimeoutSecs_)) continue;
+
+        std::lock_guard<std::mutex> lock(conn->mutex);
+        if (conn->inFlight) {
+            // A worker is on it: it asks for the close itself when it is done.
+            conn->closing = true;
+            continue;
+        }
+        // Disarmed since its last event and nobody running on it, so this
+        // thread may take it down directly, after the walk.
+        expired.push_back(socket);
+    }
+
+    for (SocketType socket : expired) {
+        qWarning() << "Dropping socket" << socket << "- no login within" << preLoginTimeoutSecs_ << "seconds";
+        teardown(socket);
+    }
 }
 
 void Reactor::rearm(SocketType socket) {

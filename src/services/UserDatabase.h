@@ -636,5 +636,8 @@ namespace synapsys::services {
          * the server running.
          */
         static constexpr int kAcquireTimeoutSeconds = 30;
+
+        /** @brief Most held control messages for one recipient. */
+        static constexpr int kMaxDmControlPerUser = 2000;
     };
 }

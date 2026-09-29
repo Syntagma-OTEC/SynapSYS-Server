@@ -28,7 +28,8 @@ namespace {
 ClientController::ClientController(
     SocketType clientSocket,
     ServerContext& context,
-    PresenceController* presenceController
+    PresenceController* presenceController,
+    const std::string& peerAddress
 ) : socket(clientSocket),
     context(context),
     presenceController(presenceController),
@@ -41,7 +42,7 @@ ClientController::ClientController(
     recovery_(context),
     user(),
     client(clientSocket, user),
-    peerIp("unknown")
+    peerIp(QString::fromStdString(peerAddress))
 {}
 
 void ClientController::run() {
@@ -64,7 +65,6 @@ void ClientController::run() {
 
 void ClientController::begin() {
     handle_ = std::make_shared<model::SocketHandle>(socket);
-    resolvePeerAddress();
 }
 
 bool ClientController::onBytes(const char* data, int length) {
@@ -88,17 +88,6 @@ bool ClientController::onBytes(const char* data, int length) {
     }
 
     return consumeFrames();
-}
-
-void ClientController::resolvePeerAddress() {
-    sockaddr_in peerAddr{};
-    socklen_t peerLen = sizeof(peerAddr);
-
-    if (getpeername(socket, reinterpret_cast<sockaddr*>(&peerAddr), &peerLen) == 0) {
-        char ipBuf[INET_ADDRSTRLEN];
-        inet_ntop(AF_INET, &peerAddr.sin_addr, ipBuf, sizeof(ipBuf));
-        peerIp = QString::fromLatin1(ipBuf);
-    }
 }
 
 bool ClientController::consumeHandshake() {
@@ -326,6 +315,8 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
 void ClientController::handleLoginCommand(const std::string& messageStr) {
     const bool loggedIn = auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
 
+    if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
+
     if (loggedIn && presenceController) {
         presenceController->userConnected(client.user);
         dm_.sendDmPostLoginData(socket, client, secureLayer.get());
@@ -365,6 +356,11 @@ void ClientController::finish() {
 
         auto sockIt = std::remove(context.state.sockets.begin(), context.state.sockets.end(), socket);
         context.state.sockets.erase(sockIt, context.state.sockets.end());
+
+        // Counted in by the accept loop under this same key.
+        auto perAddress = context.state.connectionsPerAddress.find(peerIp.toStdString());
+        if (perAddress != context.state.connectionsPerAddress.end() && --perAddress->second <= 0)
+            context.state.connectionsPerAddress.erase(perAddress);
     }
 
     if (!client.user.username().isEmpty()) {

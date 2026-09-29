@@ -843,6 +843,10 @@ void ConsoleController::listLockouts() {
         { "invite-ip", &ctx_.services.inviteLimiter },
         { "prekey",    &ctx_.services.prekeyLimiter },
         { "recovery",  &ctx_.services.recoveryLimiter },
+        { "upload",    &ctx_.services.uploadLimiter },
+        { "gif",       &ctx_.services.gifLimiter },
+        { "chat",      &ctx_.services.chatLimiter },
+        { "typing",    &ctx_.services.typingLimiter },
     };
 
     int total = 0;
@@ -864,8 +868,13 @@ void ConsoleController::unlockKey(const QStringList& args) {
     // did it, and clearing a key a limiter never held is a no-op.
     for (services::RateLimiter* limiter : { &ctx_.services.loginLimiter, &ctx_.services.loginIpLimiter,
                                             &ctx_.services.inviteLimiter, &ctx_.services.prekeyLimiter,
-                                            &ctx_.services.recoveryLimiter })
+                                            &ctx_.services.recoveryLimiter, &ctx_.services.uploadLimiter,
+                                            &ctx_.services.gifLimiter, &ctx_.services.chatLimiter,
+                                            &ctx_.services.typingLimiter }) {
         limiter->recordSuccess(key);
+        // The login limiter keys names in lowercase, as the database compares them.
+        limiter->recordSuccess(key.toLower());
+    }
 
     log("[INFO] Cleared " + key.toStdString() + " from every rate limiter");
 }

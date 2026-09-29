@@ -64,7 +64,12 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | Key | Default | Notes |
 |---|---|---|
 | `PORT` | `1644` | Listen port |
-| `MAX_CLIENTS` | `200` | Concurrent connections. One OS thread each — a real budget, not a hint. Connections beyond it are refused with an error the client shows. |
+| `MAX_CLIENTS` | `200` | Concurrent connections. Connections beyond it are refused with an error the client shows. |
+| `MAX_CONNECTIONS_PER_ADDRESS` | `32` | Connections one address may hold at once, so a single host cannot use up `MAX_CLIENTS` on its own. Raise it behind a proxy or NAT that many users share. |
+| `PRELOGIN_TIMEOUT_SECS` | `30` | A connection that has not logged in by then is dropped. Logged-in connections are never timed out; TCP keepalive finds the dead ones. |
+| `SEND_STALL_SECS` | `15` | How long a frame waits for a client to take a single byte of it before that client is dropped. |
+| `SOCKET_SEND_BUFFER_KB` | `512` | Kernel send buffer per connection. Smaller means a client that stops reading is noticed sooner. |
+| `CHAT_RATE_LIMIT` | `30` | Channel messages one account may send in ten seconds; past it, messages are refused for ten seconds. |
 | `DB_POOL_SIZE` | `4` | MariaDB connections. Size alongside `MAX_CLIENTS`: every logged-in action borrows one, and clients block when the pool is exhausted. |
 | `USR_DB_*` | — | MariaDB host, user, password, database |
 | `MSG_DB_*` | — | MongoDB URI, database, collections |

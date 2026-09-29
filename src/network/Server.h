@@ -91,6 +91,8 @@ private:
     // machine idle while logins queue.
     QThreadPool      workers_;
     int              maxClients_ = 0;
+    int              maxPerAddress_ = 0;
+    int              sendBufferBytes_ = 0;
     std::atomic<int> activeConnections_{0};
 
     /** @brief Watches every client socket and schedules work onto workers_. */
@@ -128,6 +130,8 @@ private:
     std::unique_ptr<RateLimiter> recoveryLimiter_;
     std::unique_ptr<RateLimiter> uploadLimiter_;
     std::unique_ptr<RateLimiter> gifLimiter_;
+    std::unique_ptr<RateLimiter> chatLimiter_;
+    std::unique_ptr<RateLimiter> typingLimiter_;
     std::unique_ptr<synapsys::services::GifSearch> gifSearch_;
 
     std::unique_ptr<ServerIcon> serverIcon_;

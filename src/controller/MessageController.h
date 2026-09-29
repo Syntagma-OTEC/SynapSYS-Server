@@ -214,6 +214,13 @@ namespace synapsys::controller {
          */
         QString getChannelIdForMessage(const QString& messageId);
 
+    /**
+     * @brief Whether a channel with this id exists.
+     * @param channelId The id.
+     * @return true if there is such a channel.
+     */
+    bool channelExists(uint64_t channelId);
+
         /**
          * @brief Moves several messages into one channel.
          * @param items Message id and current channel id, per message.

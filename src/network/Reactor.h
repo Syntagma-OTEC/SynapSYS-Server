@@ -39,10 +39,13 @@
 #include <QThreadPool>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace synapsys::network {
@@ -79,8 +82,23 @@ namespace synapsys::network {
          *
          * Safe to call from the accept thread. The socket is not registered
          * immediately; the loop picks it up when it next wakes.
+         *
+         * @param socket The accepted socket.
+         * @param peerAddress Its peer's address, as accept() saw it.
          */
-        void adopt(model::SocketType socket);
+        void adopt(model::SocketType socket, const std::string& peerAddress);
+
+        /**
+         * @brief How long a connection may go without logging in.
+         *
+         * A socket that has connected and then sends nothing, or handshakes
+         * and never logs in, holds a slot that a real client cannot have.
+         * Past this it is dropped. Logged-in connections are never timed
+         * out here; the kernel's keepalive finds the dead ones.
+         *
+         * @param seconds The budget, from the moment the socket was adopted.
+         */
+        void setPreLoginTimeout(int seconds) { preLoginTimeoutSecs_ = seconds; }
 
     private:
         /**
@@ -101,6 +119,9 @@ namespace synapsys::network {
 
             /** @brief The peer went away, or a handler asked to drop it. */
             bool closing = false;
+
+            /** @brief When the socket was adopted, for the pre-login timeout. */
+            std::chrono::steady_clock::time_point adoptedAt;
         };
 
         /** @brief The epoll loop. Runs on its own thread until stop(). */
@@ -116,7 +137,10 @@ namespace synapsys::network {
         void drainRequests();
 
         /** @brief Registers a newly accepted socket. Loop thread only. */
-        void adoptNow(model::SocketType socket);
+        void adoptNow(model::SocketType socket, const std::string& peerAddress);
+
+        /** @brief Drops every connection past the pre-login budget. Loop thread only. */
+        void sweepIdle();
 
         /** @brief Asks epoll for one more read event on this socket. Loop thread only. */
         void rearm(model::SocketType socket);
@@ -143,8 +167,14 @@ namespace synapsys::network {
         /** @brief Every live connection. Loop thread only; no lock needed. */
         std::unordered_map<model::SocketType, std::shared_ptr<Connection>> connections_;
 
+        /** @brief See setPreLoginTimeout. */
+        int preLoginTimeoutSecs_ = 30;
+
+        /** @brief When the idle sweep last ran. */
+        std::chrono::steady_clock::time_point lastSweep_{};
+
         std::mutex requestMutex_;
-        std::vector<model::SocketType> toAdopt_;
+        std::vector<std::pair<model::SocketType, std::string>> toAdopt_;
         std::vector<model::SocketType> toRearm_;
         std::vector<model::SocketType> toClose_;
     };

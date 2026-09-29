@@ -282,7 +282,8 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
 std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& channelIdStr, const QString& before, int limit) {
     if (channelIdStr.isEmpty()) return {};
 
-    limit = std::min(limit, 100);
+    // Zero means unbounded to the driver, so the floor matters as much as the ceiling.
+    limit = std::clamp(limit, 1, 100);
 
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         bsoncxx::builder::basic::document filterDoc{};
@@ -532,6 +533,12 @@ std::string MessageDatabase::collName() const {
     return collName_;
 }
 
+
+bool MessageDatabase::channelExists(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), "channels", [&](auto coll) -> bool {
+        return static_cast<bool>(coll.find_one(idFilter(channelId).view()));
+    });
+}
 
 QString MessageDatabase::getChannelIdForMessage(const QString& messageId) {
     int64_t msgId = 0;

@@ -3,7 +3,9 @@
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
 
+#include <algorithm>
 #include <mutex>
+#include <sodium.h>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -11,6 +13,47 @@
 #include <QVector>
 
 namespace synapsys::controller {
+
+namespace {
+    /** @brief Most one-time prekeys one upload may carry. */
+    constexpr int kMaxOpksPerUpload = 100;
+
+    /** @brief Most one-time prekeys held for one user; anything past it is dropped. */
+    constexpr int kMaxOpksPerUser = 300;
+
+    /**
+     * @brief Whether a string is base64 of exactly @p bytes bytes.
+     *
+     * Every key and signature has one length. A client on the other end
+     * hands what it gets here straight to libsodium, which reads that many
+     * bytes whatever arrived, so the shape is checked once, here.
+     */
+    bool isBase64Of(const QString& s, int bytes) {
+        if (s.isEmpty() || s.size() > 4 * ((bytes + 2) / 3) + 4) return false;
+        const auto decoded = QByteArray::fromBase64Encoding(s.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        return decoded && decoded.decoded.size() == bytes;
+    }
+
+    /** @brief Whether a string is lowercase or uppercase hex of exactly @p bytes bytes. */
+    bool isHexOf(const QString& s, int bytes) {
+        if (s.size() != 2 * bytes) return false;
+        for (const QChar c : s)
+            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F'))) return false;
+        return true;
+    }
+
+    /** @brief Whether a string is base64 that decodes, of at most @p maxChars. */
+    bool isBase64UpTo(const QString& s, int maxChars) {
+        if (s.isEmpty() || s.size() > maxChars) return false;
+        return static_cast<bool>(QByteArray::fromBase64Encoding(s.toLatin1(), QByteArray::AbortOnBase64DecodingErrors));
+    }
+
+    /** @brief A key id as clients send them: decimal, non-zero, and no wider than the column. */
+    bool isKeyId(const QString& s) {
+        bool ok = false;
+        return !s.isEmpty() && s.size() <= 20 && s.toLongLong(&ok) > 0 && ok;
+    }
+}
 
 DMHandler::DMHandler(ServerContext& context)
     : ctx(context) {}
@@ -23,9 +66,12 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
 
     QString dhPubKeyHex   = doc.object()["publicKey"].toString().trimmed();
     QString signPubKeyB64 = doc.object()["signPublicKey"].toString().trimmed();
-    if (dhPubKeyHex.isEmpty() || signPubKeyB64.isEmpty()) return;
+    if (!isHexOf(dhPubKeyHex, crypto_scalarmult_BYTES) || !isBase64Of(signPubKeyB64, crypto_sign_PUBLICKEYBYTES)) {
+        qWarning() << "Ignoring a malformed DM identity from" << client.user.userId();
+        return;
+    }
 
-    ctx.userDatabase.setDmIdentityKeys(static_cast<uint64_t>(client.user.userId()), dhPubKeyHex, signPubKeyB64);
+    ctx.userDatabase.setDmIdentityKeys(static_cast<uint64_t>(client.user.userId()), dhPubKeyHex.toLower(), signPubKeyB64);
 }
 
 void DMHandler::handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -39,24 +85,29 @@ void DMHandler::handlePrekeyUpload(const std::string& message, SocketType client
 
     if (obj.contains("spk") && obj["spk"].isObject()) {
         QJsonObject spkObj = obj["spk"].toObject();
-        qint64 keyId       = spkObj["keyId"].toString().toLongLong();
+        const QString keyIdStr = spkObj["keyId"].toString();
         QString pubKey     = spkObj["publicKey"].toString();
         QString sig        = spkObj["signature"].toString();
         qint64 createdAtMs = spkObj["createdAtMs"].toString().toLongLong();
-        if (keyId != 0 && !pubKey.isEmpty() && !sig.isEmpty())
-            ctx.userDatabase.upsertSignedPrekey(userId, keyId, pubKey, sig, createdAtMs);
+        if (isKeyId(keyIdStr) && isBase64Of(pubKey, crypto_scalarmult_BYTES) && isBase64Of(sig, crypto_sign_BYTES))
+            ctx.userDatabase.upsertSignedPrekey(userId, keyIdStr.toLongLong(), pubKey, sig, createdAtMs);
+        else
+            qWarning() << "Ignoring a malformed signed prekey from" << userId;
     }
 
     if (obj.contains("opks") && obj["opks"].isArray()) {
         QVector<QPair<qint64, QString>> keys;
         for (const QJsonValue& v : obj["opks"].toArray()) {
-            if (!v.isObject()) continue;
+            if (!v.isObject() || keys.size() >= kMaxOpksPerUpload) break;
             QJsonObject o = v.toObject();
-            qint64 keyId   = o["keyId"].toString().toLongLong();
+            const QString keyIdStr = o["keyId"].toString();
             QString pubKey = o["publicKey"].toString();
-            if (keyId != 0 && !pubKey.isEmpty())
-                keys.push_back({keyId, pubKey});
+            if (isKeyId(keyIdStr) && isBase64Of(pubKey, crypto_scalarmult_BYTES))
+                keys.push_back({keyIdStr.toLongLong(), pubKey});
         }
+        // Bounded per user: the table is not a place to park data.
+        const int room = kMaxOpksPerUser - ctx.userDatabase.countOneTimePrekeys(userId);
+        if (room < keys.size()) keys.resize(std::max(0, room));
         if (!keys.isEmpty())
             ctx.userDatabase.insertOneTimePrekeys(userId, keys);
     }
@@ -207,14 +258,13 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
 
     bool ok = false;
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || ciphertext.isEmpty() || nonce.isEmpty() || ratchetKey.isEmpty()) return;
+    if (!ok || toUserId == 0) return;
 
     if (ciphertext.size() > kMaxDmCiphertextLength) {
         secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
             {{"error", "MESSAGE_TOO_LONG"}, {"toUserId", toUserIdStr}});
         return;
     }
-
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
     // Only between two people who agreed to talk. Without this any account
@@ -222,6 +272,15 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
             {{"error", "NO_DM_SESSION"}, {"toUserId", toUserIdStr}});
+        return;
+    }
+
+    // Opaque, but of a shape: the recipient hands these to its own crypto.
+    if (!isBase64UpTo(ciphertext, kMaxDmCiphertextLength)
+        || !isBase64Of(nonce, crypto_aead_xchacha20poly1305_ietf_NPUBBYTES)
+        || !isBase64Of(ratchetKey, crypto_scalarmult_BYTES)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+            {{"error", "INVALID_FORMAT"}, {"toUserId", toUserIdStr}});
         return;
     }
 
@@ -266,8 +325,13 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
                     {{"error", "MAILBOX_FULL"}, {"toUserId", toUserIdStr}});
                 return;
             }
-            ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
-                                       ratchetKey, prevChain, msgNum);
+            // Told, not assumed: a message that did not make it into the
+            // mailbox would otherwise vanish with the sender none the wiser.
+            if (!ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
+                                                        ratchetKey, prevChain, msgNum)) {
+                secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+                    {{"error", "SERVER_ERROR"}, {"toUserId", toUserIdStr}});
+            }
         } else {
             secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
                 {{"error", "RECIPIENT_OFFLINE_NO_MAILBOX"}, {"toUserId", toUserIdStr}});
@@ -339,8 +403,8 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
         target->layer->sendSecure(target->socket(), liveMagic, 0, relayPayload);
         delivered = true;
     }
-    if (!delivered) {
-        ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload);
+    if (!delivered && !ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload)) {
+        qWarning() << "Could not hold a DM" << kind << "for" << toUserId << "from" << fromUserId;
     }
 }
 
@@ -355,7 +419,9 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     bool ok = false;
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
     if (!ok || toUserId == 0) return;
-    if (!obj.contains("ephemeralPublicKey") || !obj.contains("spkKeyId")) return;
+    if (!isBase64Of(obj["ephemeralPublicKey"].toString(), crypto_scalarmult_BYTES)) return;
+    if (!isKeyId(obj["spkKeyId"].toString())) return;
+    if (obj.contains("opkKeyId") && !isKeyId(obj["opkKeyId"].toString())) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
     if (fromUserId == toUserId) return;
@@ -459,8 +525,10 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
 
     bool ok = false;
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || messageId.isEmpty() || ciphertext.isEmpty() || nonce.isEmpty()) return;
-    if (ciphertext.size() > kMaxDmCiphertextLength) return;
+    if (!ok || toUserId == 0 || messageId.isEmpty() || messageId.size() > 32) return;
+    if (!isBase64UpTo(ciphertext, kMaxDmCiphertextLength)
+        || !isBase64Of(nonce, crypto_aead_xchacha20poly1305_ietf_NPUBBYTES)
+        || !isBase64Of(obj["ratchetKey"].toString(), crypto_scalarmult_BYTES)) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
     if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
@@ -492,7 +560,7 @@ void DMHandler::handleDmMessageDelete(const std::string& message, SocketType cli
 
     bool ok = false;
     uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || messageId.isEmpty()) return;
+    if (!ok || toUserId == 0 || messageId.isEmpty() || messageId.size() > 32) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
     if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;

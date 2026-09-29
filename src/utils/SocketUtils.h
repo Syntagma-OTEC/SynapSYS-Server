@@ -9,7 +9,9 @@
 #include <netinet/in.h>
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <iostream>
+#include <string>
 
 /** @brief Type alias for socket descriptors. */
 using SocketType = int;
@@ -77,6 +79,42 @@ namespace SocketUtils {
             return false;
         }
         return true;
+    }
+
+    /**
+     * @brief Settings every accepted socket gets.
+     *
+     * Keepalive, so a peer that vanished without a FIN is noticed by the
+     * kernel within a couple of minutes instead of holding its slot until
+     * something is sent to it. And a bounded send buffer, so a peer that
+     * stops reading fills it quickly and is dropped by the send path's stall
+     * budget, rather than absorbing megabytes first.
+     *
+     * @param sock The accepted socket.
+     * @param sendBufferBytes Size to ask the kernel for; 0 leaves its default.
+     */
+    inline void tuneAcceptedSocket(SocketType sock, int sendBufferBytes) {
+        int on = 1;
+        setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+#ifdef TCP_KEEPIDLE
+        int idle = 60, interval = 15, count = 4;
+        setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+        setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+        setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+#endif
+        if (sendBufferBytes > 0)
+            setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sendBufferBytes, sizeof(sendBufferBytes));
+    }
+
+    /**
+     * @brief The peer's address as text, for rate limiting and the per-address cap.
+     * @param addr What accept() filled in.
+     * @return Dotted quad, or "unknown".
+     */
+    inline std::string peerAddressText(const sockaddr_in& addr) {
+        char buf[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf))) return "unknown";
+        return buf;
     }
 
     /**
