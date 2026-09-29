@@ -14,7 +14,7 @@
  * Still single-threaded per connection: nothing here is safe to call for one
  * socket from two threads at once, and whoever drives it has to guarantee that.
  *
- * The five handlers below are the whole of the command surface. They were one
+ * The handlers below are the whole of the command surface. They were one
  * class, CommandController, until it reached 1328 lines; it survived the
  * decomposition for a while as a facade, but once every method on it was a
  * one-line forwarder it only meant each new handler had to be declared in
@@ -29,6 +29,7 @@
 #include "PresenceController.h"
 #include "../model/User.h"
 #include "../network/SecureLayer.h"
+#include "handlers/AttachmentHandler.h"
 #include "handlers/AuthHandler.h"
 #include "handlers/ChatHandler.h"
 #include "handlers/DMHandler.h"
@@ -171,11 +172,13 @@ private:
     /** @brief Used to announce this client's arrival and departure. */
     PresenceController* presenceController;
 
-    // The command surface, one member per request cluster. All five are
-    // stateless apart from the shared ServerContext, except RecoveryHandler,
-    // which holds its own pending-challenge table - so these are per
-    // connection, not shared, and a challenge issued on one socket cannot be
-    // answered on another.
+    // The command surface, one member per request cluster. All are stateless
+    // apart from the shared ServerContext, except RecoveryHandler, which holds
+    // its own pending-challenge table, and AttachmentHandler, which holds the
+    // uploads still arriving - so these are per connection, not shared, and a
+    // challenge issued or an upload begun on one socket cannot be continued
+    // on another.
+    AttachmentHandler attachments_;
     AuthHandler auth_;
     ChatHandler chat_;
     DMHandler dm_;

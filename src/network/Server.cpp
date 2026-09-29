@@ -92,6 +92,9 @@ int Server::run(QCoreApplication& app) {
     // Recovery runs before any login and costs an Argon2 per guess, so it is
     // budgeted per address and counts every request, not only failures.
     recoveryLimiter_ = std::make_unique<RateLimiter>(10, 600, 600);  // 10 requests / 10 min -> 10 min lockout
+    // Counts every upload, like the prekey limiter: sixty images in ten minutes
+    // is a busy afternoon of screenshots, and a flood is refused past it.
+    uploadLimiter_ = std::make_unique<RateLimiter>(60, 600, 300);    // 60 uploads / 10 min -> 5 min lockout
 
     serverIcon_ = std::make_unique<ServerIcon>();
     if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
@@ -106,7 +109,8 @@ int Server::run(QCoreApplication& app) {
         *prekeyLimiter_,
         *serverIcon_,
         *loginIpLimiter_,
-        *recoveryLimiter_
+        *recoveryLimiter_,
+        *uploadLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();

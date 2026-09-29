@@ -11,6 +11,7 @@
 #include "../model/ServerState.h"
 #include "../model/Message.h"
 #include "../services/MessageDatabase.h"
+#include "../services/AttachmentDatabase.h"
 
 using synapsys::model::Message;
 using synapsys::network::SecureLayer;
@@ -52,10 +53,15 @@ namespace synapsys::controller {
         MessageController(ServerState& ctx);
 
         /**
-         * @brief Handles a generic client message.
-         * @param rawMessage Raw message string received from the client.
+         * @brief Stores and broadcasts a chat message.
+         * @param msg The message, author already set.
+         * @param attachmentIds The uploads it names, already checked to be the author's
+         *        own unsent ones. They are kept for as long as the message is.
          */
-        void handleClientMessage(const Message& msg);
+        void handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {});
+
+        /** @return The attachment store. */
+        services::AttachmentDatabase& attachments() { return attachmentDb; }
 
         /**
          * @brief Handles a client login message.
@@ -145,7 +151,7 @@ namespace synapsys::controller {
                  uint64_t authorUserId);
 
         /**
-         * @brief Deletes a message, or marks it deleted.
+         * @brief Deletes a message, or marks it deleted, and with it the files it named.
          * @param messageId The message to remove.
          * @param authorUserId Who is removing it, for the audit trail.
          * @param hardDelete true to remove the record, false to only flag it.
@@ -222,6 +228,9 @@ namespace synapsys::controller {
 
         /** @brief Owns the Mongo connection pool. Was a file-scope global, which ran a throwing constructor before main(). */
         services::MessageDatabase msgDb;
+
+        /** @brief Attachment blobs. After msgDb, which owns the driver instance it relies on. */
+        services::AttachmentDatabase attachmentDb;
 
         /**
          * @brief Converts a string operation type into a ChannelOpType enum.

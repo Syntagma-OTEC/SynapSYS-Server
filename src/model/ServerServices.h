@@ -46,6 +46,9 @@ namespace synapsys::model {
 
         /** @brief Throttles the unauthenticated recovery endpoints per source address. */
         RateLimiter& recoveryLimiter;
+
+        /** @brief Throttles attachment uploads per user. */
+        RateLimiter& uploadLimiter;
     };
 }
 

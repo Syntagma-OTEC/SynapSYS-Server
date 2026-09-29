@@ -1,5 +1,6 @@
 #include "ChatHandler.h"
 
+#include "AttachmentHandler.h"
 #include "HandlerSupport.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
@@ -61,12 +62,33 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // The files the message shows, by id only: their keys are inside the
+    // encrypted text. Each must be one of this author's own uploads, not yet
+    // sent, so a message cannot claim somebody else's file or keep one alive
+    // that another message already owns.
+    const QJsonArray named = obj["attachments"].toArray();
+    QVector<QString> attachmentIds;
+    for (const QJsonValue& v : named) {
+        const QString id = v.toString();
+        if (!AttachmentHandler::isAttachmentId(id) || attachmentIds.contains(id)) {
+            attachmentIds.clear();
+            break;
+        }
+        attachmentIds.append(id);
+    }
+    const uint64_t authorId = static_cast<uint64_t>(client.user.userId());
+    if (attachmentIds.size() != named.size() || attachmentIds.size() > kMaxAttachmentsPerMessage
+        || !ctx.messageController.attachments().areUnsentChannelUploads(attachmentIds, authorId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
+        return;
+    }
+
     Message msg(client.user.username(), content, obj["channelId"].toString());
-    msg.setUserId(static_cast<uint64_t>(client.user.userId()));
+    msg.setUserId(authorId);
     // Live rather than cached: this role is stored with the message, so a
     // stale one is wrong in the history for good, not just on screen.
-    msg.setAuthorRole(model::roleToString(currentRole(ctx, static_cast<uint64_t>(client.user.userId()))));
-    ctx.messageController.handleClientMessage(msg);
+    msg.setAuthorRole(model::roleToString(currentRole(ctx, authorId)));
+    ctx.messageController.handleClientMessage(msg, attachmentIds);
 }
 
 void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

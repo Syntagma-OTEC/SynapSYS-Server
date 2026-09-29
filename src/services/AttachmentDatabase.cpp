@@ -1,0 +1,239 @@
+#include "AttachmentDatabase.h"
+#include "../utils/dotenv.h"
+
+#include <bsoncxx/builder/basic/array.hpp>
+#include <bsoncxx/builder/basic/document.hpp>
+#include <bsoncxx/types.hpp>
+#include <mongocxx/client.hpp>
+#include <mongocxx/options/index.hpp>
+#include <mongocxx/uri.hpp>
+
+#include <QDebug>
+#include <QTimeZone>
+#include <chrono>
+
+using synapsys::services::AttachmentDatabase;
+using synapsys::services::AttachmentRecord;
+using bsoncxx::builder::basic::kvp;
+using bsoncxx::builder::basic::make_array;
+using bsoncxx::builder::basic::make_document;
+
+namespace {
+    constexpr const char* kFiles  = "attachments";
+    constexpr const char* kChunks = "attachment_chunks";
+
+    bsoncxx::types::b_int64 asB64(uint64_t v) {
+        return bsoncxx::types::b_int64{static_cast<int64_t>(v)};
+    }
+
+    bsoncxx::types::b_date asDate(const QDateTime& t) {
+        return bsoncxx::types::b_date{std::chrono::milliseconds{t.toMSecsSinceEpoch()}};
+    }
+
+    std::string chunkId(const QString& id, int index) {
+        return id.toStdString() + ':' + std::to_string(index);
+    }
+
+    bsoncxx::builder::basic::array idArray(const QVector<QString>& ids) {
+        bsoncxx::builder::basic::array arr;
+        for (const QString& id : ids) arr.append(id.toStdString());
+        return arr;
+    }
+
+    uint64_t getU64(const bsoncxx::document::view& doc, const char* field) {
+        if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_int64)
+            return static_cast<uint64_t>(e.get_int64().value);
+        return 0;
+    }
+
+    // Expired documents linger until the TTL monitor's next pass, up to a
+    // minute; a lookup must not hand one out in the meantime.
+    bsoncxx::document::value notExpired() {
+        return make_document(kvp("$or", make_array(
+            make_document(kvp("expiresAt", make_document(kvp("$exists", false)))),
+            make_document(kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))))
+        )));
+    }
+}
+
+AttachmentDatabase::AttachmentDatabase() {
+    if (!dotenv::config.load())
+        throw std::runtime_error("Failed to load .env file\n");
+
+    // The driver instance is MessageDatabase's, which is always constructed
+    // first: there may only be one per process.
+    dbName_ = dotenv::config.get<std::string>("MSG_DB_NAME", "nervchat");
+    auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
+    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 4);
+    uri += (uri.find('?') == std::string::npos) ? '?' : '&';
+    uri += "minPoolSize=1&maxPoolSize=" + std::to_string(poolSize * 2);
+
+    pool_ = std::make_unique<mongocxx::pool>(mongocxx::uri{uri});
+    ensureIndexes();
+}
+
+void AttachmentDatabase::ensureIndexes() {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    mongocxx::options::index ttl;
+    ttl.expire_after(std::chrono::seconds(0));
+    db[kFiles].create_index(make_document(kvp("expiresAt", 1)), ttl);
+    db[kChunks].create_index(make_document(kvp("expiresAt", 1)), ttl);
+
+    db[kFiles].create_index(make_document(kvp("messageId", 1)));
+    db[kFiles].create_index(make_document(kvp("owner", 1)));
+    db[kFiles].create_index(make_document(kvp("recipient", 1)));
+    db[kChunks].create_index(make_document(kvp("attachmentId", 1)));
+}
+
+bool AttachmentDatabase::store(const AttachmentRecord& record, const QVector<QByteArray>& chunks) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+    const std::string id = record.id.toStdString();
+
+    try {
+        for (int i = 0; i < chunks.size(); ++i) {
+            bsoncxx::builder::basic::document doc;
+            doc.append(kvp("_id", chunkId(record.id, i)));
+            doc.append(kvp("attachmentId", id));
+            doc.append(kvp("n", static_cast<int32_t>(i)));
+            doc.append(kvp("data", bsoncxx::types::b_binary{
+                bsoncxx::binary_sub_type::k_binary,
+                static_cast<uint32_t>(chunks[i].size()),
+                reinterpret_cast<const uint8_t*>(chunks[i].constData())}));
+            if (record.expiresAt.isValid()) doc.append(kvp("expiresAt", asDate(record.expiresAt)));
+            db[kChunks].insert_one(doc.view());
+        }
+
+        bsoncxx::builder::basic::document doc;
+        doc.append(kvp("_id", id));
+        doc.append(kvp("owner", asB64(record.owner)));
+        doc.append(kvp("scope", std::string(record.dm ? "dm" : "channel")));
+        if (record.dm) doc.append(kvp("recipient", asB64(record.recipient)));
+        doc.append(kvp("size", bsoncxx::types::b_int64{record.size}));
+        doc.append(kvp("chunkCount", static_cast<int32_t>(record.chunkCount)));
+        doc.append(kvp("createdAt", asDate(QDateTime::currentDateTimeUtc())));
+        if (record.expiresAt.isValid()) doc.append(kvp("expiresAt", asDate(record.expiresAt)));
+        db[kFiles].insert_one(doc.view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Storing attachment" << record.id << "failed:" << e.what();
+        db[kChunks].delete_many(make_document(kvp("attachmentId", id)).view());
+        return false;
+    }
+}
+
+std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+
+    auto filter = make_document(kvp("$and", make_array(
+        make_document(kvp("_id", id.toStdString())), notExpired())));
+    auto doc = coll.find_one(filter.view());
+    if (!doc) return std::nullopt;
+
+    const auto v = doc->view();
+    AttachmentRecord r;
+    r.id        = id;
+    r.owner     = getU64(v, "owner");
+    r.recipient = getU64(v, "recipient");
+    r.messageId = getU64(v, "messageId");
+    if (auto e = v["scope"]; e && e.type() == bsoncxx::type::k_string)
+        r.dm = std::string(e.get_string().value) == "dm";
+    if (auto e = v["size"]; e && e.type() == bsoncxx::type::k_int64)
+        r.size = e.get_int64().value;
+    if (auto e = v["chunkCount"]; e && e.type() == bsoncxx::type::k_int32)
+        r.chunkCount = e.get_int32().value;
+    if (auto e = v["expiresAt"]; e && e.type() == bsoncxx::type::k_date)
+        r.expiresAt = QDateTime::fromMSecsSinceEpoch(e.get_date().value.count(), QTimeZone::UTC);
+    return r;
+}
+
+QByteArray AttachmentDatabase::chunk(const QString& id, int index) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kChunks];
+
+    auto doc = coll.find_one(make_document(kvp("_id", chunkId(id, index))).view());
+    if (!doc) return {};
+    auto data = doc->view()["data"];
+    if (!data || data.type() != bsoncxx::type::k_binary) return {};
+    const auto bin = data.get_binary();
+    return QByteArray(reinterpret_cast<const char*>(bin.bytes), static_cast<qsizetype>(bin.size));
+}
+
+bool AttachmentDatabase::areUnsentChannelUploads(const QVector<QString>& ids, uint64_t owner) {
+    if (ids.isEmpty()) return true;
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+
+    auto filter = make_document(kvp("$and", make_array(
+        make_document(
+            kvp("_id", make_document(kvp("$in", idArray(ids)))),
+            kvp("owner", asB64(owner)),
+            kvp("scope", "channel"),
+            kvp("messageId", make_document(kvp("$exists", false)))),
+        notExpired())));
+    return coll.count_documents(filter.view()) == ids.size();
+}
+
+void AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId) {
+    if (ids.isEmpty()) return;
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    db[kFiles].update_many(
+        make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(owner)),
+                      kvp("scope", "channel")).view(),
+        make_document(kvp("$set", make_document(kvp("messageId", asB64(messageId)))),
+                      kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+    db[kChunks].update_many(
+        make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view(),
+        make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+}
+
+int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
+    if (messageIds.isEmpty()) return 0;
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    bsoncxx::builder::basic::array msgs;
+    for (uint64_t id : messageIds) msgs.append(asB64(id));
+    auto filter = make_document(kvp("messageId", make_document(kvp("$in", msgs))));
+
+    QVector<QString> ids;
+    for (const auto& doc : db[kFiles].find(filter.view()))
+        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+            ids.append(QString::fromStdString(std::string(e.get_string().value)));
+    if (ids.isEmpty()) return 0;
+
+    db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+    db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+    return static_cast<int>(ids.size());
+}
+
+void AttachmentDatabase::remove(const QString& id) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+    // Record first: from then on no fetch can start on chunks that are going.
+    db[kFiles].delete_one(make_document(kvp("_id", id.toStdString())).view());
+    db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
+}
+
+int AttachmentDatabase::pendingCountForOwner(uint64_t owner) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+    auto filter = make_document(
+        kvp("owner", asB64(owner)),
+        kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
+    return static_cast<int>(coll.count_documents(filter.view()));
+}
+
+int AttachmentDatabase::parkedCountForRecipient(uint64_t recipient) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+    auto filter = make_document(
+        kvp("recipient", asB64(recipient)),
+        kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
+    return static_cast<int>(coll.count_documents(filter.view()));
+}

@@ -23,7 +23,7 @@ void MessageController::broadcastMessage(const std::string& message) {
 }
 
 // Handle a new chat message from a client (now encrypted broadcast)
-void MessageController::handleClientMessage(const Message& incoming) {
+void MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds) {
     if (incoming.username().isEmpty() || incoming.content().isEmpty()) {
         std::cerr << "Invalid message received\n";
         return;
@@ -34,6 +34,7 @@ void MessageController::handleClientMessage(const Message& incoming) {
     msg.setId(QString::number(msgId));
 
     msgDb.insertMessageWithId(msg, msgId);
+    attachmentDb.bindToMessage(attachmentIds, msg.userId(), msgId);
 
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
@@ -329,7 +330,10 @@ bool MessageController::editMessage(const QString& messageId, const QString& new
 }
 
 bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
-    return msgDb.deleteMessage(messageId, authorUserId, hardDelete);
+    if (!msgDb.deleteMessage(messageId, authorUserId, hardDelete)) return false;
+    // A soft delete keeps the tombstone, not what it showed.
+    attachmentDb.removeForMessages({ messageId.toULongLong() });
+    return true;
 }
 
 void MessageController::broadcastMessageEdit(const QJsonObject& payload) {

@@ -32,6 +32,7 @@ ClientController::ClientController(
 ) : socket(clientSocket),
     context(context),
     presenceController(presenceController),
+    attachments_(context),
     auth_(context),
     chat_(context),
     dm_(context),
@@ -186,6 +187,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DM_KEY_REQUEST:          return MAGIC_DM_KEY_RESPONSE;
         case MAGIC_DM_IDENTITY_REQUEST:     return MAGIC_DM_IDENTITY_RESPONSE;
         case MAGIC_DM_MESSAGE_SEND:         return MAGIC_DM_MESSAGE_SEND_RESPONSE;
+        case MAGIC_ATTACH_BEGIN:            return MAGIC_ATTACH_BEGIN_RESPONSE;
+        case MAGIC_ATTACH_CHUNK:            return MAGIC_ATTACH_CHUNK_RESPONSE;
+        case MAGIC_ATTACH_FETCH:            return MAGIC_ATTACH_FETCH_RESPONSE;
         default:                            return 0;
     }
 }
@@ -301,6 +305,11 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_RECOVERY_PROVISION:     auth_.handleRecoveryProvision(messageStr, socket, client, secureLayer.get());      break;
 
         case MAGIC_AVATAR_REQUEST:         auth_.handleAvatarRequest(messageStr, socket, secureLayer.get());                    break;
+
+        case MAGIC_ATTACH_BEGIN:           attachments_.handleBegin(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_ATTACH_CHUNK:           attachments_.handleChunk(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_ATTACH_FETCH:           attachments_.handleFetch(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_ATTACH_RELEASE:         attachments_.handleRelease(messageStr, socket, client, secureLayer.get());            break;
 
         default: {
             qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;

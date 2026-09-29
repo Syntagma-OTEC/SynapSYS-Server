@@ -32,6 +32,7 @@
 //   0x03 profile/account  0x08 system/errors     0xDD user management (admin)
 //   0x04 chat/messaging   0xAA recovery (seed)   0xEE DM / E2E crypto
 //   0x05 channels         0xFA avatars
+//   0x09 attachments
 // ============================================================================
 
 // --- Auth (0x01) ------------------------------------------------------------
@@ -74,6 +75,19 @@
 #define MAGIC_SYSTEM_MESSAGE            0x10080001  // server -> client, announcements, etc.
 #define MAGIC_ERROR                     0xFFFFFFFF  // generic fatal error / kick (sentinel, kept outside scheme)
 #define MAGIC_ERROR_UNREACHABLE         0xFFFFFFFE  // server unreachable (sentinel, kept outside scheme)
+
+// --- Attachments (0x09) --------------------------------------------------------
+// A file crosses as an opaque blob, encrypted on the client under a key of its
+// own that travels only inside the message naming it, so the server stores
+// bytes it cannot read. Uploads and downloads go in numbered chunks, each one
+// answered, so no single frame is large and a transfer can show progress.
+#define MAGIC_ATTACH_BEGIN               0x00090001  // client -> server, {ref, size, scope: "channel"|"dm", toUserId}
+#define MAGIC_ATTACH_BEGIN_RESPONSE      0x10090001  // server -> client, {ref, attachmentId, chunkSize, chunkCount} or {ref, error}
+#define MAGIC_ATTACH_CHUNK               0x00090002  // client -> server, {attachmentId, index, data}
+#define MAGIC_ATTACH_CHUNK_RESPONSE      0x10090002  // server -> client, {attachmentId, index}, plus stored: true after the last; or {attachmentId, error}
+#define MAGIC_ATTACH_FETCH               0x00090003  // client -> server, {attachmentId, index}
+#define MAGIC_ATTACH_FETCH_RESPONSE      0x10090003  // server -> client, {attachmentId, index, chunkCount, size, data} or {attachmentId, error}
+#define MAGIC_ATTACH_RELEASE             0x00090004  // client -> server, {attachmentId}: a DM file now held by its recipient, or an upload that will not be sent
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
