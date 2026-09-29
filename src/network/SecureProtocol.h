@@ -32,7 +32,7 @@
 //   0x03 profile/account  0x08 system/errors     0xDD user management (admin)
 //   0x04 chat/messaging   0xAA recovery (seed)   0xEE DM / E2E crypto
 //   0x05 channels         0xFA avatars
-//   0x09 attachments
+//   0x09 attachments      0x0A GIF search
 // ============================================================================
 
 // --- Auth (0x01) ------------------------------------------------------------
@@ -88,6 +88,16 @@
 #define MAGIC_ATTACH_FETCH               0x00090003  // client -> server, {attachmentId, index}
 #define MAGIC_ATTACH_FETCH_RESPONSE      0x10090003  // server -> client, {attachmentId, index, chunkCount, size, data} or {attachmentId, error}
 #define MAGIC_ATTACH_RELEASE             0x00090004  // client -> server, {attachmentId}: a DM file now held by its recipient, or an upload that will not be sent
+
+// --- GIF search (0x0A) ----------------------------------------------------------
+// Through the server, which holds the provider's key: the provider sees one
+// server rather than every user's searches and address, and only ever hands
+// out files it listed itself. A GIF that is sent becomes an attachment, so
+// nobody who sees it in a message contacts the provider at all.
+#define MAGIC_GIF_SEARCH                 0x000A0001  // client -> server, {ref, q, page}; an empty q is trending
+#define MAGIC_GIF_SEARCH_RESPONSE        0x100A0001  // server -> client, {ref, q, page, hasNext, results: [{id, title, width, height, size, previewWidth, previewHeight}]} or {ref, error}
+#define MAGIC_GIF_MEDIA                  0x000A0002  // client -> server, {ids: [...], full}: previews, or the file to send
+#define MAGIC_GIF_MEDIA_RESPONSE         0x100A0002  // server -> client, one per id: {id, full, data} or {id, full, error}
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server

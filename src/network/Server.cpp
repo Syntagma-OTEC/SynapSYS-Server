@@ -95,6 +95,12 @@ int Server::run(QCoreApplication& app) {
     // Counts every upload, like the prekey limiter: sixty images in ten minutes
     // is a busy afternoon of screenshots, and a flood is refused past it.
     uploadLimiter_ = std::make_unique<RateLimiter>(60, 600, 300);    // 60 uploads / 10 min -> 5 min lockout
+    // A picker page is one search and one batch of previews; typing a query
+    // is a search per pause. Generous for a person, short work for a script.
+    gifLimiter_ = std::make_unique<RateLimiter>(120, 60, 60);        // 120 requests / min -> 1 min lockout
+    gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
+    std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
+                                        : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
 
     serverIcon_ = std::make_unique<ServerIcon>();
     if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
@@ -110,7 +116,9 @@ int Server::run(QCoreApplication& app) {
         *serverIcon_,
         *loginIpLimiter_,
         *recoveryLimiter_,
-        *uploadLimiter_
+        *uploadLimiter_,
+        *gifSearch_,
+        *gifLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();

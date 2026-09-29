@@ -36,6 +36,7 @@ ClientController::ClientController(
     auth_(context),
     chat_(context),
     dm_(context),
+    gifs_(context),
     moderation_(context),
     recovery_(context),
     user(),
@@ -190,6 +191,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_ATTACH_BEGIN:            return MAGIC_ATTACH_BEGIN_RESPONSE;
         case MAGIC_ATTACH_CHUNK:            return MAGIC_ATTACH_CHUNK_RESPONSE;
         case MAGIC_ATTACH_FETCH:            return MAGIC_ATTACH_FETCH_RESPONSE;
+        case MAGIC_GIF_SEARCH:              return MAGIC_GIF_SEARCH_RESPONSE;
         default:                            return 0;
     }
 }
@@ -310,6 +312,9 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_ATTACH_CHUNK:           attachments_.handleChunk(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_ATTACH_FETCH:           attachments_.handleFetch(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_ATTACH_RELEASE:         attachments_.handleRelease(messageStr, socket, client, secureLayer.get());            break;
+
+        case MAGIC_GIF_SEARCH:             gifs_.handleSearch(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
 
         default: {
             qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;

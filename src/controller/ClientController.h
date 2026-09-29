@@ -33,6 +33,7 @@
 #include "handlers/AuthHandler.h"
 #include "handlers/ChatHandler.h"
 #include "handlers/DMHandler.h"
+#include "handlers/GifHandler.h"
 #include "handlers/ModerationHandler.h"
 #include "handlers/RecoveryHandler.h"
 
@@ -182,6 +183,7 @@ private:
     AuthHandler auth_;
     ChatHandler chat_;
     DMHandler dm_;
+    GifHandler gifs_;
     ModerationHandler moderation_;
     RecoveryHandler recovery_;
 

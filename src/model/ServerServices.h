@@ -11,11 +11,13 @@
 #include "../services/InviteCodeService.h"
 #include "../services/RateLimiter.h"
 #include "../network/ServerIcon.h"
+#include "../services/GifSearch.h"
 
 using synapsys::network::ServerIdentity;
 using synapsys::services::InviteCodeService;
 using synapsys::services::RateLimiter;
 using synapsys::network::ServerIcon;
+using synapsys::services::GifSearch;
 
 namespace synapsys::model {
     /**
@@ -49,6 +51,12 @@ namespace synapsys::model {
 
         /** @brief Throttles attachment uploads per user. */
         RateLimiter& uploadLimiter;
+
+        /** @brief GIF search through KLIPY, disabled without a key. */
+        GifSearch& gifs;
+
+        /** @brief Throttles GIF searches and file requests per user. */
+        RateLimiter& gifLimiter;
     };
 }
 

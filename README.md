@@ -73,6 +73,9 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
 | `MOTD` | `Welcome!` | Broadcast on login |
+| `KLIPY_API_KEY` | empty | GIF search via KLIPY; empty turns it off. Get one at klipy.com/developers |
+| `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
+| `KLIPY_LOCALE` | empty | Regional results, e.g. `de_DE`; empty for KLIPY's default |
 
 ## Console
 

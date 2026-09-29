@@ -127,6 +127,8 @@ private:
     std::unique_ptr<RateLimiter> loginIpLimiter_;
     std::unique_ptr<RateLimiter> recoveryLimiter_;
     std::unique_ptr<RateLimiter> uploadLimiter_;
+    std::unique_ptr<RateLimiter> gifLimiter_;
+    std::unique_ptr<synapsys::services::GifSearch> gifSearch_;
 
     std::unique_ptr<ServerIcon> serverIcon_;
 
