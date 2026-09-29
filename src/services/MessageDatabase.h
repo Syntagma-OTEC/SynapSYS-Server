@@ -8,6 +8,7 @@
 #include <mongocxx/pool.hpp>
 #include <mongocxx/instance.hpp>
 #include <mongocxx/uri.hpp>
+#include <QHash>
 #include <vector>
 #include <string>
 #include <memory>
@@ -204,6 +205,12 @@ namespace synapsys::services {
          * @return true if there is such a channel.
          */
         bool channelExists(uint64_t channelId);
+
+        /**
+         * @brief Every channel with the category it is in.
+         * @return Channel id to category id.
+         */
+        QHash<uint64_t, uint64_t> channelCategories();
 
     private:
 

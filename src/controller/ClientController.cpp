@@ -40,6 +40,7 @@ ClientController::ClientController(
     gifs_(context),
     moderation_(context),
     recovery_(context),
+    roleHandler_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -181,6 +182,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_ATTACH_CHUNK:            return MAGIC_ATTACH_CHUNK_RESPONSE;
         case MAGIC_ATTACH_FETCH:            return MAGIC_ATTACH_FETCH_RESPONSE;
         case MAGIC_GIF_SEARCH:              return MAGIC_GIF_SEARCH_RESPONSE;
+        case MAGIC_ROLE_MANAGE:             return MAGIC_ROLE_MANAGE_RESPONSE;
+        case MAGIC_INVITE_CREATE:           return MAGIC_INVITE_CREATE_RESPONSE;
         default:                            return 0;
     }
 }
@@ -303,6 +306,8 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_ATTACH_RELEASE:         attachments_.handleRelease(messageStr, socket, client, secureLayer.get());            break;
 
         case MAGIC_GIF_SEARCH:             gifs_.handleSearch(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_ROLE_MANAGE:            roleHandler_.handleManage(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_INVITE_CREATE:          roleHandler_.handleInviteCreate(messageStr, socket, client, secureLayer.get());       break;
         case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
 
         default: {

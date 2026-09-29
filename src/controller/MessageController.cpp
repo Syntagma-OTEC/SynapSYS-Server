@@ -7,12 +7,39 @@
 #include <QJsonArray>
 
 #include "src/utils/CoreUtils.h"
+#include "src/services/RoleService.h"
 
 using synapsys::controller::MessageController;
 using synapsys::model::Message;
+using namespace synapsys::model;
 
 // Constructor for MessageController
-MessageController::MessageController(ServerState& ctx) : context(ctx) {}
+MessageController::MessageController(ServerState& ctx) : context(ctx) {
+    refreshChannelCache();
+}
+
+void MessageController::refreshChannelCache() {
+    QHash<uint64_t, uint64_t> fresh = msgDb.channelCategories();
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    channelCategory_ = std::move(fresh);
+}
+
+uint64_t MessageController::categoryOf(uint64_t channelId) {
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    return channelCategory_.value(channelId, 0);
+}
+
+bool MessageController::canView(uint64_t userId, uint64_t channelId) {
+    if (!roles_) return false;
+    uint64_t category = 0;
+    {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        auto it = channelCategory_.constFind(channelId);
+        if (it == channelCategory_.constEnd()) return false;
+        category = *it;
+    }
+    return hasPermission(roles_->channelPermissions(userId, channelId, category), ViewChannel);
+}
 
 // Broadcast a message to all connected clients (now encrypted)
 void MessageController::broadcastMessage(const std::string& message) {
@@ -38,7 +65,7 @@ void MessageController::handleClientMessage(const Message& incoming, const QVect
 
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
-    broadcastPayload(payload, MAGIC_CHAT_MESSAGE);
+    broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, msg.channelId().toULongLong());
 }
 
 // Handle a login notification message from a client (now encrypted broadcast)
@@ -94,18 +121,64 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
                 }
                 break;
 
+            case ChannelOpType::SetPermissions:
+            case ChannelOpType::ClearPermissions:
+                if (!applyPermissionOp(op, outTempToReal, opType == ChannelOpType::ClearPermissions, outError)) {
+                    return false;
+                }
+                break;
+
             case ChannelOpType::Unknown:
                 outError = "Unknown operation type: " + type;
                 return false;
             }
         }
 
+        refreshChannelCache();
         return true;
     }
     catch (const std::exception& e) {
+        refreshChannelCache();
         outError = QString("Batch apply failed: %1").arg(e.what());
         return false;
     }
+}
+
+bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error) {
+    if (!roles_) { error = "Roles are not available"; return false; }
+
+    QString idStr    = op["id"].toString();
+    QString clientId = op["client_id"].toString();
+    uint64_t id = 0;
+    if (!clientId.isEmpty()) {
+        if (!mappings.contains(clientId)) { error = QString("Cannot set permissions: client_id %1 not resolved").arg(clientId); return false; }
+        id = mappings[clientId];
+    } else {
+        bool ok = false;
+        id = idStr.toULongLong(&ok);
+        if (!ok || id == 0) { error = "Invalid or zero id in permission operation"; return false; }
+    }
+
+    const QString kind = op["kind"].toString();
+    if (kind != QLatin1String("channel") && kind != QLatin1String("category")) { error = "Permission operation needs kind channel or category"; return false; }
+    const bool category = kind == QLatin1String("category");
+
+    bool ok = false;
+    const quint64 roleId = op["roleId"].toString().toULongLong(&ok);
+    if (!ok || roleId == 0) { error = "Invalid roleId in permission operation"; return false; }
+
+    QString result;
+    if (clear) {
+        result = roles_->clearOverwrite(id, category, roleId);
+    } else {
+        Overwrite w;
+        w.roleId = roleId;
+        w.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
+        w.deny  = op["deny"].toString().toULongLong() & kChannelPermissions;
+        result = roles_->setOverwrite(id, category, w);
+    }
+    if (!result.isEmpty()) { error = QString("Permission operation failed: %1").arg(result); return false; }
+    return true;
 }
 
 
@@ -227,11 +300,23 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     bool isCategory = (op["type"].toString() == "delete_category");
 
+    // The channels a category takes with it, before they are gone.
+    QVector<uint64_t> children;
+    if (isCategory) {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it)
+            if (it.value() == id) children.append(it.key());
+    }
+
     if (!msgDb.deleteItem(id, isCategory)) {
         error = QString("Delete failed for id %1 (item not found?)").arg(id);
         return false;
     }
 
+    if (roles_) {
+        roles_->removeOverwritesFor(id, isCategory);
+        for (uint64_t child : children) roles_->removeOverwritesFor(child, false);
+    }
     return true;
 }
 
@@ -260,6 +345,34 @@ QJsonArray MessageController::returnChannelStructure() {
     return msgDb.getChannelStructure();
 }
 
+QJsonArray MessageController::structureFor(uint64_t userId) {
+    const QJsonArray whole = msgDb.getChannelStructure();
+    if (!roles_) return whole;
+
+    QJsonArray out;
+    for (const QJsonValue& catVal : whole) {
+        QJsonObject cat = catVal.toObject();
+        const uint64_t catId = cat["id"].toString().toULongLong();
+
+        QJsonArray visible;
+        for (const QJsonValue& chVal : cat["channels"].toArray()) {
+            QJsonObject ch = chVal.toObject();
+            const uint64_t chId = ch["id"].toString().toULongLong();
+            const quint64 perms = roles_->channelPermissions(userId, chId, catId);
+            if (!hasPermission(perms, ViewChannel)) continue;
+            ch["permissions"] = QString::number(perms);
+            ch["overwrites"]  = roles_->overwritesJson(chId, false);
+            visible.append(ch);
+        }
+        if (visible.isEmpty()) continue;
+
+        cat["channels"]   = visible;
+        cat["overwrites"] = roles_->overwritesJson(catId, true);
+        out.append(cat);
+    }
+    return out;
+}
+
 std::vector<Message> MessageController::returnChannelHistory(const QString& channelIdStr, const QString& before, int limit) {
     return msgDb.fetchMessagesByChannel(channelIdStr, before, limit);
 }
@@ -285,6 +398,10 @@ bool MessageController::sendSecure(SocketType clientSocket, SecureLayer* secureL
 }
 
 void MessageController::broadcastPayload(const QJsonObject& payload, quint32 magic) {
+    broadcastWhere(payload, magic, nullptr);
+}
+
+void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic, const std::function<bool(uint64_t)>& wanted) {
     // The whole channel, not the raw pointers inside it. The send happens after
     // the lock is dropped, and a connection ending in between would otherwise
     // free the SecureLayer and close the descriptor this is about to use.
@@ -295,6 +412,7 @@ void MessageController::broadcastPayload(const QJsonObject& payload, quint32 mag
         std::unordered_set<SocketType> seen;
         for (const auto& client : context.clients) {
             if (!seen.insert(client.socket).second) continue;
+            if (wanted && !wanted(static_cast<uint64_t>(client.user.userId()))) continue;
             auto it = context.channels.find(client.socket);
             if (it != context.channels.end() && it->second && it->second->usable())
                 clientsSnapshot.push_back(it->second);
@@ -308,8 +426,39 @@ void MessageController::broadcastPayload(const QJsonObject& payload, quint32 mag
     }
 }
 
+void MessageController::broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId) {
+    if (channelId == 0) { broadcastPayload(payload, magic); return; }
+    // Decided once per recipient, from memory: the roster's worth of users
+    // times a message each is the hot path of the whole server.
+    QHash<uint64_t, bool> decided;
+    broadcastWhere(payload, magic, [this, channelId, &decided](uint64_t userId) {
+        auto it = decided.constFind(userId);
+        if (it != decided.constEnd()) return *it;
+        const bool ok = canView(userId, channelId);
+        decided.insert(userId, ok);
+        return ok;
+    });
+}
+
+void MessageController::sendChannelStructureTo(SocketType clientSocket, SecureLayer* secureLayer, uint64_t userId) {
+    sendSecure(clientSocket, secureLayer, MAGIC_CHANNEL_STRUCTURE, 0, QJsonObject{ {"channels", structureFor(userId)} });
+}
+
 void MessageController::broadcastChannelStructure() {
-    broadcastPayload(QJsonObject{ {"channels", returnChannelStructure()} }, MAGIC_CHANNEL_STRUCTURE);
+    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
+    std::vector<Target> targets;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        std::unordered_set<SocketType> seen;
+        for (const auto& client : context.clients) {
+            if (!seen.insert(client.socket).second) continue;
+            auto it = context.channels.find(client.socket);
+            if (it != context.channels.end() && it->second && it->second->usable())
+                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
+        }
+    }
+    for (const Target& t : targets)
+        sendChannelStructureTo(t.channel->socket(), t.channel->layer.get(), t.userId);
 }
 
 void MessageController::saveMessage(const std::string& message) {
@@ -337,15 +486,15 @@ bool MessageController::deleteMessage(const QString& messageId, uint64_t authorU
 }
 
 void MessageController::broadcastMessageEdit(const QJsonObject& payload) {
-    broadcastPayload(payload, MAGIC_MSG_EDIT_BROADCAST);
+    broadcastToChannel(payload, MAGIC_MSG_EDIT_BROADCAST, payload["channelId"].toString().toULongLong());
 }
 
 void MessageController::broadcastMessageDelete(const QJsonObject& payload) {
-    broadcastPayload(payload, MAGIC_MSG_DELETE_BROADCAST);
+    broadcastToChannel(payload, MAGIC_MSG_DELETE_BROADCAST, payload["channelId"].toString().toULongLong());
 }
 
 void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
-     broadcastPayload(payload, MAGIC_TYPING_INDICATOR);
+    broadcastToChannel(payload, MAGIC_TYPING_INDICATOR, payload["channelId"].toString().toULongLong());
 }
 
 uint64_t MessageController::getMessageAuthorUserId(const QString& messageId) {
@@ -353,11 +502,16 @@ uint64_t MessageController::getMessageAuthorUserId(const QString& messageId) {
 }
 
 void MessageController::broadcastBulkDelete(const QJsonObject& payload) {
-    broadcastPayload(payload, MAGIC_MSG_BULK_DELETE_BROADCAST);
+    broadcastToChannel(payload, MAGIC_MSG_BULK_DELETE_BROADCAST, payload["channelId"].toString().toULongLong());
 }
 
 void MessageController::broadcastBulkMove(const QJsonObject& payload) {
-    broadcastPayload(payload, MAGIC_MSG_BULK_MOVE_BROADCAST);
+    // Both ends of the move: whoever sees either channel has history to reload.
+    const uint64_t from = payload["sourceChannelId"].toString().toULongLong();
+    const uint64_t to   = payload["targetChannelId"].toString().toULongLong();
+    broadcastWhere(payload, MAGIC_MSG_BULK_MOVE_BROADCAST, [this, from, to](uint64_t userId) {
+        return canView(userId, from) || canView(userId, to);
+    });
 }
 
 QString MessageController::getChannelIdForMessage(const QString& messageId) {
@@ -365,7 +519,8 @@ QString MessageController::getChannelIdForMessage(const QString& messageId) {
 }
 
 bool MessageController::channelExists(uint64_t channelId) {
-    return msgDb.channelExists(channelId);
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    return channelCategory_.contains(channelId);
 }
 
 std::vector<QString> MessageController::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {

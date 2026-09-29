@@ -49,38 +49,76 @@ namespace synapsys::controller {
 
 
     /**
-     * @brief The user's role as the database currently has it.
-     *
-     * Every authorisation check must go through here rather than reading
-     * Client::user::role(). That field is a snapshot taken at login and copied
-     * per connection, so a user demoted mid-session keeps their old powers
-     * until they reconnect - which is a privilege-escalation window, not a
-     * staleness annoyance.
-     *
-     * Costs one indexed column read. Authorisation happens on moderation
-     * actions and message sends, not in any hot loop, and correctness here is
-     * worth more than the query.
-     *
-     * Fails closed: an unknown, deleted or deactivated user comes back as
-     * Role::Member, the lowest privilege, never as their last known role.
+     * @brief The account logged in on a socket.
+     * @param ctx The server's shared state and services.
+     * @param clientSocket The connection.
+     * @return Its user id, or 0 if nobody is logged in on it.
      */
-    model::Role currentRole(ServerContext& ctx, uint64_t userId);
+    uint64_t userIdOn(ServerContext& ctx, SocketType clientSocket);
 
     /**
-     * @brief Writes @p newRole into every live Client record for @p userId.
+     * @brief A user's server-wide permissions, live.
      *
-     * ServerState::clients holds copies made at login (see AuthHandler's
-     * push_back), and they drive the roster broadcast - both who is listed with
-     * which role, and who counts as an administrator for the unredacted copy.
-     * Changing a role in the database does not touch them, so this does.
+     * Every authorisation check goes through the role service rather than
+     * reading Client::user, which is a snapshot taken at login: a user whose
+     * roles changed mid-session must feel it at once, not at the next login.
      *
-     * Not a substitute for currentRole(): this keeps the display correct, that
-     * one keeps authorisation correct.
+     * @param ctx The server's shared state and services.
+     * @param userId The account.
+     * @return The permission set; see model::serverPermissions.
+     */
+    quint64 serverPermissions(ServerContext& ctx, uint64_t userId);
+
+    /**
+     * @brief Whether a user holds one server-wide permission.
+     * @param ctx The server's shared state and services.
+     * @param userId The account.
+     * @param wanted The permission.
+     * @return true if held, or if the user is an administrator or the owner.
+     */
+    bool hasServerPermission(ServerContext& ctx, uint64_t userId, model::Permission wanted);
+
+    /**
+     * @brief A user's permissions in one channel, overwrites applied.
+     * @param ctx The server's shared state and services.
+     * @param userId The account.
+     * @param channelId The channel, as the client names it.
+     * @return The permission set there; nothing at all for a channel that does not exist.
+     */
+    quint64 channelPermissions(ServerContext& ctx, uint64_t userId, const QString& channelId);
+
+    /**
+     * @brief Whether a user holds one permission in a channel.
+     * @param ctx The server's shared state and services.
+     * @param userId The account.
+     * @param channelId The channel.
+     * @param wanted The permission, a channel-scoped one as a rule.
+     * @return true if held there.
+     */
+    bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted);
+
+    /**
+     * @brief Fills a user record's role fields from the role service.
+     *
+     * The record carries the roles held and the name of the highest one;
+     * both are display, and both are what the roster and the login answer
+     * send. Called wherever a User is about to go out.
+     *
+     * @param ctx The server's shared state and services.
+     * @param user The record to fill in place.
+     */
+    void decorateWithRoles(ServerContext& ctx, model::User& user);
+
+    /**
+     * @brief Refreshes the role fields on every live Client record for @p userId.
+     *
+     * ServerState::clients holds copies made at login, and they drive the
+     * roster broadcast. A role given or taken has to reach them.
      *
      * @return How many live connections were updated. Zero is normal - the
      *         target may simply be offline.
      */
-    int syncRoleToLiveClients(ServerContext& ctx, uint64_t userId, const QString& newRole);
+    int syncRolesToLiveClients(ServerContext& ctx, uint64_t userId);
 
 
     /**

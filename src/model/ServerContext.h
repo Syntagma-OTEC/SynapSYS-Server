@@ -12,10 +12,13 @@
 #include "ServerState.h"
 #include "ServerServices.h"
 #include "../services/UserDatabase.h"
+#include "../services/RoleService.h"
 #include "../controller/MessageController.h"
 
 using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;
+
+namespace synapsys::controller { class PresenceController; }
 
 namespace synapsys::model {
     /**
@@ -34,5 +37,16 @@ namespace synapsys::model {
 
         /** @brief Identity, invite codes, rate limiters and the icon. */
         ServerServices& services;
+
+        /** @brief Roles, who holds them, and channel overwrites. */
+        services::RoleService& roles;
+
+        /**
+         * @brief Rebuilds and sends the roster, for changes made outside a client request.
+         *
+         * Set once the presence controller exists; null until then and in
+         * tests that build a context without one.
+         */
+        controller::PresenceController* presence = nullptr;
     };
 }

@@ -95,6 +95,7 @@ namespace {
         msg.setUserId(getU64(doc, "user_id"));
         msg.setEdited(getBool(doc, "edited"));
         msg.setDeleted(getBool(doc, "deleted"));
+        msg.setMentionEveryone(getBool(doc, "mentionEveryone"));
         if (auto editedAt = getDate(doc, "editedAt"); editedAt.isValid())
             msg.setEditedAt(editedAt);
         return msg;
@@ -187,6 +188,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         doc.append(kvp("content",       message.content().toStdString()));
         doc.append(kvp("edited",        false));
         doc.append(kvp("deleted",       false));
+        doc.append(kvp("mentionEveryone", message.mentionEveryone()));
         doc.append(kvp("timestamp", bsoncxx::types::b_date{
             std::chrono::milliseconds{message.timestamp().toMSecsSinceEpoch()}
         }));
@@ -533,6 +535,15 @@ std::string MessageDatabase::collName() const {
     return collName_;
 }
 
+
+QHash<uint64_t, uint64_t> MessageDatabase::channelCategories() {
+    return withCollection(*pool_, dbName(), "channels", [&](auto coll) {
+        QHash<uint64_t, uint64_t> out;
+        for (const auto& doc : coll.find({}))
+            out.insert(getU64(doc, "_id"), getU64(doc, "categoryId"));
+        return out;
+    });
+}
 
 bool MessageDatabase::channelExists(uint64_t channelId) {
     return withCollection(*pool_, dbName(), "channels", [&](auto coll) -> bool {

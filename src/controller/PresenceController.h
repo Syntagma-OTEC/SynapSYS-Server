@@ -93,7 +93,7 @@ namespace synapsys::controller {
          * @param user The account.
          * @return Its record, without fields that are the account's own business.
          */
-        static QJsonObject rosterEntry(const User& user);
+        QJsonObject rosterEntry(const User& user) const;
 
     private slots:
         /**

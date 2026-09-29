@@ -16,24 +16,30 @@
 #include <QSet>
 #include <QVector>
 
+using namespace synapsys::model;
+
 namespace synapsys::controller {
 
 namespace {
-    // Author names and roles are resolved at read time, from user_id, in one
-    // batched lookup rather than one per message.
+    // Author names are resolved at read time, from user_id, in one batched
+    // lookup rather than one per message; the role shown is the top one they
+    // hold now, from memory.
     QJsonArray messagesToJson(ServerContext& ctx, std::vector<Message>& messages) {
         QSet<uint64_t> authorIds;
         for (const auto& msg : messages)
             if (msg.userId() != 0) authorIds.insert(msg.userId());
 
         QHash<uint64_t, User> authors = ctx.userDatabase.getUsersByIds(authorIds);
+        QHash<uint64_t, QString> topRoles;
 
         QJsonArray msgArray;
         for (auto& msg : messages) {
             auto it = authors.find(msg.userId());
             if (it != authors.end()) {
                 msg.setUsername(it->username());
-                msg.setAuthorRole(it->role());
+                auto top = topRoles.constFind(msg.userId());
+                if (top == topRoles.constEnd()) top = topRoles.insert(msg.userId(), ctx.roles.topRole(msg.userId()).name);
+                msg.setAuthorRole(*top);
             }
             msgArray.append(msg.toJsonObject());
         }
@@ -43,6 +49,11 @@ namespace {
     bool isMessageId(const QString& s) {
         bool ok = false;
         return !s.isEmpty() && s.toLongLong(&ok) > 0 && ok;
+    }
+
+    /** @brief Whether a channel batch operation changes the tree rather than its permissions. */
+    bool isStructureOp(const QString& type) {
+        return type != QLatin1String("set_permissions") && type != QLatin1String("clear_permissions");
     }
 }
 
@@ -81,6 +92,16 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // What this account may do here, decided once and stamped on the message
+    // where it matters: the text is opaque, so whether "@everyone" in it is a
+    // ping or a word is recorded now rather than guessed at later.
+    const uint64_t authorId = static_cast<uint64_t>(client.user.userId());
+    const quint64 perms = channelPermissions(ctx, authorId, channelId);
+    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
     // The files the message shows, by id only: their keys are inside the
     // encrypted text. Each must be one of this author's own uploads, not yet
     // sent, so a message cannot claim somebody else's file or keep one alive
@@ -95,7 +116,10 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         }
         attachmentIds.append(id);
     }
-    const uint64_t authorId = static_cast<uint64_t>(client.user.userId());
+    if (!attachmentIds.isEmpty() && !hasPermission(perms, AttachFiles)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
     if (attachmentIds.size() != named.size() || attachmentIds.size() > kMaxAttachmentsPerMessage
         || !ctx.messageController.attachments().areUnsentChannelUploads(attachmentIds, authorId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
@@ -104,22 +128,13 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
 
     Message msg(client.user.username(), content, channelId);
     msg.setUserId(authorId);
-    // Live rather than cached: this role is stored with the message, so a
-    // stale one is wrong in the history for good, not just on screen.
-    msg.setAuthorRole(model::roleToString(currentRole(ctx, authorId)));
+    msg.setAuthorRole(ctx.roles.topRole(authorId).name);
+    msg.setMentionEveryone(hasPermission(perms, MentionEveryone));
     ctx.messageController.handleClientMessage(msg, attachmentIds);
 }
 
 void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
-
-    // The client only shows channel management to administrators. Enforced
-    // here, because the client is not where the structure is protected.
-    using namespace synapsys::model;
-    if (!roleAtLeast(currentRole(ctx, static_cast<uint64_t>(client.user.userId())), Role::Administrator)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject() || !doc.object().contains("ops") || !doc.object()["ops"].isArray()) {
@@ -127,7 +142,49 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         return;
     }
 
+    // The client only shows channel management to those who may use it.
+    // Enforced here, per operation, because the client is not where the
+    // structure is protected: the tree needs ManageChannels, an overwrite
+    // needs ManagePermissions and a role below the actor, and may only
+    // allow what the actor could do there anyway.
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    const quint64 actorPerms = serverPermissions(ctx, actorId);
+    const bool actorOwner = ctx.roles.isOwner(actorId);
+    const int actorTop = ctx.roles.topPosition(actorId);
+
     QJsonArray opsArray = doc.object()["ops"].toArray();
+    for (const QJsonValue& v : opsArray) {
+        const QJsonObject op = v.toObject();
+        const QString type = op["type"].toString();
+        if (isStructureOp(type)) {
+            if (!hasPermission(actorPerms, ManageChannels)) {
+                secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+                return;
+            }
+            continue;
+        }
+        if (!hasPermission(actorPerms, ManagePermissions)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+            return;
+        }
+        const auto role = ctx.roles.role(op["roleId"].toString().toULongLong());
+        if (!role || (!role->isEveryone() && !canManageRole(actorTop, actorOwner, *role))) {
+            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+            return;
+        }
+        // Granting in a channel is bounded by what the actor holds there; for
+        // a category, or a channel that does not exist yet, by what they hold
+        // server-wide.
+        quint64 held = actorPerms;
+        if (op["kind"].toString() == QLatin1String("channel") && op.contains("id"))
+            held = channelPermissions(ctx, actorId, op["id"].toString());
+        const quint64 allow = op["allow"].toString().toULongLong() & kChannelPermissions;
+        if (type == QLatin1String("set_permissions") && !canGrant(held, allow)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "CANNOT_GRANT"}});
+            return;
+        }
+    }
+
     QHash<QString, uint64_t> tempToReal;
     QString errorReason;
 
@@ -168,6 +225,12 @@ void ChatHandler::handleMessageHistoryRequest(const std::string& message, Socket
     // Zero would mean "no limit" to the database.
     const int limit = std::clamp(obj.value("limit").toInt(50), 1, 100);
 
+    // A channel one may not view has no history, as far as they are concerned.
+    if (!hasChannelPermission(ctx, userIdOn(ctx, clientSocket), channelId, ViewChannel)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 1, {{"channelId", channelId}, {"error", "FORBIDDEN"}});
+        return;
+    }
+
     auto messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
     const int returned = static_cast<int>(messages.size());
 
@@ -198,6 +261,7 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
         return;
     }
 
+    const uint64_t userId = userIdOn(ctx, clientSocket);
     QJsonArray result;
     for (const QJsonValue& v : requested) {
         const QJsonObject entry = v.toObject();
@@ -207,6 +271,17 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
 
         QJsonObject out;
         out["channelId"] = channelId;
+
+        // A channel this account may not see answers exactly like one that
+        // does not exist, so the answer says nothing about which it is.
+        if (!ctx.messageController.canView(userId, channelId.toULongLong())) {
+            out["newestId"] = QString();
+            out["messages"] = QJsonArray();
+            out["more"]     = false;
+            result.append(out);
+            continue;
+        }
+
         out["newestId"]  = ctx.messageController.returnNewestMessageId(channelId);
 
         // No position means the client has never read this channel; it only
@@ -250,8 +325,16 @@ void ChatHandler::handleMessageLookup(const std::string& message, SocketType cli
         ids.append(id.toLongLong());
     }
 
-    auto messages = ctx.messageController.returnMessagesByIds(ids);
-    for (const auto& msg : messages) wanted.remove(msg.id());
+    // A message in a channel the asker may not view is reported missing,
+    // which is what it is to them.
+    const uint64_t userId = userIdOn(ctx, clientSocket);
+    auto all = ctx.messageController.returnMessagesByIds(ids);
+    std::vector<Message> messages;
+    for (auto& msg : all) {
+        if (!ctx.messageController.canView(userId, msg.channelId().toULongLong())) continue;
+        wanted.remove(msg.id());
+        messages.push_back(std::move(msg));
+    }
 
     QJsonArray missing;
     for (const QString& id : wanted) missing.append(id);
@@ -286,16 +369,7 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
         return;
     }
 
-    uint64_t requesterUserId = 0;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (c.socket == clientSocket) {
-                requesterUserId = static_cast<uint64_t>(c.user.userId());
-                break;
-            }
-        }
-    }
+    const uint64_t requesterUserId = userIdOn(ctx, clientSocket);
     if (requesterUserId == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "NOT_LOGGED_IN"}});
         return;
@@ -306,6 +380,12 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
     const QString actualChannel = ctx.messageController.getChannelIdForMessage(messageId);
     if (actualChannel.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "MESSAGE_NOT_FOUND"}});
+        return;
+    }
+    // Only the author edits (the database checks that); and only somewhere
+    // they may still write.
+    if (!hasChannelPermission(ctx, requesterUserId, actualChannel, SendMessages)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
         return;
     }
 
@@ -340,53 +420,28 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
         return;
     }
 
-    uint64_t requesterUserId = 0;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (c.socket == clientSocket) {
-                requesterUserId = static_cast<uint64_t>(c.user.userId());
-                break;
-            }
-        }
-    }
+    const uint64_t requesterUserId = userIdOn(ctx, clientSocket);
     if (requesterUserId == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "NOT_LOGGED_IN"}});
         return;
     }
-
-    // Identity comes from the connection, authority from the database.
-    const QString requesterRoleStr = model::roleToString(currentRole(ctx, requesterUserId));
 
     uint64_t authorUserId = ctx.messageController.getMessageAuthorUserId(messageId);
     if (authorUserId == 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
         return;
     }
-
-    bool isOwnMessage = (authorUserId == requesterUserId);
-
-    if (!isOwnMessage) {
-        // The role and nothing else. This used to be getUserAnyStatus, which
-        // reads the avatar, the password hash and the backup codes to answer
-        // a question about one column.
-        const QString authorRoleStr = ctx.userDatabase.getUserRoleAnyStatus(authorUserId);
-        if (authorRoleStr.isEmpty()) {
-            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MESSAGE_NOT_FOUND"}});
-            return;
-        }
-
-        using namespace synapsys::model;
-        Role requesterRole = roleFromString(requesterRoleStr);
-        Role authorRole    = roleFromString(authorRoleStr);
-
-        if (!roleCanTarget(requesterRole, authorRole)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
-            return;
-        }
-    }
-
     const QString actualChannel = ctx.messageController.getChannelIdForMessage(messageId);
+
+    // Your own, anywhere you can still see; anyone else's, only where you
+    // may manage messages. Identity comes from the connection, authority
+    // from the role service.
+    const bool isOwnMessage = (authorUserId == requesterUserId);
+    const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
+    if (!hasPermission(perms, ViewChannel) || (!isOwnMessage && !hasPermission(perms, ManageMessages))) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
 
     if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
@@ -415,6 +470,9 @@ void ChatHandler::handleTypingStatus(const std::string& message, SocketType clie
     if (!ctx.services.typingLimiter.isAllowed(limiterKey)) return;
     ctx.services.typingLimiter.recordFailure(limiterKey);
 
+    // Only where they could actually type.
+    if (!hasChannelPermission(ctx, static_cast<uint64_t>(client.user.userId()), channelId, SendMessages)) return;
+
     QJsonObject payload;
     payload["channelId"] = channelId;
     payload["username"]  = client.user.username();
@@ -439,15 +497,16 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
         return;
     }
 
-    using namespace synapsys::model;
-    uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
-    Role requesterRole = currentRole(ctx, requesterUserId);
+    const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
 
-    // A bulk delete is nearly always one author's messages, so without this
-    // the same row is read two hundred times. Empty is cached too: it means
-    // the user no longer exists.
-    QHash<uint64_t, QString> authorRoles;
-
+    // Each message is judged in the channel it is actually in; the same
+    // channel is asked about once.
+    QHash<QString, quint64> permsByChannel;
+    auto permsIn = [&](const QString& ch) {
+        auto it = permsByChannel.constFind(ch);
+        if (it == permsByChannel.constEnd()) it = permsByChannel.insert(ch, channelPermissions(ctx, requesterUserId, ch));
+        return *it;
+    };
 
     for (const auto& v : idsArray) {
         QString messageId = v.toString();
@@ -456,16 +515,9 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
         uint64_t authorUserId = ctx.messageController.getMessageAuthorUserId(messageId);
         if (authorUserId == 0) continue;
 
-        if (authorUserId != requesterUserId) {
-            auto cached = authorRoles.constFind(authorUserId);
-            if (cached == authorRoles.constEnd())
-                cached = authorRoles.insert(
-                    authorUserId, ctx.userDatabase.getUserRoleAnyStatus(authorUserId));
-
-            if (cached.value().isEmpty() ||
-                !roleCanTarget(requesterRole, roleFromString(cached.value())))
-                continue;
-        }
+        const quint64 perms = permsIn(ctx.messageController.getChannelIdForMessage(messageId));
+        if (!hasPermission(perms, ViewChannel)) continue;
+        if (authorUserId != requesterUserId && !hasPermission(perms, ManageMessages)) continue;
 
         ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete);
     }
@@ -493,8 +545,10 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
         return;
     }
 
-    using namespace synapsys::model;
-    if (!roleAtLeast(currentRole(ctx, static_cast<uint64_t>(client.user.userId())), Role::Moderator)) {        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+    // Moving is managing messages at both ends.
+    const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
+    if (!hasChannelPermission(ctx, requesterUserId, targetChannelId, ManageMessages)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
 
@@ -512,7 +566,13 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
         // history for all but one of them.
         const QString from = ctx.messageController.getChannelIdForMessage(id);
         if (from.isEmpty() || from == targetChannelId) continue;
-        if (sourceChannelId.isEmpty()) sourceChannelId = from;
+        if (sourceChannelId.isEmpty()) {
+            if (!hasChannelPermission(ctx, requesterUserId, from, ManageMessages)) {
+                secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+                return;
+            }
+            sourceChannelId = from;
+        }
         if (from != sourceChannelId) continue;
 
         items.push_back({id, content});

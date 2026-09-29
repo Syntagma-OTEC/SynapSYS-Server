@@ -12,6 +12,13 @@
 #include "../model/Message.h"
 #include "../services/MessageDatabase.h"
 #include "../services/AttachmentDatabase.h"
+#include "../model/Role.h"
+
+#include <QHash>
+#include <functional>
+#include <mutex>
+
+namespace synapsys::services { class RoleService; }
 
 using synapsys::model::Message;
 using synapsys::network::SecureLayer;
@@ -30,6 +37,8 @@ namespace synapsys::controller {
         UpdateItem,
         DeleteItem,
         SetDefaultChannel,
+        SetPermissions,
+        ClearPermissions,
         Unknown
     };
 
@@ -51,6 +60,16 @@ namespace synapsys::controller {
          * @param ctx Reference to the global server state.
          */
         MessageController(ServerState& ctx);
+
+        /**
+         * @brief Gives the controller the role service, once it exists.
+         *
+         * Channel visibility, per-channel permissions in the tree and the
+         * overwrite operations all need it; nothing here works without it.
+         *
+         * @param roles The service. Must outlive this.
+         */
+        void setRoles(services::RoleService& roles) { roles_ = &roles; }
 
         /**
          * @brief Stores and broadcasts a chat message.
@@ -101,10 +120,50 @@ namespace synapsys::controller {
         uint64_t getDefaultChannelId();
 
         /**
-         * @brief Returns the channel and category structure.
+         * @brief Returns the channel and category structure, unfiltered.
+         *
+         * For the console and for callers that will filter it themselves.
+         * What a client gets is structureFor().
+         *
          * @return JSON array representing the channel hierarchy.
          */
         QJsonArray returnChannelStructure();
+
+        /**
+         * @brief The channel tree as one user sees it.
+         *
+         * Only the channels they may view, each carrying the permission set
+         * they hold there and the overwrites on it; a category with nothing
+         * visible in it is left out. Keys ride along with the channels, so a
+         * hidden channel's key never reaches someone who may not read it.
+         *
+         * @param userId The account the tree is for.
+         * @return The filtered tree.
+         */
+        QJsonArray structureFor(uint64_t userId);
+
+        /**
+         * @brief The category a channel is in.
+         * @param channelId The channel.
+         * @return The category id, or 0 for an unknown channel.
+         */
+        uint64_t categoryOf(uint64_t channelId);
+
+        /**
+         * @brief Whether a user may view a channel.
+         * @param userId The account.
+         * @param channelId The channel.
+         * @return true if ViewChannel is held there.
+         */
+        bool canView(uint64_t userId, uint64_t channelId);
+
+        /**
+         * @brief Sends a payload to every logged-in client that may view a channel.
+         * @param payload Body to send.
+         * @param magic Protocol identifier.
+         * @param channelId The channel it concerns; 0 sends to everyone.
+         */
+        void broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId);
 
         /**
          * @brief Retrieves message history for a specific channel.
@@ -199,13 +258,21 @@ namespace synapsys::controller {
         void broadcastBulkMove(const QJsonObject& payload);
 
         /**
-         * @brief Sends the channel tree, keys included, to every logged-in client.
+         * @brief Sends every logged-in client the channel tree as they see it.
          *
-         * Called after a channel batch succeeds. Without it the admin who
-         * made a channel had no key for it until they logged in again, and
-         * everyone else did not see it at all.
+         * Called after a channel batch succeeds and after any role or
+         * overwrite change, since either can change who sees what. Each
+         * client gets its own tree; see structureFor().
          */
         void broadcastChannelStructure();
+
+        /**
+         * @brief Sends one client the channel tree as they see it.
+         * @param clientSocket The connection.
+         * @param secureLayer Its session crypto.
+         * @param userId The account on it.
+         */
+        void sendChannelStructureTo(SocketType clientSocket, SecureLayer* secureLayer, uint64_t userId);
 
         /**
          * @brief Finds which channel a message belongs to.
@@ -239,6 +306,39 @@ namespace synapsys::controller {
         /** @brief Attachment blobs. After msgDb, which owns the driver instance it relies on. */
         services::AttachmentDatabase attachmentDb;
 
+        /** @brief Roles and overwrites; set once the service exists. */
+        services::RoleService* roles_ = nullptr;
+
+        /**
+         * @brief Every channel with its category, so permission checks never read Mongo.
+         *
+         * Rebuilt from the database whenever the structure changes, which
+         * only ever happens through this class.
+         */
+        QHash<uint64_t, uint64_t> channelCategory_;
+        std::mutex channelCacheMutex_;
+
+        /** @brief Reloads channelCategory_ from the database. */
+        void refreshChannelCache();
+
+        /**
+         * @brief Sends a payload to the logged-in clients a predicate picks.
+         * @param payload Body to send.
+         * @param magic Protocol identifier.
+         * @param wanted Decides by user id; null sends to everyone.
+         */
+        void broadcastWhere(const QJsonObject& payload, quint32 magic, const std::function<bool(uint64_t)>& wanted);
+
+        /**
+         * @brief Applies one overwrite operation.
+         * @param op Operation JSON object: id or client_id, kind, roleId, allow, deny.
+         * @param mappings Temporary-to-real ID mapping.
+         * @param clear true to remove the overwrite rather than set it.
+         * @param error Output error message if the operation fails.
+         * @return false on failure.
+         */
+        bool applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error);
+
         /**
          * @brief Converts a string operation type into a ChannelOpType enum.
          * @param typeStr String representation of the operation.
@@ -253,6 +353,8 @@ namespace synapsys::controller {
                 { "delete_category",        ChannelOpType::DeleteItem       },
                 { "delete_channel",         ChannelOpType::DeleteItem       },
                 { "set_default_channel",    ChannelOpType::SetDefaultChannel},
+                { "set_permissions",        ChannelOpType::SetPermissions   },
+                { "clear_permissions",      ChannelOpType::ClearPermissions },
             };
 
             return mapping.value(typeStr, ChannelOpType::Unknown);

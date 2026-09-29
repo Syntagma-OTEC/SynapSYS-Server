@@ -1,0 +1,65 @@
+/**
+ * @file RoleHandler.h
+ * @brief Creating, changing, ordering and deleting roles; minting invites.
+ * @author SashexSRB
+ *
+ * The rules are Role.h's: a role manager touches only roles below their own
+ * top, grants only permissions they hold, and never the owner role. What
+ * changes here changes who sees which channel, so every success is followed
+ * by a fresh role list, a fresh channel tree and a fresh roster for everyone.
+ */
+
+#pragma once
+
+#include "../../model/ServerContext.h"
+#include "../../network/SecureLayer.h"
+
+#include <string>
+
+using synapsys::model::ServerContext;
+using synapsys::model::Client;
+
+namespace synapsys::controller {
+
+    using SocketType = int;
+
+    /**
+     * @class RoleHandler
+     * @brief Answers MAGIC_ROLE_MANAGE and MAGIC_INVITE_CREATE.
+     */
+    class RoleHandler {
+    public:
+        /**
+         * @brief Constructs the handler.
+         * @param context Shared server state, databases and services.
+         */
+        explicit RoleHandler(ServerContext& context);
+
+        /**
+         * @brief Applies one role change: create, update, delete or reorder.
+         *
+         * Answers on MAGIC_ROLE_MANAGE_RESPONSE, then tells everyone what
+         * changed.
+         */
+        void handleManage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Mints a single-use invite code for whoever may create them.
+         */
+        void handleInviteCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Sends everyone the role list, their channel tree and the roster.
+         *
+         * Called after any change to roles or assignments, from here, from
+         * moderation and from the console.
+         *
+         * @param ctx The server's shared state and services.
+         */
+        static void announceRoleChange(ServerContext& ctx);
+
+    private:
+        ServerContext& ctx;
+    };
+
+}

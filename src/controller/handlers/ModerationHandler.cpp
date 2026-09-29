@@ -1,6 +1,7 @@
 #include "ModerationHandler.h"
 
 #include "HandlerSupport.h"
+#include "RoleHandler.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
 
@@ -32,62 +33,52 @@ void ModerationHandler::handleUserManagementAction(
     QJsonObject obj = doc.object();
     QString actionStr = obj["action"].toString();
     QString targetUserIdStr = obj["userId"].toString();
+    auto refuse = [&](const char* code) {
+        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1,
+                                {{"error", code}, {"action", actionStr}, {"userId", targetUserIdStr}});
+    };
 
     UserAction action = userActionFromString(actionStr);
-    if (action == UserAction::Unknown) {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "UNKNOWN_ACTION"}});
-        return;
-    }
+    if (action == UserAction::Unknown) return refuse("UNKNOWN_ACTION");
 
-    // Read live, not from client.user: a moderator demoted five seconds ago
-    // still carries the old role on their connection.
-    Role requesterRole = currentRole(ctx, static_cast<uint64_t>(client.user.userId()));
-    if (!roleCanPerform(requesterRole, action)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-        return;
-    }
+    // Read live, not from client.user: a role taken away five seconds ago
+    // still shows on the connection's copy.
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    const quint64 actorPerms = serverPermissions(ctx, actorId);
+    if (!hasPermission(actorPerms, static_cast<Permission>(permissionFor(action)))) return refuse("FORBIDDEN");
 
     bool ok = false;
     uint64_t targetUserId = targetUserIdStr.toULongLong(&ok);
-    if (!ok || targetUserId == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
-        return;
-    }
+    if (!ok || targetUserId == 0) return refuse("INVALID_USER_ID");
 
-    if (targetUserId == static_cast<uint64_t>(client.user.userId()) && isSelfLockoutAction(action)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "CANNOT_TARGET_SELF"}});
-        return;
-    }
+    if (targetUserId == actorId && isSelfLockoutAction(action)) return refuse("CANNOT_TARGET_SELF");
 
-    // Every action targets someone, so resolve them once up front, so we
-    // can rank-check before doing anything (also covers kick, which
-    // previously never looked the target up at all).
     User target = ctx.userDatabase.getUserAnyStatus(targetUserId);
-    if (target.userId() == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "USER_NOT_FOUND"}});
-        return;
-    }
+    if (target.userId() == 0) return refuse("USER_NOT_FOUND");
 
-    Role targetRole = roleFromString(target.role());
-    if (!roleCanTarget(requesterRole, targetRole)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "INSUFFICIENT_RANK"}});
-        return;
-    }
+    // Nobody outranks the owner, and a moderator acts only on people below
+    // them. Giving or taking a role is bounded by the role instead, below.
+    if (actionNeedsRank(action) && !ctx.roles.canTarget(actorId, targetUserId)) return refuse("INSUFFICIENT_RANK");
 
     bool success = false;
     bool shouldDisconnectTarget = false;
+    bool rolesChanged = false;
     QString reasonCode;
 
     switch (action) {
-        case UserAction::Promote:
-            success = ctx.userDatabase.setUserRole(targetUserId, roleToString(Role::Moderator));
-            if (success) syncRoleToLiveClients(ctx, targetUserId, roleToString(Role::Moderator));
+        case UserAction::AddRole:
+        case UserAction::RemoveRole: {
+            const quint64 roleId = obj["roleId"].toString().toULongLong();
+            const auto role = ctx.roles.role(roleId);
+            if (!role) return refuse("ROLE_NOT_FOUND");
+            if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return refuse("FORBIDDEN");
+            if (role->isEveryone()) return refuse("BUILTIN");
+            const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId)
+                                                                  : ctx.roles.unassign(targetUserId, roleId);
+            if (!result.isEmpty()) return refuse(result.toLatin1().constData());
+            success = rolesChanged = true;
             break;
-
-        case UserAction::Demote:
-            success = ctx.userDatabase.setUserRole(targetUserId, roleToString(Role::Member));
-            if (success) syncRoleToLiveClients(ctx, targetUserId, roleToString(Role::Member));
-            break;
+        }
 
         case UserAction::Kick:
             success = true;
@@ -107,6 +98,7 @@ void ModerationHandler::handleUserManagementAction(
 
         case UserAction::Delete:
             success = ctx.userDatabase.deleteUser(target.userId());
+            if (success) ctx.roles.forgetUser(targetUserId);
             shouldDisconnectTarget = success;
             reasonCode = "ACCOUNT_DELETED";
             break;
@@ -115,21 +107,27 @@ void ModerationHandler::handleUserManagementAction(
             break; // unreachable, filtered above
     }
 
-    if (!success) {
-        secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "ACTION_FAILED"}});
-        return;
-    }
+    if (!success) return refuse("ACTION_FAILED");
 
     // Every session, not the first one found: a user may be logged in more
     // than once, and a ban that leaves one of them authorised is not a ban.
     if (shouldDisconnectTarget)
         disconnectUserSessions(ctx, targetUserId, reasonCode);
 
+    qInfo() << client.user.username() << actionStr << "->" << target.username();
+
     QJsonObject res;
     res["status"] = "success";
     res["action"] = actionStr;
     res["userId"] = targetUserIdStr;
     secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 0, res);
+
+    if (rolesChanged) {
+        syncRolesToLiveClients(ctx, targetUserId);
+        // What the target may see has changed; their tree and everyone's
+        // roster go again. The caller refreshes the roster.
+        ctx.messageController.broadcastChannelStructure();
+    }
 }
 
 } // namespace synapsys::controller

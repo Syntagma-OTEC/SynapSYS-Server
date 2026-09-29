@@ -78,12 +78,24 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
+    try {
+        roles_ = std::make_unique<synapsys::services::RoleService>(userDatabase_);
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to load roles: " << e.what() << "\n";
+        return -1;
+    }
+
     std::vector<std::string> bootstrapNotice;
     try {
         bootstrapNotice = bootstrapOwnerIfEmpty();
     } catch (const std::exception& e) {
         std::cerr << "Failed to bootstrap the owner account: " << e.what() << "\n";
         return -1;
+    }
+    if (roles_->ownerId() == 0) {
+        // A database from before roles that never had an administrator. The
+        // server runs, but nobody can manage anything until this is done.
+        std::cerr << "[WARN] No account holds the owner role. Give it to one from the console: /owner <username>\n";
     }
 
     try {
@@ -165,10 +177,13 @@ int Server::run(QCoreApplication& app) {
         context_,
         userDatabase_,
         *messageController_,
-        *services_
+        *services_,
+        *roles_
     });
+    messageController_->setRoles(*roles_);
 
     presenceController_ = new PresenceController(*serverContext_);
+    serverContext_->presence = presenceController_;
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
 
@@ -270,7 +285,7 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
         accountId,
         defaultPfp.isEmpty() ? QString() : QString::fromLatin1(defaultPfp),
         QString::fromStdString(argon2),
-        QStringLiteral("administrator"),
+        QStringLiteral("owner"),
         QDateTime::currentDateTime(),
         true,
         {},
@@ -281,6 +296,8 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
         throw std::runtime_error("insert of the owner account failed");
     if (!userDatabase_.setMustChangePassword(static_cast<uint64_t>(owner.userId()), true))
         throw std::runtime_error("could not flag the owner account for a password change");
+    if (!roles_->setOwner(static_cast<uint64_t>(owner.userId())).isEmpty())
+        throw std::runtime_error("could not make the bootstrapped account the owner");
 
     return {
         "[BOOTSTRAP] First run: no accounts existed, so the owner account was created.",

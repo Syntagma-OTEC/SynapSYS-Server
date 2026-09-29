@@ -244,8 +244,16 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     if (!record || index < 0 || index >= record->chunkCount) return refuse();
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
-    const bool allowed = record->dm ? record->recipient == userId
-                                    : (record->messageId != 0 || record->owner == userId);
+    bool allowed = false;
+    if (record->dm) {
+        allowed = record->recipient == userId;
+    } else if (record->owner == userId) {
+        allowed = true;
+    } else if (record->messageId != 0) {
+        // A channel file goes only where the channel goes.
+        const QString channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId));
+        allowed = !channel.isEmpty() && ctx.messageController.canView(userId, channel.toULongLong());
+    }
     if (!allowed) return refuse();
 
     const QByteArray data = ctx.messageController.attachments().chunk(id, index);

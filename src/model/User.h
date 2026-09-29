@@ -15,6 +15,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QString>
+#include <QVector>
 
 namespace synapsys::model {
     /**
@@ -101,8 +102,17 @@ namespace synapsys::model {
         /** @return The stored Argon2 hash. Never sent to a client. */
         QString     hashedPassword() const { return hashedPassword_; }
 
-        /** @return The role name, lowercase. */
+        /**
+         * @return The name of the highest role held, for display.
+         *
+         * Authorisation never reads this: it is what the server computed
+         * when the record was sent, and it goes stale. Permissions come from
+         * roles() against the role list.
+         */
         QString     role()           const { return role_; }
+
+        /** @return Ids of the roles held; the owner role appears here for the owner. */
+        QVector<quint64> roles()     const { return roles_; }
 
         /** @return When the account was created. */
         QDateTime   createdAt()      const { return createdAt_; }
@@ -144,8 +154,11 @@ namespace synapsys::model {
         /** @param v The Argon2 hash to store. */
         void setHashedPassword(const QString& v) { hashedPassword_ = v; }
 
-        /** @param v The role name, lowercase. */
+        /** @param v The name of the highest role held. */
         void setRole(const QString& v)           { role_ = v; }
+
+        /** @param v Ids of the roles held. */
+        void setRoles(const QVector<quint64>& v) { roles_ = v; }
 
         /** @param v When the account was created. */
         void setCreatedAt(const QDateTime& v)    { createdAt_ = v; }
@@ -177,6 +190,9 @@ namespace synapsys::model {
             if (avatar == AvatarField::Inline)
                 obj["profilePicture"] = profilePicture_;
             obj["role"]       = role_;
+            QJsonArray roles;
+            for (quint64 id : roles_) roles.append(QString::number(id));
+            obj["roles"]      = roles;
             obj["createdAt"]  = createdAt_.toUTC().toString(Qt::ISODateWithMs);
             obj["isActive"]   = isActive_;
             obj["dmMailboxOn"]= dmMailboxOn_;
@@ -200,6 +216,10 @@ namespace synapsys::model {
                 ? obj["avatarHash"].toString()
                 : avatarHashOf(u.profilePicture_);
             u.role_           = obj["role"].toString();
+            for (const QJsonValue& v : obj["roles"].toArray()) {
+                const quint64 id = v.toString().toULongLong();
+                if (id != 0) u.roles_.append(id);
+            }
             u.createdAt_      = QDateTime::fromString(obj["createdAt"].toString(), Qt::ISODate);
             u.isActive_       = obj["isActive"].toBool();
             u.dmMailboxOn_    = obj["dmMailboxOn"].toBool(true);
@@ -247,8 +267,11 @@ namespace synapsys::model {
         /** @brief The stored Argon2 hash. */
         QString     hashedPassword_;
 
-        /** @brief The role name, lowercase. */
+        /** @brief The name of the highest role held, for display. */
         QString     role_;
+
+        /** @brief Ids of the roles held. */
+        QVector<quint64> roles_;
 
         /** @brief When the account was created. */
         QDateTime   createdAt_;

@@ -1,74 +1,359 @@
 /**
  * @file Role.h
- * @brief The role hierarchy and the action-permission matrix.
+ * @brief Roles, permissions, and how they combine into what a user may do.
  * @author SashexSRB
  *
- * The single source of truth for who can do what. The server includes it to
- * enforce permissions and the client to decide what to offer, so the two
- * cannot drift apart.
+ * The single source of truth for "who can do what". The server includes it
+ * to enforce and the client to decide what to offer, so the two cannot drift
+ * apart. Everything here is pure: it takes the roles a user holds and the
+ * overwrites a channel carries, and answers. Loading and storing them is the
+ * server's business, and the client gets them over the wire.
+ *
+ * The model is Discord's, trimmed to what this server has:
+ *
+ *  - Every role carries a set of permissions and a position. A user's
+ *    server-wide permissions are the union of their roles' permissions and
+ *    the @everyone role's, which every user holds.
+ *  - A channel, or the category it is in, may overwrite the channel-scoped
+ *    permissions per role: allow some, deny some. Category overwrites apply
+ *    first, the channel's on top. The @everyone overwrite applies before the
+ *    others, and among the others every deny is applied before every allow.
+ *  - Administrator grants everything and is not subject to overwrites.
+ *  - The owner holds everything, outranks every role, and can be neither
+ *    targeted nor assigned: there is exactly one, made when the server first
+ *    runs.
+ *  - Hierarchy: a user acts on another only from a strictly higher top role;
+ *    a user manages, assigns and reorders only roles below their own top;
+ *    and grants only permissions they hold themselves, unless they are an
+ *    administrator.
+ *
+ * Kept byte-identical between the server and the client.
  */
+
 #pragma once
 
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
+#include <QVector>
+#include <QtGlobal>
 
 namespace synapsys::model {
+
     /**
-     * @enum Role
-     * @brief What a user is allowed to do, ordered by privilege.
+     * @enum Permission
+     * @brief One thing a role may allow. Combined as a bitmask in a quint64.
+     *
+     * The low bits are server-wide; the bits from 16 up are channel-scoped
+     * and are the only ones an overwrite may touch.
      */
-    enum class Role : uint8_t {
-        Member = 0,        ///< No moderation powers.
-        Moderator = 1,     ///< May kick, ban and unban.
-        Administrator = 2, ///< May also promote, demote and delete accounts.
+    enum Permission : quint64 {
+        Administrator     = 1ull << 0,   ///< Everything, everywhere, overwrites aside.
+        ManageRoles       = 1ull << 1,   ///< Create, edit, delete, reorder and assign roles below one's own.
+        ManageChannels    = 1ull << 2,   ///< Create, rename and delete channels and categories; set the default.
+        ManagePermissions = 1ull << 3,   ///< Set a channel's or category's overwrites.
+        CreateInvites     = 1ull << 4,   ///< Mint registration codes.
+        KickMembers       = 1ull << 5,   ///< End someone's sessions.
+        BanMembers        = 1ull << 6,   ///< Deactivate and reactivate accounts.
+        DeleteAccounts    = 1ull << 7,   ///< Remove accounts outright.
+        ViewAccountIds    = 1ull << 8,   ///< See account ids in the member list.
+
+        ViewChannel       = 1ull << 16,  ///< See the channel, its history and its messages.
+        SendMessages      = 1ull << 17,  ///< Write in it.
+        AttachFiles       = 1ull << 18,  ///< Send images in it.
+        MentionEveryone   = 1ull << 19,  ///< Ping @everyone and @here in it.
+        ManageMessages    = 1ull << 20,  ///< Delete and move other people's messages in it.
+    };
+
+    /** @brief Every permission there is. */
+    inline constexpr quint64 kAllPermissions =
+        Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
+        | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds
+        | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages;
+
+    /** @brief The permissions an overwrite may allow or deny. */
+    inline constexpr quint64 kChannelPermissions =
+        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages;
+
+    /** @brief What the @everyone role starts out with. */
+    inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles;
+
+    /**
+     * @brief Permissions the @everyone role may never be given.
+     *
+     * Each of these lets a holder change who holds what; on a role every
+     * account has, that is the same as having no roles at all.
+     */
+    inline constexpr quint64 kNeverOnEveryone = Administrator | ManageRoles | ManagePermissions | DeleteAccounts;
+
+    /** @brief Id of the @everyone role, fixed so both sides know it without a lookup. */
+    inline constexpr quint64 kEveryoneRoleId = 1;
+
+    /** @brief Id of the owner role, fixed likewise. */
+    inline constexpr quint64 kOwnerRoleId = 2;
+
+    /** @brief The @everyone role's position: below every other. */
+    inline constexpr int kEveryonePosition = 0;
+
+    /** @brief The owner role's position: above every other, and not a real slot. */
+    inline constexpr int kOwnerPosition = 1000000;
+
+    /** @brief Longest role name accepted. */
+    inline constexpr int kRoleNameMaxLength = 64;
+
+    /**
+     * @struct RoleDef
+     * @brief One role as it is stored, sent and shown.
+     */
+    struct RoleDef {
+        quint64 id = 0;             ///< Snowflake, or one of the fixed ids above.
+        QString name;               ///< Shown on pills and in lists; unique.
+        quint32 color = 0;          ///< 0xRRGGBB, or 0 for the theme's own colour.
+        int     position = 0;       ///< Higher outranks lower.
+        quint64 permissions = 0;    ///< What holding it allows.
+        bool    hoist = false;      ///< Whether its holders get a section of their own in the member list.
+        bool    mentionable = false;///< Reserved: whether anyone may ping the role.
+
+        /** @return Whether this is the @everyone role. */
+        bool isEveryone() const { return id == kEveryoneRoleId; }
+
+        /** @return Whether this is the owner role. */
+        bool isOwner() const { return id == kOwnerRoleId; }
+
+        /** @return Whether the role is one the server made and nobody deletes. */
+        bool isBuiltin() const { return isEveryone() || isOwner(); }
+
+        /**
+         * @brief Serialises the role for transport.
+         * @return The role as JSON; ids and bitmasks as decimal strings, since JSON numbers lose 64 bits.
+         */
+        QJsonObject toJson() const {
+            QJsonObject o;
+            o["id"]          = QString::number(id);
+            o["name"]        = name;
+            o["color"]       = static_cast<qint64>(color);
+            o["position"]    = position;
+            o["permissions"] = QString::number(permissions);
+            o["hoist"]       = hoist;
+            o["mentionable"] = mentionable;
+            return o;
+        }
+
+        /**
+         * @brief Rebuilds a role from what toJson wrote.
+         * @param o The JSON.
+         * @return The role; an unparsable id yields id 0.
+         */
+        static RoleDef fromJson(const QJsonObject& o) {
+            RoleDef r;
+            r.id          = o["id"].toString().toULongLong();
+            r.name        = o["name"].toString();
+            r.color       = static_cast<quint32>(o["color"].toInteger());
+            r.position    = o["position"].toInt();
+            r.permissions = o["permissions"].toString().toULongLong() & kAllPermissions;
+            r.hoist       = o["hoist"].toBool();
+            r.mentionable = o["mentionable"].toBool();
+            return r;
+        }
     };
 
     /**
-     * @brief Parses a role as it is stored and sent.
-     * @param s Role name, lowercase.
-     * @return The matching role, or Role::Member for anything unrecognised.
+     * @struct Overwrite
+     * @brief What a channel or category says about one role, on top of the role itself.
      */
-    inline Role roleFromString(const QString& s) {
-        if (s == "administrator") return Role::Administrator;
-        if (s == "moderator") return Role::Moderator;
-        return Role::Member;
-    }
+    struct Overwrite {
+        quint64 roleId = 0;   ///< The role it applies to.
+        quint64 allow = 0;    ///< Channel permissions granted here whatever the role says.
+        quint64 deny = 0;     ///< Channel permissions taken away here whatever the role says.
 
-    /**
-     * @brief Formats a role for storage and transport.
-     * @param r The role.
-     * @return Its lowercase name.
-     */
-    inline QString roleToString(Role r) {
-        switch (r) {
-            case Role::Administrator: return "administrator";
-            case Role::Moderator: return "moderator";
-            case Role::Member: return "member";
+        /** @brief Serialises the overwrite. */
+        QJsonObject toJson() const {
+            return QJsonObject{ {"roleId", QString::number(roleId)},
+                                {"allow", QString::number(allow)},
+                                {"deny",  QString::number(deny)} };
         }
-        return "member";
+
+        /** @brief Rebuilds an overwrite from what toJson wrote. */
+        static Overwrite fromJson(const QJsonObject& o) {
+            Overwrite w;
+            w.roleId = o["roleId"].toString().toULongLong();
+            w.allow  = o["allow"].toString().toULongLong() & kChannelPermissions;
+            w.deny   = o["deny"].toString().toULongLong() & kChannelPermissions;
+            return w;
+        }
+    };
+
+    /**
+     * @brief Whether a permission set includes one permission.
+     *
+     * Administrator counts as every permission, which is what makes it one.
+     *
+     * @param permissions The set, as computed below.
+     * @param wanted The permission asked about.
+     * @return true if it is held.
+     */
+    inline bool hasPermission(quint64 permissions, Permission wanted) {
+        return (permissions & Administrator) != 0 || (permissions & wanted) != 0;
     }
 
     /**
-     * @brief Tests a role against a minimum privilege level.
-     * @param r The role to test.
-     * @param minimum The level required.
-     * @return true if @p r is at least @p minimum.
+     * @brief The permissions a user holds server-wide.
+     *
+     * The union of every role they hold and of @everyone. Administrator
+     * expands to everything so that callers can test bits without knowing.
+     *
+     * @param roles Every role there is.
+     * @param held Ids of the roles the user holds, @everyone included or not.
+     * @param owner Whether the user is the owner.
+     * @return The permission set.
      */
-    inline bool roleAtLeast(Role r, Role minimum) {
-        return static_cast<uint8_t>(r) >= static_cast<uint8_t>(minimum);
+    inline quint64 serverPermissions(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
+        if (owner) return kAllPermissions;
+        quint64 out = 0;
+        for (const RoleDef& r : roles)
+            if (r.isEveryone() || held.contains(r.id)) out |= r.permissions;
+        return (out & Administrator) ? kAllPermissions : out;
+    }
+
+    /**
+     * @brief The permissions a user holds in one channel.
+     *
+     * Starts from the server-wide set. Administrators and the owner keep it
+     * whole: overwrites do not apply to them. For everyone else the
+     * category's overwrites are applied and then the channel's, each in the
+     * order @everyone deny, @everyone allow, every held role's deny, every
+     * held role's allow. Only channel-scoped bits are ever changed.
+     *
+     * @param roles Every role there is.
+     * @param held Ids of the roles the user holds.
+     * @param owner Whether the user is the owner.
+     * @param category The overwrites on the channel's category, if any.
+     * @param channel The overwrites on the channel itself, if any.
+     * @return The permission set in that channel.
+     */
+    inline quint64 channelPermissions(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner,
+                                      const QVector<Overwrite>& category, const QVector<Overwrite>& channel) {
+        const quint64 base = serverPermissions(roles, held, owner);
+        if (base & Administrator) return base;
+
+        quint64 out = base;
+        for (const QVector<Overwrite>* layer : { &category, &channel }) {
+            quint64 allow = 0, deny = 0;
+            for (const Overwrite& w : *layer) {
+                if (w.roleId != kEveryoneRoleId) continue;
+                out &= ~(w.deny & kChannelPermissions);
+                out |= (w.allow & kChannelPermissions);
+            }
+            for (const Overwrite& w : *layer) {
+                if (w.roleId == kEveryoneRoleId || !held.contains(w.roleId)) continue;
+                deny  |= w.deny;
+                allow |= w.allow;
+            }
+            out &= ~(deny & kChannelPermissions);
+            out |= (allow & kChannelPermissions);
+        }
+        return out;
+    }
+
+    /**
+     * @brief The position of the highest role a user holds.
+     * @param roles Every role there is.
+     * @param held Ids of the roles the user holds.
+     * @param owner Whether the user is the owner.
+     * @return kOwnerPosition for the owner, otherwise the highest held position, kEveryonePosition if none.
+     */
+    inline int topPosition(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
+        if (owner) return kOwnerPosition;
+        int top = kEveryonePosition;
+        for (const RoleDef& r : roles)
+            if (held.contains(r.id) && r.position > top) top = r.position;
+        return top;
+    }
+
+    /**
+     * @brief The highest role a user holds, for colour and grouping.
+     * @param roles Every role there is.
+     * @param held Ids of the roles the user holds.
+     * @param owner Whether the user is the owner.
+     * @return The role, or an @everyone-shaped default if they hold none.
+     */
+    inline RoleDef everyoneRole();
+
+    inline RoleDef topRole(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
+        // @everyone when nothing else is held: the list's own row if it has
+        // one, so its name and permissions are the server's, else the default.
+        RoleDef best = everyoneRole();
+        bool any = false;
+        for (const RoleDef& r : roles) {
+            if (owner && r.isOwner()) return r;
+            if (r.isEveryone()) { if (!any) best = r; continue; }
+            if (held.contains(r.id) && (!any || r.position > best.position)) { best = r; any = true; }
+        }
+        return best;
+    }
+
+    /**
+     * @brief Whether one user may act on another on hierarchy grounds.
+     *
+     * The owner may act on anyone but is acted on by nobody. Otherwise the
+     * actor's top role must be strictly above the target's.
+     *
+     * @param actorTop The actor's top position.
+     * @param actorOwner Whether the actor is the owner.
+     * @param targetTop The target's top position.
+     * @param targetOwner Whether the target is the owner.
+     * @return true if the action may proceed on privilege grounds.
+     */
+    inline bool canTarget(int actorTop, bool actorOwner, int targetTop, bool targetOwner) {
+        if (targetOwner) return false;
+        if (actorOwner) return true;
+        return actorTop > targetTop;
+    }
+
+    /**
+     * @brief Whether a user may manage, assign or reorder a given role.
+     *
+     * Only roles strictly below their own top, never the owner role, and
+     * never @everyone's identity (its permissions are managed separately).
+     *
+     * @param actorTop The actor's top position.
+     * @param actorOwner Whether the actor is the owner.
+     * @param role The role in question.
+     * @return true if the role is within reach.
+     */
+    inline bool canManageRole(int actorTop, bool actorOwner, const RoleDef& role) {
+        if (role.isOwner()) return false;
+        if (actorOwner) return true;
+        return role.position < actorTop;
+    }
+
+    /**
+     * @brief Whether a user may grant a set of permissions.
+     *
+     * Only what they hold themselves, so nobody can hand out through a role
+     * what they could not do directly. Administrators may grant anything.
+     *
+     * @param actorPermissions What the actor holds.
+     * @param granted The permissions being put on a role or an overwrite.
+     * @return true if every granted bit is held.
+     */
+    inline bool canGrant(quint64 actorPermissions, quint64 granted) {
+        if (actorPermissions & Administrator) return true;
+        return (granted & ~actorPermissions) == 0;
     }
 
     /**
      * @enum UserAction
      * @brief A moderation action one user can take against another.
      */
-    enum class UserAction : uint8_t {
-        Promote,  ///< Raise the target's role.
-        Demote,   ///< Lower the target's role.
-        Kick,     ///< Disconnect the target.
-        Ban,      ///< Deactivate the account and disconnect it.
-        Unban,    ///< Reactivate a banned account.
-        Delete,   ///< Remove the account entirely.
-        Unknown   ///< Unrecognised, always refused.
+    enum class UserAction : quint8 {
+        Kick,        ///< Disconnect the target.
+        Ban,         ///< Deactivate the account and disconnect it.
+        Unban,       ///< Reactivate a banned account.
+        Delete,      ///< Remove the account entirely.
+        AddRole,     ///< Give the target a role.
+        RemoveRole,  ///< Take a role away.
+        Unknown      ///< Unrecognised, always refused.
     };
 
     /**
@@ -77,13 +362,49 @@ namespace synapsys::model {
      * @return The matching action, or UserAction::Unknown.
      */
     inline UserAction userActionFromString(const QString& s) {
-        if (s == "promote") return UserAction::Promote;
-        if (s == "demote") return UserAction::Demote;
         if (s == "kick") return UserAction::Kick;
         if (s == "ban") return UserAction::Ban;
         if (s == "unban") return UserAction::Unban;
         if (s == "delete") return UserAction::Delete;
+        if (s == "add_role") return UserAction::AddRole;
+        if (s == "remove_role") return UserAction::RemoveRole;
         return UserAction::Unknown;
+    }
+
+    /**
+     * @brief Formats an action for a request.
+     * @param a The action.
+     * @return Its name, lowercase.
+     */
+    inline QString userActionToString(UserAction a) {
+        switch (a) {
+            case UserAction::Kick:       return "kick";
+            case UserAction::Ban:        return "ban";
+            case UserAction::Unban:      return "unban";
+            case UserAction::Delete:     return "delete";
+            case UserAction::AddRole:    return "add_role";
+            case UserAction::RemoveRole: return "remove_role";
+            case UserAction::Unknown:    break;
+        }
+        return "unknown";
+    }
+
+    /**
+     * @brief The permission an action needs.
+     * @param a The action.
+     * @return The permission, or 0 for an unknown action.
+     */
+    inline quint64 permissionFor(UserAction a) {
+        switch (a) {
+            case UserAction::Kick:       return KickMembers;
+            case UserAction::Ban:
+            case UserAction::Unban:      return BanMembers;
+            case UserAction::Delete:     return DeleteAccounts;
+            case UserAction::AddRole:
+            case UserAction::RemoveRole: return ManageRoles;
+            case UserAction::Unknown:    break;
+        }
+        return 0;
     }
 
     /**
@@ -93,7 +414,6 @@ namespace synapsys::model {
      */
     inline bool isSelfLockoutAction(UserAction a) {
         switch (a) {
-            case UserAction::Demote:
             case UserAction::Kick:
             case UserAction::Ban:
             case UserAction::Delete:
@@ -104,57 +424,89 @@ namespace synapsys::model {
     }
 
     /**
-     * @brief Whether one role may act on another at all.
+     * @brief Whether an action needs the actor to outrank the target.
      *
-     * Administrators may target anyone, including each other. Everyone else
-     * may only target strictly lower roles.
+     * Adding or removing a role is bounded by the role's position instead,
+     * so a role manager can give a role to anyone below the role.
      *
-     * @param actorRole The role of the user acting.
-     * @param targetRole The role of the user being acted on.
-     * @return true if the action may proceed on privilege grounds.
+     * @param a The action.
+     * @return true if canTarget applies.
      */
-    inline bool roleCanTarget(Role actorRole, Role targetRole) {
-        if (actorRole == Role::Administrator) return true;
-
-        return static_cast<uint8_t>(actorRole) > static_cast<uint8_t>(targetRole);
+    inline bool actionNeedsRank(UserAction a) {
+        return a == UserAction::Kick || a == UserAction::Ban || a == UserAction::Unban || a == UserAction::Delete;
     }
 
     /**
-     * @brief Whether a role may perform an action.
-     *
-     * The only place role to action permissions are defined. Everything else
-     * asks here.
-     *
-     * @param role The role of the user acting.
-     * @param action The action requested.
-     * @return true if the role is permitted to perform it.
+     * @brief Every permission, in the order a settings page lists them.
+     * @return The bits, server-wide first.
      */
-    inline bool roleCanPerform(Role role, UserAction action) {
-        switch (role) {
-            case Role::Administrator:
-                switch (action) {
-                    case UserAction::Promote:
-                    case UserAction::Demote:
-                    case UserAction::Kick:
-                    case UserAction::Ban:
-                    case UserAction::Unban:
-                    case UserAction::Delete:
-                        return true;
-                    default:
-                        return false;
-                }
-            case Role:: Moderator:
-                switch (action) {
-                    case UserAction::Kick:
-                    case UserAction::Ban:
-                    case UserAction::Unban:
-                        return true;
-                    default:
-                        return false;
-                }
-            case Role::Member:
-                return false;
+    inline QVector<Permission> allPermissions() {
+        return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
+                 KickMembers, BanMembers, DeleteAccounts, ViewAccountIds,
+                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages };
+    }
+
+    /**
+     * @brief A stable key for a permission, for storage, logs and translation lookups.
+     * @param p The permission.
+     * @return A short lowercase name.
+     */
+    inline QString permissionKey(Permission p) {
+        switch (p) {
+            case Administrator:     return "administrator";
+            case ManageRoles:       return "manage_roles";
+            case ManageChannels:    return "manage_channels";
+            case ManagePermissions: return "manage_permissions";
+            case CreateInvites:     return "create_invites";
+            case KickMembers:       return "kick_members";
+            case BanMembers:        return "ban_members";
+            case DeleteAccounts:    return "delete_accounts";
+            case ViewAccountIds:    return "view_account_ids";
+            case ViewChannel:       return "view_channel";
+            case SendMessages:      return "send_messages";
+            case AttachFiles:       return "attach_files";
+            case MentionEveryone:   return "mention_everyone";
+            case ManageMessages:    return "manage_messages";
         }
-        return false;
+        return "unknown";
+    }
+
+    /**
+     * @brief Parses a permission key.
+     * @param key As permissionKey wrote it.
+     * @return The bit, or 0 for an unknown key.
+     */
+    inline quint64 permissionFromKey(const QString& key) {
+        for (Permission p : allPermissions())
+            if (permissionKey(p) == key) return p;
+        return 0;
+    }
+
+    /**
+     * @brief The @everyone role as a fresh server has it.
+     * @return The role.
+     */
+    inline RoleDef everyoneRole() {
+        RoleDef r;
+        r.id = kEveryoneRoleId;
+        r.name = QStringLiteral("@everyone");
+        r.position = kEveryonePosition;
+        r.permissions = kEveryoneDefault;
+        return r;
+    }
+
+    /**
+     * @brief The owner role.
+     * @return The role.
+     */
+    inline RoleDef ownerRole() {
+        RoleDef r;
+        r.id = kOwnerRoleId;
+        r.name = QStringLiteral("Owner");
+        r.color = 0xE8B923;
+        r.position = kOwnerPosition;
+        r.permissions = kAllPermissions;
+        r.hoist = true;
+        return r;
     }
 }

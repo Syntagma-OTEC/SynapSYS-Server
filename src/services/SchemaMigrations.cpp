@@ -254,6 +254,88 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                6,
+                "roles, assignments and channel permission overwrites",
+                {
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS roles (
+                            role_id      BIGINT UNSIGNED NOT NULL,
+                            name         VARCHAR(64)     NOT NULL,
+                            color        INT UNSIGNED    NOT NULL DEFAULT 0,
+                            position     INT             NOT NULL DEFAULT 1,
+                            permissions  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            hoist        TINYINT(1)      NOT NULL DEFAULT 0,
+                            mentionable  TINYINT(1)      NOT NULL DEFAULT 0,
+                            created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            PRIMARY KEY (role_id),
+                            UNIQUE KEY uq_roles_name (name)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS user_roles (
+                            user_id  BIGINT UNSIGNED NOT NULL,
+                            role_id  BIGINT UNSIGNED NOT NULL,
+                            PRIMARY KEY (user_id, role_id),
+                            CONSTRAINT fk_user_roles_user
+                                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_user_roles_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // target_kind: 0 a channel, 1 a category. Channels live in
+                    // Mongo, so there is no key to reference; the server drops
+                    // a deleted channel's rows itself.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS permission_overwrites (
+                            target_id    BIGINT UNSIGNED NOT NULL,
+                            target_kind  TINYINT         NOT NULL,
+                            role_id      BIGINT UNSIGNED NOT NULL,
+                            allow_bits   BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            deny_bits    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (target_id, target_kind, role_id),
+                            CONSTRAINT fk_overwrites_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The two fixed roles (see Role.h for the bit values), and
+                    // the two the old role column implied. @everyone: view,
+                    // send, attach. Administrator: the administrator bit.
+                    // Moderator: kick, ban, manage messages, mention everyone.
+                    R"SQL(
+                        INSERT IGNORE INTO roles (role_id, name, color, position, permissions, hoist) VALUES
+                            (1, '@everyone',     0,        0,       458752,  0),
+                            (2, 'Owner',         15251747, 1000000, 2032127, 1),
+                            (3, 'Administrator', 5793266,  2,       1,       1),
+                            (4, 'Moderator',     3908957,  1,       1572960, 1)
+                    )SQL",
+                    R"SQL(
+                        INSERT IGNORE INTO user_roles (user_id, role_id)
+                        SELECT user_id, 3 FROM users WHERE role = 'administrator'
+                    )SQL",
+                    R"SQL(
+                        INSERT IGNORE INTO user_roles (user_id, role_id)
+                        SELECT user_id, 4 FROM users WHERE role = 'moderator'
+                    )SQL",
+                    // The oldest administrator becomes the owner. Re-runnable:
+                    // once an owner row exists this inserts nothing.
+                    R"SQL(
+                        INSERT IGNORE INTO user_roles (user_id, role_id)
+                        SELECT user_id, 2 FROM users
+                        WHERE role = 'administrator'
+                          AND NOT EXISTS (SELECT 1 FROM user_roles WHERE role_id = 2)
+                        ORDER BY user_id ASC
+                        LIMIT 1
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

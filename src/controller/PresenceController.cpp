@@ -7,8 +7,7 @@
 #include <set>
 
 using synapsys::controller::PresenceController;
-using synapsys::model::Role;
-using synapsys::model::roleFromString;
+using namespace synapsys::model;
 
 std::string PresenceController::cachedJson = "";
 std::mutex PresenceController::cacheMtx;
@@ -45,8 +44,12 @@ void PresenceController::broadcastActiveUsers() const {
     }
 }
 
-QJsonObject PresenceController::rosterEntry(const User& user) {
-    QJsonObject entry = user.toJsonObject();
+QJsonObject PresenceController::rosterEntry(const User& user) const {
+    User decorated = user;
+    const uint64_t id = static_cast<uint64_t>(user.userId());
+    decorated.setRoles(context.roles.rolesOf(id));
+    decorated.setRole(context.roles.topRole(id).name);
+    QJsonObject entry = decorated.toJsonObject();
     // Which accounts are waiting to choose a password is between the server
     // and those accounts; the roster is everyone's.
     entry.remove("mustChangePassword");
@@ -109,12 +112,9 @@ void PresenceController::broadcastActiveUsersOrThrow() const {
             auto it = context.state.channels.find(client.socket);
             if (it == context.state.channels.end() || !it->second || !it->second->usable()) continue;
 
-            // The cached copy is fine here, and a database read per recipient
-            // per broadcast would not be: syncRoleToLiveClients keeps these
-            // entries current, and both it and this loop hold state.mutex.
-            Role role = roleFromString(client.user.role());
-
-            if (role == Role::Administrator)
+            // Live, from memory: who may see account ids is a permission.
+            const quint64 perms = context.roles.serverPermissions(static_cast<uint64_t>(client.user.userId()));
+            if (hasPermission(perms, ViewAccountIds))
                 admins.push_back(it->second);
             else
                 others.push_back(it->second);

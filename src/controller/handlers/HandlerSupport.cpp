@@ -34,19 +34,48 @@ namespace synapsys::controller {
         return true;
     }
 
-    model::Role currentRole(ServerContext& ctx, uint64_t userId) {
-        const QString role = ctx.userDatabase.getUserRole(userId);
-        if (role.isEmpty()) return model::Role::Member;
-        return model::roleFromString(role);
+    uint64_t userIdOn(ServerContext& ctx, SocketType clientSocket) {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients)
+            if (c.socket == clientSocket) return static_cast<uint64_t>(c.user.userId());
+        return 0;
     }
 
-    int syncRoleToLiveClients(ServerContext& ctx, uint64_t userId, const QString& newRole) {
+    quint64 serverPermissions(ServerContext& ctx, uint64_t userId) {
+        return ctx.roles.serverPermissions(userId);
+    }
+
+    bool hasServerPermission(ServerContext& ctx, uint64_t userId, model::Permission wanted) {
+        return model::hasPermission(ctx.roles.serverPermissions(userId), wanted);
+    }
+
+    quint64 channelPermissions(ServerContext& ctx, uint64_t userId, const QString& channelId) {
+        bool ok = false;
+        const uint64_t id = channelId.toULongLong(&ok);
+        if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
+        return ctx.roles.channelPermissions(userId, id, ctx.messageController.categoryOf(id));
+    }
+
+    bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {
+        return model::hasPermission(channelPermissions(ctx, userId, channelId), wanted);
+    }
+
+    void decorateWithRoles(ServerContext& ctx, model::User& user) {
+        const uint64_t id = static_cast<uint64_t>(user.userId());
+        user.setRoles(ctx.roles.rolesOf(id));
+        user.setRole(ctx.roles.topRole(id).name);
+    }
+
+    int syncRolesToLiveClients(ServerContext& ctx, uint64_t userId) {
         int updated = 0;
+        const QVector<quint64> held = ctx.roles.rolesOf(userId);
+        const QString top = ctx.roles.topRole(userId).name;
 
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) == userId) {
-                c.user.setRole(newRole);
+                c.user.setRoles(held);
+                c.user.setRole(top);
                 ++updated;
             }
         }

@@ -1,0 +1,255 @@
+/**
+ * @file RoleService.h
+ * @brief Roles, who holds them, and channel overwrites: held in memory, kept in MariaDB.
+ * @author SashexSRB
+ *
+ * Every authorisation check on the server ends up here, and some of them run
+ * once per recipient per message, so the answers come from memory. The
+ * tables are read once at startup and every change goes through this class,
+ * which writes the row and then updates what it holds. Nothing else writes
+ * those tables while the server runs; the console and the handlers both come
+ * through here.
+ *
+ * The rules of what combines into what live in Role.h, shared with the
+ * client. This class only knows how to load, store and look up.
+ */
+
+#pragma once
+
+#include "../model/Role.h"
+#include "UserDatabase.h"
+
+#include <QHash>
+#include <QJsonArray>
+#include <QString>
+#include <QVector>
+#include <optional>
+#include <shared_mutex>
+
+namespace synapsys::services {
+
+    /**
+     * @class RoleService
+     * @brief The role tables, in memory, with every change written through.
+     */
+    class RoleService {
+    public:
+        /**
+         * @brief Loads every role, assignment and overwrite.
+         * @param db The pool the tables live in. Must outlive this.
+         * @throws std::runtime_error if the tables cannot be read.
+         */
+        explicit RoleService(UserDatabase& db);
+
+        // --- Reads ---------------------------------------------------------
+
+        /** @return Every role, highest position first. */
+        QVector<model::RoleDef> roles() const;
+
+        /**
+         * @brief One role by id.
+         * @param id The role.
+         * @return The role, or nothing.
+         */
+        std::optional<model::RoleDef> role(quint64 id) const;
+
+        /**
+         * @brief One role by name, case-insensitively.
+         * @param name The name as shown.
+         * @return The role, or nothing.
+         */
+        std::optional<model::RoleDef> roleByName(const QString& name) const;
+
+        /**
+         * @brief The roles a user holds, the owner role included for the owner.
+         * @param userId The account.
+         * @return Role ids; @everyone is implicit and not listed.
+         */
+        QVector<quint64> rolesOf(uint64_t userId) const;
+
+        /** @return The owner's user id, or 0 while there is none. */
+        uint64_t ownerId() const;
+
+        /**
+         * @brief Whether an account is the owner.
+         * @param userId The account.
+         * @return true for the one owner.
+         */
+        bool isOwner(uint64_t userId) const;
+
+        /**
+         * @brief A user's server-wide permissions. See model::serverPermissions.
+         * @param userId The account.
+         * @return The permission set.
+         */
+        quint64 serverPermissions(uint64_t userId) const;
+
+        /**
+         * @brief A user's permissions in one channel. See model::channelPermissions.
+         * @param userId The account.
+         * @param channelId The channel.
+         * @param categoryId The channel's category, 0 for none.
+         * @return The permission set there.
+         */
+        quint64 channelPermissions(uint64_t userId, uint64_t channelId, uint64_t categoryId) const;
+
+        /**
+         * @brief The position of a user's highest role.
+         * @param userId The account.
+         * @return The position; kOwnerPosition for the owner.
+         */
+        int topPosition(uint64_t userId) const;
+
+        /**
+         * @brief A user's highest role, for display.
+         * @param userId The account.
+         * @return The role; @everyone if they hold none.
+         */
+        model::RoleDef topRole(uint64_t userId) const;
+
+        /**
+         * @brief Whether one user outranks another. See model::canTarget.
+         * @param actorId Who is acting.
+         * @param targetId Who is acted on.
+         * @return true if the hierarchy allows it.
+         */
+        bool canTarget(uint64_t actorId, uint64_t targetId) const;
+
+        /**
+         * @brief The overwrites on a channel or category.
+         * @param targetId The channel or category.
+         * @param category true for a category.
+         * @return The overwrites, possibly empty.
+         */
+        QVector<model::Overwrite> overwrites(uint64_t targetId, bool category) const;
+
+        /** @return Every role as JSON, highest first, for the role list push. */
+        QJsonArray rolesJson() const;
+
+        /**
+         * @brief The overwrites on a target as JSON, for the channel tree.
+         * @param targetId The channel or category.
+         * @param category true for a category.
+         * @return The overwrites.
+         */
+        QJsonArray overwritesJson(uint64_t targetId, bool category) const;
+
+        // --- Writes. Each returns an error code, empty on success. ----------
+
+        /**
+         * @brief Creates a role at the bottom of the order.
+         * @param def Name, colour, permissions, hoist and mentionable; id and position are chosen here.
+         * @param newId Receives the new role's id.
+         * @return Empty, or NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, SERVER_ERROR.
+         */
+        QString createRole(const model::RoleDef& def, quint64* newId);
+
+        /**
+         * @brief Changes a role's name, colour, permissions, hoist or mentionable.
+         *
+         * The owner role is fixed. @everyone takes only permissions, and
+         * never the ones in kNeverOnEveryone. Position is not changed here.
+         *
+         * @param def The role with its new values; matched by id.
+         * @return Empty, or ROLE_NOT_FOUND, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, BUILTIN, SERVER_ERROR.
+         */
+        QString updateRole(const model::RoleDef& def);
+
+        /**
+         * @brief Deletes a role and every assignment and overwrite of it.
+         * @param id The role.
+         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR.
+         */
+        QString deleteRole(quint64 id);
+
+        /**
+         * @brief Sets the order of the roles that can be ordered.
+         * @param idsHighToLow Every non-builtin role, highest first. Roles left out keep their relative order below the listed ones.
+         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR.
+         */
+        QString reorder(const QVector<quint64>& idsHighToLow);
+
+        /**
+         * @brief Gives a user a role.
+         * @param userId The account.
+         * @param roleId The role; never the owner role or @everyone.
+         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR. Already held is not an error.
+         */
+        QString assign(uint64_t userId, quint64 roleId);
+
+        /**
+         * @brief Takes a role away from a user.
+         * @param userId The account.
+         * @param roleId The role; never the owner role or @everyone.
+         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR. Not held is not an error.
+         */
+        QString unassign(uint64_t userId, quint64 roleId);
+
+        /**
+         * @brief Makes an account the owner, taking it from whoever had it.
+         *
+         * For the console and the first run only; no client request reaches this.
+         *
+         * @param userId The account.
+         * @return Empty, or SERVER_ERROR.
+         */
+        QString setOwner(uint64_t userId);
+
+        /**
+         * @brief Sets what a channel or category says about one role.
+         * @param targetId The channel or category.
+         * @param category true for a category.
+         * @param overwrite The role and its allow and deny bits; both empty clears it.
+         * @return Empty, or ROLE_NOT_FOUND, SERVER_ERROR.
+         */
+        QString setOverwrite(uint64_t targetId, bool category, const model::Overwrite& overwrite);
+
+        /**
+         * @brief Removes one role's overwrite from a target.
+         * @param targetId The channel or category.
+         * @param category true for a category.
+         * @param roleId The role.
+         * @return Empty, or SERVER_ERROR. Nothing to remove is not an error.
+         */
+        QString clearOverwrite(uint64_t targetId, bool category, quint64 roleId);
+
+        /**
+         * @brief Drops every overwrite on a target that no longer exists.
+         * @param targetId The deleted channel or category.
+         * @param category true for a category.
+         */
+        void removeOverwritesFor(uint64_t targetId, bool category);
+
+        /**
+         * @brief Forgets a deleted account. The database cascades; this keeps up.
+         * @param userId The account that is gone.
+         */
+        void forgetUser(uint64_t userId);
+
+    private:
+        /** @brief Reads the tables into memory. Caller holds the write lock. */
+        void load();
+
+        /** @brief Gives every non-builtin role a dense position from 1 up, in its current order. Caller holds the write lock. */
+        QString renumberLocked();
+
+        /** @brief Writes one role's position. */
+        bool storePosition(quint64 id, int position);
+
+        /** @brief Key for the overwrite map. */
+        static QString targetKey(uint64_t targetId, bool category) {
+            return (category ? QStringLiteral("c") : QStringLiteral("h")) + QString::number(targetId);
+        }
+
+        /** @brief Every role sorted highest first. Caller holds a lock. */
+        QVector<model::RoleDef> sortedLocked() const;
+
+        UserDatabase& db_;
+        mutable std::shared_mutex mutex_;
+        QHash<quint64, model::RoleDef>          roles_;
+        QHash<uint64_t, QVector<quint64>>       userRoles_;
+        QHash<QString, QVector<model::Overwrite>> overwrites_;
+        uint64_t owner_ = 0;
+    };
+
+}

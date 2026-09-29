@@ -1,11 +1,11 @@
 /**
  * @file tst_role.cpp
- * @brief The role hierarchy and the action-permission matrix.
+ * @brief Permissions, overwrites and the hierarchy, as Role.h resolves them.
  *
  * Role.h is the single source of truth for "who can do what", included by
  * both the server (enforcement) and the client (UI gating). Every case below
- * is a privilege-escalation path if it regresses, and the whole matrix is
- * cheap enough to assert exhaustively - so it is.
+ * is a privilege-escalation path if it regresses, so the rules are asserted
+ * one by one rather than sampled.
  */
 
 #include <QtTest>
@@ -13,183 +13,206 @@
 
 using namespace synapsys::model;
 
+namespace {
+    RoleDef make(quint64 id, const QString& name, int position, quint64 permissions) {
+        RoleDef r;
+        r.id = id;
+        r.name = name;
+        r.position = position;
+        r.permissions = permissions;
+        return r;
+    }
+
+    /** @brief A small server: @everyone, owner, an admin role, a mod role and a plain role. */
+    QVector<RoleDef> roster() {
+        return {
+            everyoneRole(),
+            ownerRole(),
+            make(10, "Admin", 30, Administrator),
+            make(11, "Mod",   20, KickMembers | BanMembers | ManageMessages | MentionEveryone),
+            make(12, "Crew",  10, CreateInvites),
+        };
+    }
+}
+
 class TestRole : public QObject {
     Q_OBJECT
 
 private slots:
-    void stringRoundTrip_data();
-    void stringRoundTrip();
-    void unknownRoleStringFallsBackToMember_data();
-    void unknownRoleStringFallsBackToMember();
+    void everyoneAloneGivesTheDefaults() {
+        const quint64 p = serverPermissions(roster(), {}, false);
+        QCOMPARE(p, kEveryoneDefault);
+        QVERIFY(hasPermission(p, ViewChannel));
+        QVERIFY(!hasPermission(p, KickMembers));
+        QVERIFY(!hasPermission(p, Administrator));
+    }
 
-    void roleAtLeastOrdering();
+    void rolesAddUp() {
+        const quint64 p = serverPermissions(roster(), {11, 12}, false);
+        QVERIFY(hasPermission(p, KickMembers));
+        QVERIFY(hasPermission(p, CreateInvites));
+        QVERIFY(hasPermission(p, SendMessages));   // from @everyone
+        QVERIFY(!hasPermission(p, ManageRoles));
+    }
 
-    void canTarget_data();
-    void canTarget();
+    void administratorIsEverything() {
+        const quint64 p = serverPermissions(roster(), {10}, false);
+        QCOMPARE(p, kAllPermissions);
+        for (Permission each : allPermissions()) QVERIFY(hasPermission(p, each));
+    }
 
-    void permissionMatrix_data();
-    void permissionMatrix();
+    void theOwnerHoldsEverythingWithNoRoles() {
+        QCOMPARE(serverPermissions(roster(), {}, true), kAllPermissions);
+        QCOMPARE(topPosition(roster(), {}, true), kOwnerPosition);
+        QCOMPARE(topRole(roster(), {}, true).id, kOwnerRoleId);
+    }
 
-    void actionStringParsing_data();
-    void actionStringParsing();
+    void anUnknownRoleIdCountsForNothing() {
+        QCOMPARE(serverPermissions(roster(), {999}, false), kEveryoneDefault);
+        QCOMPARE(topPosition(roster(), {999}, false), kEveryonePosition);
+    }
 
-    void selfLockoutActions_data();
-    void selfLockoutActions();
+    void aChannelOverwriteDeniesAndAllows() {
+        // A private channel: @everyone may not view it, Crew may.
+        const QVector<Overwrite> channel = {
+            { kEveryoneRoleId, 0, ViewChannel },
+            { 12, ViewChannel, 0 },
+        };
+        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, {}, channel), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {11}, false, {}, channel), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, {}, channel), ViewChannel));
+        // Still able to send, since only viewing was touched.
+        QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, {}, channel), SendMessages));
+    }
+
+    void aRoleAllowBeatsAnEveryoneDeny_andRoleDenyBeatsRoleAllow() {
+        const QVector<Overwrite> channel = {
+            { kEveryoneRoleId, 0, SendMessages },
+            { 11, SendMessages, 0 },
+            { 12, 0, SendMessages },
+        };
+        QVERIFY(hasPermission(channelPermissions(roster(), {11}, false, {}, channel), SendMessages));
+        // Both roles: the deny among role overwrites is applied before the allow, so allow wins.
+        QVERIFY(hasPermission(channelPermissions(roster(), {11, 12}, false, {}, channel), SendMessages));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, {}, channel), SendMessages));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, {}, channel), SendMessages));
+    }
+
+    void theChannelOverwriteAppliesOverTheCategorys() {
+        const QVector<Overwrite> category = { { kEveryoneRoleId, 0, ViewChannel } };
+        const QVector<Overwrite> channel  = { { kEveryoneRoleId, ViewChannel, 0 } };
+        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, category, {}), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {}, false, category, channel), ViewChannel));
+    }
+
+    void overwritesNeverTouchServerPermissions() {
+        const QVector<Overwrite> channel = { { kEveryoneRoleId, kAllPermissions, 0 } };
+        const quint64 p = channelPermissions(roster(), {}, false, {}, channel);
+        QVERIFY(!hasPermission(p, KickMembers));
+        QVERIFY(!hasPermission(p, Administrator));
+        QVERIFY(hasPermission(p, ManageMessages));
+    }
+
+    void overwritesDoNotApplyToAdministratorsOrTheOwner() {
+        const QVector<Overwrite> channel = { { kEveryoneRoleId, 0, kChannelPermissions }, { 10, 0, kChannelPermissions } };
+        QVERIFY(hasPermission(channelPermissions(roster(), {10}, false, {}, channel), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {}, true, {}, channel), ViewChannel));
+    }
+
+    void hierarchyIsStrict() {
+        // Mod (20) over Crew (10), not over another Mod, never over the owner.
+        QVERIFY(canTarget(20, false, 10, false));
+        QVERIFY(!canTarget(20, false, 20, false));
+        QVERIFY(!canTarget(10, false, 20, false));
+        QVERIFY(!canTarget(30, false, 5, true));
+        QVERIFY(canTarget(kOwnerPosition, true, 30, false));
+        QVERIFY(!canTarget(kOwnerPosition, true, 0, true));   // nobody targets the owner, not even the owner
+    }
+
+    void rolesAreManagedOnlyFromAbove() {
+        const auto rs = roster();
+        const RoleDef& admin = rs[2];
+        const RoleDef& crew  = rs[4];
+        QVERIFY(canManageRole(20, false, crew));
+        QVERIFY(!canManageRole(10, false, crew));     // same position is not above
+        QVERIFY(!canManageRole(20, false, admin));
+        QVERIFY(!canManageRole(kOwnerPosition, true, rs[1]));  // the owner role is nobody's to manage
+        QVERIFY(canManageRole(kOwnerPosition, true, admin));
+        QVERIFY(canManageRole(1, false, rs[0]));      // @everyone's permissions are within anyone's reach
+    }
+
+    void onlyHeldPermissionsCanBeGranted() {
+        QVERIFY(canGrant(KickMembers | BanMembers, KickMembers));
+        QVERIFY(!canGrant(KickMembers, BanMembers));
+        QVERIFY(!canGrant(KickMembers, KickMembers | ManageRoles));
+        QVERIFY(canGrant(Administrator, kAllPermissions));
+        QVERIFY(canGrant(kAllPermissions, 0));
+    }
+
+    void topRoleIsTheHighestHeld() {
+        QCOMPARE(topRole(roster(), {12, 11}, false).id, quint64(11));
+        QCOMPARE(topRole(roster(), {}, false).id, kEveryoneRoleId);
+        QCOMPARE(topPosition(roster(), {12, 10}, false), 30);
+    }
+
+    void actionsMapToPermissionsAndRank() {
+        QCOMPARE(permissionFor(UserAction::Kick), quint64(KickMembers));
+        QCOMPARE(permissionFor(UserAction::Ban), quint64(BanMembers));
+        QCOMPARE(permissionFor(UserAction::Unban), quint64(BanMembers));
+        QCOMPARE(permissionFor(UserAction::Delete), quint64(DeleteAccounts));
+        QCOMPARE(permissionFor(UserAction::AddRole), quint64(ManageRoles));
+        QCOMPARE(permissionFor(UserAction::RemoveRole), quint64(ManageRoles));
+        QCOMPARE(permissionFor(UserAction::Unknown), quint64(0));
+        QVERIFY(actionNeedsRank(UserAction::Kick));
+        QVERIFY(actionNeedsRank(UserAction::Delete));
+        QVERIFY(!actionNeedsRank(UserAction::AddRole));
+        QVERIFY(isSelfLockoutAction(UserAction::Ban));
+        QVERIFY(!isSelfLockoutAction(UserAction::Unban));
+        QVERIFY(!isSelfLockoutAction(UserAction::AddRole));
+    }
+
+    void actionStringsRoundTrip() {
+        for (UserAction a : { UserAction::Kick, UserAction::Ban, UserAction::Unban, UserAction::Delete,
+                              UserAction::AddRole, UserAction::RemoveRole })
+            QCOMPARE(int(userActionFromString(userActionToString(a))), int(a));
+        for (const char* s : { "", "promote", "demote", "KICK", "root" })
+            QCOMPARE(int(userActionFromString(QString::fromLatin1(s))), int(UserAction::Unknown));
+    }
+
+    void permissionKeysRoundTrip() {
+        for (Permission p : allPermissions()) {
+            QCOMPARE(permissionFromKey(permissionKey(p)), quint64(p));
+            QVERIFY(kAllPermissions & p);
+        }
+        QCOMPARE(permissionFromKey(QStringLiteral("nope")), quint64(0));
+        QCOMPARE((kChannelPermissions & ~kAllPermissions), quint64(0));
+        QCOMPARE((kNeverOnEveryone & kChannelPermissions), quint64(0));
+    }
+
+    void rolesAndOverwritesSurviveJson() {
+        RoleDef r = make(77, "Test", 5, KickMembers | ViewChannel);
+        r.color = 0x123456;
+        r.hoist = true;
+        const RoleDef back = RoleDef::fromJson(r.toJson());
+        QCOMPARE(back.id, r.id);
+        QCOMPARE(back.name, r.name);
+        QCOMPARE(back.color, r.color);
+        QCOMPARE(back.position, r.position);
+        QCOMPARE(back.permissions, r.permissions);
+        QCOMPARE(back.hoist, true);
+
+        // Bits outside the known set are dropped on the way in.
+        QJsonObject junk = r.toJson();
+        junk["permissions"] = QString::number(quint64(1) << 40 | KickMembers);
+        QCOMPARE(RoleDef::fromJson(junk).permissions, quint64(KickMembers));
+
+        Overwrite w{ 12, ViewChannel | KickMembers, SendMessages };
+        const Overwrite wb = Overwrite::fromJson(w.toJson());
+        QCOMPARE(wb.roleId, quint64(12));
+        QCOMPARE(wb.allow, quint64(ViewChannel));   // a server bit does not survive
+        QCOMPARE(wb.deny, quint64(SendMessages));
+    }
 };
-
-void TestRole::stringRoundTrip_data() {
-    QTest::addColumn<QString>("text");
-    QTest::addColumn<int>("role");
-    QTest::newRow("member")        << QStringLiteral("member")        << int(Role::Member);
-    QTest::newRow("moderator")     << QStringLiteral("moderator")     << int(Role::Moderator);
-    QTest::newRow("administrator") << QStringLiteral("administrator") << int(Role::Administrator);
-}
-
-void TestRole::stringRoundTrip() {
-    QFETCH(QString, text);
-    QFETCH(int, role);
-    QCOMPARE(int(roleFromString(text)), role);
-    QCOMPARE(roleToString(static_cast<Role>(role)), text);
-}
-
-void TestRole::unknownRoleStringFallsBackToMember_data() {
-    QTest::addColumn<QString>("text");
-    // Anything unrecognised must land on the *least* privileged role.
-    for (const char* s : { "", "Administrator", "ADMIN", "admin", "owner",
-                            "mod", "Moderator", "root", "superuser" })
-        QTest::newRow(*s ? s : "(empty)") << QString::fromLatin1(s);
-}
-
-void TestRole::unknownRoleStringFallsBackToMember() {
-    QFETCH(QString, text);
-    QCOMPARE(int(roleFromString(text)), int(Role::Member));
-}
-
-void TestRole::roleAtLeastOrdering() {
-    QVERIFY(roleAtLeast(Role::Administrator, Role::Member));
-    QVERIFY(roleAtLeast(Role::Administrator, Role::Moderator));
-    QVERIFY(roleAtLeast(Role::Administrator, Role::Administrator));
-    QVERIFY(roleAtLeast(Role::Moderator, Role::Member));
-    QVERIFY(roleAtLeast(Role::Moderator, Role::Moderator));
-    QVERIFY(roleAtLeast(Role::Member, Role::Member));
-
-    QVERIFY(!roleAtLeast(Role::Member, Role::Moderator));
-    QVERIFY(!roleAtLeast(Role::Member, Role::Administrator));
-    QVERIFY(!roleAtLeast(Role::Moderator, Role::Administrator));
-}
-
-void TestRole::canTarget_data() {
-    QTest::addColumn<int>("actor");
-    QTest::addColumn<int>("target");
-    QTest::addColumn<bool>("allowed");
-
-    // Administrators may act on anyone, including other administrators.
-    QTest::newRow("admin -> admin")  << int(Role::Administrator) << int(Role::Administrator) << true;
-    QTest::newRow("admin -> mod")    << int(Role::Administrator) << int(Role::Moderator)     << true;
-    QTest::newRow("admin -> member") << int(Role::Administrator) << int(Role::Member)        << true;
-
-    // Everyone else may only act strictly downward.
-    QTest::newRow("mod -> admin")    << int(Role::Moderator) << int(Role::Administrator) << false;
-    QTest::newRow("mod -> mod")      << int(Role::Moderator) << int(Role::Moderator)     << false;
-    QTest::newRow("mod -> member")   << int(Role::Moderator) << int(Role::Member)        << true;
-
-    QTest::newRow("member -> admin")  << int(Role::Member) << int(Role::Administrator) << false;
-    QTest::newRow("member -> mod")    << int(Role::Member) << int(Role::Moderator)     << false;
-    QTest::newRow("member -> member") << int(Role::Member) << int(Role::Member)        << false;
-}
-
-void TestRole::canTarget() {
-    QFETCH(int, actor);
-    QFETCH(int, target);
-    QFETCH(bool, allowed);
-    QCOMPARE(roleCanTarget(static_cast<Role>(actor), static_cast<Role>(target)), allowed);
-}
-
-void TestRole::permissionMatrix_data() {
-    QTest::addColumn<int>("role");
-    QTest::addColumn<int>("action");
-    QTest::addColumn<bool>("allowed");
-
-    struct Row { const char* name; Role role; UserAction action; bool allowed; };
-    static const Row rows[] = {
-        // Administrators: everything.
-        { "admin/promote",  Role::Administrator, UserAction::Promote, true  },
-        { "admin/demote",   Role::Administrator, UserAction::Demote,  true  },
-        { "admin/kick",     Role::Administrator, UserAction::Kick,    true  },
-        { "admin/ban",      Role::Administrator, UserAction::Ban,     true  },
-        { "admin/unban",    Role::Administrator, UserAction::Unban,   true  },
-        { "admin/delete",   Role::Administrator, UserAction::Delete,  true  },
-        { "admin/unknown",  Role::Administrator, UserAction::Unknown, false },
-
-        // Moderators: moderation only - never role changes or deletion.
-        { "mod/promote",    Role::Moderator, UserAction::Promote, false },
-        { "mod/demote",     Role::Moderator, UserAction::Demote,  false },
-        { "mod/kick",       Role::Moderator, UserAction::Kick,    true  },
-        { "mod/ban",        Role::Moderator, UserAction::Ban,     true  },
-        { "mod/unban",      Role::Moderator, UserAction::Unban,   true  },
-        { "mod/delete",     Role::Moderator, UserAction::Delete,  false },
-        { "mod/unknown",    Role::Moderator, UserAction::Unknown, false },
-
-        // Members: nothing at all.
-        { "member/promote", Role::Member, UserAction::Promote, false },
-        { "member/demote",  Role::Member, UserAction::Demote,  false },
-        { "member/kick",    Role::Member, UserAction::Kick,    false },
-        { "member/ban",     Role::Member, UserAction::Ban,     false },
-        { "member/unban",   Role::Member, UserAction::Unban,   false },
-        { "member/delete",  Role::Member, UserAction::Delete,  false },
-        { "member/unknown", Role::Member, UserAction::Unknown, false },
-    };
-
-    for (const Row& r : rows)
-        QTest::newRow(r.name) << int(r.role) << int(r.action) << r.allowed;
-}
-
-void TestRole::permissionMatrix() {
-    QFETCH(int, role);
-    QFETCH(int, action);
-    QFETCH(bool, allowed);
-    QCOMPARE(roleCanPerform(static_cast<Role>(role), static_cast<UserAction>(action)), allowed);
-}
-
-void TestRole::actionStringParsing_data() {
-    QTest::addColumn<QString>("text");
-    QTest::addColumn<int>("action");
-    QTest::newRow("promote") << QStringLiteral("promote") << int(UserAction::Promote);
-    QTest::newRow("demote")  << QStringLiteral("demote")  << int(UserAction::Demote);
-    QTest::newRow("kick")    << QStringLiteral("kick")    << int(UserAction::Kick);
-    QTest::newRow("ban")     << QStringLiteral("ban")     << int(UserAction::Ban);
-    QTest::newRow("unban")   << QStringLiteral("unban")   << int(UserAction::Unban);
-    QTest::newRow("delete")  << QStringLiteral("delete")  << int(UserAction::Delete);
-    // Unrecognised input must not fall through to a real action.
-    QTest::newRow("empty")   << QString()                 << int(UserAction::Unknown);
-    QTest::newRow("Promote") << QStringLiteral("Promote") << int(UserAction::Unknown);
-    QTest::newRow("DELETE")  << QStringLiteral("DELETE")  << int(UserAction::Unknown);
-    QTest::newRow("nonsense")<< QStringLiteral("destroy") << int(UserAction::Unknown);
-}
-
-void TestRole::actionStringParsing() {
-    QFETCH(QString, text);
-    QFETCH(int, action);
-    QCOMPARE(int(userActionFromString(text)), action);
-}
-
-void TestRole::selfLockoutActions_data() {
-    QTest::addColumn<int>("action");
-    QTest::addColumn<bool>("locksSelfOut");
-    QTest::newRow("demote")  << int(UserAction::Demote)  << true;
-    QTest::newRow("kick")    << int(UserAction::Kick)    << true;
-    QTest::newRow("ban")     << int(UserAction::Ban)     << true;
-    QTest::newRow("delete")  << int(UserAction::Delete)  << true;
-    QTest::newRow("promote") << int(UserAction::Promote) << false;
-    QTest::newRow("unban")   << int(UserAction::Unban)   << false;
-    QTest::newRow("unknown") << int(UserAction::Unknown) << false;
-}
-
-void TestRole::selfLockoutActions() {
-    QFETCH(int, action);
-    QFETCH(bool, locksSelfOut);
-    QCOMPARE(isSelfLockoutAction(static_cast<UserAction>(action)), locksSelfOut);
-}
 
 QTEST_APPLESS_MAIN(TestRole)
 #include "tst_role.moc"

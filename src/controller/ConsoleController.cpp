@@ -1,5 +1,6 @@
 #include "ConsoleController.h"
 #include "handlers/HandlerSupport.h"
+#include "handlers/RoleHandler.h"
 #include "../model/Role.h"
 #include "../network/IdentityFingerprint.h"
 #include "../utils/FileLogger.h"
@@ -71,8 +72,10 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         { "kick",        "/kick <user>",              "Disconnect every session of a user",         [&](const QStringList& args) { kickUser(args); } },
         { "ban",         "/ban <user>",               "Deactivate an account and disconnect it",    [&](const QStringList& args) { banUser(args); } },
         { "unban",       "/unban <user>",             "Reactivate a banned account",                [&](const QStringList& args) { unbanUser(args); } },
-        { "promote",     "/promote <user> <role>",    "Set role: member, moderator, administrator", [&](const QStringList& args) { promoteUser(args); } },
-        { "demote",      "/demote <user>",            "Set role back to member",                    [&](const QStringList& args) { demoteUser(args); } },
+        { "roles",       "/roles",                    "List the roles and their permissions",       [&](const QStringList&)      { listRoles(); } },
+        { "promote",     "/promote <user> <role>",    "Give a user a role, by name",                [&](const QStringList& args) { promoteUser(args); } },
+        { "demote",      "/demote <user> <role>",     "Take a role away from a user",               [&](const QStringList& args) { demoteUser(args); } },
+        { "owner",       "/owner <user>",             "Make a user the owner, taking it from the current one", [&](const QStringList& args) { setOwner(args); } },
         { "forcepw",     "/forcepw <user>",           "Require a new password at next login",       [&](const QStringList& args) { forcePasswordChange(args); } },
         { "invite",      "/invite [hours]",           "Generate a one-time invite code",            [&](const QStringList& args) { generateInvite(args); } },
         { "invites",     "/invites",                  "List unused and recently used codes",        [&](const QStringList&)      { listInvites(); } },
@@ -701,10 +704,14 @@ void ConsoleController::whois(const QStringList& args) {
         }
     }
 
+    QStringList roleNames;
+    for (quint64 id : ctx_.roles.rolesOf(static_cast<uint64_t>(u.userId())))
+        if (const auto r = ctx_.roles.role(id)) roleNames << r->name;
+
     log("[WHOIS] " + u.username().toStdString());
     log("  User id:     " + std::to_string(u.userId()));
     log("  Account id:  " + u.accountId().toStdString());
-    log("  Role:        " + u.role().toStdString());
+    log("  Roles:       " + (roleNames.isEmpty() ? std::string("(none)") : roleNames.join(", ").toStdString()));
     log("  Status:      " + std::string(u.isActive() ? "active" : "banned"));
     log("  Created:     " + u.createdAt().toString("yyyy-MM-dd HH:mm").toStdString());
     log("  Must change password: " + std::string(u.mustChangePassword() ? "yes" : "no"));
@@ -738,29 +745,61 @@ void ConsoleController::unbanUser(const QStringList& args) {
     log("[INFO] Unbanned " + u.username().toStdString());
 }
 
+void ConsoleController::listRoles() {
+    log("[INFO] Roles, highest first:");
+    for (const model::RoleDef& r : ctx_.roles.roles()) {
+        QStringList names;
+        for (model::Permission p : model::allPermissions())
+            if (r.permissions & p) names << model::permissionKey(p);
+        log("  " + std::to_string(r.position) + "  " + r.name.toStdString()
+            + (r.isBuiltin() ? "  (builtin)" : "") + "  [" + names.join(", ").toStdString() + "]");
+    }
+}
+
 void ConsoleController::promoteUser(const QStringList& args) {
-    if (args.size() < 2) { log("[ERR] Usage: /promote <user> <member|moderator|administrator>"); return; }
-    const QString role = args.at(1).toLower();
-    // roleFromString() falls back to member, so a typo would silently demote.
-    if (model::roleToString(model::roleFromString(role)) != role) {
-        log("[ERR] Unknown role: " + role.toStdString());
-        return;
-    }
-
-    const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
-
-    if (!ctx_.userDatabase.setUserRole(static_cast<uint64_t>(u.userId()), role)) {
-        log("[ERR] Could not change the role of " + u.username().toStdString());
-        return;
-    }
-    syncRoleToLiveClients(ctx_, static_cast<uint64_t>(u.userId()), role);
-    log("[INFO] " + u.username().toStdString() + ": " + u.role().toStdString() + " -> " + role.toStdString());
+    if (args.size() < 2) { log("[ERR] Usage: /promote <user> <role>"); return; }
+    changeRole(args.first(), args.mid(1).join(' '), true);
 }
 
 void ConsoleController::demoteUser(const QStringList& args) {
-    if (args.isEmpty()) { log("[ERR] Usage: /demote <user>"); return; }
-    promoteUser({ args.first(), model::roleToString(model::Role::Member) });
+    if (args.size() < 2) { log("[ERR] Usage: /demote <user> <role>"); return; }
+    changeRole(args.first(), args.mid(1).join(' '), false);
+}
+
+void ConsoleController::changeRole(const QString& who, const QString& roleName, bool give) {
+    const auto role = ctx_.roles.roleByName(roleName);
+    if (!role) { log("[ERR] Unknown role: " + roleName.toStdString() + " (see /roles)"); return; }
+    if (role->isOwner()) { log("[ERR] The owner role moves with /owner, not /promote"); return; }
+    if (role->isEveryone()) { log("[ERR] Everyone already has @everyone"); return; }
+
+    const model::User u = resolveUser(who);
+    if (u.userId() == 0) { log("[ERR] User not found: " + who.toStdString()); return; }
+
+    // Not bound by the hierarchy: the console is the way back in when no
+    // account is left that could do this from a client.
+    const uint64_t id = static_cast<uint64_t>(u.userId());
+    const QString result = give ? ctx_.roles.assign(id, role->id) : ctx_.roles.unassign(id, role->id);
+    if (!result.isEmpty()) { log("[ERR] Could not change the roles of " + u.username().toStdString() + ": " + result.toStdString()); return; }
+
+    syncRolesToLiveClients(ctx_, id);
+    RoleHandler::announceRoleChange(ctx_);
+    log("[INFO] " + u.username().toStdString() + (give ? " now has " : " no longer has ") + role->name.toStdString());
+}
+
+void ConsoleController::setOwner(const QStringList& args) {
+    if (args.isEmpty()) { log("[ERR] Usage: /owner <user>"); return; }
+    const model::User u = resolveUser(args.first());
+    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (!u.isActive()) { log("[ERR] A banned account cannot own the server"); return; }
+
+    const uint64_t previous = ctx_.roles.ownerId();
+    const QString result = ctx_.roles.setOwner(static_cast<uint64_t>(u.userId()));
+    if (!result.isEmpty()) { log("[ERR] Could not make " + u.username().toStdString() + " the owner: " + result.toStdString()); return; }
+
+    if (previous != 0) syncRolesToLiveClients(ctx_, previous);
+    syncRolesToLiveClients(ctx_, static_cast<uint64_t>(u.userId()));
+    RoleHandler::announceRoleChange(ctx_);
+    log("[INFO] " + u.username().toStdString() + " is now the owner");
 }
 
 void ConsoleController::forcePasswordChange(const QStringList& args) {

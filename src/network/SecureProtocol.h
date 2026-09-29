@@ -32,7 +32,7 @@
 //   0x03 profile/account  0x08 system/errors     0xDD user management (admin)
 //   0x04 chat/messaging   0xAA recovery (seed)   0xEE DM / E2E crypto
 //   0x05 channels         0xFA avatars
-//   0x09 attachments      0x0A GIF search
+//   0x09 attachments      0x0A GIF search        0x0B roles and invites
 // ============================================================================
 
 // --- Auth (0x01) ------------------------------------------------------------
@@ -99,6 +99,15 @@
 #define MAGIC_GIF_MEDIA                  0x000A0002  // client -> server, {ids: [...], full}: previews, or the file to send
 #define MAGIC_GIF_MEDIA_RESPONSE         0x100A0002  // server -> client, one per id: {id, full, data} or {id, full, error}
 
+// --- Roles and invites (0x0B) --------------------------------------------------
+// Roles are defined in Role.h. The server pushes the whole list after login
+// and again to everyone whenever it changes; the client never asks for it.
+#define MAGIC_ROLE_MANAGE                0x000B0001  // client -> server, {action: create|update|delete|reorder, ...}
+#define MAGIC_ROLE_MANAGE_RESPONSE       0x100B0001  // server -> client, {status, roleId} or {error}
+#define MAGIC_ROLE_LIST                  0x100B0002  // server -> client, {roles: [RoleDef...]}
+#define MAGIC_INVITE_CREATE              0x000B0003  // client -> server, {hours}
+#define MAGIC_INVITE_CREATE_RESPONSE     0x100B0003  // server -> client, {code, expiresAt} or {error}
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
@@ -126,7 +135,7 @@
 #define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, the new plaintext codes
 
 // --- User management, admin only (0xDD) -----------------------------------------------
-#define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, promote/demote/kick/ban/unban/delete
+#define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, kick/ban/unban/delete/add_role/remove_role, {action, userId, roleId?}
 #define MAGIC_USER_MGMT_ACTION_RESPONSE  0x10DD0001  // server -> acting admin
 
 // --- DM / E2E crypto (0xEE) --------------------------------------------------------

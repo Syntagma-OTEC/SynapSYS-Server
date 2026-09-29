@@ -74,6 +74,15 @@ namespace synapsys::model {
         /** @return Whether the message has been withdrawn. */
         bool deleted() const { return deleted_; }
 
+        /**
+         * @return Whether the author could ping @everyone and @here when it was sent.
+         *
+         * Stamped by the server from the author's permissions in the channel,
+         * since the text itself is opaque to it. Without it every "@everyone"
+         * in the text is a plain word.
+         */
+        bool mentionEveryone() const { return mentionEveryone_; }
+
         /** @param id The server-assigned message id. */
         void setId(const QString& id)           { id_ = id; }
 
@@ -101,6 +110,9 @@ namespace synapsys::model {
         /** @param deleted Whether the message has been withdrawn. */
         void setDeleted(bool deleted)           { deleted_ = deleted; }
 
+        /** @param allowed Whether the author could ping everyone when it was sent. */
+        void setMentionEveryone(bool allowed)   { mentionEveryone_ = allowed; }
+
         /**
          * @brief Serialises the message for transport.
          * @return The message as a JSON object.
@@ -118,6 +130,7 @@ namespace synapsys::model {
             obj["authorRole"] = authorRole_;
             obj["edited"] = edited_;
             obj["deleted"] = deleted_;
+            obj["mentionEveryone"] = mentionEveryone_;
             if (!channelId_.isEmpty()) obj["channelId"] = channelId_;
             if (edited_ && editedAt_.isValid()) obj["editedAt"] = editedAt_.toUTC().toString(Qt::ISODateWithMs);
             return obj;
@@ -163,6 +176,7 @@ namespace synapsys::model {
             msg.channelId_  = obj["channelId"].toString();
             msg.edited_ = obj["edited"].toBool(false);
             msg.deleted_ = obj["deleted"].toBool(false);
+            msg.mentionEveryone_ = obj["mentionEveryone"].toBool(false);
             if (obj.contains("editedAt"))
                 msg.editedAt_ = QDateTime::fromString(obj["editedAt"].toString(), Qt::ISODate);
             return msg;
@@ -209,5 +223,8 @@ namespace synapsys::model {
 
         /** @brief Whether the message has been withdrawn. */
         bool deleted_ = false;
+
+        /** @brief Whether the author could ping everyone when it was sent. */
+        bool mentionEveryone_ = false;
     };
 }

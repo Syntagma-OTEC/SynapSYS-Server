@@ -86,13 +86,17 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     ctx.services.loginLimiter.recordSuccess(limiterKey);
     ctx.services.loginIpLimiter.recordSuccess(peerIp);
 
+    const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
+    decorateWithRoles(ctx, storedUser);
     client.user = storedUser;
     QJsonObject payload;
     payload["status"] = "success";
     payload["user"] = storedUser.toJsonObject(User::AvatarField::Inline);
-
-    QJsonArray channelsArray = ctx.messageController.returnChannelStructure();
-    payload["channels"] = channelsArray;
+    // What this account may do, and every role there is; the tree carries
+    // what it may do in each channel it is allowed to see.
+    payload["permissions"] = QString::number(ctx.roles.serverPermissions(userId));
+    payload["roles"]       = ctx.roles.rolesJson();
+    payload["channels"]    = ctx.messageController.structureFor(userId);
     // Whether the GIF picker can search, so it only credits KLIPY where KLIPY is there.
     payload["gifSearch"] = ctx.services.gifs.enabled();
 
@@ -320,6 +324,7 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     switch (result) {
         case UserDatabase::UpdateResult::Updated:
             client.user = ctx.userDatabase.getUser(userId);
+            decorateWithRoles(ctx, client.user);
             // ServerState holds a separate copy per login, and that is what
             // the roster is built from, so it has to be updated too.
             syncUserToLiveClients(ctx, static_cast<uint64_t>(userId), client.user);
