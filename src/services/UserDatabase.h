@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include <QSqlDatabase>
 #include <stdexcept>
 #include <QSqlQuery>
@@ -31,6 +33,21 @@
 using synapsys::model::User;
 
 namespace synapsys::services {
+
+    /**
+     * @struct ProfileExtras
+     * @brief The member-card fields a profile update may carry.
+     *
+     * Each is "leave alone" unless set: a bio is written when present
+     * (empty clears it), a banner when non-empty, or removed on request.
+     * Outside UserDatabase so it is complete where the default argument
+     * that takes it is declared.
+     */
+    struct ProfileExtras {
+        std::optional<QString> bio;   ///< The new bio, if the request carried one.
+        QString banner;               ///< The normalised banner, base64; empty for no change.
+        bool clearBanner = false;     ///< true to remove the banner.
+    };
 
     /**
      * @class PoolTimeout
@@ -176,13 +193,17 @@ namespace synapsys::services {
             Failed          ///< Transaction, constraint or query error - see the log.
         };
 
+        /** @brief The member-card fields an update may carry; see services::ProfileExtras. */
+        using ProfileExtras = synapsys::services::ProfileExtras;
+
         UpdateResult updateUser(
             uint64_t userId,
             const std::string& oldPassword,
             const std::string& newUsername,
             const std::string& newPassword,
             const std::string& newProfilePic,
-            bool skipPasswordVerification = false
+            bool skipPasswordVerification = false,
+            const ProfileExtras& extras = ProfileExtras()
         );
 
         /**

@@ -238,11 +238,18 @@ QString RoleService::updateRole(const RoleDef& def) {
     std::unique_lock<std::shared_mutex> lock(mutex_);
     auto it = roles_.find(def.id);
     if (it == roles_.end()) return QStringLiteral("ROLE_NOT_FOUND");
-    if (it->isOwner()) return QStringLiteral("BUILTIN");
     if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
 
     RoleDef r = *it;
-    if (it->isEveryone()) {
+    if (it->isOwner()) {
+        // The owner role keeps its permissions, position and holder; only
+        // what it is called and what colour it shows can change.
+        if (!validName(def.name)) return QStringLiteral("INVALID_NAME");
+        for (const RoleDef& other : roles_)
+            if (other.id != def.id && other.name.compare(def.name, Qt::CaseInsensitive) == 0) return QStringLiteral("NAME_TAKEN");
+        r.name = def.name;
+        r.color = def.color;
+    } else if (it->isEveryone()) {
         if ((def.permissions & kNeverOnEveryone) != 0) return QStringLiteral("INVALID_PERMISSIONS");
         r.permissions = def.permissions;
     } else {

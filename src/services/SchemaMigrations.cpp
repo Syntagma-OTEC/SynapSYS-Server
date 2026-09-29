@@ -336,6 +336,26 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                7,
+                "member card: bio and banner",
+                {
+                    // The banner is stored and fetched exactly like the
+                    // avatar: the roster carries its hash, the image comes
+                    // through the avatar fetch.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS bio VARCHAR(190) DEFAULT NULL,
+                        ADD COLUMN IF NOT EXISTS banner LONGTEXT,
+                        ADD COLUMN IF NOT EXISTS banner_hash CHAR(64) DEFAULT NULL
+                    )SQL",
+                    R"SQL(
+                        CREATE INDEX IF NOT EXISTS idx_users_banner_hash
+                        ON users (banner_hash)
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

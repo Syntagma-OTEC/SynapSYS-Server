@@ -391,7 +391,9 @@ User UserDatabase::getUser(
                 created_at,
                 is_active,
                 dm_mailbox_on,
-                must_change_password
+                must_change_password,
+                bio,
+                banner_hash
             FROM users
             WHERE user_id = :user_id
               AND is_active = 1
@@ -415,7 +417,9 @@ User UserDatabase::getUser(
                 created_at,
                 is_active,
                 dm_mailbox_on,
-                must_change_password
+                must_change_password,
+                bio,
+                banner_hash
             FROM users
             WHERE (username = :lookup OR account_id = :lookup)
               AND is_active = 1
@@ -464,6 +468,10 @@ User UserDatabase::getUser(
     );
     user.setMustChangePassword(query.value("must_change_password").toBool());
 
+    user.setBio(query.value("bio").toString());
+
+    user.setBannerHash(query.value("banner_hash").toString());
+
     return user;
 }
 
@@ -487,7 +495,9 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
             created_at,
             is_active,
             dm_mailbox_on,
-            must_change_password
+            must_change_password,
+            bio,
+            banner_hash
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
@@ -525,6 +535,10 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
         query.value("dm_mailbox_on").toBool()
     );
     user.setMustChangePassword(query.value("must_change_password").toBool());
+
+    user.setBio(query.value("bio").toString());
+
+    user.setBannerHash(query.value("banner_hash").toString());
     return user;
 }
 
@@ -558,7 +572,9 @@ std::vector<User> UserDatabase::getUsers() {
             profile_picture_hash,
             role,
             created_at,
-            is_active
+            is_active,
+            bio,
+            banner_hash
         FROM users
         ORDER BY user_id ASC
     )SQL");
@@ -590,6 +606,12 @@ std::vector<User> UserDatabase::getUsers() {
             query.value("profile_picture_hash").toString()
         );
 
+
+        user.setBio(query.value("bio").toString());
+
+
+        user.setBannerHash(query.value("banner_hash").toString());
+
         users.push_back(user);
     }
 
@@ -618,18 +640,28 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
 
     // No DISTINCT: deduplicating a LONGTEXT costs a temporary table, and the
     // QHash below does it for free.
+    // Banners live in the same store: one hash names one image, whichever
+    // column it sits in, so the client fetches both the same way. The
+    // second list has its own placeholders, since a name binds once.
+    QStringList bannerPlaceholders;
+    for (int i = 0; i < placeholders.size(); ++i) bannerPlaceholders << QString(":b%1").arg(i);
     query.prepare(QString(R"SQL(
-        SELECT
-            profile_picture_hash,
-            profile_picture
+        SELECT profile_picture_hash AS h, profile_picture AS img
         FROM users
         WHERE profile_picture_hash IN (%1)
-    )SQL").arg(placeholders.join(", ")));
+        UNION ALL
+        SELECT banner_hash AS h, banner AS img
+        FROM users
+        WHERE banner_hash IN (%2)
+    )SQL").arg(placeholders.join(", "), bannerPlaceholders.join(", ")));
 
     index = 0;
 
-    for (const QString &hash: hashes)
-        query.bindValue(QString(":h%1").arg(index++), hash);
+    for (const QString &hash: hashes) {
+        query.bindValue(QString(":h%1").arg(index), hash);
+        query.bindValue(QString(":b%1").arg(index), hash);
+        ++index;
+    }
 
     if (!query.exec()) {
         qWarning() << "getAvatarsByHash failed:"
@@ -638,8 +670,8 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
     }
 
     while (query.next()) {
-        const QString hash = query.value("profile_picture_hash").toString();
-        const QString image = query.value("profile_picture").toString();
+        const QString hash = query.value("h").toString();
+        const QString image = query.value("img").toString();
 
         if (!hash.isEmpty() && !image.isEmpty())
             result.insert(hash, image);
@@ -696,7 +728,8 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     const std::string &newUsername,
     const std::string &newPassword,
     const std::string &newProfilePic,
-    bool skipPasswordVerification) {
+    bool skipPasswordVerification,
+    const ProfileExtras &extras) {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
@@ -707,7 +740,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     // locked in between.
     QSqlQuery select(db);
     select.prepare(R"SQL(
-        SELECT username, profile_picture, hashed_password
+        SELECT username, profile_picture, hashed_password, bio, banner
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
@@ -784,6 +817,23 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         // the wire agree on is the only thing producing this value.
         fields << "profile_picture_hash = ?";
         values << User::avatarHashOf(qNewProfilePic);
+    }
+
+    if (extras.bio && *extras.bio != select.value("bio").toString()) {
+        fields << "bio = ?";
+        values << *extras.bio;
+    }
+
+    if (extras.clearBanner) {
+        if (!select.value("banner").toString().isEmpty()) {
+            fields << "banner = NULL";
+            fields << "banner_hash = NULL";
+        }
+    } else if (!extras.banner.isEmpty() && extras.banner != select.value("banner").toString()) {
+        fields << "banner = ?";
+        values << extras.banner;
+        fields << "banner_hash = ?";
+        values << User::avatarHashOf(extras.banner);
     }
 
     if (fields.isEmpty()) {
@@ -1126,7 +1176,9 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
             hashed_password,
             role,
             created_at,
-            is_active
+            is_active,
+            bio,
+            banner_hash
         FROM users
         WHERE user_id = :user_id
         LIMIT 1
@@ -1174,6 +1226,8 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
         query.value("is_active").toBool(),
         backupCodes
     );
+    user.setBio(query.value("bio").toString());
+    user.setBannerHash(query.value("banner_hash").toString());
 
     return user;
 }
@@ -1206,7 +1260,9 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
             profile_picture_hash,
             role,
             created_at,
-            is_active
+            is_active,
+            bio,
+            banner_hash
         FROM users
         WHERE user_id IN (%1)
     )SQL").arg(placeholders.join(", ")));
@@ -1244,6 +1300,12 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
         user.setProfilePictureHash(
             query.value("profile_picture_hash").toString()
         );
+
+
+        user.setBio(query.value("bio").toString());
+
+
+        user.setBannerHash(query.value("banner_hash").toString());
 
         result.insert(
             static_cast<uint64_t>(user.userId()),

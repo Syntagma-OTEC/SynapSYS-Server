@@ -62,6 +62,9 @@ namespace synapsys::model {
                 QCryptographicHash::hash(base64.toUtf8(), QCryptographicHash::Sha256).toHex());
         }
 
+        /** @brief Longest bio accepted, in characters. */
+        static constexpr int kBioMaxLength = 190;
+
         User() = default;
 
         User(
@@ -128,6 +131,18 @@ namespace synapsys::model {
 
         /** @return Whether the account must choose a password before doing anything else. */
         bool   mustChangePassword()  const { return mustChangePassword_; }
+
+        /** @return The short text shown on the member card; empty for none. */
+        QString bio()                const { return bio_; }
+
+        /** @return The hash naming the banner image, fetched like an avatar; empty for none. */
+        QString bannerHash()         const { return bannerHash_; }
+
+        /** @param v The bio, at most kBioMaxLength characters. */
+        void setBio(const QString& v)            { bio_ = v; }
+
+        /** @param v The banner's hash. */
+        void setBannerHash(const QString& v)     { bannerHash_ = v; }
 
         /** @param v The new display name. */
         void setUsername(const QString& v)       { username_ = v; }
@@ -197,6 +212,8 @@ namespace synapsys::model {
             obj["isActive"]   = isActive_;
             obj["dmMailboxOn"]= dmMailboxOn_;
             obj["mustChangePassword"] = mustChangePassword_;
+            obj["bio"]        = bio_;
+            obj["bannerHash"] = bannerHash_;
             // backup codes and password are excluded from transport
             return obj;
         }
@@ -224,6 +241,8 @@ namespace synapsys::model {
             u.isActive_       = obj["isActive"].toBool();
             u.dmMailboxOn_    = obj["dmMailboxOn"].toBool(true);
             u.mustChangePassword_ = obj["mustChangePassword"].toBool(false);
+            u.bio_            = obj["bio"].toString();
+            u.bannerHash_     = obj["bannerHash"].toString();
             return u;
         }
 
@@ -286,5 +305,11 @@ namespace synapsys::model {
         bool dmMailboxOn_           = true;
         /** @brief Set on a bootstrapped account until it sets its own password. */
         bool mustChangePassword_ = false;
+
+        /** @brief Short text shown on the member card. */
+        QString bio_;
+
+        /** @brief Hash naming the banner image, served by the avatar fetch. */
+        QString bannerHash_;
     };
 }

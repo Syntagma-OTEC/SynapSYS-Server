@@ -67,7 +67,9 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         const quint64 roleId = obj["roleId"].toString().toULongLong();
         const auto existing = ctx.roles.role(roleId);
         if (!existing) return refuse("ROLE_NOT_FOUND");
-        if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
+        // The owner role is nobody's to manage, but its holder may give it
+        // a name and a colour; the service keeps everything else fixed.
+        if (existing->isOwner() ? !actorOwner : !canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
         const RoleDef def = readRole(obj, *existing);
         // Permissions being added, not ones the role already had.
         if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return refuse("CANNOT_GRANT");

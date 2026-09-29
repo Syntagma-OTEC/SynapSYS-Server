@@ -292,6 +292,35 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         avatar = normalized;
     }
 
+    // The member card's fields. A bio is text, bounded and stripped of
+    // control characters; a banner is an image, normalised like the avatar.
+    UserDatabase::ProfileExtras extras;
+    if (obj.contains("bio")) {
+        QString bio = obj.value("bio").toString();
+        // Control characters other than a line break.
+        static const QRegularExpression control(QStringLiteral("[\\x00-\\x09\\x0B-\\x1F\\x7F]"));
+        bio.remove(control);
+        bio = bio.trimmed();
+        if (bio.size() > User::kBioMaxLength) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "BIO_TOO_LONG"}});
+            return;
+        }
+        extras.bio = bio;
+    }
+    extras.clearBanner = obj.value("clearBanner").toBool(false);
+    const QString banner = obj.value("banner").toString();
+    static constexpr int kMaxBannerBase64 = 768 * 1024;
+    if (banner.size() > kMaxBannerBase64) {
+        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "BANNER_TOO_LARGE"}});
+        return;
+    }
+    if (!banner.isEmpty() && !extras.clearBanner) {
+        if (!normalizeBannerBase64(banner, extras.banner)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "BANNER_INVALID"}});
+            return;
+        }
+    }
+
     // A password change is a password guess with a session attached. It
     // shares the login limiter, under the account's key, so a session that
     // somebody else got hold of cannot be turned into the password by trying.
@@ -318,7 +347,9 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
        currentPwd.toStdString(),
        username.isEmpty()  ? "" : username.toStdString(),
        newPwd.isEmpty()    ? "" : argon2NewPwd,
-       avatar.isEmpty()    ? "" : avatar.toStdString()
+       avatar.isEmpty()    ? "" : avatar.toStdString(),
+       false,
+       extras
     );
 
     switch (result) {
