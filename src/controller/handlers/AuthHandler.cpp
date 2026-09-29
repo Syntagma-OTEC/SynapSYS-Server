@@ -83,6 +83,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
 
     QJsonArray channelsArray = ctx.messageController.returnChannelStructure();
     payload["channels"] = channelsArray;
+    // Whether the GIF picker can search, so it only credits KLIPY where KLIPY is there.
+    payload["gifSearch"] = ctx.services.gifs.enabled();
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
