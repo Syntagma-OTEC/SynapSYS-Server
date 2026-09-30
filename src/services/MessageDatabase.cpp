@@ -503,31 +503,86 @@ bool MessageDatabase::updateItemName(uint64_t id, const std::string& newName, bo
     });
 }
 
-bool MessageDatabase::deleteItem(uint64_t id, bool isCategory) {
+bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint64_t>* removedChannels) {
     return withDb(*pool_, dbName(), [&](auto db) {
         auto coll = db[isCategory ? "categories" : "channels"];
 
-        if (!isCategory) {
-            auto defaultFilter = make_document(
-                kvp("_id",       asB64(id)),
-                kvp("isDefault", true)
-            );
-            if (coll.find_one(defaultFilter.view())) {
-                qWarning() << "Cannot delete the default channel";
-                return false;
-            }
+        if (holdsDefaultChannel(id, isCategory)) {
+            qWarning() << (isCategory ? "Cannot delete the category holding the default channel"
+                                      : "Cannot delete the default channel");
+            return false;
+        }
+
+        // Which channels go, read before they do.
+        std::vector<uint64_t> channels;
+        if (isCategory) {
+            for (const auto& doc : db["channels"].find(make_document(kvp("categoryId", asB64(id))).view()))
+                if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
+                    channels.push_back(static_cast<uint64_t>(e.get_int64().value));
+        } else {
+            channels.push_back(id);
         }
 
         auto result = coll.delete_one(idFilter(id).view());
+        const bool deleted = result && result->deleted_count() > 0;
 
-        if (isCategory && result && result->deleted_count() > 0) {
-            // categoryId, matching what createChannel writes; category_id
-            // matched nothing and left every channel of a deleted category behind.
-            auto cFilter = make_document(kvp("categoryId", asB64(id)));
-            db["channels"].delete_many(cFilter.view());
-        }
-        return result && result->deleted_count() > 0;
+        if (isCategory && deleted)
+            db["channels"].delete_many(make_document(kvp("categoryId", asB64(id))).view());
+        if (deleted && removedChannels) *removedChannels = std::move(channels);
+        return deleted;
     });
+}
+
+bool MessageDatabase::holdsDefaultChannel(uint64_t id, bool isCategory) {
+    return withCollection(*pool_, dbName(), "channels", [&](auto coll) {
+        // categoryId, matching what createChannel writes; category_id
+        // matched nothing and left every channel of a deleted category behind.
+        auto filter = isCategory
+            ? make_document(kvp("categoryId", asB64(id)), kvp("isDefault", true))
+            : make_document(kvp("_id", asB64(id)), kvp("isDefault", true));
+        return static_cast<bool>(coll.find_one(filter.view()));
+    });
+}
+
+std::vector<uint64_t> MessageDatabase::orphanedChannels(const QSet<uint64_t>& existing) {
+    std::vector<uint64_t> orphans;
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        for (const auto& doc : coll.distinct("channelId", make_document().view())) {
+            auto values = doc["values"];
+            if (!values || values.type() != bsoncxx::type::k_array) continue;
+            for (const auto& v : values.get_array().value) {
+                if (v.type() != bsoncxx::type::k_string) continue;
+                bool ok = false;
+                const uint64_t id = QString::fromStdString(std::string(v.get_string().value)).toULongLong(&ok);
+                if (ok && id != 0 && !existing.contains(id)) orphans.push_back(id);
+            }
+        }
+    });
+    return orphans;
+}
+
+std::vector<uint64_t> MessageDatabase::deleteMessagesInChannels(const std::vector<uint64_t>& channelIds) {
+    std::vector<uint64_t> removed;
+    if (channelIds.empty()) return removed;
+
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        // channelId is stored as text on messages.
+        bsoncxx::builder::basic::array ids;
+        for (uint64_t id : channelIds) ids.append(std::to_string(id));
+        const auto filter = make_document(kvp("channelId", make_document(kvp("$in", ids))));
+
+        mongocxx::options::find opts{};
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+        opts.projection(make_document(kvp("_id", 1)));
+#pragma GCC diagnostic pop
+        for (const auto& doc : coll.find(filter.view(), opts))
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
+                removed.push_back(static_cast<uint64_t>(e.get_int64().value));
+
+        coll.delete_many(filter.view());
+    });
+    return removed;
 }
 
 bool MessageDatabase::setDefaultChannel(uint64_t id) {

@@ -295,9 +295,11 @@ rotated away.
   without one.
 - **Someone else's account** can be deleted by anyone holding Delete Accounts
   who outranks it. The account goes as above; its messages stay under its id.
-- **A channel** disappears from the server's structure when deleted, but its
-  messages currently stay in the database, out of reach of every client,
-  until the operator removes them.
+- **A channel** takes every message in it along when it is deleted, markers
+  and files included, and a category takes all of its channels. The default
+  channel, and the category holding it, cannot be deleted. Messages left
+  behind by channels deleted on older versions of the server are removed the
+  first time it starts after the upgrade.
 
 ---
 

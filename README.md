@@ -184,6 +184,12 @@ first. Someone with Delete Accounts can delete another account from the member
 manager, which keeps its messages under its id. Either way every row the users
 database holds about it goes. What stays is listed in SECURITY.md.
 
+**Deleting channels.** A deleted channel takes its messages and their files
+with it, and a deleted category takes every channel in it. The default
+channel and its category are refused. At startup, messages whose channel no
+longer exists, left by servers from before this, are removed and counted in
+the log.
+
 **Presence broadcasts scale poorly.** The full roster is sent to every client
 on every join, leave and profile or role change. It carries each account's
 avatar and banner by hash only — clients fetch a picture once and cache it —

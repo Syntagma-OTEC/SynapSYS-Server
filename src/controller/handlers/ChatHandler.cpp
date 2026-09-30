@@ -223,6 +223,10 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         res["success"] = false;
         res["error"] = errorReason;
         secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, res);
+
+        // A batch is not a transaction: whatever came before the operation
+        // that failed has been applied, and every tree has to show it.
+        ctx.messageController.broadcastChannelStructure();
     }
 }
 

@@ -16,6 +16,22 @@ using namespace synapsys::model;
 // Constructor for MessageController
 MessageController::MessageController(ServerState& ctx) : context(ctx) {
     refreshChannelCache();
+    purgeOrphanedMessages();
+}
+
+void MessageController::purgeOrphanedMessages() {
+    QSet<uint64_t> existing;
+    {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it) existing.insert(it.key());
+    }
+    const std::vector<uint64_t> orphans = msgDb.orphanedChannels(existing);
+    if (orphans.empty()) return;
+
+    const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(orphans);
+    attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
+    std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
+              << orphans.size() << " deleted channel(s)\n";
 }
 
 void MessageController::refreshChannelCache() {
@@ -300,22 +316,29 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     bool isCategory = (op["type"].toString() == "delete_category");
 
-    // The channels a category takes with it, before they are gone.
-    QVector<uint64_t> children;
-    if (isCategory) {
-        std::lock_guard<std::mutex> lock(channelCacheMutex_);
-        for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it)
-            if (it.value() == id) children.append(it.key());
+    // A code the client translates: this is a refusal someone can act on.
+    if (msgDb.holdsDefaultChannel(id, isCategory)) {
+        error = QStringLiteral("DEFAULT_CHANNEL");
+        return false;
     }
 
-    if (!msgDb.deleteItem(id, isCategory)) {
+    // The channels that went, a category's included, straight from the
+    // database: one created earlier in this same batch is not in the cache yet.
+    std::vector<uint64_t> removedChannels;
+    if (!msgDb.deleteItem(id, isCategory, &removedChannels)) {
         error = QString("Delete failed for id %1 (item not found?)").arg(id);
         return false;
     }
 
+    // What was said in them goes with them, files included: no client can
+    // reach a channel that no longer exists.
+    const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(removedChannels);
+    attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
+
     if (roles_) {
         roles_->removeOverwritesFor(id, isCategory);
-        for (uint64_t child : children) roles_->removeOverwritesFor(child, false);
+        for (uint64_t channel : removedChannels)
+            if (isCategory) roles_->removeOverwritesFor(channel, false);
     }
     return true;
 }

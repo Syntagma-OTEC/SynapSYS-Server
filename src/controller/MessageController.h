@@ -62,6 +62,14 @@ namespace synapsys::controller {
         MessageController(ServerState& ctx);
 
         /**
+         * @brief Deletes messages, and their files, whose channel is gone.
+         *
+         * Run once at startup, for what servers from before channel
+         * deletion took the messages along left in the database.
+         */
+        void purgeOrphanedMessages();
+
+        /**
          * @brief Gives the controller the role service, once it exists.
          *
          * Channel visibility, per-channel permissions in the tree and the

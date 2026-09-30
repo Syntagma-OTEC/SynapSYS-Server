@@ -188,13 +188,47 @@ namespace synapsys::services {
         bool updateItemName(uint64_t id, const std::string& newName, bool isCategory);
 
         /**
-         * @brief Deletes a channel or category.
+         * @brief Deletes a channel, or a category with every channel in it.
+         *
+         * Refused for the default channel, and for a category that holds it:
+         * a server always has a channel to open on.
+         *
          * @param id ID of the item to delete.
          * @param isCategory True if deleting a category, false if deleting a channel.
+         * @param removedChannels Set to the channels that went, for their messages to follow.
          * @retval true Success;
          * @retval false Failure;
          */
-        bool deleteItem(uint64_t id, bool isCategory);
+        bool deleteItem(uint64_t id, bool isCategory, std::vector<uint64_t>* removedChannels = nullptr);
+
+        /**
+         * @brief Whether a channel is the default one, or a category holds it.
+         * @param id The channel or category.
+         * @param isCategory Which of the two @p id is.
+         */
+        bool holdsDefaultChannel(uint64_t id, bool isCategory);
+
+        /**
+         * @brief Deletes every message in these channels, tombstones included.
+         *
+         * For channels that no longer exist: nobody can read them, and a
+         * message kept where no one can reach it is only data held for nothing.
+         *
+         * @param channelIds The channels.
+         * @return The ids of the messages that went, for their files to follow.
+         */
+        std::vector<uint64_t> deleteMessagesInChannels(const std::vector<uint64_t>& channelIds);
+
+        /**
+         * @brief Channels that messages name but that no longer exist.
+         *
+         * What servers from before deleteMessagesInChannels() left behind
+         * whenever a channel or category was deleted.
+         *
+         * @param existing Every channel there is.
+         * @return The missing channels messages still point at.
+         */
+        std::vector<uint64_t> orphanedChannels(const QSet<uint64_t>& existing);
 
         /**
          * @brief Sets a default channel for the server.
