@@ -111,7 +111,7 @@ random 32-byte master key:
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
 | `dm_session_<accountId>_<peer>.json` | Ratchet state per conversation |
-| `dm_history_<accountId>_<peer>.json` | Message history, if the conversation is not ephemeral |
+| `dm_history_<accountId>_<peer>.json` | Message history while history is on, and when it was switched on or off |
 | `known_servers.json` | Pinned server identity keys (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
 | `read_state_<accountId>.json` | Where you stopped reading in each channel (not sealed) |
@@ -158,9 +158,28 @@ outside the encryption, and it may keep a history. A notification for a direct
 message therefore only ever says who wrote, never what; channel notifications
 show an excerpt unless you turn that off under Chat → Notifications.
 
-Conversations opened in **ephemeral mode** are never written to disk — they
-exist only in memory for the lifetime of the session. That means "not
-persisted", not "cryptographically unrecoverable from RAM".
+Messages in **ephemeral mode** are never written to disk — they exist only in
+memory for the lifetime of the session. That means "not persisted", not
+"cryptographically unrecoverable from RAM".
+
+**Switching history on or off mid-conversation takes both people.** One asks,
+the other agrees or declines; neither can change it alone. The request, the
+answer and the switch itself travel as messages inside the conversation's own
+end-to-end encryption, so the server can neither read nor forge them and only
+ever learns the mode a conversation started in. Each direction switches at a
+marker in its own stream of messages, so both devices agree on every message:
+nothing is kept on one side that the other treated as ephemeral. What was
+already saved stays when history is turned off, and turning it back on does
+not bring back what was said while it was off. The history file records that
+a switch happened, and when, so the gap still shows after a restart; while a
+conversation has been ephemeral from its start, nothing at all is written.
+
+**Exporting** saves a conversation as one HTML file wherever you choose, images
+included. That file is **not encrypted** — anyone who can open it can read it,
+and the page says so. The other person is always told, with a line in the
+conversation, and an export is only possible while they can be told. Nothing
+prevents a screenshot or a modified client from keeping a copy silently: the
+notice is honesty between people who use the app as it is, not a guarantee.
 
 ---
 
@@ -277,7 +296,7 @@ rotated away.
   what you wrote:
 
   | Delete my messages | Delete my metadata | Your channel messages |
-  |---|---|---|
+    |---|---|---|
   | no | no | Stay under your account's id, shown as Deleted User |
   | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go |
   | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time |
