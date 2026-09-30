@@ -6,9 +6,11 @@
 
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QDateTime>
+#include <QVector>
 
 namespace synapsys::model {
     /**
@@ -83,6 +85,16 @@ namespace synapsys::model {
          */
         bool mentionEveryone() const { return mentionEveryone_; }
 
+        /**
+         * @return The roles this message may ping, out of the ones it mentions.
+         *
+         * Stamped by the server like mentionEveryone(): a role counts when it
+         * is mentionable, or when the author could ping everyone in the
+         * channel. A role the text mentions that is missing here is shown,
+         * and pings nobody.
+         */
+        QVector<quint64> mentionRoles() const { return mentionRoles_; }
+
         /** @param id The server-assigned message id. */
         void setId(const QString& id)           { id_ = id; }
 
@@ -113,6 +125,9 @@ namespace synapsys::model {
         /** @param allowed Whether the author could ping everyone when it was sent. */
         void setMentionEveryone(bool allowed)   { mentionEveryone_ = allowed; }
 
+        /** @param roles The roles the message may ping; see mentionRoles(). */
+        void setMentionRoles(const QVector<quint64>& roles) { mentionRoles_ = roles; }
+
         /**
          * @brief Serialises the message for transport.
          * @return The message as a JSON object.
@@ -131,6 +146,11 @@ namespace synapsys::model {
             obj["edited"] = edited_;
             obj["deleted"] = deleted_;
             obj["mentionEveryone"] = mentionEveryone_;
+            if (!mentionRoles_.isEmpty()) {
+                QJsonArray roles;
+                for (quint64 id : mentionRoles_) roles.append(QString::number(id));
+                obj["mentionRoles"] = roles;
+            }
             if (!channelId_.isEmpty()) obj["channelId"] = channelId_;
             if (edited_ && editedAt_.isValid()) obj["editedAt"] = editedAt_.toUTC().toString(Qt::ISODateWithMs);
             return obj;
@@ -177,6 +197,10 @@ namespace synapsys::model {
             msg.edited_ = obj["edited"].toBool(false);
             msg.deleted_ = obj["deleted"].toBool(false);
             msg.mentionEveryone_ = obj["mentionEveryone"].toBool(false);
+            for (const QJsonValue& v : obj["mentionRoles"].toArray()) {
+                const quint64 id = v.toString().toULongLong();
+                if (id != 0 && !msg.mentionRoles_.contains(id)) msg.mentionRoles_.append(id);
+            }
             if (obj.contains("editedAt"))
                 msg.editedAt_ = QDateTime::fromString(obj["editedAt"].toString(), Qt::ISODate);
             return msg;
@@ -226,5 +250,8 @@ namespace synapsys::model {
 
         /** @brief Whether the author could ping everyone when it was sent. */
         bool mentionEveryone_ = false;
+
+        /** @brief The roles the message may ping; see mentionRoles(). */
+        QVector<quint64> mentionRoles_;
     };
 }

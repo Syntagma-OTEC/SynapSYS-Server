@@ -126,10 +126,26 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // The roles it may ping, out of the ones it says it names: each must
+    // exist and be mentionable, unless the author may ping everyone here.
+    // The text is opaque to the server, so this is the only say it has.
+    static constexpr int kMaxRoleMentions = 20;
+    QVector<quint64> mentionRoles;
+    const bool mayPingAny = hasPermission(perms, MentionEveryone);
+    for (const QJsonValue& v : obj["mentionRoles"].toArray()) {
+        if (mentionRoles.size() >= kMaxRoleMentions) break;
+        const quint64 id = v.toString().toULongLong();
+        if (id == 0 || mentionRoles.contains(id)) continue;
+        const auto role = ctx.roles.role(id);
+        if (!role || role->isEveryone()) continue;
+        if (role->mentionable || mayPingAny) mentionRoles.append(id);
+    }
+
     Message msg(client.user.username(), content, channelId);
     msg.setUserId(authorId);
     msg.setAuthorRole(ctx.roles.topRole(authorId).name);
-    msg.setMentionEveryone(hasPermission(perms, MentionEveryone));
+    msg.setMentionEveryone(mayPingAny);
+    msg.setMentionRoles(mentionRoles);
     ctx.messageController.handleClientMessage(msg, attachmentIds);
 }
 

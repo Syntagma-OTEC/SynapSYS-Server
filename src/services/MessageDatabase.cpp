@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <sodium/randombytes.h>
 #include "../utils/CoreUtils.h"
+#include "src/model/Role.h"
 
 using synapsys::services::MessageDatabase;
 using bsoncxx::builder::basic::kvp;
@@ -73,6 +74,14 @@ namespace {
         return {};
     }
 
+    QVector<quint64> getU64Array(const bsoncxx::document::view& doc, const char* field) {
+        QVector<quint64> out;
+        if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& v : e.get_array().value)
+                if (v.type() == bsoncxx::type::k_int64) out.append(static_cast<quint64>(v.get_int64().value));
+        return out;
+    }
+
     bool getBool(const bsoncxx::document::view& doc, const char* field, bool defaultVal = false) {
         if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_bool)
             return e.get_bool().value;
@@ -96,6 +105,7 @@ namespace {
         msg.setEdited(getBool(doc, "edited"));
         msg.setDeleted(getBool(doc, "deleted"));
         msg.setMentionEveryone(getBool(doc, "mentionEveryone"));
+        msg.setMentionRoles(getU64Array(doc, "mentionRoles"));
         if (auto editedAt = getDate(doc, "editedAt"); editedAt.isValid())
             msg.setEditedAt(editedAt);
         return msg;
@@ -189,6 +199,11 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         doc.append(kvp("edited",        false));
         doc.append(kvp("deleted",       false));
         doc.append(kvp("mentionEveryone", message.mentionEveryone()));
+        if (!message.mentionRoles().isEmpty()) {
+            bsoncxx::builder::basic::array roles{};
+            for (quint64 id : message.mentionRoles()) roles.append(asB64(id));
+            doc.append(kvp("mentionRoles", roles));
+        }
         doc.append(kvp("timestamp", bsoncxx::types::b_date{
             std::chrono::milliseconds{message.timestamp().toMSecsSinceEpoch()}
         }));
