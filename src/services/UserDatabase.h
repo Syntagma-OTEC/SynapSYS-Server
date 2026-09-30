@@ -29,6 +29,7 @@
 #include <memory>
 #include "../model/User.h"
 #include "../utils/dotenv.h"
+#include "FieldCipher.h"
 
 using synapsys::model::User;
 
@@ -151,6 +152,13 @@ namespace synapsys::services {
          */
         bool insertUser(const User& user);
 
+        /**
+         * @brief Loads one active account by id, or else by name or account id.
+         * @param userId The account to load, or 0 to look up @p username.
+         * @param username A username (matched without regard to case, through
+         *        the username index) or an account id.
+         * @return The user, or a default-constructed one if there is none.
+         */
         User getUser(
             const qint64& userId,
             const std::string& username = {}
@@ -399,46 +407,6 @@ namespace synapsys::services {
         QString getRecoveryKey(const QString& accountId);
 
         /**
-         * @brief The role currently recorded for @p userId.
-         *
-         * One indexed column read, deliberately not getUser() - that builds a
-         * whole User including the base64 avatar, which is far too much to pull
-         * on an authorisation check.
-         *
-         * @return The role string, or empty if no active user has that id.
-         *         Callers treat empty as "no privileges" rather than an error.
-         */
-        QString getUserRole(uint64_t userId);
-
-        /**
-         * @brief The role recorded for @p userId whatever its status.
-         *
-         * getUserRole answers only for active accounts, which is right for
-         * "may this connection do that" and wrong for "may this moderator
-         * touch that author": a banned or deactivated user's messages still
-         * have to be moderatable, and an active-only read would report them
-         * as nonexistent.
-         *
-         * Same one indexed column as getUserRole, and the reason both exist
-         * rather than getUserAnyStatus being used for this - that builds a
-         * whole User including the avatar, the Argon2 password hash and the
-         * backup codes, none of which an authorisation check has any business
-         * pulling into memory.
-         *
-         * @return The role string, or empty if there is no such row at all.
-         *         Empty means "no such user", not "no privileges".
-         */
-        QString getUserRoleAnyStatus(uint64_t userId);
-
-        /**
-         * @brief Changes an account's role.
-         * @param userId The account to change.
-         * @param newRole The role name, lowercase.
-         * @return false if there was no such account, or on error.
-         */
-        bool setUserRole(uint64_t userId, const QString& newRole);
-
-        /**
          * @brief Marks an account active again, undoing a ban.
          * @param userId The account to restore.
          * @return false if it was not inactive, or on error.
@@ -619,6 +587,19 @@ namespace synapsys::services {
 
     private:
         /**
+         * @brief Opens a sealed column of the row @p query is on.
+         *
+         * A value that does not open, with the wrong DATA_KEY_B64 or after
+         * tampering, reads as empty: an account with no name is one nothing
+         * can log into or be shown as, which is the safe way to fail.
+         *
+         * @param query A query positioned on a users row that selected user_id.
+         * @param column "username" or "bio".
+         * @return The plain value.
+         */
+        QString openColumn(const QSqlQuery& query, const char* column) const;
+
+        /**
          * @brief Returns a connection to the pool and wakes one waiter.
          * @param conn The connection to give back.
          */
@@ -629,6 +610,9 @@ namespace synapsys::services {
         std::mutex                                 mutex_;
         std::condition_variable                    cv_;
         std::vector<std::string>                   connectionNames_;
+
+        /** @brief Seals usernames and bios; set once the .env is loaded. */
+        std::optional<FieldCipher>                 cipher_;
 
         /** @brief How many callers are currently blocked in acquire(). */
         int waiting_ = 0;

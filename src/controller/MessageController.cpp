@@ -485,6 +485,16 @@ bool MessageController::deleteMessage(const QString& messageId, uint64_t authorU
     return true;
 }
 
+QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata, bool hardDelete) {
+    const uint64_t anonymous = static_cast<uint64_t>(model::User::kDeletedUserId);
+    const auto purge = msgDb.purgeAuthor(userId, removeMessages, removeMetadata, hardDelete, anonymous);
+
+    QVector<uint64_t> removed(purge.removedIds.begin(), purge.removedIds.end());
+    attachmentDb.removeForMessages(removed);
+    attachmentDb.purgeOwner(userId, removeMetadata, anonymous);
+    return purge.channels;
+}
+
 void MessageController::broadcastMessageEdit(const QJsonObject& payload) {
     broadcastToChannel(payload, MAGIC_MSG_EDIT_BROADCAST, payload["channelId"].toString().toULongLong());
 }

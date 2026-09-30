@@ -40,13 +40,18 @@ cmake --preset linux-release && cmake --build --preset linux-release
 
 ## First run
 
-1. **Generate a server identity.** `idKeygen` ships next to the binary:
+1. **Generate the server's keys.** `idKeygen` ships next to the binary:
    ```bash
    ./idKeygen
    ```
-   Put the printed seed in `.env` as `SERVER_IDENTITY_SEED_B64`. **Keep it
-   secret.** It is what proves your server's identity to clients; losing it
-   means every client sees an identity-changed warning and has to re-trust you.
+   It prints two lines for `.env`, and both are secret:
+   - `SERVER_IDENTITY_SEED_B64` proves your server's identity to clients.
+     Losing it means every client sees an identity-changed warning and has to
+     re-trust you.
+   - `DATA_KEY_B64` is what usernames and bios are encrypted under in the
+     database. Keep a copy with your database backups: without it a backup
+     cannot be read, and neither can the database if the key is lost. Never
+     replace it on a server that has accounts.
 
 2. **Configure `.env`** — copy `env.example` and fill it in.
 
@@ -84,8 +89,9 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `DB_POOL_SIZE` | `4` | MariaDB connections. Size alongside `MAX_CLIENTS`: every logged-in action borrows one, and clients block when the pool is exhausted. |
 | `USR_DB_*` | — | MariaDB host, user, password, database |
 | `MSG_DB_*` | — | MongoDB URI, database, collections |
-| `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone; `hard` removes the document |
+| `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
+| `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames and bios at rest. Secret, and needed to read any backup. |
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
 | `MOTD` | `Welcome!` | Broadcast on login |
@@ -136,9 +142,10 @@ and its permissions are the union of theirs.
   it changes.
 - **@everyone** is every account. Only its permissions can be edited; the
   default is view channels, send messages and attach files.
-- **Administrator** and **Moderator** are seeded on first start (and from the
-  old `users.role` column on upgrade, where the oldest administrator becomes the
-  owner). They are ordinary roles after that: edit, reorder or delete them.
+- **Administrator** and **Moderator** are seeded on first start (and, on an
+  upgrade from before roles, from the old `users.role` column, where the oldest
+  administrator became the owner; that column is gone since). They are ordinary
+  roles after that: edit, reorder or delete them.
 
 Server-wide permissions: Administrator (everything, and channel overwrites stop
 applying), Manage Roles, Manage Channels, Manage Permissions, Create Invites,
@@ -162,6 +169,20 @@ convenience.
 Existing databases adopt the baseline with no manual step. Migrations are not
 atomic — MariaDB commits DDL implicitly — so if one fails the server refuses to
 start rather than serve a half-migrated schema. Back up before upgrading.
+
+**Upgrading to encrypted usernames.** A server from before `DATA_KEY_B64` will
+not start until it has one: run `./idKeygen --data-key`, which prints only
+the data key and leaves the identity alone, and add the line to `.env`. On the
+next start migration 8 encrypts every existing username and bio in place, and
+migration 9 drops the old `users.role` column. Back up first; after that the
+database is only readable with the key.
+
+**Deleting accounts.** An account holder can delete their own account from
+Settings → Profile & Settings → Security, choosing whether their channel
+messages and their metadata go with it; the owner has to hand the Owner role on
+first. Someone with Delete Accounts can delete another account from the member
+manager, which keeps its messages under its id. Either way every row the users
+database holds about it goes. What stays is listed in SECURITY.md.
 
 **Presence broadcasts scale poorly.** The full roster is sent to every client
 on every join, leave and profile or role change. It carries each account's

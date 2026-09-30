@@ -680,7 +680,7 @@ void ConsoleController::listUsers(const QStringList& args) {
         if (!filter.isEmpty() && !u.username().contains(filter, Qt::CaseInsensitive)) continue;
         ++shown;
         log("  - " + u.username().toStdString()
-            + "  [" + u.role().toStdString() + "]"
+            + "  [" + ctx_.roles.topRole(static_cast<uint64_t>(u.userId())).name.toStdString() + "]"
             + (u.isActive() ? "" : "  BANNED")
             + (online.contains(u.userId()) ? "  online" : "")
             + "  since " + u.createdAt().toString("yyyy-MM-dd").toStdString());
@@ -949,10 +949,20 @@ void ConsoleController::generateInvite(const QStringList& args) {
 
 void ConsoleController::listInvites() {
     const QDateTime now = QDateTime::currentDateTimeUtc();
+
+    // Invites record the account by id; a name only appears in files from
+    // before that, and nothing at all once the account is deleted.
+    QHash<QString, QString> names;
+    for (const auto& u : ctx_.userDatabase.getUsers()) names.insert(QString::number(u.userId()), u.username());
+    auto who = [&](const QString& usedBy) -> std::string {
+        if (usedBy.isEmpty()) return "a deleted account";
+        return names.value(usedBy, usedBy).toStdString();
+    };
+
     int unused = 0;
     for (const auto& ic : inviteCodeService.list()) {
         std::string state;
-        if (ic.used)                 state = "used by " + ic.usedBy.toStdString();
+        if (ic.used)                 state = "used by " + who(ic.usedBy);
         else if (ic.expiresAt < now) state = "expired";
         else { state = "unused, expires " + ic.expiresAt.toLocalTime().toString("yyyy-MM-dd HH:mm").toStdString(); ++unused; }
         log("  - " + ic.code.toStdString() + "  " + state);

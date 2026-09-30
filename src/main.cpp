@@ -2,6 +2,9 @@
 #include "network/Server.h"
 #include "utils/dotenv.h"
 #include "utils/FileLogger.h"
+#include "services/FieldCipher.h"
+
+#include <sodium.h>
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
@@ -42,6 +45,20 @@ int main(int argc, char* argv[]) {
         static_cast<qint64>(dotenv::config.get<int>("LOG_MAX_MB", 16)) * 1024 * 1024,
         dotenv::config.get<int>("LOG_KEEP", 5)
     );
+
+    if (sodium_init() < 0) {
+        std::cerr << "FATAL: libsodium could not be initialised\n";
+        return 1;
+    }
+
+    // Checked here rather than left to the database to throw, so a server
+    // upgraded without the key says what to do instead of aborting.
+    try {
+        synapsys::services::FieldCipher::fromEnvironment();
+    } catch (const std::exception& e) {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
 
     int port = dotenv::config.get<int>("PORT", 1644);
     std::string deleteMode = dotenv::config.get<std::string>("MSG_DELETE_MODE", "soft");

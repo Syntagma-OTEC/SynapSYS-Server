@@ -33,3 +33,4 @@ synapsys_add_test(tst_invitecodeservice)  # header-only
 synapsys_add_test(tst_authutils)          # header-only
 synapsys_add_test(tst_role)             # header-only
 synapsys_add_test(tst_framing)          # header-only
+synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)

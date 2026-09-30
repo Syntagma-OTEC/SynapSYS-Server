@@ -31,6 +31,7 @@ private slots:
     void releaseIsANoOpForAnUnusedCode();
     void releaseIsANoOpForAnUnknownCode();
     void statePersistsAcrossInstances();
+    void forgetUserUnlinksOnlyThatAccount();
     void codeFormatIsHumanReadable();
     void generatedCodesAreDistinct();
 
@@ -122,6 +123,26 @@ void TestInviteCodeService::statePersistsAcrossInstances() {
         InviteCodeService reader(path_);
         QCOMPARE(reader.validateAndConsume(code, QStringLiteral("bob")), InviteResult::AlreadyUsed);
     }
+}
+
+void TestInviteCodeService::forgetUserUnlinksOnlyThatAccount() {
+    {
+        InviteCodeService svc(path_);
+        QCOMPARE(svc.validateAndConsume(svc.generate(), QStringLiteral("1001")), InviteResult::Valid);
+        QCOMPARE(svc.validateAndConsume(svc.generate(), QStringLiteral("1002")), InviteResult::Valid);
+        // An entry from before ids were recorded, holding the name.
+        QCOMPARE(svc.validateAndConsume(svc.generate(), QStringLiteral("alice")), InviteResult::Valid);
+
+        svc.forgetUser(QStringLiteral("1001"), QStringLiteral("alice"));
+    }
+
+    InviteCodeService reader(path_);
+    QStringList usedBy;
+    for (const auto& ic : reader.list()) {
+        QVERIFY(ic.used);    // a code stays spent
+        usedBy << ic.usedBy;
+    }
+    QCOMPARE(usedBy, (QStringList{ QString(), QStringLiteral("1002"), QString() }));
 }
 
 void TestInviteCodeService::codeFormatIsHumanReadable() {

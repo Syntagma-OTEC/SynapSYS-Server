@@ -113,6 +113,21 @@ namespace synapsys::services {
         void remove(const QString& id);
 
         /**
+         * @brief Deals with the files of a deleted account.
+         *
+         * Direct-message files it sent or was to receive go, since the other
+         * end of each is a mailbox that went with the account, and so do
+         * uploads it never sent. Files on channel messages stay with their
+         * messages; with @p anonymize they no longer name who uploaded them.
+         *
+         * @param userId The deleted account.
+         * @param anonymize Whether kept channel files are reassigned.
+         * @param anonymousId The uploader they are given.
+         * @return How many files went.
+         */
+        int purgeOwner(uint64_t userId, bool anonymize, uint64_t anonymousId);
+
+        /**
          * @brief How many uploads of this user's are waiting, unsent or uncollected.
          * @param owner The uploader.
          * @return The count.

@@ -48,6 +48,8 @@
 #define MAGIC_UPDATE                    0x00030001  // client -> server, text-based profile update
 #define MAGIC_UPDATE_BIN                0x00030002  // client -> server, binary (avatar, etc.)
 #define MAGIC_UPDATE_RESPONSE           0x10030001  // server -> client, result of either update above
+#define MAGIC_ACCOUNT_DELETE            0x00030003  // client -> server, {current, removeMessages, removeMetadata}: delete this account
+#define MAGIC_ACCOUNT_DELETE_RESPONSE   0x10030003  // server -> client, {status} or {error}; the session is logged out after success
 
 // --- Chat / messaging (0x04) --------------------------------------------------
 #define MAGIC_CHAT_SEND                 0x00040001  // client -> server, send a message

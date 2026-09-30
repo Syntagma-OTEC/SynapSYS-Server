@@ -274,6 +274,45 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
     });
 }
 
+MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata,
+                                                          bool hardDelete, uint64_t anonymousId) {
+    AuthorPurge purge;
+    if (userId == 0 || (!removeMessages && !removeMetadata)) return purge;
+
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        const auto byAuthor = make_document(kvp("user_id", asB64(userId)));
+
+        // Read first, to know which messages and channels are affected.
+        mongocxx::options::find opts{};
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("deleted", 1)));
+#pragma GCC diagnostic pop
+        for (const auto& doc : coll.find(byAuthor.view(), opts)) {
+            if (!removeMessages || getBool(doc, "deleted")) continue;
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
+                purge.removedIds.push_back(static_cast<uint64_t>(e.get_int64().value));
+            purge.channels.insert(getStr(doc, "channelId"));
+        }
+
+        if (removeMessages && (hardDelete || removeMetadata)) {
+            coll.delete_many(byAuthor.view());
+        } else if (removeMessages) {
+            // A tombstone keeps who, where and when: that is the metadata.
+            coll.update_many(
+                make_document(kvp("user_id", asB64(userId)), kvp("deleted", false)).view(),
+                make_document(kvp("$set", make_document(kvp("deleted", true), kvp("content", std::string{})))).view());
+        } else {
+            // Kept, but no longer anybody's. Earlier tombstones say nothing
+            // but who deleted what when, so they go.
+            coll.delete_many(make_document(kvp("user_id", asB64(userId)), kvp("deleted", true)).view());
+            coll.update_many(byAuthor.view(),
+                make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view());
+        }
+    });
+    return purge;
+}
+
 std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
     std::vector<QString> movedIds;
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
@@ -305,6 +344,9 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         bsoncxx::builder::basic::document filterDoc{};
         filterDoc.append(kvp("channelId", channelIdStr.toStdString()));
+        // A deleted message is gone from the conversation; its tombstone is
+        // for the server, not for anybody reading.
+        filterDoc.append(kvp("deleted", make_document(kvp("$ne", true))));
 
         int64_t beforeId = 0;
         if (!before.isEmpty() && parseId(before, beforeId)) {
@@ -338,7 +380,8 @@ std::vector<Message> MessageDatabase::fetchMessagesAfter(const QString& channelI
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         auto filter = make_document(
             kvp("channelId", channelIdStr.toStdString()),
-            kvp("_id", make_document(kvp("$gt", asB64(afterId))))
+            kvp("_id", make_document(kvp("$gt", asB64(afterId)))),
+            kvp("deleted", make_document(kvp("$ne", true)))
         );
 
         // One past the limit, to know whether there were more without counting.

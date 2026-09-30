@@ -64,15 +64,19 @@ $EDITOR .env
 chmod 600 .env
 ```
 
-`SERVER_IDENTITY_SEED_B64` needs a real value before the server will start.
-`idKeygen` ships in the package for exactly this - run it once, paste the
-printed line into `.env`, then delete the binary (or leave it, it's
-harmless idle):
+`SERVER_IDENTITY_SEED_B64` and `DATA_KEY_B64` need real values before the
+server will start. `idKeygen` ships in the package for exactly this - run it
+once, paste the printed lines into `.env`, then delete the binary (or leave
+it, it's harmless idle):
 
 ```bash
-./idKeygen   # paste the printed line into .env
+./idKeygen   # paste the printed lines into .env
 rm idKeygen  # optional, it has no further use after this
 ```
+
+A server that already has its identity only needs the data key:
+`./idKeygen --data-key` prints that line alone. Keep the data key wherever
+the database backups are kept; they cannot be read without it.
 
 If you're building from source directly rather than from the packaged
 tarball, `idKeygen` is included by default (`BUILD_TOOLS` defaults to

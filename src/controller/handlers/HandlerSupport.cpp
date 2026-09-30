@@ -2,7 +2,10 @@
 
 #include "../../network/SecureProtocol.h"
 
+#include <QDebug>
+
 #include <sys/socket.h>
+#include <algorithm>
 #include <mutex>
 #include <vector>
 
@@ -119,6 +122,40 @@ namespace synapsys::controller {
             ::shutdown(target->socket(), SHUT_RDWR);
         }
         return static_cast<int>(targets.size());
+    }
+
+    bool deleteAccount(ServerContext& ctx, const model::User& user, const AccountDeletion& options,
+                       SocketType requesterSocket) {
+        const uint64_t userId = static_cast<uint64_t>(user.userId());
+        if (userId == 0) return false;
+
+        QSet<QString> changedChannels;
+        try {
+            changedChannels = ctx.messageController.purgeAuthor(userId, options.removeMessages,
+                                                                options.removeMetadata, ctx.state.hardDelete);
+        } catch (const std::exception& e) {
+            qWarning() << "Deleting an account: its messages could not be dealt with:" << e.what();
+            return false;
+        }
+
+        // ON DELETE CASCADE takes keys, roles, conversation pairs and mailboxes.
+        if (!ctx.userDatabase.deleteUser(static_cast<qint64>(userId))) return false;
+        ctx.roles.forgetUser(userId);
+        ctx.services.invites.forgetUser(QString::number(userId), user.username());
+
+        disconnectUserSessions(ctx, userId, QStringLiteral("ACCOUNT_DELETED"), requesterSocket);
+        if (requesterSocket >= 0) {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            auto& clients = ctx.state.clients;
+            clients.erase(std::remove_if(clients.begin(), clients.end(),
+                [requesterSocket](const model::Client& c) { return c.socket == requesterSocket; }), clients.end());
+        }
+
+        for (const QString& channelId : changedChannels) {
+            if (channelId.isEmpty()) continue;
+            ctx.messageController.broadcastBulkDelete({{"channelId", channelId}, {"hard", true}});
+        }
+        return true;
     }
 
     bool isAcceptableChatContent(const QString& content) {

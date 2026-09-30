@@ -285,7 +285,7 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
         accountId,
         defaultPfp.isEmpty() ? QString() : QString::fromLatin1(defaultPfp),
         QString::fromStdString(argon2),
-        QStringLiteral("owner"),
+        QString(),
         QDateTime::currentDateTime(),
         true,
         {},

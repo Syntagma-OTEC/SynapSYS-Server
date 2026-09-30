@@ -146,7 +146,11 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
-    auto inviteResult = ctx.services.invites.validateAndConsume(inviteCode, username);
+    // Chosen before the invite is spent, so the invite records the account by
+    // id: a name is personal data, and the invite file is not sealed.
+    const uint64_t userId = generateSnowflake();
+
+    auto inviteResult = ctx.services.invites.validateAndConsume(inviteCode, QString::number(userId));
     if (inviteResult != InviteResult::Valid) {
         ctx.services.inviteLimiter.recordFailure(peerIp);
         QString reason;
@@ -189,8 +193,6 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
-    uint64_t userId = generateSnowflake();
-
     // assets/users.png does not change at runtime, so encode/decode once and reuse cached string instead of hitting disk on every registration.
     static const QString defaultPfpBase64 = [] {
         QByteArray encoded = imageFileToBase64("assets/user.png");
@@ -203,7 +205,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         accountId,
         defaultPfpBase64,
         QString::fromStdString(argon2Hash),
-        "member",
+        QString(),
         QDateTime::currentDateTime(),
         true,
         hashedCodes
@@ -445,6 +447,40 @@ bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType cl
     }
     ctx.services.loginLimiter.recordSuccess(limiterKey);
     return true;
+}
+
+void AuthHandler::handleAccountDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ACCOUNT_DELETE_RESPONSE)) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (!doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+    const QJsonObject obj = doc.object();
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (ctx.roles.isOwner(userId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 1, {{"error", "OWNER_CANNOT_DELETE"}});
+        return;
+    }
+    if (!verifyCurrentPassword(obj.value("current").toString(), clientSocket, client, secureLayer, MAGIC_ACCOUNT_DELETE_RESPONSE)) return;
+
+    AccountDeletion options;
+    options.removeMessages = obj.value("removeMessages").toBool(false);
+    options.removeMetadata = obj.value("removeMetadata").toBool(false);
+
+    // Read fresh, for the name the invite file may still hold from before ids.
+    const User account = ctx.userDatabase.getUser(userId);
+    if (account.userId() == 0 || !deleteAccount(ctx, account, options, clientSocket)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        return;
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 0, {{"status", "success"}});
+    // No name: whoever asked for their metadata to go should not find it here.
+    qInfo().noquote() << "An account was deleted by its holder"
+                      << (options.removeMessages ? "(messages removed)" : "(messages kept)");
 }
 
 void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

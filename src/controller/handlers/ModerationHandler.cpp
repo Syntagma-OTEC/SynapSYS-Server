@@ -97,10 +97,9 @@ void ModerationHandler::handleUserManagementAction(
             break;
 
         case UserAction::Delete:
-            success = ctx.userDatabase.deleteUser(target.userId());
-            if (success) ctx.roles.forgetUser(targetUserId);
-            shouldDisconnectTarget = success;
-            reasonCode = "ACCOUNT_DELETED";
+            // What the account wrote stays, under its id: removing it is the
+            // account holder's choice, made when they delete it themselves.
+            success = deleteAccount(ctx, target, AccountDeletion{});
             break;
 
         case UserAction::Unknown:

@@ -172,6 +172,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_RECOVERY_VERIFY:         return MAGIC_RECOVERY_RESPONSE;
         case MAGIC_BACKUP_RECOVERY:         return MAGIC_BACKUP_RECOVERY_RESPONSE;
         case MAGIC_BACKUP_REGENERATE:       return MAGIC_BACKUP_REGENERATE_RESPONSE;
+        case MAGIC_ACCOUNT_DELETE:          return MAGIC_ACCOUNT_DELETE_RESPONSE;
         case MAGIC_RECOVERY_PROVISION:      return MAGIC_RECOVERY_PROVISION_RESPONSE;
         case MAGIC_USER_MGMT_ACTION:        return MAGIC_USER_MGMT_ACTION_RESPONSE;
         case MAGIC_PREKEY_BUNDLE_REQUEST:   return MAGIC_PREKEY_BUNDLE_RESPONSE;
@@ -265,6 +266,7 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
         case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
+        case MAGIC_ACCOUNT_DELETE:         handleAccountDeleteCommand(messageStr);                                               break;
         case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
@@ -334,6 +336,16 @@ void ClientController::handleUpdateCommand(const std::string& messageStr) {
     // Unconditional, like the user-management path: broadcastActiveUsers
     // compares against the last payload it sent and returns early when nothing
     // changed, so a rejected update or a password-only one costs nothing.
+    if (presenceController) {
+        presenceController->refreshUserList();
+    }
+}
+
+void ClientController::handleAccountDeleteCommand(const std::string& messageStr) {
+    auth_.handleAccountDelete(messageStr, socket, client, secureLayer.get());
+
+    // The account leaves everyone's member list, and this connection is no
+    // longer anybody's: a later request on it is refused as not logged in.
     if (presenceController) {
         presenceController->refreshUserList();
     }

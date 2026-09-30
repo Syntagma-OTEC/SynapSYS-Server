@@ -9,6 +9,7 @@
 #include <mongocxx/instance.hpp>
 #include <mongocxx/uri.hpp>
 #include <QHash>
+#include <QSet>
 #include <vector>
 #include <string>
 #include <memory>
@@ -75,6 +76,34 @@ namespace synapsys::services {
             uint64_t authorUserId,
             bool hardDelete
         );
+
+        /**
+         * @struct AuthorPurge
+         * @brief What purgeAuthor() changed, so the channels involved can be told.
+         */
+        struct AuthorPurge {
+            std::vector<uint64_t> removedIds; ///< Messages taken off the channels, with or without a trace.
+            QSet<QString> channels;           ///< Channels those were in.
+        };
+
+        /**
+         * @brief Deals with everything a deleted account wrote.
+         *
+         * With @p removeMessages, its messages go: as tombstones in soft
+         * mode, entirely in hard mode or with @p removeMetadata. With only
+         * @p removeMetadata they stay but lose their author, reassigned to
+         * @p anonymousId, and tombstones it left earlier go entirely. With
+         * neither, nothing changes.
+         *
+         * @param userId The deleted account.
+         * @param removeMessages Whether its messages go.
+         * @param removeMetadata Whether nothing may be left that names it.
+         * @param hardDelete The server's delete mode.
+         * @param anonymousId The author id kept messages are given.
+         * @return What was removed.
+         */
+        AuthorPurge purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata,
+                                bool hardDelete, uint64_t anonymousId);
 
         /**
          * @brief Moves several messages into one channel.

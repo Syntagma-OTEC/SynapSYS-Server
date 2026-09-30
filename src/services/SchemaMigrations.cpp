@@ -1,6 +1,65 @@
 #include "SchemaMigrations.h"
+#include "FieldCipher.h"
+
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QVariant>
 
 namespace synapsys::services {
+    namespace {
+        /**
+         * @brief Seals every username and bio still stored as plain text.
+         *
+         * A row with no username index has not been done yet, and the index
+         * is written in the same UPDATE as the sealed values, so a re-run
+         * after a failure picks up where this one stopped and never seals
+         * anything twice.
+         */
+        bool sealUserColumns(QSqlDatabase& db, const FieldCipher& cipher, std::string& error) {
+            QSqlQuery rows(db);
+            rows.setForwardOnly(true);
+            if (!rows.exec("SELECT user_id, username, bio FROM users WHERE username_index IS NULL")) {
+                error = rows.lastError().text().toStdString();
+                return false;
+            }
+
+            struct Row { quint64 id; QString username; QString bio; };
+            std::vector<Row> pending;
+            while (rows.next())
+                pending.push_back({ rows.value(0).toULongLong(), rows.value(1).toString(), rows.value(2).toString() });
+
+            if (!db.transaction()) {
+                error = db.lastError().text().toStdString();
+                return false;
+            }
+            for (const Row& row : pending) {
+                QSqlQuery update(db);
+                update.prepare(R"SQL(
+                    UPDATE users
+                    SET username = :username, username_index = :idx, bio = :bio
+                    WHERE user_id = :id AND username_index IS NULL
+                )SQL");
+                update.bindValue(":username", cipher.seal(row.username, "username", row.id));
+                update.bindValue(":idx", cipher.usernameIndex(row.username));
+                const QString bio = cipher.seal(row.bio, "bio", row.id);
+                update.bindValue(":bio", bio.isEmpty() ? QVariant() : QVariant(bio));
+                update.bindValue(":id", QVariant::fromValue(row.id));
+                if (!update.exec()) {
+                    error = update.lastError().text().toStdString();
+                    db.rollback();
+                    return false;
+                }
+            }
+            if (!db.commit()) {
+                error = db.lastError().text().toStdString();
+                db.rollback();
+                return false;
+            }
+            return true;
+        }
+    }
+
     const std::vector<Migration> &schemaMigrations() {
         // APPEND ONLY. Editing a migration that has already run leaves
         // deployed schemas diverged, because they will not run it again.
@@ -352,6 +411,45 @@ namespace synapsys::services {
                     R"SQL(
                         CREATE INDEX IF NOT EXISTS idx_users_banner_hash
                         ON users (banner_hash)
+                    )SQL",
+                }
+            },
+
+            {
+                8,
+                "seal usernames and bios",
+                {
+                    // Sealed text is longer than what it seals, and never
+                    // repeats, so the old unique key on it would mean nothing:
+                    // uniqueness moves to the index, in the next migration.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS username_index CHAR(64) DEFAULT NULL,
+                        MODIFY COLUMN bio TEXT DEFAULT NULL
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE users DROP INDEX IF EXISTS uq_users_username
+                    )SQL",
+                },
+                sealUserColumns
+            },
+
+            {
+                9,
+                "username index is the unique key; roles replace users.role",
+                {
+                    R"SQL(
+                        ALTER TABLE users
+                        MODIFY COLUMN username_index CHAR(64) NOT NULL
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD UNIQUE KEY IF NOT EXISTS uq_users_username_index (username_index)
+                    )SQL",
+                    // What the role system decides, from user_roles. The name
+                    // shown for an account is worked out from those at read time.
+                    R"SQL(
+                        ALTER TABLE users DROP COLUMN IF EXISTS role
                     )SQL",
                 }
             },

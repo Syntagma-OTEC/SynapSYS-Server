@@ -114,6 +114,7 @@ random 32-byte master key:
 | `dm_history_<accountId>_<peer>.json` | Message history, if the conversation is not ephemeral |
 | `known_servers.json` | Pinned server identity keys (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
+| `read_state_<accountId>.json` | Where you stopped reading in each channel (not sealed) |
 | `wallpaper.jpg` | Your wallpaper, re-encoded when you chose it (not secret, not sealed) |
 
 The indirection matters: the password wraps the master key, and the master key
@@ -179,20 +180,32 @@ is what the software does, not a promise about any particular server.
 
 | What | How long | What for |
 |---|---|---|
-| Your account: user id, account id, username, an Argon2 hash of your password, hashes of your unused backup codes, your recovery public key, when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
-| Your profile: avatar, banner and bio | Until you change it, or the account is deleted | Shown to every account on the server |
+| Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your password, hashes of your unused backup codes, your recovery public key, when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
+| Your profile: avatar, banner and bio (encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
 | Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
 | Channel messages: text, author, channel, time sent, whether and when it was edited, and whom it mentions | Until the message is deleted | Channel history |
-| Channel attachments: the encrypted file, who uploaded it, its size and the message it belongs to | Until the message is deleted | Channel history. The file's key travels in the message text, so the server can open a channel attachment just as it can read the message |
+| Channel attachments: the encrypted file, who uploaded it, when, its size and the message it belongs to | Until the message is deleted | Channel history. The file's key travels in the message text, so the server can open a channel attachment just as it can read the message |
 | Channels, categories, roles and their permissions | Until deleted | The server's structure |
-| Invite codes: the code, when it was made and when it expires, and the username that used it | 30 days after it expires | So that a code works once. Who made a code is not stored, only logged (see below) |
+| Invite codes: the code, when it was made and when it expires, and the user id of the account that used it | 30 days after it expires; the user id is forgotten as soon as that account is deleted | So that a code works once. Who made a code is not stored, only logged (see below) |
 
 Editing a message replaces its text; the earlier version is not kept. Deleting
-one wipes its text and its attachments and leaves a marker with the author,
-channel and time, so the conversation around it keeps its shape. If the
-operator has turned on hard delete, the marker goes as well.
+one wipes its text and its attachments, and it disappears from the
+conversation for everyone. In the default soft-delete mode the server keeps a
+marker of it, holding only the author's id, the channel and the time, which no
+client is ever sent. If the operator has turned on hard delete, there is no
+marker either.
+
+**Usernames and bios are encrypted in the database**, with
+XChaCha20-Poly1305 under a key from the server's `.env` (`DATA_KEY_B64`), each
+value bound to its own column and row so it cannot be moved to another
+account. Finding an account by name at login goes through a keyed hash of the
+lower-cased name, which reveals nothing without the key. This protects the
+database whenever it travels without the `.env`: a dump, a backup, a database
+host run apart from the server. It does not hide anything from the server
+itself, which holds the key and has to read names to show them, nor from the
+operator.
 
 ### Kept until delivered
 
@@ -245,19 +258,43 @@ far back it reaches depends on how busy the server is. It records:
 
 - each login, by username;
 - moderation actions, role changes and new invite codes, with who made them;
+- that an account deleted itself, without naming it;
 - errors, which can name the account ids involved, such as the two sides of
   a direct message that could not be held.
 
 It never records message text, direct-message ciphertext, passwords or IP
-addresses.
+addresses. The log is not in the database and not encrypted with it: a name
+written to it before an account was deleted stays there until the file is
+rotated away.
 
 ### When things are deleted
 
-- **An account** is deleted by someone holding the Delete Accounts permission.
-  There is no way yet to delete your own, so ask the operator. Deleting it
-  removes the account, profile, roles, public keys, conversation pairs and
-  anything waiting in its mailboxes. Messages it wrote in channels stay, under
-  its user id, until they are deleted themselves.
+- **Your account** is yours to delete, under Settings → Profile & Settings →
+  Security, with your password. Every row the users database holds about it
+  goes: the account, profile, roles, public keys, conversation pairs, and
+  anything waiting in its mailboxes in either direction, with their files.
+  Invite codes forget that it used them. Two choices decide what happens to
+  what you wrote:
+
+  | Delete my messages | Delete my metadata | Your channel messages |
+  |---|---|---|
+  | no | no | Stay under your account's id, shown as Deleted User |
+  | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go |
+  | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time |
+  | yes | yes | Go entirely, markers included |
+
+  The device you delete from then forgets the account too: its DM vault, keys,
+  history and images, its read positions, and a remembered login. Your other
+  devices are logged out but keep what they hold until you remove it: a server
+  able to wipe a device's end-to-end history by saying so would be a server
+  able to destroy it at will. The people you wrote to keep their own copies of
+  your direct messages.
+
+  The server's owner cannot delete their account until the Owner role has
+  been moved to someone else from the console, so a server is never left
+  without one.
+- **Someone else's account** can be deleted by anyone holding Delete Accounts
+  who outranks it. The account goes as above; its messages stay under its id.
 - **A channel** disappears from the server's structure when deleted, but its
   messages currently stay in the database, out of reach of every client,
   until the operator removes them.
@@ -313,6 +350,11 @@ because it will not be.
 device you were logged in on when you generated them, so the new codes can only
 restore direct messages there. On any other device a recovery still starts from
 an empty vault - there is no cross-device sync of DM history.
+
+**Usernames are only encrypted at rest.** The server decrypts them to use them,
+sends every account's name to every other account, and writes names to its log
+at login. The encryption is for the database's copies, not a way to be
+anonymous on a server.
 
 **Metadata is not protected.** Encryption hides what is said, not who says it
 to whom. The server knows every account, who has a direct conversation with

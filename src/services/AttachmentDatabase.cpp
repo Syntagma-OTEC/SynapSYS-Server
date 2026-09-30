@@ -220,6 +220,31 @@ void AttachmentDatabase::remove(const QString& id) {
     db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
 }
 
+int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t anonymousId) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    auto filter = make_document(kvp("$or", make_array(
+        make_document(kvp("scope", "dm"), kvp("owner", asB64(userId))),
+        make_document(kvp("scope", "dm"), kvp("recipient", asB64(userId))),
+        make_document(kvp("owner", asB64(userId)), kvp("messageId", make_document(kvp("$exists", false))))
+    )));
+
+    QVector<QString> ids;
+    for (const auto& doc : db[kFiles].find(filter.view()))
+        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+            ids.append(QString::fromStdString(std::string(e.get_string().value)));
+    if (!ids.isEmpty()) {
+        db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+        db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+    }
+
+    if (anonymize)
+        db[kFiles].update_many(make_document(kvp("owner", asB64(userId))).view(),
+                               make_document(kvp("$set", make_document(kvp("owner", asB64(anonymousId))))).view());
+    return static_cast<int>(ids.size());
+}
+
 int AttachmentDatabase::pendingCountForOwner(uint64_t owner) {
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kFiles];

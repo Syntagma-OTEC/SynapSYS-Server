@@ -24,7 +24,7 @@ namespace synapsys::services {
         QDateTime createdAt;
         QDateTime expiresAt;
         bool used = false;
-        QString usedBy;
+        QString usedBy;       ///< User id of the account registered with it; empty once that account is gone.
     };
 
     enum class InviteResult {
@@ -67,16 +67,20 @@ namespace synapsys::services {
 
         /**
          * Atomically checks a code, and if valid and unused, marks it used.
+         * @param code The code, as typed.
+         * @param usedById The user id the new account will have. An id rather
+         *        than a name: names are personal data, stored sealed, and this
+         *        file is not.
          * @return The specific reason for success/failure, so the caller can report accurately.
          */
-        InviteResult validateAndConsume(const QString& code, const QString& usedByUsername) {
+        InviteResult validateAndConsume(const QString& code, const QString& usedById) {
             std::lock_guard<std::mutex> lock(mutex_);
             for (auto& ic : codes_) {
                 if (ic.code == code) {
                     if (ic.used) return InviteResult::AlreadyUsed;
                     if (QDateTime::currentDateTimeUtc() > ic.expiresAt) return InviteResult::Expired;
                     ic.used = true;
-                    ic.usedBy = usedByUsername;
+                    ic.usedBy = usedById;
                     save();
                     return InviteResult::Valid;
                 }
@@ -102,6 +106,28 @@ namespace synapsys::services {
                 save();
                 return;
             }
+        }
+
+        /**
+         * @brief Forgets which codes an account was registered with.
+         *
+         * For a deleted account. The code stays used; only the link to the
+         * account goes. Files from before ids were recorded hold the name, so
+         * that is matched too.
+         *
+         * @param userId The account's user id.
+         * @param username Its name, for entries that recorded one.
+         */
+        void forgetUser(const QString& userId, const QString& username) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            bool changed = false;
+            for (auto& ic : codes_) {
+                if (ic.usedBy.isEmpty()) continue;
+                if (ic.usedBy != userId && (username.isEmpty() || ic.usedBy != username)) continue;
+                ic.usedBy.clear();
+                changed = true;
+            }
+            if (changed) save();
         }
 
         /**

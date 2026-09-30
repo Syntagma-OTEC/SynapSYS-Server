@@ -221,6 +221,20 @@ namespace synapsys::controller {
                            bool hardDelete);
 
         /**
+         * @brief Deals with the messages and files of a deleted account.
+         *
+         * See MessageDatabase::purgeAuthor and AttachmentDatabase::purgeOwner
+         * for what goes and what stays under each option.
+         *
+         * @param userId The deleted account.
+         * @param removeMessages Whether its channel messages go.
+         * @param removeMetadata Whether nothing may be left that names it.
+         * @param hardDelete The server's delete mode.
+         * @return The channels that lost messages, whose readers must reload.
+         */
+        QSet<QString> purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata, bool hardDelete);
+
+        /**
          * @brief Tells every client a message was edited.
          * @param payload Body to send, naming the message and its new text.
          */

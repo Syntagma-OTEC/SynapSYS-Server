@@ -1,0 +1,129 @@
+#include "FieldCipher.h"
+#include "../utils/dotenv.h"
+
+#include <sodium.h>
+
+#include <cstring>
+#include <stdexcept>
+
+using synapsys::services::FieldCipher;
+
+namespace {
+    /** @brief crypto_kdf context: exactly eight characters, and never changed. */
+    constexpr char kKdfContext[crypto_kdf_CONTEXTBYTES + 1] = "SynUsers";
+
+    constexpr uint64_t kSealSubkey  = 1;
+    constexpr uint64_t kIndexSubkey = 2;
+
+    /** @brief What the seal binds besides the text: which column of which row. */
+    QByteArray associatedData(const char* column, quint64 userId) {
+        return QByteArray("users.") + column + ':' + QByteArray::number(userId);
+    }
+}
+
+FieldCipher::FieldCipher(const QByteArray& dataKey) {
+    static_assert(crypto_kdf_KEYBYTES == kKeyBytes, "the data key is a crypto_kdf master key");
+    static_assert(crypto_aead_xchacha20poly1305_ietf_KEYBYTES == kKeyBytes, "sealing key size");
+
+    if (dataKey.size() != kKeyBytes)
+        throw std::runtime_error("FieldCipher: the data key must be 32 bytes");
+
+    const auto* master = reinterpret_cast<const unsigned char*>(dataKey.constData());
+    crypto_kdf_derive_from_key(sealKey_, sizeof(sealKey_), kSealSubkey, kKdfContext, master);
+    crypto_kdf_derive_from_key(indexKey_, sizeof(indexKey_), kIndexSubkey, kKdfContext, master);
+}
+
+FieldCipher FieldCipher::fromEnvironment() {
+    const std::string b64 = dotenv::config.get<std::string>("DATA_KEY_B64", "");
+    if (b64.empty())
+        throw std::runtime_error(
+            "DATA_KEY_B64 is not set. Usernames and bios are stored encrypted under it: "
+            "run './idKeygen --data-key' and add the line it prints to .env. "
+            "Keep it with the database's backups; without it they cannot be read.");
+
+    QByteArray key(kKeyBytes, 0);
+    size_t length = 0;
+    if (sodium_base642bin(reinterpret_cast<unsigned char*>(key.data()), key.size(),
+                          b64.c_str(), b64.size(), nullptr, &length, nullptr,
+                          sodium_base64_VARIANT_ORIGINAL) != 0
+        || length != static_cast<size_t>(kKeyBytes)) {
+        sodium_memzero(key.data(), key.size());
+        throw std::runtime_error("DATA_KEY_B64 is malformed: it must be 32 bytes, base64-encoded");
+    }
+
+    FieldCipher cipher(key);
+    sodium_memzero(key.data(), key.size());
+    return cipher;
+}
+
+FieldCipher::~FieldCipher() {
+    sodium_memzero(sealKey_, sizeof(sealKey_));
+    sodium_memzero(indexKey_, sizeof(indexKey_));
+}
+
+FieldCipher::FieldCipher(const FieldCipher& other) {
+    std::memcpy(sealKey_, other.sealKey_, sizeof(sealKey_));
+    std::memcpy(indexKey_, other.indexKey_, sizeof(indexKey_));
+}
+
+FieldCipher& FieldCipher::operator=(const FieldCipher& other) {
+    if (this != &other) {
+        std::memcpy(sealKey_, other.sealKey_, sizeof(sealKey_));
+        std::memcpy(indexKey_, other.indexKey_, sizeof(indexKey_));
+    }
+    return *this;
+}
+
+QString FieldCipher::seal(const QString& plain, const char* column, quint64 userId) const {
+    if (plain.isEmpty()) return {};
+
+    const QByteArray text = plain.toUtf8();
+    const QByteArray ad = associatedData(column, userId);
+
+    QByteArray out(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
+                   + text.size() + crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
+    auto* nonce = reinterpret_cast<unsigned char*>(out.data());
+    randombytes_buf(nonce, crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+
+    unsigned long long written = 0;
+    crypto_aead_xchacha20poly1305_ietf_encrypt(
+        nonce + crypto_aead_xchacha20poly1305_ietf_NPUBBYTES, &written,
+        reinterpret_cast<const unsigned char*>(text.constData()), text.size(),
+        reinterpret_cast<const unsigned char*>(ad.constData()), ad.size(),
+        nullptr, nonce, sealKey_);
+
+    return QString::fromLatin1(out.toBase64());
+}
+
+std::optional<QString> FieldCipher::open(const QString& sealed, const char* column, quint64 userId) const {
+    if (sealed.isEmpty()) return QString();
+
+    const QByteArray raw = QByteArray::fromBase64(sealed.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    constexpr int kOverhead = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES + crypto_aead_xchacha20poly1305_ietf_ABYTES;
+    if (raw.size() < kOverhead) return std::nullopt;
+
+    const QByteArray ad = associatedData(column, userId);
+    const auto* nonce = reinterpret_cast<const unsigned char*>(raw.constData());
+    const auto* cipher = nonce + crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
+    const auto cipherLen = static_cast<unsigned long long>(raw.size() - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+
+    QByteArray text(raw.size() - kOverhead, 0);
+    unsigned long long read = 0;
+    if (crypto_aead_xchacha20poly1305_ietf_decrypt(
+            reinterpret_cast<unsigned char*>(text.data()), &read, nullptr,
+            cipher, cipherLen,
+            reinterpret_cast<const unsigned char*>(ad.constData()), ad.size(),
+            nonce, sealKey_) != 0)
+        return std::nullopt;
+
+    return QString::fromUtf8(text.constData(), static_cast<qsizetype>(read));
+}
+
+QString FieldCipher::usernameIndex(const QString& username) const {
+    const QByteArray name = username.toLower().toUtf8();
+    unsigned char digest[32];
+    crypto_generichash(digest, sizeof(digest),
+                       reinterpret_cast<const unsigned char*>(name.constData()), name.size(),
+                       indexKey_, sizeof(indexKey_));
+    return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(digest), sizeof(digest)).toHex());
+}

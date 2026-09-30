@@ -163,6 +163,12 @@ private:
     void handleUpdateCommand(const std::string& messageStr);
 
     /**
+     * @brief Deletes this connection's account on request, then rebroadcasts the roster.
+     * @param messageStr Decrypted request body.
+     */
+    void handleAccountDeleteCommand(const std::string& messageStr);
+
+    /**
      * @brief Applies a moderation action, then rebroadcasts the roster.
      * @param messageStr Decrypted request body.
      */

@@ -65,6 +65,15 @@ namespace synapsys::model {
         /** @brief Longest bio accepted, in characters. */
         static constexpr int kBioMaxLength = 190;
 
+        /**
+         * @brief Author of messages kept from an account deleted without its metadata.
+         *
+         * No account has it: real ids are snowflakes, far above it. Not 0,
+         * which means "no author" to every lookup, and a message nobody wrote
+         * could not be moderated.
+         */
+        static constexpr qint64 kDeletedUserId = 1;
+
         User() = default;
 
         User(

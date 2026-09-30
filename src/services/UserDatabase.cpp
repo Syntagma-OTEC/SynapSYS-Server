@@ -50,6 +50,8 @@ UserDatabase::UserDatabase() {
     if (!dotenv::config.load())
         throw std::runtime_error("Failed to load .env file");
 
+    cipher_.emplace(FieldCipher::fromEnvironment());
+
     const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 16);
 
     const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
@@ -195,6 +197,16 @@ void UserDatabase::release(QSqlDatabase *conn) {
     cv_.notify_one();
 }
 
+QString UserDatabase::openColumn(const QSqlQuery& query, const char* column) const {
+    const quint64 userId = query.value("user_id").toULongLong();
+    const std::optional<QString> plain = cipher_->open(query.value(column).toString(), column, userId);
+    if (plain) return *plain;
+
+    qWarning() << "users." << column << "of" << userId
+               << "does not open: DATA_KEY_B64 is not the key it was sealed with, or the value was altered";
+    return {};
+}
+
 // ---------------------------------------------------------------------------
 // Schema initialization
 // ---------------------------------------------------------------------------
@@ -274,6 +286,17 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
             return false;
         }
 
+        if (migration.transform) {
+            std::string error;
+            if (!migration.transform(db, *cipher_, error)) {
+                std::cerr << "migrations: migration " << migration.version << " ("
+                        << migration.name << ") failed: " << error << '\n'
+                        << "migrations: nothing is lost; fix the cause and start "
+                           "the server again to resume it.\n";
+                return false;
+            }
+        }
+
         QSqlQuery record(db);
         record.prepare(
             "INSERT INTO schema_version (version, name) VALUES (:version, :name)"
@@ -326,11 +349,11 @@ bool UserDatabase::insertUser(const User &user) {
             user_id,
             account_id,
             username,
+            username_index,
             backup_codes,
             profile_picture,
             profile_picture_hash,
             hashed_password,
-            role,
             created_at,
             is_active
         )
@@ -338,11 +361,11 @@ bool UserDatabase::insertUser(const User &user) {
             :user_id,
             :account_id,
             :username,
+            :username_index,
             :backup_codes,
             :profile_picture,
             :profile_picture_hash,
             :password,
-            :role,
             :created_at,
             :is_active
         )
@@ -350,12 +373,13 @@ bool UserDatabase::insertUser(const User &user) {
 
     query.bindValue(":user_id", user.userId());
     query.bindValue(":account_id", user.accountId());
-    query.bindValue(":username", user.username());
+    const quint64 userId = static_cast<quint64>(user.userId());
+    query.bindValue(":username", cipher_->seal(user.username(), "username", userId));
+    query.bindValue(":username_index", cipher_->usernameIndex(user.username()));
     query.bindValue(":backup_codes", codesJson);
     query.bindValue(":profile_picture", user.profilePicture());
     query.bindValue(":profile_picture_hash", user.profilePictureHash());
     query.bindValue(":password", user.hashedPassword());
-    query.bindValue(":role", user.role());
     query.bindValue(
         ":created_at",
         user.createdAt().toString(Qt::ISODate)
@@ -387,7 +411,6 @@ User UserDatabase::getUser(
                 backup_codes,
                 profile_picture,
                 hashed_password,
-                role,
                 created_at,
                 is_active,
                 dm_mailbox_on,
@@ -413,7 +436,6 @@ User UserDatabase::getUser(
                 backup_codes,
                 profile_picture,
                 hashed_password,
-                role,
                 created_at,
                 is_active,
                 dm_mailbox_on,
@@ -421,11 +443,12 @@ User UserDatabase::getUser(
                 bio,
                 banner_hash
             FROM users
-            WHERE (username = :lookup OR account_id = :lookup)
+            WHERE (username_index = :idx OR account_id = :lookup)
               AND is_active = 1
             LIMIT 1
         )SQL");
 
+        query.bindValue(":idx", cipher_->usernameIndex(lookup));
         query.bindValue(":lookup", lookup);
     }
 
@@ -453,11 +476,11 @@ User UserDatabase::getUser(
 
     user = User(
         query.value("user_id").toLongLong(),
-        query.value("username").toString(),
+        openColumn(query, "username"),
         query.value("account_id").toString(),
         query.value("profile_picture").toString(),
         query.value("hashed_password").toString(),
-        query.value("role").toString(),
+        QString(),
         QDateTime::fromString(
             query.value("created_at").toString(),
             Qt::ISODate
@@ -468,7 +491,7 @@ User UserDatabase::getUser(
     );
     user.setMustChangePassword(query.value("must_change_password").toBool());
 
-    user.setBio(query.value("bio").toString());
+    user.setBio(openColumn(query, "bio"));
 
     user.setBannerHash(query.value("banner_hash").toString());
 
@@ -491,7 +514,6 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
             backup_codes,
             profile_picture,
             hashed_password,
-            role,
             created_at,
             is_active,
             dm_mailbox_on,
@@ -524,11 +546,11 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
 
     user = User(
         query.value("user_id").toLongLong(),
-        query.value("username").toString(),
+        openColumn(query, "username"),
         query.value("account_id").toString(),
         query.value("profile_picture").toString(),
         query.value("hashed_password").toString(),
-        query.value("role").toString(),
+        QString(),
         QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
         query.value("is_active").toBool(),
         backupCodes,
@@ -536,7 +558,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
     );
     user.setMustChangePassword(query.value("must_change_password").toBool());
 
-    user.setBio(query.value("bio").toString());
+    user.setBio(openColumn(query, "bio"));
 
     user.setBannerHash(query.value("banner_hash").toString());
     return user;
@@ -570,7 +592,6 @@ std::vector<User> UserDatabase::getUsers() {
             account_id,
             username,
             profile_picture_hash,
-            role,
             created_at,
             is_active,
             bio,
@@ -590,11 +611,11 @@ std::vector<User> UserDatabase::getUsers() {
     while (query.next()) {
         User user(
             query.value("user_id").toLongLong(),
-            query.value("username").toString(),
+            openColumn(query, "username"),
             query.value("account_id").toString(),
             "",
             "",
-            query.value("role").toString(),
+            QString(),
             QDateTime::fromString(
                 query.value("created_at").toString(),
                 Qt::ISODate
@@ -607,7 +628,7 @@ std::vector<User> UserDatabase::getUsers() {
         );
 
 
-        user.setBio(query.value("bio").toString());
+        user.setBio(openColumn(query, "bio"));
 
 
         user.setBannerHash(query.value("banner_hash").toString());
@@ -740,7 +761,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     // locked in between.
     QSqlQuery select(db);
     select.prepare(R"SQL(
-        SELECT username, profile_picture, hashed_password, bio, banner
+        SELECT user_id, username, profile_picture, hashed_password, bio, banner
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
@@ -754,8 +775,10 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         return UpdateResult::NotFound;
     }
 
-    const QString existingUsername =
-            select.value("username").toString();
+    // Compared as plain text: the stored values are sealed, and a seal never
+    // comes out the same twice.
+    const quint64 rowId = static_cast<quint64>(userId);
+    const QString existingUsername = openColumn(select, "username");
 
     const QString existingProfile =
             select.value("profile_picture").toString();
@@ -798,7 +821,9 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     if (!qNewUsername.isEmpty() &&
         qNewUsername != existingUsername) {
         fields << "username = ?";
-        values << qNewUsername;
+        values << cipher_->seal(qNewUsername, "username", rowId);
+        fields << "username_index = ?";
+        values << cipher_->usernameIndex(qNewUsername);
     }
 
     if (passwordChange) {
@@ -819,9 +844,13 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         values << User::avatarHashOf(qNewProfilePic);
     }
 
-    if (extras.bio && *extras.bio != select.value("bio").toString()) {
-        fields << "bio = ?";
-        values << *extras.bio;
+    if (extras.bio && *extras.bio != openColumn(select, "bio")) {
+        if (extras.bio->isEmpty()) {
+            fields << "bio = NULL";
+        } else {
+            fields << "bio = ?";
+            values << cipher_->seal(*extras.bio, "bio", rowId);
+        }
     }
 
     if (extras.clearBanner) {
@@ -858,7 +887,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     );
 
     if (!update.exec()) {
-        // Catches a duplicate username through the UNIQUE constraint.
+        // Catches a duplicate username through the UNIQUE username index.
         qWarning() << "updateUser: UPDATE failed:"
                 << update.lastError().text();
 
@@ -1063,80 +1092,6 @@ QString UserDatabase::getRecoveryKey(
     return query.value("recovery_public_key").toString();
 }
 
-QString UserDatabase::getUserRole(uint64_t userId) {
-    auto guard = acquire();
-    QSqlDatabase &db = guard.db();
-
-    QSqlQuery query(db);
-    query.prepare(R"SQL(
-        SELECT role
-        FROM users
-        WHERE user_id = :user_id
-          AND is_active = 1
-    )SQL");
-    query.bindValue(":user_id", QVariant::fromValue(userId));
-
-    if (!query.exec()) {
-        qWarning()
-                << "getUserRole: query failed:"
-                << query.lastError().text();
-        return QString();
-    }
-    if (!query.next()) return QString();
-
-    return query.value("role").toString();
-}
-
-QString UserDatabase::getUserRoleAnyStatus(uint64_t userId) {
-    auto guard = acquire();
-    QSqlDatabase &db = guard.db();
-
-    QSqlQuery query(db);
-    query.prepare(R"SQL(
-        SELECT role
-        FROM users
-        WHERE user_id = :user_id
-    )SQL");
-    query.bindValue(":user_id", QVariant::fromValue(userId));
-
-    if (!query.exec()) {
-        qWarning()
-                << "getUserRoleAnyStatus: query failed:"
-                << query.lastError().text();
-        return QString();
-    }
-    if (!query.next()) return QString();
-
-    return query.value("role").toString();
-}
-
-bool UserDatabase::setUserRole(
-    uint64_t userId,
-    const QString &newRole) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(R"SQL(
-        UPDATE users
-        SET role = :role
-        WHERE user_id = :user_id
-    )SQL");
-
-    query.bindValue(":role", newRole);
-    query.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(userId)
-    );
-
-    if (!query.exec()) {
-        qWarning() << "setUserRole failed:"
-                << query.lastError().text();
-        return false;
-    }
-
-    return query.numRowsAffected() > 0;
-}
-
 bool UserDatabase::reactivateUser(qint64 userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
@@ -1174,7 +1129,6 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
             backup_codes,
             profile_picture,
             hashed_password,
-            role,
             created_at,
             is_active,
             bio,
@@ -1214,11 +1168,11 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
 
     user = User(
         query.value("user_id").toLongLong(),
-        query.value("username").toString(),
+        openColumn(query, "username"),
         query.value("account_id").toString(),
         query.value("profile_picture").toString(),
         query.value("hashed_password").toString(),
-        query.value("role").toString(),
+        QString(),
         QDateTime::fromString(
             query.value("created_at").toString(),
             Qt::ISODate
@@ -1226,7 +1180,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
         query.value("is_active").toBool(),
         backupCodes
     );
-    user.setBio(query.value("bio").toString());
+    user.setBio(openColumn(query, "bio"));
     user.setBannerHash(query.value("banner_hash").toString());
 
     return user;
@@ -1258,7 +1212,6 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
             account_id,
             username,
             profile_picture_hash,
-            role,
             created_at,
             is_active,
             bio,
@@ -1285,11 +1238,11 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
     while (query.next()) {
         User user(
             query.value("user_id").toLongLong(),
-            query.value("username").toString(),
+            openColumn(query, "username"),
             query.value("account_id").toString(),
             "",
             "",
-            query.value("role").toString(),
+            QString(),
             QDateTime::fromString(
                 query.value("created_at").toString(),
                 Qt::ISODate
@@ -1302,7 +1255,7 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
         );
 
 
-        user.setBio(query.value("bio").toString());
+        user.setBio(openColumn(query, "bio"));
 
 
         user.setBannerHash(query.value("banner_hash").toString());

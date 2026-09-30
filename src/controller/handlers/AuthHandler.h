@@ -65,6 +65,18 @@ namespace synapsys::controller {
                            Client& client, SecureLayer* secureLayer);
 
         /**
+         * @brief Deletes the authenticated account, at its holder's request.
+         *
+         * Takes the current password, like every other request that cannot
+         * be undone, and refuses the owner: ownership moves only from the
+         * console, and a server must not be left without one. The payload
+         * chooses whether the account's messages and its metadata go too;
+         * see AccountDeletion.
+         */
+        void handleAccountDelete(const std::string& message, SocketType clientSocket,
+                                 Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Issues a fresh set of backup codes for the authenticated account.
          *
          * Replaces every existing code, used or unused. The plaintext set is
