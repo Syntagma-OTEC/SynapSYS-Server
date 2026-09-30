@@ -21,7 +21,7 @@ namespace {
 
     /** @brief Reads a role's editable fields from a request, over an existing role. */
     RoleDef readRole(const QJsonObject& obj, RoleDef base) {
-        if (obj.contains("name"))        base.name        = obj["name"].toString().trimmed();
+        if (obj.contains("name"))        base.name        = stripFormatChars(obj["name"].toString()).trimmed();
         if (obj.contains("color"))       base.color       = static_cast<quint32>(obj["color"].toInteger()) & 0xFFFFFF;
         if (obj.contains("permissions")) base.permissions = obj["permissions"].toString().toULongLong() & kAllPermissions;
         if (obj.contains("hoist"))       base.hoist       = obj["hoist"].toBool();
@@ -52,6 +52,8 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     const quint64 actorPerms = serverPermissions(ctx, actorId);
     if (!hasPermission(actorPerms, ManageRoles)) return refuse("FORBIDDEN");
+    // Every change here is broadcast to everyone, and reordering renumbers the table.
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLE_MANAGE_RESPONSE)) return;
     const bool actorOwner = ctx.roles.isOwner(actorId);
     const int actorTop = ctx.roles.topPosition(actorId);
 
@@ -116,6 +118,9 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
         secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
+
+    // Each code minted rewrites the invite file.
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_CREATE_RESPONSE)) return;
 
     const QJsonObject obj = parse(message);
     int hours = obj["hours"].toInt(72);

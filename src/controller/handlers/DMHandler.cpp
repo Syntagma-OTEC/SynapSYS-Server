@@ -53,6 +53,35 @@ namespace {
         bool ok = false;
         return !s.isEmpty() && s.size() <= 20 && s.toLongLong(&ok) > 0 && ok;
     }
+
+    /**
+     * @brief Whether this account may send another session control message now.
+     *
+     * A request, an answer or an ending each reaches, or is held for, one
+     * other person, and there is no reason to send many a minute. Counted
+     * under the prekey limiter, whose budget is of the same order.
+     */
+    bool dmControlBudget(ServerContext& ctx, const Client& client) {
+        const QString key = QString::number(client.user.userId());
+        if (!ctx.services.prekeyLimiter.isAllowed(key)) return false;
+        ctx.services.prekeyLimiter.recordFailure(key);
+        return true;
+    }
+
+    /**
+     * @brief Whether this account may send another direct message now.
+     *
+     * The chat limiter's budget, under a key of its own, so direct messages
+     * and channel messages each get the operator's rate rather than sharing it.
+     *
+     * @return 0 when allowed, otherwise seconds to wait.
+     */
+    int dmMessageWait(ServerContext& ctx, const Client& client) {
+        const QString key = QStringLiteral("dm:") + QString::number(client.user.userId());
+        if (!ctx.services.chatLimiter.isAllowed(key)) return std::max(1, ctx.services.chatLimiter.secondsUntilUnlocked(key));
+        ctx.services.chatLimiter.recordFailure(key);
+        return 0;
+    }
 }
 
 DMHandler::DMHandler(ServerContext& context)
@@ -192,6 +221,16 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
         return;
     }
 
+    // Bounded for the target as well: each answer spends one of their
+    // one-time keys, and a pool anyone could drain would be no pool.
+    const QString targetKey = QStringLiteral("target:") + QString::number(targetUserId);
+    if (!ctx.services.prekeyLimiter.isAllowed(targetKey)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1,
+            {{"error", "RATE_LIMITED"}, {"retryAfter", ctx.services.prekeyLimiter.secondsUntilUnlocked(targetKey)}});
+        return;
+    }
+    ctx.services.prekeyLimiter.recordFailure(targetKey);
+
     auto bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId);
     if (!bundle.found) {
         secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}});
@@ -265,6 +304,11 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
             {{"error", "MESSAGE_TOO_LONG"}, {"toUserId", toUserIdStr}});
         return;
     }
+    if (const int wait = dmMessageWait(ctx, client)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+            {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", wait}, {"toUserId", toUserIdStr}});
+        return;
+    }
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
     // Only between two people who agreed to talk. Without this any account
@@ -318,19 +362,24 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
 
     if (!delivered) {
         if (ctx.userDatabase.getDmMailboxPreference(toUserId)) {
-            // Bounded per recipient, or one sender fills the table for one
-            // user who happens to be away.
-            if (ctx.userDatabase.countDmMessageMailbox(toUserId) >= kMaxDmMailboxPerUser) {
-                secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
-                    {{"error", "MAILBOX_FULL"}, {"toUserId", toUserIdStr}});
-                return;
-            }
-            // Told, not assumed: a message that did not make it into the
-            // mailbox would otherwise vanish with the sender none the wiser.
-            if (!ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
-                                                        ratchetKey, prevChain, msgNum)) {
-                secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
-                    {{"error", "SERVER_ERROR"}, {"toUserId", toUserIdStr}});
+            // Bounded per recipient, and per sender within that, so neither
+            // one sender nor all of them together fill the table for one
+            // user who happens to be away. Told, not assumed: a message that
+            // did not make it in would otherwise vanish with the sender none
+            // the wiser.
+            switch (ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
+                                                           ratchetKey, prevChain, msgNum,
+                                                           kMaxDmMailboxPerUser, kMaxDmMailboxPerSender)) {
+                case UserDatabase::MailboxResult::Queued:
+                    break;
+                case UserDatabase::MailboxResult::Full:
+                    secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+                        {{"error", "MAILBOX_FULL"}, {"toUserId", toUserIdStr}});
+                    break;
+                case UserDatabase::MailboxResult::Failed:
+                    secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+                        {{"error", "SERVER_ERROR"}, {"toUserId", toUserIdStr}});
+                    break;
             }
         } else {
             secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
@@ -425,6 +474,9 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
     if (fromUserId == toUserId) return;
+    if (!dmControlBudget(ctx, client)) return;
+    // Someone who is there to answer: not a banned account, not an id nobody has.
+    if (ctx.userDatabase.getUser(toUserId).userId() == 0) return;
 
     if (!ctx.userDatabase.upsertDmSessionRequest(fromUserId, toUserId)) {
         qWarning() << "Could not record a DM request from" << fromUserId << "to" << toUserId;
@@ -454,6 +506,7 @@ void DMHandler::handleDmRequestAccept(const std::string& message, SocketType cli
     if (!ok || toUserId == 0) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (!dmControlBudget(ctx, client)) return;
 
     // Only the person the request was sent to can accept it, and only once.
     if (!ctx.userDatabase.acceptDmSession(fromUserId, toUserId)) {
@@ -480,6 +533,7 @@ void DMHandler::handleDmRequestReject(const std::string& message, SocketType cli
     if (!ok || toUserId == 0) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (!dmControlBudget(ctx, client)) return;
 
     if (!ctx.userDatabase.rejectDmSession(fromUserId, toUserId)) return;
 
@@ -502,8 +556,11 @@ void DMHandler::handleDmSessionEnd(const std::string& message, SocketType client
     if (!ok || toUserId == 0) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (!dmControlBudget(ctx, client)) return;
 
-    ctx.userDatabase.endDmSession(fromUserId, toUserId);
+    // Nothing to end means nothing to tell the other side: otherwise anyone
+    // could fill anyone's mailbox with endings of conversations never had.
+    if (!ctx.userDatabase.endDmSession(fromUserId, toUserId)) return;
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);
@@ -531,6 +588,7 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
         || !isBase64Of(obj["ratchetKey"].toString(), crypto_scalarmult_BYTES)) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (dmMessageWait(ctx, client) != 0) return;
     if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
 
     QJsonObject relayPayload;
@@ -538,12 +596,14 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
     relayPayload["messageId"]  = messageId;
     relayPayload["ciphertext"] = ciphertext;
     relayPayload["nonce"]      = nonce;
-    relayPayload["timestamp"]  = obj["timestamp"].toString();
+    // Numbers, as the send path carries them: what is relayed or held is
+    // what a header holds, not whatever string was put in its place.
+    relayPayload["timestamp"]  = QString::number(obj["timestamp"].toString().toLongLong());
     // No schema change needed for these: the control mailbox stores its whole
     // payload as JSON, so the ratchet header rides along with everything else.
     relayPayload["ratchetKey"] = obj["ratchetKey"].toString();
-    relayPayload["prevChain"]  = obj["prevChain"].toString();
-    relayPayload["msgNum"]     = obj["msgNum"].toString();
+    relayPayload["prevChain"]  = QString::number(static_cast<quint32>(obj["prevChain"].toString().toUInt()));
+    relayPayload["msgNum"]     = QString::number(static_cast<quint32>(obj["msgNum"].toString().toUInt()));
 
     relayOrQueueDmControl(toUserId, fromUserId, "EDIT", MAGIC_DM_MESSAGE_EDIT_RECEIVE, relayPayload);
 }
@@ -563,6 +623,7 @@ void DMHandler::handleDmMessageDelete(const std::string& message, SocketType cli
     if (!ok || toUserId == 0 || messageId.isEmpty() || messageId.size() > 32) return;
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+    if (dmMessageWait(ctx, client) != 0) return;
     if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
 
     QJsonObject relayPayload;

@@ -5,6 +5,7 @@
 
 #include <QByteArray>
 #include <QDebug>
+#include <QThreadPool>
 #include <iostream>
 #include <cstring>
 #include <string>
@@ -23,6 +24,39 @@ namespace {
     // it is not a handshake, and letting it grow toward the frame buffer's
     // ten megabytes before login is memory an unauthenticated peer controls.
     constexpr int kMaxHandshakeBytes = 4096;
+
+    // Until it has logged in, a peer sends a login, a registration or a
+    // recovery step, none of them more than a few kilobytes. What it may make
+    // this side hold before then is bounded well under the frame buffer.
+    constexpr int kMaxPreLoginBytes = 1024 * 1024;
+
+    // Longest the handshake answer may take to write. It is one small frame,
+    // and a peer that will not take it in this long is not going to.
+    constexpr int kHandshakeSendMs = 10 * 1000;
+
+    /**
+     * @brief Writes bytes to a socket, giving up rather than waiting forever.
+     *
+     * A blocking send() on a peer that never reads parks the worker for good;
+     * this polls and writes what the socket takes, and stops at a deadline.
+     */
+    bool sendBounded(SocketType sock, const QByteArray& data) {
+        using namespace synapsys::network;
+        using namespace std::chrono;
+        prepareSend(sock);
+        const auto deadline = steady_clock::now() + milliseconds(kHandshakeSendMs);
+        size_t sent = 0;
+        while (sent < static_cast<size_t>(data.size())) {
+            const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+            if (left <= 0) return false;
+            if (!waitWritable(sock, static_cast<int>(left))) continue;
+            const long n = platformSend(sock, data.constData() + sent, data.size() - sent);
+            if (n > 0) { sent += static_cast<size_t>(n); continue; }
+            if (n < 0 && (sendInterrupted() || sendTimedOut())) continue;
+            return false;
+        }
+        return true;
+    }
 }
 
 ClientController::ClientController(
@@ -79,6 +113,10 @@ bool ClientController::onBytes(const char* data, int length) {
     }
     if (!secureLayer && dataBuffer.size() > kMaxHandshakeBytes) {
         qWarning() << "Client" << socket << "sent" << dataBuffer.size() << "bytes without a handshake, disconnecting";
+        return false;
+    }
+    if (!loggedIn_.load(std::memory_order_relaxed) && dataBuffer.size() > kMaxPreLoginBytes) {
+        qWarning() << "Client" << socket << "sent" << dataBuffer.size() << "bytes before logging in, disconnecting";
         return false;
     }
 
@@ -145,7 +183,10 @@ bool ClientController::consumeHandshake() {
     ack["signature"]   = QString::fromLatin1(signature.toBase64());
 
     QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
-    send(socket, ackData.constData(), ackData.size(), MSG_NOSIGNAL);
+    if (!sendBounded(socket, ackData)) {
+        qWarning() << "Client" << socket << "did not take the handshake answer, disconnecting";
+        return false;
+    }
 
     {
         auto channel = std::make_shared<model::ClientChannel>();
@@ -331,12 +372,11 @@ void ClientController::handleLoginCommand(const std::string& messageStr) {
 }
 
 void ClientController::handleUpdateCommand(const std::string& messageStr) {
-    auth_.handleUpdate(messageStr, socket, client, secureLayer.get());
+    const bool changed = auth_.handleUpdate(messageStr, socket, client, secureLayer.get());
 
-    // Unconditional, like the user-management path: broadcastActiveUsers
-    // compares against the last payload it sent and returns early when nothing
-    // changed, so a rejected update or a password-only one costs nothing.
-    if (presenceController) {
+    // Only when something changed: a rebuild reads every account, and a
+    // refused request must not be a way to ask for one.
+    if (changed && presenceController) {
         presenceController->refreshUserList();
     }
 }
@@ -352,9 +392,9 @@ void ClientController::handleAccountDeleteCommand(const std::string& messageStr)
 }
 
 void ClientController::handleUserManagementCommand(const std::string& messageStr) {
-    moderation_.handleUserManagementAction(messageStr, socket, client, secureLayer.get());
+    const bool changed = moderation_.handleUserManagementAction(messageStr, socket, client, secureLayer.get());
 
-    if (presenceController) {
+    if (changed && presenceController) {
         presenceController->refreshUserList();
     }
 }
@@ -381,9 +421,16 @@ void ClientController::finish() {
     }
 
     if (!client.user.username().isEmpty()) {
-        std::string logoutMessage = client.user.username().toStdString() + " has logged out.";
-        context.messageController.handleClientLoginMessage(logoutMessage);
-        if (presenceController) presenceController->userDisconnected(client.user.username());
+        // Told from a worker, never from here: finish() runs on the reactor's
+        // own thread when a connection ends, and the announcement is a write
+        // to every other connection, any one of which may be slow to take it.
+        const QString name = client.user.username();
+        ServerContext& ctx = context;
+        PresenceController* presence = presenceController;
+        QThreadPool::globalInstance()->start([name, &ctx, presence] {
+            ctx.messageController.handleClientLoginMessage(name.toStdString() + " has logged out.");
+            if (presence) presence->userDisconnected(name);
+        });
     }
 }
 

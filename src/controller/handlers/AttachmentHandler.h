@@ -72,6 +72,19 @@ namespace synapsys::controller {
      */
     qint64 maxAttachmentBlobBytes();
 
+    /** @brief The most stored attachment bytes one account may hold, in MB, when the .env does not say. */
+    inline constexpr int kDefaultMaxAttachmentStorageMb = 2048;
+
+    /**
+     * @brief The most one account may have stored at once, from MAX_ATTACHMENT_STORAGE_MB.
+     *
+     * Sent files and parked ones together: without a bound, one account with
+     * a file permission fills the operator's disk at the upload limit's pace.
+     *
+     * @return Bytes.
+     */
+    qint64 maxAttachmentStorageBytes();
+
     /** @brief Most attachments one message may name. */
     inline constexpr int kMaxAttachmentsPerMessage = 10;
 

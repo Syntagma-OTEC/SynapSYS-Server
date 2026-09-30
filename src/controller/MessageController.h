@@ -84,8 +84,9 @@ namespace synapsys::controller {
          * @param msg The message, author already set.
          * @param attachmentIds The uploads it names, already checked to be the author's
          *        own unsent ones. They are kept for as long as the message is.
+         * @return false if the message was refused: malformed, or an attachment could not be claimed.
          */
-        void handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {});
+        bool handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {});
 
         /** @return The attachment store. */
         services::AttachmentDatabase& attachments() { return attachmentDb; }

@@ -90,6 +90,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `USR_DB_*` | — | MariaDB host, user, password, database |
 | `MSG_DB_*` | — | MongoDB URI, database, collections |
 | `MAX_ATTACHMENT_MB` | `25` | Largest file, video or image one message may carry, in MB, up to `4096`. Uploads are written to MongoDB a chunk at a time as they arrive, so this bounds disk, not memory; DM files wait there until their recipient collects them, so size the disk for it. Clients are told at login. |
+| `MAX_ATTACHMENT_STORAGE_MB` | `2048` | Most attachment bytes one account may have stored at once, sent files and parked DM files together. Past it, uploads are refused with `STORAGE_QUOTA` until something of theirs is deleted. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
 | `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames, bios and statuses at rest. Secret, and needed to read any backup. |
@@ -99,6 +100,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `KLIPY_API_KEY` | empty | GIF search via KLIPY; empty turns it off. Get one at klipy.com/developers |
 | `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
 | `KLIPY_LOCALE` | empty | Regional results, e.g. `de_DE`; empty for KLIPY's default |
+| `KLIPY_API_BASE` | `https://api.klipy.com/api/v1` | Where the KLIPY API is. Only for a stand-in during testing; anything not `https://` is refused unless it is on the loopback |
 | `LOG_FILE` | empty | Also log to this file; empty keeps logging to the console only |
 | `LOG_MAX_MB` | `16` | Size at which the log file is rotated |
 | `LOG_KEEP` | `5` | Rotated files kept, as `<LOG_FILE>.1` onwards |

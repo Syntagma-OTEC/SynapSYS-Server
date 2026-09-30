@@ -14,6 +14,9 @@ using namespace synapsys::model;
 namespace {
     QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
 
+    /** @brief Most roles a server may have, the built-in two included. */
+    constexpr int kMaxRoles = 250;
+
     bool validName(const QString& name) {
         const QString t = name.trimmed();
         return !t.isEmpty() && t.size() <= kRoleNameMaxLength && t == name && !t.startsWith(QLatin1Char('@'));
@@ -203,6 +206,9 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
     if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
 
     std::unique_lock<std::shared_mutex> lock(mutex_);
+    // Every permission check walks the whole table, and every change is sent
+    // to everyone: a server does not need hundreds of roles.
+    if (roles_.size() >= kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
     for (const RoleDef& r : roles_)
         if (r.name.compare(def.name, Qt::CaseInsensitive) == 0) return QStringLiteral("NAME_TAKEN");
 

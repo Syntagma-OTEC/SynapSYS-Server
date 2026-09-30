@@ -134,6 +134,7 @@ private:
     std::unique_ptr<RateLimiter> gifLimiter_;
     std::unique_ptr<RateLimiter> chatLimiter_;
     std::unique_ptr<RateLimiter> typingLimiter_;
+        std::unique_ptr<RateLimiter> queryLimiter_;
     std::unique_ptr<synapsys::services::GifSearch> gifSearch_;
 
     std::unique_ptr<ServerIcon> serverIcon_;

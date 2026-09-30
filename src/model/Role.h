@@ -84,7 +84,8 @@ namespace synapsys::model {
      * Each of these lets a holder change who holds what; on a role every
      * account has, that is the same as having no roles at all.
      */
-    inline constexpr quint64 kNeverOnEveryone = Administrator | ManageRoles | ManagePermissions | DeleteAccounts;
+    inline constexpr quint64 kNeverOnEveryone = Administrator | ManageRoles | ManagePermissions | DeleteAccounts
+                                              | ManageChannels | KickMembers | BanMembers | ViewAccountIds;
 
     /** @brief Id of the @everyone role, fixed so both sides know it without a lookup. */
     inline constexpr quint64 kEveryoneRoleId = 1;

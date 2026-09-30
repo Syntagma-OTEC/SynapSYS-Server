@@ -58,6 +58,12 @@ ciphertext and has no key material capable of decrypting it.
 - Messages that arrive out of order — the mailbox delivers a backlog alongside
   live traffic — are handled by keeping the keys they skipped past. That store
   is bounded, so a peer cannot make a client derive unlimited keys on demand.
+- What is said *about* a conversation travels inside it too. Whether a side
+  keeps history, an edit and the message it replaces, a deletion, and the end
+  of the conversation are all sealed under the ratchet like any text, so the
+  server can neither make one up nor aim one at a different message. The
+  plain notices it also relays are for its own mailbox; a client acts on the
+  sealed word alone.
 - When the recipient is offline and has mailbox delivery enabled, the
   ciphertext is queued server-side and deleted once delivered. It is a queue,
   not a log — it drains to empty.
@@ -116,6 +122,7 @@ random 32-byte master key:
 | `saved_servers.json` | Saved connections (not secret) |
 | `read_state_<accountId>.json` | Where you stopped reading in each channel (not sealed) |
 | `wallpaper.jpg` | Your wallpaper, re-encoded when you chose it (not secret, not sealed) |
+| `profilePictureCache.cch` | Which avatar each name in your message history had, for showing history offline (not secret, not sealed) |
 
 The indirection matters: the password wraps the master key, and the master key
 seals everything else. Changing your password rewrites only the vault file.
@@ -218,7 +225,7 @@ is what the software does, not a promise about any particular server.
 
 | What | How long | What for |
 |---|---|---|
-| Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your password, hashes of your unused backup codes, your recovery public key, when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
+| Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your password, hashes of your unused backup codes, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
 | Your profile: avatar, banner, bio and status (bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
@@ -235,7 +242,7 @@ marker of it, holding only the author's id, the channel and the time, which no
 client is ever sent. If the operator has turned on hard delete, there is no
 marker either.
 
-**Usernames, bios and statuses are encrypted in the database**, with
+**Usernames, bios, statuses and recovery salts are encrypted in the database**, with
 XChaCha20-Poly1305 under a key from the server's `.env` (`DATA_KEY_B64`), each
 value bound to its own column and row so it cannot be moved to another
 account. Finding an account by name at login goes through a keyed hash of the
@@ -377,10 +384,10 @@ accepting a key change clears it.
 **Channel messages are readable by the operator.** Covered above. This is a
 design property, not a bug, but it is easy to assume otherwise.
 
-**Password material is reused across purposes.** The value sent to the server
-at login is also what unwraps your local master key. A compromised server plus
-access to your device files is therefore a full compromise, where it should
-require only one of the two.
+**One password guards two things.** What unwraps your local master key is
+derived from your password separately from what is sent to the server, so the
+server never holds the value that opens your device files. But it is still the
+one password: somebody who learns it and has your device files has everything.
 
 **Seed-phrase recovery destroys your direct messages.** By design — see above.
 It is documented here rather than under a heading that implies it will be fixed,

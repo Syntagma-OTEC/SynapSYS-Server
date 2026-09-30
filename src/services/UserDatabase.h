@@ -307,6 +307,18 @@ namespace synapsys::services {
 
         QString getRecoverySalt(const QString& accountId);
 
+        /**
+         * @brief The salt answered for an account id that has no account, or no recovery key.
+         *
+         * Stable for the life of the data key and meaningless without it, so
+         * the answer to a recovery request has one shape whether or not the
+         * account exists, and tells nobody which.
+         *
+         * @param accountId The id asked about.
+         * @return 32 lowercase hex characters.
+         */
+        QString decoyRecoverySalt(const QString& accountId);
+
 
         /**
 
@@ -389,7 +401,7 @@ namespace synapsys::services {
 
          */
 
-        void endDmSession(uint64_t a, uint64_t b);
+        bool endDmSession(uint64_t a, uint64_t b);
 
 
         /**
@@ -557,19 +569,30 @@ namespace synapsys::services {
          */
         bool getDmMailboxPreference(uint64_t userId);
 
+        /** @brief What queueDmMessageMailbox() did. */
+        enum class MailboxResult { Queued, Full, Failed };
+
         /**
- * @brief Holds a direct message until the recipient next connects.
- *
- * @p ratchetKeyB64, @p previousChainLength and @p messageNumber are the
- * sender's Double Ratchet header. Opaque here - the server cannot read
- * the message and does not try - but they have to come back out
- * unchanged, or the recipient cannot tell which chain the ciphertext
- * belongs to and the conversation stops decrypting.
- */
-        bool queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
-                                    const QString& nonceB64, qint64 timestampMs,
-                                    const QString& ratchetKeyB64,
-                                    quint32 previousChainLength, quint32 messageNumber);
+         * @brief Holds a direct message until the recipient next connects.
+         *
+         * @p ratchetKeyB64, @p previousChainLength and @p messageNumber are the
+         * sender's Double Ratchet header. Opaque here - the server cannot read
+         * the message and does not try - but they have to come back out
+         * unchanged, or the recipient cannot tell which chain the ciphertext
+         * belongs to and the conversation stops decrypting.
+         *
+         * Counted and inserted under one lock, so two senders cannot both
+         * slip in under the bounds at once.
+         *
+         * @param maxTotal Most messages the mailbox holds for this recipient, from anyone.
+         * @param maxPerSender Most it holds from this one sender.
+         * @return Queued, Full when either bound is reached, Failed on a database error.
+         */
+        MailboxResult queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
+                                            const QString& nonceB64, qint64 timestampMs,
+                                            const QString& ratchetKeyB64,
+                                            quint32 previousChainLength, quint32 messageNumber,
+                                            int maxTotal, int maxPerSender);
         struct MailboxedDmMessage {
             uint64_t fromUserId = 0;
             QString ciphertext;
@@ -646,5 +669,9 @@ namespace synapsys::services {
 
         /** @brief Most held control messages for one recipient. */
         static constexpr int kMaxDmControlPerUser = 2000;
+
+        /** @brief Largest control payload held for a recipient; a request or an ending is a few hundred bytes. */
+        static constexpr int kMaxDmControlPayloadBytes = 128 * 1024;
+
     };
 }

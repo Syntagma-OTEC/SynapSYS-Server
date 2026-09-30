@@ -10,6 +10,7 @@
 
 #include <sodium.h>
 #include <QByteArray>
+#include <QDebug>
 #include <QFile>
 #include <cstdlib>
 #include <cstring>
@@ -31,7 +32,18 @@ namespace synapsys::network {
                 rawBytes_ = f.readAll();
                 f.close();
             }
+            // Sent whole to every peer that connects, before it has proved
+            // anything, so what that costs is bounded here rather than by
+            // whatever file the operator pointed at.
+            if (rawBytes_.size() > kMaxIconBytes) {
+                qWarning() << "Server icon" << iconPath << "is" << rawBytes_.size()
+                           << "bytes; the most sent is" << kMaxIconBytes << "- no icon will be shown";
+                rawBytes_.clear();
+            }
         }
+
+        /** @brief Largest icon file sent to clients. */
+        static constexpr int kMaxIconBytes = 256 * 1024;
 
         /**
          * @brief Whether an icon was loaded.

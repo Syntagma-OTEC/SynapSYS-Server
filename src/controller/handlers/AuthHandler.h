@@ -61,7 +61,7 @@ namespace synapsys::controller {
          * The account updated is always the one on this connection; the request
          * payload is not consulted for identity.
          */
-        void handleUpdate(const std::string& message, SocketType clientSocket,
+        bool handleUpdate(const std::string& message, SocketType clientSocket,
                            Client& client, SecureLayer* secureLayer);
 
         /**

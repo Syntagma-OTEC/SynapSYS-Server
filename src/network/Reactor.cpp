@@ -241,7 +241,9 @@ void Reactor::teardown(SocketType socket) {
 
 void Reactor::handleReadable(const std::shared_ptr<Connection>& conn) {
     char buffer[65536];
-    const int got = ::recv(conn->socket, buffer, sizeof(buffer), 0);
+    // Never blocking: a readiness report can be spurious, and this is the
+    // one thread every connection depends on.
+    const int got = ::recv(conn->socket, buffer, sizeof(buffer), MSG_DONTWAIT);
 
     bool schedule = false;
     {

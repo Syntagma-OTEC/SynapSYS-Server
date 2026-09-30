@@ -25,7 +25,7 @@ namespace synapsys::network {
          * @throws std::runtime_error if the env var is missing or malformed.
          */
         ServerIdentity() {
-            const std::string seedEnv = dotenv::config.get<std::string>("SERVER_IDENTITY_SEED_B64", "");
+            std::string seedEnv = dotenv::config.get<std::string>("SERVER_IDENTITY_SEED_B64", "");
             if (seedEnv.empty())
                 throw std::runtime_error("SERVER_IDENTITY_SEED_B64 not set in environment");
 
@@ -48,6 +48,7 @@ namespace synapsys::network {
                 seed
             );
             sodium_memzero(seed, sizeof(seed));
+            if (!seedEnv.empty()) sodium_memzero(seedEnv.data(), seedEnv.size());
         }
 
         ~ServerIdentity() {

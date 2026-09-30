@@ -228,9 +228,12 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
     if (!parseId(messageId, msgId)) return false;
 
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        // Not a deleted one: an edit is not a way to bring back what a
+        // moderator took down.
         auto filter = make_document(
             kvp("_id", asB64(msgId)),
-            kvp("user_id", asB64(authorUserId))
+            kvp("user_id", asB64(authorUserId)),
+            kvp("deleted", make_document(kvp("$ne", true)))
         );
         if (!coll.find_one(filter.view())) return false;
 
@@ -323,7 +326,7 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
             int64_t msgId = 0;
             if (!parseId(idStr, msgId)) continue;
 
-            auto filter = make_document(kvp("_id", asB64(msgId)));
+            auto filter = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))));
             auto update = make_document(kvp("$set", make_document(
                 kvp("channelId", targetChannelId.toStdString()),
                 kvp("content", newContent.toStdString())

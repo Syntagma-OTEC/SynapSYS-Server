@@ -1071,8 +1071,10 @@ bool UserDatabase::storeRecoveryKey(
         WHERE user_id = :user_id
     )SQL");
 
+    // Sealed like a name: for accounts from before salts were random it is
+    // the name, and either way it is personal.
     query.bindValue(":pubkey", publicKeyHex);
-    query.bindValue(":salt", saltHex);
+    query.bindValue(":salt", cipher_->seal(saltHex, "recovery_salt", static_cast<quint64>(userId)));
     query.bindValue(
         ":user_id",
         QVariant::fromValue<quint64>(userId)
@@ -1640,6 +1642,11 @@ bool UserDatabase::queueDmControl(
     uint64_t fromUserId,
     const QString &kind,
     const QJsonObject &payload) {
+    // What is held is a request, an answer or a small edit; anything larger
+    // is not one, and is not stored to be replayed at the recipient later.
+    const QString payloadJson = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    if (payloadJson.size() > kMaxDmControlPayloadBytes) return false;
+
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
@@ -1648,17 +1655,18 @@ bool UserDatabase::queueDmControl(
 
     // A new request from the same person replaces the one before it: the
     // recipient answers the latest, and the table does not grow by one row
-    // per click.
-    if (kind == QLatin1String("REQUEST")) {
+    // per click. An ending likewise: there is one conversation to end.
+    if (kind == QLatin1String("REQUEST") || kind == QLatin1String("END")) {
         QSqlQuery supersede(db);
         supersede.prepare(R"SQL(
             DELETE FROM dm_control_mailbox
             WHERE to_user_id = :to
               AND from_user_id = :from
-              AND kind = 'REQUEST'
+              AND kind = :kind
         )SQL");
         supersede.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
         supersede.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+        supersede.bindValue(":kind", kind);
         if (!supersede.exec()) {
             db.rollback();
             return false;
@@ -1704,13 +1712,7 @@ bool UserDatabase::queueDmControl(
         QVariant::fromValue<quint64>(fromUserId)
     );
     query.bindValue(":kind", kind);
-    query.bindValue(
-        ":payload",
-        QString::fromUtf8(
-            QJsonDocument(payload)
-            .toJson(QJsonDocument::Compact)
-        )
-    );
+    query.bindValue(":payload", payloadJson);
 
     if (!query.exec()) {
         qWarning() << "queueDmControl failed:"
@@ -1904,7 +1906,7 @@ bool UserDatabase::getDmMailboxPreference(uint64_t userId) {
 // DM encrypted message mailbox
 // ---------------------------------------------------------------------------
 
-bool UserDatabase::queueDmMessageMailbox(
+UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     uint64_t toUserId,
     uint64_t fromUserId,
     const QString &ciphertextB64,
@@ -1912,10 +1914,38 @@ bool UserDatabase::queueDmMessageMailbox(
     qint64 timestampMs,
     const QString &ratchetKeyB64,
     quint32 previousChainLength,
-    quint32 messageNumber)
+    quint32 messageNumber,
+    int maxTotal,
+    int maxPerSender)
 {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase &db = guard.db();
+
+    if (!beginTransaction(db, "queueDmMessageMailbox"))
+        return MailboxResult::Failed;
+
+    // Counted and inserted as one, so two senders arriving together cannot
+    // both squeeze past the cap; and bounded per sender within the whole, so
+    // one person away cannot have their mailbox filled by one other.
+    QSqlQuery count(db);
+    count.prepare(R"SQL(
+        SELECT COUNT(*), COALESCE(SUM(from_user_id = :from), 0)
+        FROM dm_message_mailbox
+        WHERE to_user_id = :to
+        FOR UPDATE
+    )SQL");
+    count.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+    count.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+    if (!count.exec() || !count.next()) {
+        db.rollback();
+        return MailboxResult::Failed;
+    }
+    if (count.value(0).toInt() >= maxTotal || count.value(1).toInt() >= maxPerSender) {
+        db.rollback();
+        return MailboxResult::Full;
+    }
+
+    QSqlQuery query(db);
 
     query.prepare(R"SQL(
         INSERT INTO dm_message_mailbox (
@@ -1959,10 +1989,11 @@ bool UserDatabase::queueDmMessageMailbox(
         qWarning()
                 << "queueDmMessageMailbox failed:"
                 << query.lastError().text();
-        return false;
+        db.rollback();
+        return MailboxResult::Failed;
     }
 
-    return true;
+    return commitTransaction(db, "queueDmMessageMailbox") ? MailboxResult::Queued : MailboxResult::Failed;
 }
 
 QVector<UserDatabase::MailboxedDmMessage>
@@ -2107,7 +2138,7 @@ QString UserDatabase::getRecoverySalt(const QString &accountId) {
     QSqlQuery query(guard.db());
 
     query.prepare(R"SQL(
-        SELECT recovery_salt
+        SELECT user_id, recovery_salt
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
@@ -2118,7 +2149,11 @@ QString UserDatabase::getRecoverySalt(const QString &accountId) {
 
     if (!query.exec() || !query.next())
         return {};
-    return query.value("recovery_salt").toString();
+    return openColumn(query, "recovery_salt");
+}
+
+QString UserDatabase::decoyRecoverySalt(const QString& accountId) {
+    return QString::fromLatin1(cipher_->tag(QByteArrayLiteral("recovery-salt-decoy|") + accountId.toUtf8(), 16).toHex());
 }
 
 int UserDatabase::countUsers() {
@@ -2226,7 +2261,7 @@ bool UserDatabase::rejectDmSession(uint64_t rejecterId, uint64_t requesterId) {
     return query.exec() && query.numRowsAffected() == 1;
 }
 
-void UserDatabase::endDmSession(uint64_t a, uint64_t b) {
+bool UserDatabase::endDmSession(uint64_t a, uint64_t b) {
     quint64 lo, hi;
     orderPair(a, b, lo, hi);
 
@@ -2240,8 +2275,11 @@ void UserDatabase::endDmSession(uint64_t a, uint64_t b) {
     query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
     query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
 
-    if (!query.exec())
+    if (!query.exec()) {
         qWarning() << "endDmSession failed:" << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() > 0;
 }
 
 bool UserDatabase::dmSessionAccepted(uint64_t a, uint64_t b) {

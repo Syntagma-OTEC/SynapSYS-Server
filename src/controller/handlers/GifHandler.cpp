@@ -79,7 +79,9 @@ void GifHandler::handleMedia(const std::string& message, SocketType clientSocket
     if (!ctx.services.gifs.enabled()) return refuseAll(QStringLiteral("GIFS_DISABLED"));
     const QString limiterKey = QString::number(client.user.userId());
     if (!ctx.services.gifLimiter.isAllowed(limiterKey)) return refuseAll(QStringLiteral("RATE_LIMITED"));
-    ctx.services.gifLimiter.recordFailure(limiterKey);
+    // Each file is a fetch from the provider and megabytes back, so each
+    // counts, not the request that asked for a page of them.
+    for (int i = 0; i < ids.size(); ++i) ctx.services.gifLimiter.recordFailure(limiterKey);
 
     for (const auto& m : ctx.services.gifs.media(ids, full)) {
         if (!m.error.isEmpty())

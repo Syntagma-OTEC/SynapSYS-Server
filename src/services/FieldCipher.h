@@ -89,12 +89,28 @@ namespace synapsys::services {
          */
         QString usernameIndex(const QString& username) const;
 
+        /**
+         * @brief A keyed tag of some bytes, stable for the life of the key and meaningless without it.
+         *
+         * For values that must look real and stay the same from one asking to
+         * the next, such as the salt answered for an account that does not
+         * exist, without lending the identity key out as a signing oracle.
+         *
+         * @param input What to tag.
+         * @param bytes How many bytes of tag, at most 64.
+         * @return The tag.
+         */
+        QByteArray tag(const QByteArray& input, int bytes) const;
+
     private:
         /** @brief Key for XChaCha20-Poly1305. */
         unsigned char sealKey_[kKeyBytes];
 
         /** @brief Key for the keyed BLAKE2b username index. */
         unsigned char indexKey_[kKeyBytes];
+
+        /** @brief Key for tag(). */
+        unsigned char tagKey_[kKeyBytes];
     };
 
 }

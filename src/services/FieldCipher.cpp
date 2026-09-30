@@ -3,6 +3,7 @@
 
 #include <sodium.h>
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -14,6 +15,7 @@ namespace {
 
     constexpr uint64_t kSealSubkey  = 1;
     constexpr uint64_t kIndexSubkey = 2;
+    constexpr uint64_t kTagSubkey   = 3;
 
     /** @brief What the seal binds besides the text: which column of which row. */
     QByteArray associatedData(const char* column, quint64 userId) {
@@ -31,6 +33,7 @@ FieldCipher::FieldCipher(const QByteArray& dataKey) {
     const auto* master = reinterpret_cast<const unsigned char*>(dataKey.constData());
     crypto_kdf_derive_from_key(sealKey_, sizeof(sealKey_), kSealSubkey, kKdfContext, master);
     crypto_kdf_derive_from_key(indexKey_, sizeof(indexKey_), kIndexSubkey, kKdfContext, master);
+    crypto_kdf_derive_from_key(tagKey_, sizeof(tagKey_), kTagSubkey, kKdfContext, master);
 }
 
 FieldCipher FieldCipher::fromEnvironment() {
@@ -59,19 +62,31 @@ FieldCipher FieldCipher::fromEnvironment() {
 FieldCipher::~FieldCipher() {
     sodium_memzero(sealKey_, sizeof(sealKey_));
     sodium_memzero(indexKey_, sizeof(indexKey_));
+    sodium_memzero(tagKey_, sizeof(tagKey_));
 }
 
 FieldCipher::FieldCipher(const FieldCipher& other) {
     std::memcpy(sealKey_, other.sealKey_, sizeof(sealKey_));
     std::memcpy(indexKey_, other.indexKey_, sizeof(indexKey_));
+    std::memcpy(tagKey_, other.tagKey_, sizeof(tagKey_));
 }
 
 FieldCipher& FieldCipher::operator=(const FieldCipher& other) {
     if (this != &other) {
         std::memcpy(sealKey_, other.sealKey_, sizeof(sealKey_));
         std::memcpy(indexKey_, other.indexKey_, sizeof(indexKey_));
+        std::memcpy(tagKey_, other.tagKey_, sizeof(tagKey_));
     }
     return *this;
+}
+
+QByteArray FieldCipher::tag(const QByteArray& input, int bytes) const {
+    const int size = std::clamp(bytes, static_cast<int>(crypto_generichash_BYTES_MIN), static_cast<int>(crypto_generichash_BYTES_MAX));
+    QByteArray out(size, 0);
+    crypto_generichash(reinterpret_cast<unsigned char*>(out.data()), static_cast<size_t>(out.size()),
+                       reinterpret_cast<const unsigned char*>(input.constData()), static_cast<unsigned long long>(input.size()),
+                       tagKey_, sizeof(tagKey_));
+    return out;
 }
 
 QString FieldCipher::seal(const QString& plain, const char* column, quint64 userId) const {

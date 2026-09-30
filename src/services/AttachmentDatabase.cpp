@@ -6,6 +6,7 @@
 #include <bsoncxx/types.hpp>
 #include <mongocxx/client.hpp>
 #include <mongocxx/options/index.hpp>
+#include <mongocxx/pipeline.hpp>
 #include <mongocxx/uri.hpp>
 
 #include <QDebug>
@@ -211,19 +212,49 @@ bool AttachmentDatabase::areUnsentChannelUploads(const QVector<QString>& ids, ui
     return coll.count_documents(filter.view()) == ids.size();
 }
 
-void AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId) {
-    if (ids.isEmpty()) return;
+bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId) {
+    if (ids.isEmpty()) return true;
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
-    db[kFiles].update_many(
-        make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(owner)),
-                      kvp("scope", "channel")).view(),
-        make_document(kvp("$set", make_document(kvp("messageId", asB64(messageId)))),
-                      kvp("$unset", make_document(kvp("expiresAt", "")))).view());
-    db[kChunks].update_many(
-        make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view(),
-        make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+    try {
+        // Only what no message has claimed: the filter is the check, so two
+        // sends racing for one blob cannot both match it.
+        auto result = db[kFiles].update_many(
+            make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(owner)),
+                          kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false)))).view(),
+            make_document(kvp("$set", make_document(kvp("messageId", asB64(messageId)))),
+                          kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+        if (!result || result->matched_count() != static_cast<std::int64_t>(ids.size())) return false;
+        db[kChunks].update_many(
+            make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view(),
+            make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Binding attachments to message" << messageId << "failed:" << e.what();
+        return false;
+    }
+}
+
+qint64 AttachmentDatabase::bytesStoredForOwner(uint64_t owner) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+    try {
+        mongocxx::pipeline stages;
+        stages.match(make_document(kvp("owner", asB64(owner))));
+        stages.group(make_document(kvp("_id", bsoncxx::types::b_null{}),
+                                   kvp("total", make_document(kvp("$sum", "$size")))));
+        for (const auto& doc : coll.aggregate(stages)) {
+            if (auto e = doc["total"]; e) {
+                if (e.type() == bsoncxx::type::k_int64) return e.get_int64().value;
+                if (e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+                if (e.type() == bsoncxx::type::k_double) return static_cast<qint64>(e.get_double().value);
+            }
+        }
+    } catch (const std::exception& e) {
+        qWarning() << "Summing attachments of" << owner << "failed:" << e.what();
+    }
+    return 0;
 }
 
 int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {

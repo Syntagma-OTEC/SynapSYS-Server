@@ -22,11 +22,12 @@ namespace {
         return false;
     }
 
-    // A stable, unguessable salt for an account id that has no stored one, so
-    // the request answers identically whether or not the account exists.
-    QString decoySaltFor(ServerContext& ctx, const QString& accountId) {
-        return ctx.services.identity.sign(QByteArrayLiteral("recovery-salt-decoy|") + accountId.toUtf8())
-                   .left(16).toHex();
+    /** @brief Whether a string has the shape of an account id: 32 upper-case hex characters. */
+    bool isAccountId(const QString& s) {
+        if (s.size() != 32) return false;
+        for (const QChar c : s)
+            if (!((c >= u'0' && c <= u'9') || (c >= u'A' && c <= u'F'))) return false;
+        return true;
     }
 
     QString randomChallengeHex() {
@@ -54,7 +55,9 @@ void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketTy
     }
 
     QString accountId = doc.object()["accountId"].toString().trimmed().toUpper();
-    if (accountId.isEmpty()) {
+    // The shape every account id has; anything else is nobody's, and says so
+    // without a lookup.
+    if (!isAccountId(accountId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "MISSING_ACCOUNT_ID"}});
         return;
     }
@@ -62,13 +65,20 @@ void RecoveryHandler::handleRecoveryRequest(const std::string &message, SocketTy
     // Issued whether or not the account exists. Answering differently would
     // make this endpoint an oracle for which account ids are real; an unknown
     // account simply fails at verify, like a wrong key would.
+    // A connection asking about account after account is not recovering
+    // anything; what it may make this side remember is kept small.
+    static constexpr int kMaxPendingChallenges = 16;
+    if (pendingChallenges.size() >= kMaxPendingChallenges && !pendingChallenges.contains(accountId))
+        pendingChallenges.clear();
     const QString challengeHex = randomChallengeHex();
     pendingChallenges[accountId] = challengeHex;
 
     // The salt the recovery key was derived with. Stored at registration, so
     // a later rename cannot change it out from under the seed phrase.
+    // A stable, unguessable one for an account that has none, so the
+    // answer is the same shape whether or not the account exists.
     QString salt = ctx.userDatabase.getRecoverySalt(accountId);
-    if (salt.size() != 32) salt = decoySaltFor(ctx, accountId);
+    if (salt.size() != 32) salt = ctx.userDatabase.decoyRecoverySalt(accountId);
 
     QJsonObject payload;
     payload["challenge"] = challengeHex;
@@ -91,7 +101,7 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     QString signatureHex = obj["signature"].toString().trimmed();
     QString newPasswordHash = obj["newPassword"].toString().trimmed();
 
-    if (accountId.isEmpty() || signatureHex.isEmpty() || newPasswordHash.isEmpty()) {
+    if (!isAccountId(accountId) || signatureHex.isEmpty() || !isTransportHash(newPasswordHash)) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
@@ -153,7 +163,8 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         return;
     }
 
-    ctx.services.recoveryLimiter.recordSuccess(peerIp);
+    // The address's budget is not given back: recovering one's own account
+    // must not buy guesses at everybody else's.
     // Recovery means the account was lost. Whoever still holds a session has it
     // on the old password.
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
@@ -175,7 +186,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     QString code            = obj["code"].toString().trimmed().toUpper();
     QString newPasswordHash = obj["newPassword"].toString().trimmed();
 
-    if (accountId.isEmpty() || code.isEmpty() || newPasswordHash.isEmpty()) {
+    if (!isAccountId(accountId) || code.isEmpty() || code.size() > 16 || !isTransportHash(newPasswordHash)) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
@@ -215,7 +226,6 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         return;
     }
 
-    ctx.services.recoveryLimiter.recordSuccess(peerIp);
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 }

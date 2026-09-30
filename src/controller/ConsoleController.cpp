@@ -723,6 +723,7 @@ void ConsoleController::banUser(const QStringList& args) {
     const model::User u = resolveUser(args.first());
     if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
     if (!u.isActive())   { log("[ERR] Already banned: " + u.username().toStdString()); return; }
+    if (ctx_.roles.isOwner(static_cast<uint64_t>(u.userId()))) { log("[ERR] The owner cannot be banned; transfer ownership first"); return; }
 
     if (!ctx_.userDatabase.deactivateUser(u.userId())) {
         log("[ERR] Could not ban " + u.username().toStdString());

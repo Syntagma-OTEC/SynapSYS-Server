@@ -63,6 +63,7 @@ namespace synapsys::model {
 
         /** @brief Throttles typing notices per user; past the limit they are dropped. */
         RateLimiter& typingLimiter;
+        RateLimiter& queryLimiter;
     };
 }
 

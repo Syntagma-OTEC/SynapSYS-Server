@@ -131,6 +131,9 @@ int Server::run(QCoreApplication& app) {
     const int chatPerTenSeconds = std::max(1, dotenv::config.get<int>("CHAT_RATE_LIMIT", 30));
     chatLimiter_ = std::make_unique<RateLimiter>(chatPerTenSeconds, 10, 10);   // messages / 10 s -> 10 s lockout
     typingLimiter_ = std::make_unique<RateLimiter>(20, 10, 10);                 // notices / 10 s -> 10 s lockout
+    // Reads that cost the database and the line: a history page, an unread
+    // query, a lookup, a batch of avatars. Two a second is a person scrolling.
+    queryLimiter_ = std::make_unique<RateLimiter>(120, 60, 30);                 // requests / min -> 30 s lockout
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
@@ -153,7 +156,8 @@ int Server::run(QCoreApplication& app) {
         *gifSearch_,
         *gifLimiter_,
         *chatLimiter_,
-        *typingLimiter_
+        *typingLimiter_,
+        *queryLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();

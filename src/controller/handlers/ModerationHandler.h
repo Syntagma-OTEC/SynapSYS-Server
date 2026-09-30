@@ -45,7 +45,7 @@ namespace synapsys::controller {
          * that would lock them out, the target exists, and the actor outranks
          * the target.
          */
-        void handleUserManagementAction(const std::string& message, SocketType clientSocket,
+        bool handleUserManagementAction(const std::string& message, SocketType clientSocket,
                                          Client& client, SecureLayer* secureLayer);
 
     private:

@@ -16,6 +16,50 @@ namespace synapsys::services {
          * after a failure picks up where this one stopped and never seals
          * anything twice.
          */
+        /**
+         * @brief Seals every recovery salt still stored as the 32 hex characters it was.
+         *
+         * A sealed salt is base64 of nonce and ciphertext, never 32 characters,
+         * so what is left to do is exactly what is 32 characters long, and a
+         * re-run after a failure finds only what it did not finish.
+         */
+        bool sealRecoverySalts(QSqlDatabase& db, const FieldCipher& cipher, std::string& error) {
+            QSqlQuery rows(db);
+            rows.setForwardOnly(true);
+            if (!rows.exec("SELECT user_id, recovery_salt FROM users WHERE recovery_salt IS NOT NULL AND CHAR_LENGTH(recovery_salt) = 32")) {
+                error = rows.lastError().text().toStdString();
+                return false;
+            }
+            struct Row { quint64 id; QString salt; };
+            std::vector<Row> pending;
+            while (rows.next()) pending.push_back({ rows.value(0).toULongLong(), rows.value(1).toString() });
+
+            if (!db.transaction()) {
+                error = db.lastError().text().toStdString();
+                return false;
+            }
+            for (const Row& row : pending) {
+                QSqlQuery update(db);
+                update.prepare(R"SQL(
+                    UPDATE users SET recovery_salt = :salt
+                    WHERE user_id = :id AND CHAR_LENGTH(recovery_salt) = 32
+                )SQL");
+                update.bindValue(":salt", cipher.seal(row.salt, "recovery_salt", row.id));
+                update.bindValue(":id", QVariant::fromValue(row.id));
+                if (!update.exec()) {
+                    error = update.lastError().text().toStdString();
+                    db.rollback();
+                    return false;
+                }
+            }
+            if (!db.commit()) {
+                error = db.lastError().text().toStdString();
+                db.rollback();
+                return false;
+            }
+            return true;
+        }
+
         bool sealUserColumns(QSqlDatabase& db, const FieldCipher& cipher, std::string& error) {
             QSqlQuery rows(db);
             rows.setForwardOnly(true);
@@ -465,6 +509,19 @@ namespace synapsys::services {
                         ADD COLUMN IF NOT EXISTS custom_status TEXT DEFAULT NULL
                     )SQL",
                 }
+            },
+
+            {
+                11,
+                "seal recovery salts",
+                {
+                    // Sealed text is longer than the 32 hex characters it seals.
+                    R"SQL(
+                        ALTER TABLE users
+                        MODIFY COLUMN recovery_salt TEXT DEFAULT NULL
+                    )SQL",
+                },
+                sealRecoverySalts
             },
 
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what

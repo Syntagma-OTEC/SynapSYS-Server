@@ -85,6 +85,15 @@ qint64 maxAttachmentBlobBytes() {
     return file + file / 1024 + 4096;
 }
 
+qint64 maxAttachmentStorageBytes() {
+    static const qint64 bytes = [] {
+        const int mb = std::clamp(dotenv::config.get<int>("MAX_ATTACHMENT_STORAGE_MB", kDefaultMaxAttachmentStorageMb),
+                                  1, 1024 * 1024);
+        return static_cast<qint64>(mb) * 1024 * 1024;
+    }();
+    return bytes;
+}
+
 QHash<uint64_t, qint64> AttachmentHandler::announcedByUser_;
 std::mutex AttachmentHandler::announcedMutex_;
 
@@ -157,6 +166,8 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     if (uploads_.size() >= kMaxConcurrentUploads) return refuse("TOO_MANY_UPLOADS");
     if (ctx.messageController.attachments().pendingCountForOwner(userId) >= kMaxPendingPerUser)
         return refuse("TOO_MANY_UPLOADS");
+    if (ctx.messageController.attachments().bytesStoredForOwner(userId) + size > maxAttachmentStorageBytes())
+        return refuse("STORAGE_QUOTA");
 
     Upload upload;
     upload.owner = userId;

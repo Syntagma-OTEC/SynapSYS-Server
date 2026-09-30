@@ -15,19 +15,19 @@ namespace synapsys::controller {
 ModerationHandler::ModerationHandler(ServerContext& context)
     : ctx(context) {}
 
-void ModerationHandler::handleUserManagementAction(
+bool ModerationHandler::handleUserManagementAction(
     const std::string& message,
     SocketType clientSocket,
     Client& client,
     SecureLayer* secureLayer) {
     using namespace synapsys::model;
 
-    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_USER_MGMT_ACTION_RESPONSE)) return;
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_USER_MGMT_ACTION_RESPONSE)) return false;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
         secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1, {{"error", "INVALID_JSON"}});
-        return;
+        return false;
     }
 
     QJsonObject obj = doc.object();
@@ -36,6 +36,7 @@ void ModerationHandler::handleUserManagementAction(
     auto refuse = [&](const char* code) {
         secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 1,
                                 {{"error", code}, {"action", actionStr}, {"userId", targetUserIdStr}});
+        return false;
     };
 
     UserAction action = userActionFromString(actionStr);
@@ -46,6 +47,8 @@ void ModerationHandler::handleUserManagementAction(
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     const quint64 actorPerms = serverPermissions(ctx, actorId);
     if (!hasPermission(actorPerms, static_cast<Permission>(permissionFor(action)))) return refuse("FORBIDDEN");
+    // Each of these ends in a roster rebuild for everyone.
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_USER_MGMT_ACTION_RESPONSE)) return false;
 
     bool ok = false;
     uint64_t targetUserId = targetUserIdStr.toULongLong(&ok);
@@ -57,8 +60,10 @@ void ModerationHandler::handleUserManagementAction(
     if (target.userId() == 0) return refuse("USER_NOT_FOUND");
 
     // Nobody outranks the owner, and a moderator acts only on people below
-    // them. Giving or taking a role is bounded by the role instead, below.
-    if (actionNeedsRank(action) && !ctx.roles.canTarget(actorId, targetUserId)) return refuse("INSUFFICIENT_RANK");
+    // them. A role is given or taken on the same terms, one's own roles
+    // aside, and is bounded by the role as well, below.
+    if ((actionNeedsRank(action) || targetUserId != actorId) && !ctx.roles.canTarget(actorId, targetUserId))
+        return refuse("INSUFFICIENT_RANK");
 
     bool success = false;
     bool shouldDisconnectTarget = false;
@@ -73,6 +78,9 @@ void ModerationHandler::handleUserManagementAction(
             if (!role) return refuse("ROLE_NOT_FOUND");
             if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return refuse("FORBIDDEN");
             if (role->isEveryone()) return refuse("BUILTIN");
+            // Handing a role on is handing its permissions on: only ones the
+            // actor holds, however low the role sits.
+            if (action == UserAction::AddRole && !canGrant(actorPerms, role->permissions)) return refuse("CANNOT_GRANT");
             const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId)
                                                                   : ctx.roles.unassign(targetUserId, roleId);
             if (!result.isEmpty()) return refuse(result.toLatin1().constData());
@@ -127,6 +135,7 @@ void ModerationHandler::handleUserManagementAction(
         // roster go again. The caller refreshes the roster.
         ctx.messageController.broadcastChannelStructure();
     }
+    return true;
 }
 
 } // namespace synapsys::controller

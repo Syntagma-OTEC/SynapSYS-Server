@@ -58,6 +58,11 @@ namespace synapsys::services {
             if (entry.failureCount >= maxAttempts_) {
                 entry.lockedUntil = now.addSecs(lockoutSeconds_);
             }
+
+            // Keys are whatever peers send, names and addresses among them, and
+            // an entry is otherwise only dropped when its own key comes round
+            // again. Past a size nobody legitimate reaches, the expired go.
+            if (entries_.size() > kMaxEntries) sweepLocked(now);
         }
 
         /** Clears any tracked failures for `key`, call on a successful attempt. */
@@ -93,11 +98,24 @@ namespace synapsys::services {
         }
 
     private:
+        /** @brief Entries past which a failure also sweeps out every expired one. */
+        static constexpr int kMaxEntries = 50000;
+
         struct Entry {
             QDateTime windowStart;
             int       failureCount = 0;
             QDateTime lockedUntil;
         };
+
+        /** @brief Drops every entry whose lockout and window have both passed. Caller holds the lock. */
+        void sweepLocked(const QDateTime& now) {
+            for (auto it = entries_.begin(); it != entries_.end();) {
+                const bool lockExpired = !it->lockedUntil.isValid() || now >= it->lockedUntil;
+                const bool windowExpired = !it->windowStart.isValid() || it->windowStart.secsTo(now) > windowSeconds_;
+                if (lockExpired && windowExpired) it = entries_.erase(it);
+                else ++it;
+            }
+        }
 
         /**
          * @brief Forgets an entry once it has expired and is not locked out.

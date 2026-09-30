@@ -113,11 +113,24 @@ namespace synapsys::services {
 
         /**
          * @brief Ties channel uploads to the message that names them, so they no longer expire.
+         *
+         * Each is claimed only if no message has it yet, and all of them or
+         * none count: two messages sent at once naming one blob cannot both
+         * take it.
+         *
          * @param ids The attachments.
          * @param owner Their uploader, who is the message's author.
          * @param messageId The message.
+         * @return false if any id was not this owner's unsent channel upload.
          */
-        void bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
+        bool bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
+
+        /**
+         * @brief How many bytes of blobs one account has stored, sent or waiting.
+         * @param owner The uploader.
+         * @return The sum of their sizes.
+         */
+        qint64 bytesStoredForOwner(uint64_t owner);
 
         /**
          * @brief Deletes the files that belong to these messages.

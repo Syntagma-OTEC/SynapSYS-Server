@@ -242,14 +242,18 @@ namespace synapsys::network {
      * @param serverPublicKey The server's ephemeral X25519 public key.
      * @param serverName The name the server presents, as UTF-8.
      * @param iconHash Hash of the server icon, empty for none.
+     * @param protocolVersion The version the server announces, so a relay
+     *        cannot announce a lower one in its place.
      * @return The transcript to sign or verify.
      */
     inline QByteArray handshakeTranscript(const QByteArray& clientNonce,
                                           const QByteArray& clientPublicKey,
                                           const QByteArray& serverPublicKey,
                                           const QByteArray& serverName,
-                                          const QByteArray& iconHash) {
+                                          const QByteArray& iconHash,
+                                          quint8 protocolVersion = kProtocolVersion) {
         QByteArray out = QByteArrayLiteral("SynapSYS-handshake-v2");
+        appendFramed(out, QByteArray(1, static_cast<char>(protocolVersion)));
         appendFramed(out, clientNonce);
         appendFramed(out, clientPublicKey);
         appendFramed(out, serverPublicKey);

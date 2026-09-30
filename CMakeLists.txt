@@ -36,9 +36,19 @@ option(BUILD_TOOLS "Build the tools/ helper executables (e.g. idKeygen)" ON)
 add_compile_options(-Wall -Wextra -Wpedantic)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # Position-independent everywhere, so ASLR applies to the executable
+    # itself and not only to the libraries it loads.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    add_compile_options(-Wformat -Werror=format-security)
     add_compile_options($<$<CONFIG:Release,RelWithDebInfo>:-fstack-protector-strong>)
+    add_compile_options($<$<CONFIG:Release,RelWithDebInfo>:-fstack-clash-protection>)
     add_compile_definitions($<$<CONFIG:Release,RelWithDebInfo>:_FORTIFY_SOURCE=2>)
-    add_link_options($<$<CONFIG:Release,RelWithDebInfo>:-Wl,-z,relro,-z,now>)
+    add_compile_definitions($<$<CONFIG:Release,RelWithDebInfo>:_GLIBCXX_ASSERTIONS>)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i[3-6]86")
+        add_compile_options($<$<CONFIG:Release,RelWithDebInfo>:-fcf-protection=full>)
+    endif()
+    add_link_options($<$<CONFIG:Release,RelWithDebInfo>:-Wl,-z,relro,-z,now,-z,noexecstack>)
+    add_link_options($<$<CONFIG:Release,RelWithDebInfo>:-pie>)
 endif()
 
 if(ENABLE_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")

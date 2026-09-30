@@ -13,6 +13,11 @@ using synapsys::controller::MessageController;
 using synapsys::model::Message;
 using namespace synapsys::model;
 
+namespace {
+    /** @brief Longest name a channel or category may have. */
+    constexpr int kMaxItemNameLength = 100;
+}
+
 // Constructor for MessageController
 MessageController::MessageController(ServerState& ctx) : context(ctx) {
     refreshChannelCache();
@@ -66,22 +71,29 @@ void MessageController::broadcastMessage(const std::string& message) {
 }
 
 // Handle a new chat message from a client (now encrypted broadcast)
-void MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds) {
+bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds) {
     if (incoming.username().isEmpty() || incoming.content().isEmpty()) {
         std::cerr << "Invalid message received\n";
-        return;
+        return false;
     }
 
     Message msg = incoming;
     uint64_t msgId = generateSnowflake();
     msg.setId(QString::number(msgId));
 
+    // The files first, each claimed for this message alone. A claim that does
+    // not take leaves no message behind it, and nothing bound to one that
+    // never was.
+    if (!attachmentDb.bindToMessage(attachmentIds, msg.userId(), msgId)) {
+        attachmentDb.removeForMessages({ msgId });
+        return false;
+    }
     msgDb.insertMessageWithId(msg, msgId);
-    attachmentDb.bindToMessage(attachmentIds, msg.userId(), msgId);
 
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
     broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, msg.channelId().toULongLong());
+    return true;
 }
 
 // Handle a login notification message from a client (now encrypted broadcast)
@@ -155,7 +167,9 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
     }
     catch (const std::exception& e) {
         refreshChannelCache();
-        outError = QString("Batch apply failed: %1").arg(e.what());
+        // The driver's words stay in the log; they can name the database host.
+        qWarning() << "Channel batch failed:" << e.what();
+        outError = QStringLiteral("SERVER_ERROR");
         return false;
     }
 }
@@ -209,6 +223,10 @@ bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString
         error = "Missing name or client_id in create_category";
         return false;
     }
+    if (name.size() > kMaxItemNameLength) {
+        error = QStringLiteral("NAME_TOO_LONG");
+        return false;
+    }
 
     uint64_t newId = msgDb.createCategory(name.toStdString());
     mappings[clientId] = newId;
@@ -222,6 +240,10 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
 
     if (name.isEmpty() || clientId.isEmpty() || catIdStr.isEmpty()) {
         error = "Missing name, client_id or category_id in create_channel";
+        return false;
+    }
+    if (name.size() > kMaxItemNameLength) {
+        error = QStringLiteral("NAME_TOO_LONG");
         return false;
     }
 
@@ -275,6 +297,10 @@ bool MessageController::applyUpdateItem(const QJsonObject& op, const QHash<QStri
 
     if (name.isEmpty()) {
         error = "Update missing or empty name";
+        return false;
+    }
+    if (name.size() > kMaxItemNameLength) {
+        error = QStringLiteral("NAME_TOO_LONG");
         return false;
     }
 
@@ -372,6 +398,11 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
     const QJsonArray whole = msgDb.getChannelStructure();
     if (!roles_) return whole;
 
+    // The overwrite tables are for whoever may change them; to everyone
+    // else they are a map of who is kept out of what.
+    const quint64 serverPerms = roles_->serverPermissions(userId);
+    const bool manages = hasPermission(serverPerms, ManagePermissions) || hasPermission(serverPerms, ManageChannels);
+
     QJsonArray out;
     for (const QJsonValue& catVal : whole) {
         QJsonObject cat = catVal.toObject();
@@ -384,13 +415,13 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
             const quint64 perms = roles_->channelPermissions(userId, chId, catId);
             if (!hasPermission(perms, ViewChannel)) continue;
             ch["permissions"] = QString::number(perms);
-            ch["overwrites"]  = roles_->overwritesJson(chId, false);
+            ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
             visible.append(ch);
         }
         if (visible.isEmpty()) continue;
 
         cat["channels"]   = visible;
-        cat["overwrites"] = roles_->overwritesJson(catId, true);
+        cat["overwrites"] = manages ? roles_->overwritesJson(catId, true) : QJsonArray();
         out.append(cat);
     }
     return out;

@@ -11,6 +11,10 @@
 
 #pragma once
 
+#include "../../services/RateLimiter.h"
+
+#include <QRegularExpression>
+
 #include "../../model/ServerContext.h"
 #include "src/model/Role.h"
 
@@ -185,6 +189,53 @@ namespace synapsys::controller {
                        SocketType requesterSocket = -1);
 
     /** @brief Longest channel message content accepted, in UTF-16 units. */
+    /**
+     * @brief Whether a string is a transport password hash as the client makes them.
+     *
+     * SHA-256 as lowercase hex, and nothing else: what is stored was hashed
+     * over exactly that shape, so anything else could never match, and a
+     * ten-megabyte "password" is refused before it is looked at.
+     */
+    inline bool isTransportHash(const QString& s) {
+        if (s.size() != 64) return false;
+        for (const QChar c : s)
+            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
+        return true;
+    }
+
+    /**
+     * @brief Removes the characters that change how text reads without showing.
+     *
+     * Bidirectional overrides and zero-width joiners let a name or a status
+     * display as something it is not; none of them belongs in one.
+     */
+    inline QString stripFormatChars(QString text) {
+        static const QRegularExpression format(QStringLiteral(
+        "[\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2060}-\\x{2064}\\x{2066}-\\x{2069}\\x{FEFF}]"));
+        return text.remove(format);
+    }
+
+    /**
+     * @brief Whether one account may make another request of a kind now.
+     *
+     * Counts the request and, past the budget, answers with how long to wait.
+     *
+     * @param limiter Which budget.
+     * @param key Whose: the user id, or the user id under a prefix.
+     * @param responseMagic Where to answer a refusal; MAGIC_ERROR if the request has no answer of its own.
+     * @return true when the request may go ahead.
+     */
+    inline bool requestBudget(RateLimiter& limiter, const QString& key, SocketType clientSocket,
+                              SecureLayer* secureLayer, quint32 responseMagic) {
+        if (!limiter.isAllowed(key)) {
+            secureLayer->sendSecure(clientSocket, responseMagic, 1,
+                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(key)}});
+            return false;
+        }
+        limiter.recordFailure(key);
+        return true;
+    }
+
     inline constexpr int kMaxChatContentLength = 8192;
 
     /** @brief Longest DM ciphertext accepted, base64. */
@@ -192,6 +243,9 @@ namespace synapsys::controller {
 
     /** @brief Most undelivered messages held for one offline recipient. */
     inline constexpr int kMaxDmMailboxPerUser = 1000;
+
+    /** @brief Most held messages one sender may have waiting for one recipient. */
+    inline constexpr int kMaxDmMailboxPerSender = 200;
 
     /**
      * @brief Whether channel content is something every client can decode.
