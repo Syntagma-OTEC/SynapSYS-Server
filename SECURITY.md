@@ -162,7 +162,8 @@ Messages in **ephemeral mode** are never written to disk — they exist only in
 memory for the lifetime of the session. That means "not persisted", not
 "cryptographically unrecoverable from RAM".
 
-**Switching history on or off mid-conversation takes both people.** One asks,
+A direct conversation starts with its history saved. **Switching history on or
+off mid-conversation takes both people.** One asks,
 the other agrees or declines; neither can change it alone. The request, the
 answer and the switch itself travel as messages inside the conversation's own
 end-to-end encryption, so the server can neither read nor forge them and only
@@ -174,10 +175,13 @@ not bring back what was said while it was off. The history file records that
 a switch happened, and when, so the gap still shows after a restart; while a
 conversation has been ephemeral from its start, nothing at all is written.
 
-**Exporting** saves a conversation as one HTML file wherever you choose, images
-included. That file is **not encrypted** — anyone who can open it can read it,
-and the page says so. The other person is always told, with a line in the
-conversation, and an export is only possible while they can be told. Nothing
+**Exporting** saves a conversation's saved history as one HTML file wherever you
+choose, images included. That file is **not encrypted** — anyone who can open
+it can read it, and the page says so. Only what is saved can be exported: not
+while any of the conversation is ephemeral, and never the messages of an
+ephemeral stretch, even after history has been turned back on. The other
+person is always told, with a line in the conversation, and an export is only
+possible while they can be told. Nothing
 prevents a screenshot or a modified client from keeping a copy silently: the
 notice is honesty between people who use the app as it is, not a guarantee.
 
