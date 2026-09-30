@@ -139,6 +139,11 @@ both paths behave like the seed phrase. Generating a new set of codes from
 Settings -> Profile & Settings -> Security fixes that: the wraps are written from the fresh codes,
 and backup-code recovery starts preserving messages from then on.
 
+**Desktop notifications** are handed to your desktop's notification service,
+outside the encryption, and it may keep a history. A notification for a direct
+message therefore only ever says who wrote, never what; channel notifications
+show an excerpt unless you turn that off under Display → Notifications.
+
 Conversations opened in **ephemeral mode** are never written to disk — they
 exist only in memory for the lifetime of the session. That means "not
 persisted", not "cryptographically unrecoverable from RAM".
