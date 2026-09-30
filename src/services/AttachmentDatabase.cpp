@@ -87,25 +87,44 @@ void AttachmentDatabase::ensureIndexes() {
     db[kChunks].create_index(make_document(kvp("attachmentId", 1)));
 }
 
-bool AttachmentDatabase::store(const AttachmentRecord& record, const QVector<QByteArray>& chunks) {
+bool AttachmentDatabase::putChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+    try {
+        bsoncxx::builder::basic::document doc;
+        doc.append(kvp("_id", chunkId(id, index)));
+        doc.append(kvp("attachmentId", id.toStdString()));
+        doc.append(kvp("n", static_cast<int32_t>(index)));
+        doc.append(kvp("data", bsoncxx::types::b_binary{
+            bsoncxx::binary_sub_type::k_binary,
+            static_cast<uint32_t>(data.size()),
+            reinterpret_cast<const uint8_t*>(data.constData())}));
+        doc.append(kvp("expiresAt", asDate(orphanedAt)));
+        db[kChunks].insert_one(doc.view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Storing chunk" << index << "of attachment" << id << "failed:" << e.what();
+        return false;
+    }
+}
+
+void AttachmentDatabase::discard(const QString& id) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+    try {
+        db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
+    } catch (const std::exception& e) {
+        // They expire on their own; nothing fetches them meanwhile, having no record.
+        qWarning() << "Deleting the chunks of unfinished attachment" << id << "failed:" << e.what();
+    }
+}
+
+bool AttachmentDatabase::finish(const AttachmentRecord& record) {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
     const std::string id = record.id.toStdString();
 
     try {
-        for (int i = 0; i < chunks.size(); ++i) {
-            bsoncxx::builder::basic::document doc;
-            doc.append(kvp("_id", chunkId(record.id, i)));
-            doc.append(kvp("attachmentId", id));
-            doc.append(kvp("n", static_cast<int32_t>(i)));
-            doc.append(kvp("data", bsoncxx::types::b_binary{
-                bsoncxx::binary_sub_type::k_binary,
-                static_cast<uint32_t>(chunks[i].size()),
-                reinterpret_cast<const uint8_t*>(chunks[i].constData())}));
-            if (record.expiresAt.isValid()) doc.append(kvp("expiresAt", asDate(record.expiresAt)));
-            db[kChunks].insert_one(doc.view());
-        }
-
         bsoncxx::builder::basic::document doc;
         doc.append(kvp("_id", id));
         doc.append(kvp("owner", asB64(record.owner)));
@@ -116,10 +135,25 @@ bool AttachmentDatabase::store(const AttachmentRecord& record, const QVector<QBy
         doc.append(kvp("createdAt", asDate(QDateTime::currentDateTimeUtc())));
         if (record.expiresAt.isValid()) doc.append(kvp("expiresAt", asDate(record.expiresAt)));
         db[kFiles].insert_one(doc.view());
+
+        // From an orphan's day to the file's own lifetime.
+        const auto chunks = make_document(kvp("attachmentId", id));
+        if (record.expiresAt.isValid())
+            db[kChunks].update_many(chunks.view(),
+                make_document(kvp("$set", make_document(kvp("expiresAt", asDate(record.expiresAt))))).view());
+        else
+            db[kChunks].update_many(chunks.view(),
+                make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
         return true;
     } catch (const std::exception& e) {
         qWarning() << "Storing attachment" << record.id << "failed:" << e.what();
-        db[kChunks].delete_many(make_document(kvp("attachmentId", id)).view());
+        // Record first, as in remove(): a record whose chunks are going must not be served.
+        try {
+            db[kFiles].delete_one(make_document(kvp("_id", id)).view());
+            db[kChunks].delete_many(make_document(kvp("attachmentId", id)).view());
+        } catch (const std::exception&) {
+            // What is left expires: the chunks within a day, the record with its lifetime.
+        }
         return false;
     }
 }

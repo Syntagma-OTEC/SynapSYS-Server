@@ -89,6 +89,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `DB_POOL_SIZE` | `4` | MariaDB connections. Size alongside `MAX_CLIENTS`: every logged-in action borrows one, and clients block when the pool is exhausted. |
 | `USR_DB_*` | — | MariaDB host, user, password, database |
 | `MSG_DB_*` | — | MongoDB URI, database, collections |
+| `MAX_ATTACHMENT_MB` | `25` | Largest file, video or image one message may carry, in MB, up to `4096`. Uploads are written to MongoDB a chunk at a time as they arrive, so this bounds disk, not memory; DM files wait there until their recipient collects them, so size the disk for it. Clients are told at login. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
 | `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames, bios and statuses at rest. Secret, and needed to read any backup. |

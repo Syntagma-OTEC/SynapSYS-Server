@@ -2,11 +2,13 @@
 
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
+#include "../../utils/dotenv.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <algorithm>
 #include <mutex>
 #include <sodium/randombytes.h>
 
@@ -22,9 +24,6 @@ namespace {
     /** @brief Most DM files parked for one recipient. */
     constexpr int kMaxParkedPerRecipient = 200;
 
-    /** @brief Memory all connections together may hold in unfinished uploads. */
-    constexpr qint64 kMaxStagedBytes = 256ll * 1024 * 1024;
-
     /**
      * @brief Most one user may have announced and not finished, across connections.
      *
@@ -32,7 +31,7 @@ namespace {
      * upload that is begun and never fed costs nothing until it is fed, but
      * a user could begin many, and this is how many.
      */
-    constexpr qint64 kMaxAnnouncedPerUser = 2 * kMaxAttachmentBytes + kAttachmentChunkBytes;
+    qint64 maxAnnouncedPerUser() { return 2 * synapsys::controller::maxAttachmentBlobBytes() + kAttachmentChunkBytes; }
 
     /** @brief How long an upload may go without a chunk before it is dropped. */
     constexpr qint64 kUploadIdleMs = 120 * 1000;
@@ -42,6 +41,14 @@ namespace {
 
     /** @brief How long a DM file waits for its recipient. */
     constexpr qint64 kParkedLifetimeSecs = 30ll * 24 * 60 * 60;
+
+    /**
+     * @brief How long the chunks of an unfinished upload last on their own.
+     *
+     * Only for chunks nothing else will delete: those of an upload in
+     * progress when the server stopped.
+     */
+    constexpr qint64 kIncompleteLifetimeSecs = 24ll * 60 * 60;
 
     QJsonObject parse(const std::string& message) {
         const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
@@ -64,7 +71,20 @@ namespace {
     }
 }
 
-std::atomic<qint64> AttachmentHandler::stagedBytes_{0};
+qint64 maxAttachmentFileBytes() {
+    static const qint64 bytes = [] {
+        const int mb = std::clamp(dotenv::config.get<int>("MAX_ATTACHMENT_MB", kDefaultMaxAttachmentMb),
+                                  1, kMaxAttachmentMbCeiling);
+        return static_cast<qint64>(mb) * 1024 * 1024;
+    }();
+    return bytes;
+}
+
+qint64 maxAttachmentBlobBytes() {
+    const qint64 file = maxAttachmentFileBytes();
+    return file + file / 1024 + 4096;
+}
+
 QHash<uint64_t, qint64> AttachmentHandler::announcedByUser_;
 std::mutex AttachmentHandler::announcedMutex_;
 
@@ -72,10 +92,8 @@ AttachmentHandler::AttachmentHandler(ServerContext& context)
     : ctx(context) {}
 
 AttachmentHandler::~AttachmentHandler() {
-    for (auto it = uploads_.cbegin(); it != uploads_.cend(); ++it) {
-        stagedBytes_.fetch_sub(it->received);
-        adjustAnnounced(it->owner, -it->size);
-    }
+    const QStringList unfinished = uploads_.keys();
+    for (const QString& id : unfinished) abandon(id);
 }
 
 qint64 AttachmentHandler::adjustAnnounced(uint64_t owner, qint64 delta) {
@@ -110,9 +128,10 @@ bool AttachmentHandler::isOnline(uint64_t userId) {
 void AttachmentHandler::abandon(const QString& id) {
     auto it = uploads_.find(id);
     if (it == uploads_.end()) return;
-    stagedBytes_.fetch_sub(it->received);
+    const bool anyStored = it->received > 0;
     adjustAnnounced(it->owner, -it->size);
     uploads_.erase(it);
+    if (anyStored) ctx.messageController.attachments().discard(id);
 }
 
 void AttachmentHandler::handleBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -127,7 +146,7 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     const qint64 size = obj["size"].toInteger(0);
     const QString scope = obj["scope"].toString();
     if (size <= 0 || (scope != QLatin1String("channel") && scope != QLatin1String("dm"))) return refuse("INVALID_FORMAT");
-    if (size > kMaxAttachmentBytes) return refuse("ATTACHMENT_TOO_LARGE");
+    if (size > maxAttachmentBlobBytes()) return refuse("ATTACHMENT_TOO_LARGE");
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     const QString limiterKey = QString::number(userId);
@@ -160,9 +179,9 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
         upload.recipient = to;
     }
 
-    // The user's promise is bounded here; the memory itself is counted as
-    // chunks arrive, so an upload begun and never fed costs nothing.
-    if (adjustAnnounced(userId, size) > kMaxAnnouncedPerUser) {
+    // The user's promise is bounded here; an upload begun and never fed
+    // costs nothing, since chunks go to the database as they arrive.
+    if (adjustAnnounced(userId, size) > maxAnnouncedPerUser()) {
         adjustAnnounced(userId, -size);
         return refuse("TOO_MANY_UPLOADS");
     }
@@ -193,20 +212,21 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     if (it == uploads_.end()) return refuse("NOT_FOUND");
 
     const QByteArray data = QByteArray::fromBase64(obj["data"].toString().toLatin1());
-    if (index != it->chunks.size() || data.size() != chunkSizeAt(it->size, index)) {
+    if (index != it->received || data.size() != chunkSizeAt(it->size, index)) {
         abandon(id);
         return refuse("BAD_CHUNK");
     }
-    if (stagedBytes_.fetch_add(data.size()) + data.size() > kMaxStagedBytes) {
-        stagedBytes_.fetch_sub(data.size());
+    // Straight to the database: memory holds this one chunk, whatever the file's size.
+    const QDateTime orphanedAt = QDateTime::currentDateTimeUtc().addSecs(kIncompleteLifetimeSecs);
+    if (!ctx.messageController.attachments().putChunk(id, index, data, orphanedAt)) {
+        ++it->received;   // so abandon() knows there may be chunks to delete
         abandon(id);
-        return refuse("SERVER_BUSY");
+        return refuse("SERVER_ERROR");
     }
-    it->received += data.size();
+    ++it->received;
     it->lastChunkMs = QDateTime::currentMSecsSinceEpoch();
-    it->chunks.append(data);
 
-    if (it->chunks.size() < it->chunkCount) {
+    if (it->received < it->chunkCount) {
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 0, {{"attachmentId", id}, {"index", index}});
         return;
     }
@@ -220,10 +240,11 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     record.chunkCount = it->chunkCount;
     record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(it->dm ? kParkedLifetimeSecs : kUnsentLifetimeSecs);
 
-    const QVector<QByteArray> chunks = std::move(it->chunks);
-    abandon(id);
+    // The upload is done either way; finish() deletes the chunks itself if it fails.
+    adjustAnnounced(it->owner, -it->size);
+    uploads_.erase(it);
 
-    if (!ctx.messageController.attachments().store(record, chunks)) return refuse("SERVER_ERROR");
+    if (!ctx.messageController.attachments().finish(record)) return refuse("SERVER_ERROR");
     secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 0,
                             {{"attachmentId", id}, {"index", index}, {"stored", true}});
 }

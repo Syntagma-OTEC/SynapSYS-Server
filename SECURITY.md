@@ -153,6 +153,20 @@ turned off under Chat → Link previews. A preview is only the sender's word
 for what the page is, so the card shows the link's real host and opening it
 asks first.
 
+**Files and videos** are encrypted on your device like images, each under a
+key of its own that only the message carries, and sealed in 64 KiB segments,
+so a file of any size is never held in memory whole, by the client or by the
+server, which stores the sealed chunks and cannot open them. How large a file
+may be is the server operator's setting, 25 MB unless they change it. The app
+never opens a file it received: it is decrypted only to where you choose with
+Save As, and the card then offers to show it in its folder, nothing more. A
+video shows a poster, a still frame the sender's client took, decoded like any
+other image. The video itself is decoded, by Qt Multimedia's FFmpeg backend,
+only when you press play, and it plays straight from the sealed file, so
+nothing decrypted is written to disk. Files in an ephemeral conversation are
+kept sealed in a folder emptied at every login and logout, their keys only in
+memory.
+
 **Desktop notifications** are handed to your desktop's notification service,
 outside the encryption, and it may keep a history. A notification for a direct
 message therefore only ever says who wrote, never what; channel notifications
@@ -175,15 +189,16 @@ not bring back what was said while it was off. The history file records that
 a switch happened, and when, so the gap still shows after a restart; while a
 conversation has been ephemeral from its start, nothing at all is written.
 
-**Exporting** saves a conversation's saved history as one HTML file wherever you
-choose, images included. That file is **not encrypted** — anyone who can open
-it can read it, and the page says so. Only what is saved can be exported: not
-while any of the conversation is ephemeral, and never the messages of an
-ephemeral stretch, even after history has been turned back on. The other
-person is always told, with a line in the conversation, and an export is only
-possible while they can be told. Nothing
-prevents a screenshot or a modified client from keeping a copy silently: the
-notice is honesty between people who use the app as it is, not a guarantee.
+**Exporting** saves a conversation's saved history as one HTML file wherever
+you choose, images included; files and videos are named, not included. That
+file is **not encrypted** — anyone who can open it can read it, and the page
+says so. Only what is saved can be exported: not while any of the conversation
+is ephemeral, and never the messages of an ephemeral stretch, even after
+history has been turned back on. The other person is always told, with a line
+in the conversation, and an export is only possible while they can be told.
+Nothing prevents a screenshot or a modified client from keeping a copy
+silently: the notice is honesty between people who use the app as it is, not a
+guarantee.
 
 ---
 

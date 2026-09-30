@@ -3,11 +3,15 @@
  * @brief Chunked upload and download of attachment blobs.
  * @author SashexSRB
  *
- * An upload is announced, sent in order in fixed-size chunks, each one
- * acknowledged, and stored in one go once the last arrives, so the database
- * never holds half a file. Until then it lives in this connection's memory,
- * bounded per connection and across the server, and it goes with the
- * connection if the client leaves halfway.
+ * An upload is announced, then sent in order in fixed-size chunks, each one
+ * acknowledged. Every chunk is written to the database as it arrives, so
+ * a file of any size costs one chunk of memory, and the record naming the
+ * file is written only once the last has arrived: until then nothing can
+ * fetch it. An upload abandoned halfway, or left by a client that goes, has
+ * its chunks deleted; if the server itself stops first, they expire.
+ *
+ * How large a file may be is the operator's to say, MAX_ATTACHMENT_MB in
+ * the .env, 25 MB if unset; clients are told at login.
  *
  * What is stored is opaque: every blob is encrypted by its uploader under a
  * key only the message naming it carries. So what this enforces is who may
@@ -28,7 +32,6 @@
 #include <QHash>
 #include <QString>
 #include <QVector>
-#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -42,8 +45,32 @@ namespace synapsys::controller {
     /** @brief Bytes per chunk, both ways. The last chunk of a blob may be shorter. */
     inline constexpr int kAttachmentChunkBytes = 256 * 1024;
 
-    /** @brief Largest blob: a 10 MB image plus its nonce and tag. */
-    inline constexpr qint64 kMaxAttachmentBytes = 10ll * 1024 * 1024 + 64;
+    /** @brief The largest file, in MB, when the .env does not say. */
+    inline constexpr int kDefaultMaxAttachmentMb = 25;
+
+    /** @brief The most MAX_ATTACHMENT_MB is taken to mean, whatever it says. */
+    inline constexpr int kMaxAttachmentMbCeiling = 4096;
+
+    /**
+     * @brief The largest file this server takes, from MAX_ATTACHMENT_MB.
+     *
+     * Read once. It is what clients are told at login, and it is the size of
+     * the file itself: what encryption adds on top is allowed for by
+     * maxAttachmentBlobBytes().
+     *
+     * @return Bytes.
+     */
+    qint64 maxAttachmentFileBytes();
+
+    /**
+     * @brief The largest blob: the largest file and what encrypting it adds.
+     *
+     * Generous rather than exact, a thousandth of the file and a few KB,
+     * so the server need not know how a client seals its files.
+     *
+     * @return Bytes.
+     */
+    qint64 maxAttachmentBlobBytes();
 
     /** @brief Most attachments one message may name. */
     inline constexpr int kMaxAttachmentsPerMessage = 10;
@@ -60,7 +87,7 @@ namespace synapsys::controller {
          */
         explicit AttachmentHandler(ServerContext& context);
 
-        /** @brief Gives back the memory of any upload left unfinished. */
+        /** @brief Deletes what arrived of any upload left unfinished. */
         ~AttachmentHandler();
 
         AttachmentHandler(const AttachmentHandler&) = delete;
@@ -77,7 +104,7 @@ namespace synapsys::controller {
         void handleBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief Takes the next chunk of an upload, storing the whole once complete.
+         * @brief Takes the next chunk of an upload, and records the file once the last is in.
          *
          * Chunks must come in order and at the announced size; anything else
          * abandons the upload.
@@ -112,13 +139,12 @@ namespace synapsys::controller {
             uint64_t recipient = 0;    ///< For a DM file, who it is for.
             uint64_t owner = 0;        ///< Who is sending it.
             qint64   size = 0;         ///< Announced size.
-            qint64   received = 0;     ///< Bytes that have actually arrived.
+            int      received = 0;     ///< Chunks stored so far, which is the index of the next.
             int      chunkCount = 0;   ///< How many chunks that makes.
             qint64   lastChunkMs = 0;  ///< When the last chunk came, for the idle limit.
-            QVector<QByteArray> chunks; ///< What has arrived, in order.
         };
 
-        /** @brief Drops an unfinished upload and gives its memory back. */
+        /** @brief Drops an unfinished upload and deletes what arrived of it. */
         void abandon(const QString& id);
 
         /** @brief Drops every upload of this connection's that has gone quiet. */
@@ -140,9 +166,6 @@ namespace synapsys::controller {
 
         /** @brief This connection's unfinished uploads, by attachment id. */
         QHash<QString, Upload> uploads_;
-
-        /** @brief Bytes actually held by every connection's unfinished uploads together. */
-        static std::atomic<qint64> stagedBytes_;
 
         /** @brief Bytes announced per user across every connection, and its lock. */
         static QHash<uint64_t, qint64> announcedByUser_;

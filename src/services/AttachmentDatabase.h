@@ -9,7 +9,8 @@
  *
  * Two collections, the same split GridFS makes: one document per attachment
  * and one per chunk, so fetching chunk n reads one document and no chunk is
- * near the 16 MB document limit. Both carry an expiry that a TTL index acts on:
+ * near the 16 MB document limit. Chunks are written as they arrive and the
+ * attachment's own document last, so a file is fetchable only once whole. Both carry an expiry that a TTL index acts on:
  * a channel upload that never gets sent, or a DM file its recipient never
  * collects, disappears on its own. Sending a channel message clears the expiry
  * of the files it names; they live until that message is deleted.
@@ -57,16 +58,35 @@ namespace synapsys::services {
         AttachmentDatabase();
 
         /**
-         * @brief Stores a whole attachment.
+         * @brief Stores one chunk of an upload still arriving.
          *
-         * The chunks go in first and the record last, so a half-written
-         * attachment is never visible to a fetch.
+         * Invisible to a fetch until finish() writes the record. The expiry
+         * is for a chunk nobody comes back for, one of an upload the server
+         * stopped in the middle of.
          *
-         * @param record What to store; its id must be unused.
-         * @param chunks The bytes, in order.
-         * @return false if the write failed; nothing is left behind if so.
+         * @param id The attachment.
+         * @param index Which chunk, from 0.
+         * @param data Its bytes.
+         * @param orphanedAt When it goes if the upload is never finished.
+         * @return false if the write failed.
          */
-        bool store(const AttachmentRecord& record, const QVector<QByteArray>& chunks);
+        bool putChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt);
+
+        /**
+         * @brief Writes the record of an upload whose chunks are all stored, which makes it fetchable.
+         *
+         * The chunks take the record's expiry, so they live exactly as long as it does.
+         *
+         * @param record What was uploaded; its id must be unused.
+         * @return false if the write failed; the chunks are deleted if so.
+         */
+        bool finish(const AttachmentRecord& record);
+
+        /**
+         * @brief Deletes the chunks of an upload that will not be finished.
+         * @param id The attachment.
+         */
+        void discard(const QString& id);
 
         /**
          * @brief Looks an attachment up.

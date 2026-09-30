@@ -1,5 +1,6 @@
 #include "AuthHandler.h"
 
+#include "AttachmentHandler.h"
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
@@ -99,6 +100,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     payload["channels"]    = ctx.messageController.structureFor(userId);
     // Whether the GIF picker can search, so it only credits KLIPY where KLIPY is there.
     payload["gifSearch"] = ctx.services.gifs.enabled();
+    // The largest file this server takes, so a client can say so before uploading.
+    payload["attachmentMaxBytes"] = maxAttachmentFileBytes();
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
