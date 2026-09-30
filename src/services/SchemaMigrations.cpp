@@ -454,6 +454,19 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                10,
+                "custom status",
+                {
+                    // Sealed like the bio, so TEXT: what is stored is longer
+                    // than what the user typed.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS custom_status TEXT DEFAULT NULL
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

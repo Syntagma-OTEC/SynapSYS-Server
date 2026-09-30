@@ -65,6 +65,9 @@ namespace synapsys::model {
         /** @brief Longest bio accepted, in characters. */
         static constexpr int kBioMaxLength = 190;
 
+        /** @brief Longest custom status accepted, in characters. */
+        static constexpr int kStatusMaxLength = 128;
+
         /**
          * @brief Author of messages kept from an account deleted without its metadata.
          *
@@ -144,11 +147,17 @@ namespace synapsys::model {
         /** @return The short text shown on the member card; empty for none. */
         QString bio()                const { return bio_; }
 
+        /** @return The one line shown under the name in the members list; empty for none. */
+        QString customStatus()       const { return customStatus_; }
+
         /** @return The hash naming the banner image, fetched like an avatar; empty for none. */
         QString bannerHash()         const { return bannerHash_; }
 
         /** @param v The bio, at most kBioMaxLength characters. */
         void setBio(const QString& v)            { bio_ = v; }
+
+        /** @param v The custom status, at most kStatusMaxLength characters. */
+        void setCustomStatus(const QString& v)   { customStatus_ = v; }
 
         /** @param v The banner's hash. */
         void setBannerHash(const QString& v)     { bannerHash_ = v; }
@@ -222,6 +231,7 @@ namespace synapsys::model {
             obj["dmMailboxOn"]= dmMailboxOn_;
             obj["mustChangePassword"] = mustChangePassword_;
             obj["bio"]        = bio_;
+            obj["customStatus"] = customStatus_;
             obj["bannerHash"] = bannerHash_;
             // backup codes and password are excluded from transport
             return obj;
@@ -251,6 +261,7 @@ namespace synapsys::model {
             u.dmMailboxOn_    = obj["dmMailboxOn"].toBool(true);
             u.mustChangePassword_ = obj["mustChangePassword"].toBool(false);
             u.bio_            = obj["bio"].toString();
+            u.customStatus_   = obj["customStatus"].toString();
             u.bannerHash_     = obj["bannerHash"].toString();
             return u;
         }
@@ -317,6 +328,9 @@ namespace synapsys::model {
 
         /** @brief Short text shown on the member card. */
         QString bio_;
+
+        /** @brief One line shown under the name in the members list. */
+        QString customStatus_;
 
         /** @brief Hash naming the banner image, served by the avatar fetch. */
         QString bannerHash_;

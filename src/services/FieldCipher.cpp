@@ -37,7 +37,7 @@ FieldCipher FieldCipher::fromEnvironment() {
     const std::string b64 = dotenv::config.get<std::string>("DATA_KEY_B64", "");
     if (b64.empty())
         throw std::runtime_error(
-            "DATA_KEY_B64 is not set. Usernames and bios are stored encrypted under it: "
+            "DATA_KEY_B64 is not set. Usernames, bios and statuses are stored encrypted under it: "
             "run './idKeygen --data-key' and add the line it prints to .env. "
             "Keep it with the database's backups; without it they cannot be read.");
 

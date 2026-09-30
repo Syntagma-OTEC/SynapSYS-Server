@@ -48,10 +48,10 @@ cmake --preset linux-release && cmake --build --preset linux-release
    - `SERVER_IDENTITY_SEED_B64` proves your server's identity to clients.
      Losing it means every client sees an identity-changed warning and has to
      re-trust you.
-   - `DATA_KEY_B64` is what usernames and bios are encrypted under in the
-     database. Keep a copy with your database backups: without it a backup
-     cannot be read, and neither can the database if the key is lost. Never
-     replace it on a server that has accounts.
+   - `DATA_KEY_B64` is what usernames, bios and statuses are encrypted under
+     in the database. Keep a copy with your database backups: without it a
+     backup cannot be read, and neither can the database if the key is lost.
+     Never replace it on a server that has accounts.
 
 2. **Configure `.env`** — copy `env.example` and fill it in.
 
@@ -91,7 +91,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MSG_DB_*` | — | MongoDB URI, database, collections |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
-| `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames and bios at rest. Secret, and needed to read any backup. |
+| `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames, bios and statuses at rest. Secret, and needed to read any backup. |
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
 | `MOTD` | `Welcome!` | Broadcast on login |

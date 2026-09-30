@@ -294,8 +294,9 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         avatar = normalized;
     }
 
-    // The member card's fields. A bio is text, bounded and stripped of
-    // control characters; a banner is an image, normalised like the avatar.
+    // The member card's fields. A bio and a custom status are text, bounded
+    // and stripped of control characters; a banner is an image, normalised
+    // like the avatar.
     UserDatabase::ProfileExtras extras;
     if (obj.contains("bio")) {
         QString bio = obj.value("bio").toString();
@@ -308,6 +309,18 @@ void AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             return;
         }
         extras.bio = bio;
+    }
+    if (obj.contains("customStatus")) {
+        // One line under a name: no control characters at all, line breaks included.
+        QString status = obj.value("customStatus").toString();
+        static const QRegularExpression anyControl(QStringLiteral("[\\x00-\\x1F\\x7F]"));
+        status.replace(anyControl, QStringLiteral(" "));
+        status = status.simplified();
+        if (status.size() > User::kStatusMaxLength) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "STATUS_TOO_LONG"}});
+            return;
+        }
+        extras.customStatus = status;
     }
     extras.clearBanner = obj.value("clearBanner").toBool(false);
     const QString banner = obj.value("banner").toString();

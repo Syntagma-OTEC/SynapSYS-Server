@@ -39,13 +39,15 @@ namespace synapsys::services {
      * @struct ProfileExtras
      * @brief The member-card fields a profile update may carry.
      *
-     * Each is "leave alone" unless set: a bio is written when present
-     * (empty clears it), a banner when non-empty, or removed on request.
+     * Each is "leave alone" unless set: a bio or a custom status is written
+     * when present (empty clears it), a banner when non-empty, or removed on
+     * request.
      * Outside UserDatabase so it is complete where the default argument
      * that takes it is declared.
      */
     struct ProfileExtras {
         std::optional<QString> bio;   ///< The new bio, if the request carried one.
+        std::optional<QString> customStatus; ///< The new custom status, if the request carried one.
         QString banner;               ///< The normalised banner, base64; empty for no change.
         bool clearBanner = false;     ///< true to remove the banner.
     };
@@ -594,7 +596,7 @@ namespace synapsys::services {
          * can log into or be shown as, which is the safe way to fail.
          *
          * @param query A query positioned on a users row that selected user_id.
-         * @param column "username" or "bio".
+         * @param column "username", "bio" or "custom_status".
          * @return The plain value.
          */
         QString openColumn(const QSqlQuery& query, const char* column) const;
@@ -611,7 +613,7 @@ namespace synapsys::services {
         std::condition_variable                    cv_;
         std::vector<std::string>                   connectionNames_;
 
-        /** @brief Seals usernames and bios; set once the .env is loaded. */
+        /** @brief Seals usernames, bios and custom statuses; set once the .env is loaded. */
         std::optional<FieldCipher>                 cipher_;
 
         /** @brief How many callers are currently blocked in acquire(). */

@@ -416,6 +416,7 @@ User UserDatabase::getUser(
                 dm_mailbox_on,
                 must_change_password,
                 bio,
+                custom_status,
                 banner_hash
             FROM users
             WHERE user_id = :user_id
@@ -441,6 +442,7 @@ User UserDatabase::getUser(
                 dm_mailbox_on,
                 must_change_password,
                 bio,
+                custom_status,
                 banner_hash
             FROM users
             WHERE (username_index = :idx OR account_id = :lookup)
@@ -492,6 +494,7 @@ User UserDatabase::getUser(
     user.setMustChangePassword(query.value("must_change_password").toBool());
 
     user.setBio(openColumn(query, "bio"));
+    user.setCustomStatus(openColumn(query, "custom_status"));
 
     user.setBannerHash(query.value("banner_hash").toString());
 
@@ -519,6 +522,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
             dm_mailbox_on,
             must_change_password,
             bio,
+            custom_status,
             banner_hash
         FROM users
         WHERE account_id = :account_id
@@ -559,6 +563,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
     user.setMustChangePassword(query.value("must_change_password").toBool());
 
     user.setBio(openColumn(query, "bio"));
+    user.setCustomStatus(openColumn(query, "custom_status"));
 
     user.setBannerHash(query.value("banner_hash").toString());
     return user;
@@ -595,6 +600,7 @@ std::vector<User> UserDatabase::getUsers() {
             created_at,
             is_active,
             bio,
+            custom_status,
             banner_hash
         FROM users
         ORDER BY user_id ASC
@@ -629,6 +635,7 @@ std::vector<User> UserDatabase::getUsers() {
 
 
         user.setBio(openColumn(query, "bio"));
+        user.setCustomStatus(openColumn(query, "custom_status"));
 
 
         user.setBannerHash(query.value("banner_hash").toString());
@@ -761,7 +768,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     // locked in between.
     QSqlQuery select(db);
     select.prepare(R"SQL(
-        SELECT user_id, username, profile_picture, hashed_password, bio, banner
+        SELECT user_id, username, profile_picture, hashed_password, bio, custom_status, banner
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
@@ -850,6 +857,15 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         } else {
             fields << "bio = ?";
             values << cipher_->seal(*extras.bio, "bio", rowId);
+        }
+    }
+
+    if (extras.customStatus && *extras.customStatus != openColumn(select, "custom_status")) {
+        if (extras.customStatus->isEmpty()) {
+            fields << "custom_status = NULL";
+        } else {
+            fields << "custom_status = ?";
+            values << cipher_->seal(*extras.customStatus, "custom_status", rowId);
         }
     }
 
@@ -1132,6 +1148,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
             created_at,
             is_active,
             bio,
+            custom_status,
             banner_hash
         FROM users
         WHERE user_id = :user_id
@@ -1181,6 +1198,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
         backupCodes
     );
     user.setBio(openColumn(query, "bio"));
+    user.setCustomStatus(openColumn(query, "custom_status"));
     user.setBannerHash(query.value("banner_hash").toString());
 
     return user;
@@ -1215,6 +1233,7 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
             created_at,
             is_active,
             bio,
+            custom_status,
             banner_hash
         FROM users
         WHERE user_id IN (%1)
@@ -1256,6 +1275,7 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
 
 
         user.setBio(openColumn(query, "bio"));
+        user.setCustomStatus(openColumn(query, "custom_status"));
 
 
         user.setBannerHash(query.value("banner_hash").toString());

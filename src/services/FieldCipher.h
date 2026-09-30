@@ -3,11 +3,11 @@
  * @brief Seals the personal columns of the users table at rest.
  * @author SashexSRB
  *
- * A username and a bio are what an account says about the person behind it,
- * so neither is stored as plain text: each is sealed with XChaCha20-Poly1305
- * under a key from the .env (DATA_KEY_B64), with the column and the row's
- * user id bound in, so a sealed value cannot be moved to another row or
- * column without failing to open.
+ * A username, a bio and a custom status are what an account says about the
+ * person behind it, so none is stored as plain text: each is sealed with
+ * XChaCha20-Poly1305 under a key from the .env (DATA_KEY_B64), with the
+ * column and the row's user id bound in, so a sealed value cannot be moved
+ * to another row or column without failing to open.
  *
  * Sealing uses a fresh random nonce, so the same name never seals to the same
  * text twice, and that means the database can no longer find an account by

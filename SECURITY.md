@@ -204,7 +204,7 @@ is what the software does, not a promise about any particular server.
 | What | How long | What for |
 |---|---|---|
 | Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your password, hashes of your unused backup codes, your recovery public key, when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
-| Your profile: avatar, banner and bio (encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
+| Your profile: avatar, banner, bio and status (bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
 | Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
@@ -220,7 +220,7 @@ marker of it, holding only the author's id, the channel and the time, which no
 client is ever sent. If the operator has turned on hard delete, there is no
 marker either.
 
-**Usernames and bios are encrypted in the database**, with
+**Usernames, bios and statuses are encrypted in the database**, with
 XChaCha20-Poly1305 under a key from the server's `.env` (`DATA_KEY_B64`), each
 value bound to its own column and row so it cannot be moved to another
 account. Finding an account by name at login goes through a keyed hash of the
