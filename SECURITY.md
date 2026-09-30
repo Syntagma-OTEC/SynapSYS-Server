@@ -113,6 +113,7 @@ random 32-byte master key:
 | `dm_history_<accountId>_<peer>.json` | Message history, if the conversation is not ephemeral |
 | `known_servers.json` | Pinned server identity keys (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
+| `wallpaper.jpg` | Your wallpaper, re-encoded when you chose it (not secret, not sealed) |
 
 The indirection matters: the password wraps the master key, and the master key
 seals everything else. Changing your password rewrites only the vault file.
@@ -146,14 +147,14 @@ cannot be used to learn who read a message, and in a DM the preview is as
 end-to-end encrypted as the rest. The site does see the sender's address,
 which is the one person who chose to share it; previews are never fetched in
 ephemeral conversations, or for local and non-https addresses, and can be
-turned off under Display → Link previews. A preview is only the sender's word
+turned off under Chat → Link previews. A preview is only the sender's word
 for what the page is, so the card shows the link's real host and opening it
 asks first.
 
 **Desktop notifications** are handed to your desktop's notification service,
 outside the encryption, and it may keep a history. A notification for a direct
 message therefore only ever says who wrote, never what; channel notifications
-show an excerpt unless you turn that off under Display → Notifications.
+show an excerpt unless you turn that off under Chat → Notifications.
 
 Conversations opened in **ephemeral mode** are never written to disk — they
 exist only in memory for the lifetime of the session. That means "not
