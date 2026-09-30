@@ -61,8 +61,9 @@ ciphertext and has no key material capable of decrypting it.
 - When the recipient is offline and has mailbox delivery enabled, the
   ciphertext is queued server-side and deleted once delivered. It is a queue,
   not a log — it drains to empty.
-- The server does learn **metadata**: who is messaging whom, when, and roughly
-  how much. This is not hidden.
+- The server does learn **metadata**: who is messaging whom, when, and how
+  large each message is. What it keeps of that, and for how long, is listed
+  under [What the server keeps](#what-the-server-keeps).
 
 ### Channel messages — the server CAN read them
 
@@ -162,6 +163,107 @@ persisted", not "cryptographically unrecoverable from RAM".
 
 ---
 
+## What the server keeps
+
+Encryption covers what is said, not the facts around it: to deliver a message
+at all, a server has to know who sent it, who it is for and when. This is the
+complete list of what a SynapSYS server stores, how long it keeps it, and what
+it is for.
+
+It describes the server as shipped. An operator runs their own copy and can
+change it, keep database backups for as long as they like, or record traffic
+at the network level, and none of that is visible from outside. What follows
+is what the software does, not a promise about any particular server.
+
+### Kept until deleted
+
+| What | How long | What for |
+|---|---|---|
+| Your account: user id, account id, username, an Argon2 hash of your password, hashes of your unused backup codes, your recovery public key, when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
+| Your profile: avatar, banner and bio | Until you change it, or the account is deleted | Shown to every account on the server |
+| The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
+| Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
+| Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
+| Channel messages: text, author, channel, time sent, whether and when it was edited, and whom it mentions | Until the message is deleted | Channel history |
+| Channel attachments: the encrypted file, who uploaded it, its size and the message it belongs to | Until the message is deleted | Channel history. The file's key travels in the message text, so the server can open a channel attachment just as it can read the message |
+| Channels, categories, roles and their permissions | Until deleted | The server's structure |
+| Invite codes: the code, when it was made and when it expires, and the username that used it | 30 days after it expires | So that a code works once. Who made a code is not stored, only logged (see below) |
+
+Editing a message replaces its text; the earlier version is not kept. Deleting
+one wipes its text and its attachments and leaves a marker with the author,
+channel and time, so the conversation around it keeps its shape. If the
+operator has turned on hard delete, the marker goes as well.
+
+### Kept until delivered
+
+| What | How long | What for |
+|---|---|---|
+| A direct message sent while you were offline: the ciphertext, sender, recipient, time sent, and the ratchet header needed to decrypt it | Until your client next connects and collects it, then deleted. It does not otherwise expire | Delivering it when you are back. At most 1,000 wait per account |
+| Conversation requests, acceptances, declines, edits, deletions and endings sent while you were offline | Until delivered. A new request from the same person replaces the old one | The same |
+| A direct-message attachment: the encrypted file, who sent it, who may fetch it, and its size | Until the recipient has fetched it, or 30 days if they never do | The same. The server has no key for it |
+| An upload that never made it into a message | One hour | Files are uploaded before the message that carries them is sent |
+
+With mailbox delivery turned off, no direct message waits for you: one sent
+while you are offline is refused, and the sender is told. Ephemeral
+conversations use the mailbox like any other; ephemeral means your client
+never writes them to disk, and a waiting message is ciphertext either way.
+
+### Held in memory only
+
+Gone when you disconnect or, at the latest, when the server restarts. None of
+it is written to disk or to the log.
+
+- **Your IP address.** It is used to cap connections per address and to slow
+  down guessing at passwords, invite codes and recovery. Attempts are
+  counted per address and per username, and a lockout lasts until it runs out
+  or the server restarts.
+- **Presence and typing.** Who is online is shown to every account, and who is
+  typing to everyone who can see that channel. Neither is recorded: there is
+  no "last seen" time and no login history.
+- **Direct messages to someone who is online** pass straight through as
+  ciphertext and are not stored.
+- **GIF searches.** The server asks KLIPY on your behalf, so KLIPY sees the
+  server's address and the search words, never yours. Results are cached for
+  ten minutes, without a record of who searched.
+
+### Never on the server
+
+- **What you have read.** Your client keeps its place in each channel on your
+  own device and asks the server only for what is newer, so the server does
+  not know what you have read. There are no read receipts.
+- **Link previews.** The sender's client fetches them; the server never
+  contacts the linked site.
+- **Your direct-message history and private keys.** They stay on your device,
+  as listed under [What is stored on your own device](#what-is-stored-on-your-own-device).
+
+### The log
+
+The server prints a log to its console, and writes it to a file only if the
+operator sets `LOG_FILE`, which is empty by default. The file is rotated by
+size (16 MB, keeping five older files, unless configured otherwise), so how
+far back it reaches depends on how busy the server is. It records:
+
+- each login, by username;
+- moderation actions, role changes and new invite codes, with who made them;
+- errors, which can name the account ids involved, such as the two sides of
+  a direct message that could not be held.
+
+It never records message text, direct-message ciphertext, passwords or IP
+addresses.
+
+### When things are deleted
+
+- **An account** is deleted by someone holding the Delete Accounts permission.
+  There is no way yet to delete your own, so ask the operator. Deleting it
+  removes the account, profile, roles, public keys, conversation pairs and
+  anything waiting in its mailboxes. Messages it wrote in channels stay, under
+  its user id, until they are deleted themselves.
+- **A channel** disappears from the server's structure when deleted, but its
+  messages currently stay in the database, out of reach of every client,
+  until the operator removes them.
+
+---
+
 ## Server identity and trust
 
 Each server has a long-term Ed25519 identity key and signs a client-supplied
@@ -212,9 +314,12 @@ device you were logged in on when you generated them, so the new codes can only
 restore direct messages there. On any other device a recovery still starts from
 an empty vault - there is no cross-device sync of DM history.
 
-**Metadata is not protected.** Who talks to whom, when, how often, presence,
-and channel membership are all visible to the server. Every account's roles are
-visible to every other account.
+**Metadata is not protected.** Encryption hides what is said, not who says it
+to whom. The server knows every account, who has a direct conversation with
+whom, when each message is sent and how large it is, who is online, and who
+holds which role. Presence and roles are visible to every other account as
+well. What is kept, for how long and why is listed in full under
+[What the server keeps](#what-the-server-keeps).
 
 ---
 
