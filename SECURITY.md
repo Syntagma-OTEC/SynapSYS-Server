@@ -139,6 +139,17 @@ both paths behave like the seed phrase. Generating a new set of codes from
 Settings -> Profile & Settings -> Security fixes that: the wraps are written from the fresh codes,
 and backup-code recovery starts preserving messages from then on.
 
+**Link previews** are fetched by the sender's client when a link is pasted,
+and travel inside the message: title, description and a picture, the picture as
+an ordinary encrypted attachment. Readers never contact the site, so a link
+cannot be used to learn who read a message, and in a DM the preview is as
+end-to-end encrypted as the rest. The site does see the sender's address,
+which is the one person who chose to share it; previews are never fetched in
+ephemeral conversations, or for local and non-https addresses, and can be
+turned off under Display → Link previews. A preview is only the sender's word
+for what the page is, so the card shows the link's real host and opening it
+asks first.
+
 **Desktop notifications** are handed to your desktop's notification service,
 outside the encryption, and it may keep a history. A notification for a direct
 message therefore only ever says who wrote, never what; channel notifications
