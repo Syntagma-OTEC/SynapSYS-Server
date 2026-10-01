@@ -239,9 +239,38 @@ namespace synapsys::services {
         bool setDefaultChannel(uint64_t id);
 
         /**
+         * @brief The categories with their channels, both in the order they are shown.
+         *
+         * In the order their positions give, and by age where positions tie or
+         * are missing, as on a database from before there were any.
+         *
          * @return QJsonArray representing channels and categories.
          */
         QJsonArray getChannelStructure();
+
+        /**
+         * @struct LayoutCategory
+         * @brief One category of a new layout, with its channels in order.
+         */
+        struct LayoutCategory {
+            uint64_t id = 0;                ///< The category.
+            std::vector<uint64_t> channels; ///< Its channels, top first.
+        };
+
+        /**
+         * @brief Puts the categories and channels in a new order, moving channels between categories.
+         *
+         * What the layout names comes first, in its order. A category it
+         * leaves out follows the ones it names, and a channel it leaves out
+         * stays in its category, after the ones named there, both in the order
+         * they had: those are the ones the sender could not see, or ones made
+         * since it last looked.
+         *
+         * @param layout The categories in order, each with its channels.
+         * @param error Set to a short reason when refused.
+         * @return false, with nothing written, if an id is unknown or named twice.
+         */
+        bool applyLayout(const std::vector<LayoutCategory>& layout, QString& error);
 
         /**
          * @return Default channel ID.

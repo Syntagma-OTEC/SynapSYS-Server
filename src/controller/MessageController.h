@@ -39,6 +39,7 @@ namespace synapsys::controller {
         SetDefaultChannel,
         SetPermissions,
         ClearPermissions,
+        SetLayout,
         Unknown
     };
 
@@ -143,7 +144,9 @@ namespace synapsys::controller {
          *
          * Only the channels they may view, each carrying the permission set
          * they hold there and the overwrites on it; a category with nothing
-         * visible in it is left out. Keys ride along with the channels, so a
+         * visible in it is left out, unless it has no channels at all and the
+         * user manages channels or permissions, who has to see it to fill it,
+         * and may view it. Keys ride along with the channels, so a
          * hidden channel's key never reaches someone who may not read it.
          *
          * @param userId The account the tree is for.
@@ -157,6 +160,19 @@ namespace synapsys::controller {
          * @return The category id, or 0 for an unknown channel.
          */
         uint64_t categoryOf(uint64_t channelId);
+
+        /**
+         * @brief Whether a user's channel tree shows a category.
+         *
+         * As structureFor() decides it: a channel in it they may view, or,
+         * when it has none at all, sight of the category itself and the
+         * right to manage channels or permissions.
+         *
+         * @param userId The account.
+         * @param categoryId The category.
+         * @return true if it is in their tree.
+         */
+        bool showsCategory(uint64_t userId, uint64_t categoryId);
 
         /**
          * @brief Whether a user may view a channel.
@@ -378,6 +394,7 @@ namespace synapsys::controller {
                 { "set_default_channel",    ChannelOpType::SetDefaultChannel},
                 { "set_permissions",        ChannelOpType::SetPermissions   },
                 { "clear_permissions",      ChannelOpType::ClearPermissions },
+                { "set_layout",             ChannelOpType::SetLayout        },
             };
 
             return mapping.value(typeStr, ChannelOpType::Unknown);
@@ -449,5 +466,18 @@ namespace synapsys::controller {
          * @retval false Failure.
          */
         bool applySetDefaultChannel(const QJsonObject& op, QString& error);
+
+        /**
+         * @brief Puts categories and channels in the order a layout gives, moving channels between categories.
+         *
+         * Who may move what is decided before the batch runs; this checks the
+         * shape and that every id is real. See MessageDatabase::applyLayout().
+         *
+         * @param op Operation JSON object: layout, an array of {category, channels}.
+         * @param mappings Temporary-to-real ID mapping, for items made earlier in the batch.
+         * @param error Output error message if the operation fails.
+         * @return false on failure, with nothing moved.
+         */
+        bool applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error);
     };
 }

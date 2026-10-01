@@ -105,6 +105,14 @@ channel.** A holder of both can allow a role below their own into a private
 channel and then give themselves that role. Give that pair only to people you
 would let read everything.
 
+**Moving a channel to another category is a permission change.** A channel
+takes on its category's permissions, so moving it out of a private category
+can open it to everyone. The server treats such a move like editing those
+permissions by hand: it needs Manage Permissions as well as Manage Channels,
+sight of the channel and of where it goes, and the mover must hold every
+permission the move changes. Putting channels in order within a category
+needs Manage Channels only.
+
 ### What is stored on your own device
 
 Under your user data directory, sealed at rest with XSalsa20-Poly1305 under a

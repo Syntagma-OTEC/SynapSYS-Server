@@ -123,6 +123,33 @@ namespace {
         return msg;
     }
 
+    /** @brief Categories and channels in the order they are shown. */
+    mongocxx::options::find shownOrder() {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("position", 1), kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        return opts;
+    }
+
+    /**
+     * @brief The position after the last of a collection's documents that match.
+     *
+     * Documents from before positions existed have none and sort first, so a
+     * new one goes after them as well.
+     */
+    template <typename Collection>
+    int64_t nextPosition(Collection& coll, const bsoncxx::document::view& filter) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("position", -1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        if (auto last = coll.find_one(filter, opts))
+            if (auto e = last->view()["position"]; e && e.type() == bsoncxx::type::k_int64)
+                return e.get_int64().value + 1;
+        return 0;
+    }
+
     uint32_t generateChannelKey() {
         uint32_t key;
         randombytes_buf(&key, sizeof(key));
@@ -458,6 +485,7 @@ uint64_t MessageDatabase::createCategory(const std::string& name) {
         auto doc = make_document(
             kvp("_id",        asB64(newId)),
             kvp("name",       name),
+            kvp("position",   bsoncxx::types::b_int64{nextPosition(coll, make_document().view())}),
             kvp("created_at", now())
         );
         if (!coll.insert_one(doc.view()))
@@ -475,14 +503,17 @@ uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& 
         uint32_t channelKey = 0;
         randombytes_buf(&channelKey, sizeof(channelKey));
 
+        auto channels = db["channels"];
+        const int64_t position = nextPosition(channels, make_document(kvp("categoryId", asB64(categoryId))).view());
         auto doc = make_document(
             kvp("_id",        asB64(newId)),
             kvp("categoryId", asB64(categoryId)),
             kvp("name",       name),
             kvp("key",        asB64(channelKey)),
+            kvp("position",   bsoncxx::types::b_int64{position}),
             kvp("created_at", now())
         );
-        if (!db["channels"].insert_one(doc.view()))
+        if (!channels.insert_one(doc.view()))
             throw std::runtime_error("Failed to insert channel.");
         return newId;
     });
@@ -628,14 +659,14 @@ uint64_t MessageDatabase::getDefaultChannelId() {
 QJsonArray MessageDatabase::getChannelStructure() {
     return withDb(*pool_, dbName(), [&](auto db) {
         QJsonArray catArray;
-        for (const auto& catDoc : db["categories"].find({})) {
+        for (const auto& catDoc : db["categories"].find({}, shownOrder())) {
             QJsonObject catObj;
             catObj["id"]   = getIdStr(catDoc);
             catObj["name"] = getStr(catDoc, "name");
 
             QJsonArray chArray;
             auto chFilter = make_document(kvp("categoryId", catDoc["_id"].get_int64()));
-            for (const auto& chDoc : db["channels"].find(chFilter.view())) {
+            for (const auto& chDoc : db["channels"].find(chFilter.view(), shownOrder())) {
                 QJsonObject chObj;
                 chObj["id"]   = getIdStr(chDoc);
                 chObj["name"] = getStr(chDoc, "name");
@@ -647,6 +678,83 @@ QJsonArray MessageDatabase::getChannelStructure() {
             catArray.append(catObj);
         }
         return catArray;
+    });
+}
+
+bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QString& error) {
+    return withDb(*pool_, dbName(), [&](auto db) -> bool {
+        // As things stand, in the order they are shown, with where each is now.
+        const auto positionOf = [](const bsoncxx::document::view& doc) -> int64_t {
+            if (auto e = doc["position"]; e && e.type() == bsoncxx::type::k_int64) return e.get_int64().value;
+            return -1;
+        };
+        std::vector<uint64_t> categories;
+        QHash<uint64_t, int64_t> categoryPosition;
+        for (const auto& doc : db["categories"].find({}, shownOrder())) {
+            categories.push_back(getU64(doc, "_id"));
+            categoryPosition.insert(categories.back(), positionOf(doc));
+        }
+        std::vector<std::pair<uint64_t, uint64_t>> channels; // id, category
+        QHash<uint64_t, int64_t> channelPosition;
+        for (const auto& doc : db["channels"].find({}, shownOrder())) {
+            channels.emplace_back(getU64(doc, "_id"), getU64(doc, "categoryId"));
+            channelPosition.insert(channels.back().first, positionOf(doc));
+        }
+
+        const QSet<uint64_t> knownCategories(categories.begin(), categories.end());
+        QHash<uint64_t, uint64_t> categoryOfChannel;
+        for (const auto& [id, category] : channels) categoryOfChannel.insert(id, category);
+
+        // All of it checked before anything is written: an id that does not
+        // exist, or one named twice, would leave a half-moved tree.
+        QSet<uint64_t> namedCategories, namedChannels;
+        for (const LayoutCategory& entry : layout) {
+            if (!knownCategories.contains(entry.id) || namedCategories.contains(entry.id)) {
+                error = QString("Layout names category %1 that does not exist or twice").arg(entry.id);
+                return false;
+            }
+            namedCategories.insert(entry.id);
+            for (uint64_t channel : entry.channels) {
+                if (!categoryOfChannel.contains(channel) || namedChannels.contains(channel)) {
+                    error = QString("Layout names channel %1 that does not exist or twice").arg(channel);
+                    return false;
+                }
+                namedChannels.insert(channel);
+            }
+        }
+
+        std::vector<uint64_t> categoryOrder;
+        QHash<uint64_t, std::vector<uint64_t>> channelOrder;
+        for (const LayoutCategory& entry : layout) {
+            categoryOrder.push_back(entry.id);
+            channelOrder[entry.id] = entry.channels;
+        }
+        for (uint64_t category : categories)
+            if (!namedCategories.contains(category)) categoryOrder.push_back(category);
+        for (const auto& [id, category] : channels)
+            if (!namedChannels.contains(id)) channelOrder[category].push_back(id);
+
+        // Only what is somewhere else now is written, so moving one channel
+        // costs a few writes rather than one for every channel there is.
+        auto categoryColl = db["categories"];
+        auto channelColl  = db["channels"];
+        for (size_t i = 0; i < categoryOrder.size(); ++i) {
+            const uint64_t category = categoryOrder[i];
+            const int64_t position = static_cast<int64_t>(i);
+            if (categoryPosition.value(category) != position)
+                categoryColl.update_one(idFilter(category).view(), make_document(kvp("$set", make_document(
+                    kvp("position", bsoncxx::types::b_int64{position})))).view());
+            const std::vector<uint64_t> inCategory = channelOrder.value(category);
+            for (size_t j = 0; j < inCategory.size(); ++j) {
+                const uint64_t channel = inCategory[j];
+                const int64_t channelAt = static_cast<int64_t>(j);
+                if (categoryOfChannel.value(channel) == category && channelPosition.value(channel) == channelAt) continue;
+                channelColl.update_one(idFilter(channel).view(), make_document(kvp("$set", make_document(
+                    kvp("categoryId", asB64(category)),
+                    kvp("position", bsoncxx::types::b_int64{channelAt})))).view());
+            }
+        }
+        return true;
     });
 }
 

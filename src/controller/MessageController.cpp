@@ -16,6 +16,17 @@ using namespace synapsys::model;
 namespace {
     /** @brief Longest name a channel or category may have. */
     constexpr int kMaxItemNameLength = 100;
+
+    /**
+     * @brief The real id an operation names, a client id from earlier in the batch included.
+     * @return 0 if it is neither a number nor a client id already resolved.
+     */
+    uint64_t resolveItemId(const QString& idStr, const QHash<QString, uint64_t>& mappings) {
+        if (idStr.startsWith(QLatin1String("temp-"))) return mappings.value(idStr, 0);
+        bool ok = false;
+        const uint64_t id = idStr.toULongLong(&ok);
+        return ok ? id : 0;
+    }
 }
 
 // Constructor for MessageController
@@ -48,6 +59,22 @@ void MessageController::refreshChannelCache() {
 uint64_t MessageController::categoryOf(uint64_t channelId) {
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     return channelCategory_.value(channelId, 0);
+}
+
+bool MessageController::showsCategory(uint64_t userId, uint64_t categoryId) {
+    if (!roles_ || categoryId == 0) return false;
+    std::vector<uint64_t> channels;
+    {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it)
+            if (*it == categoryId) channels.push_back(it.key());
+    }
+    for (uint64_t channel : channels)
+        if (hasPermission(roles_->channelPermissions(userId, channel, categoryId), ViewChannel)) return true;
+    if (!channels.empty()) return false;
+    const quint64 serverPerms = roles_->serverPermissions(userId);
+    const bool manages = hasPermission(serverPerms, ManagePermissions) || hasPermission(serverPerms, ManageChannels);
+    return manages && hasPermission(roles_->channelPermissions(userId, 0, categoryId), ViewChannel);
 }
 
 bool MessageController::canView(uint64_t userId, uint64_t channelId) {
@@ -152,6 +179,12 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
             case ChannelOpType::SetPermissions:
             case ChannelOpType::ClearPermissions:
                 if (!applyPermissionOp(op, outTempToReal, opType == ChannelOpType::ClearPermissions, outError)) {
+                    return false;
+                }
+                break;
+
+            case ChannelOpType::SetLayout:
+                if (!applySetLayout(op, outTempToReal, outError)) {
                     return false;
                 }
                 break;
@@ -386,6 +419,33 @@ bool MessageController::applySetDefaultChannel(const QJsonObject& op, QString& e
     return true;
 };
 
+bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error) {
+    if (!op["layout"].isArray()) {
+        error = "Missing layout in set_layout";
+        return false;
+    }
+    std::vector<services::MessageDatabase::LayoutCategory> layout;
+    for (const QJsonValue& entryVal : op["layout"].toArray()) {
+        const QJsonObject entry = entryVal.toObject();
+        services::MessageDatabase::LayoutCategory category;
+        category.id = resolveItemId(entry["category"].toString(), mappings);
+        if (category.id == 0 || !entry["channels"].isArray()) {
+            error = "Layout entry without a known category or a channel list";
+            return false;
+        }
+        for (const QJsonValue& ch : entry["channels"].toArray()) {
+            const uint64_t id = resolveItemId(ch.toString(), mappings);
+            if (id == 0) {
+                error = "Layout names a channel that is not known";
+                return false;
+            }
+            category.channels.push_back(id);
+        }
+        layout.push_back(std::move(category));
+    }
+    return msgDb.applyLayout(layout, error);
+}
+
 uint64_t MessageController::getDefaultChannelId() {
     return msgDb.getDefaultChannelId();
 }
@@ -418,7 +478,12 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
             visible.append(ch);
         }
-        if (visible.isEmpty()) continue;
+        // An empty category is shown to whoever may fill it and could see
+        // what they put there. One whose channels are all hidden stays out,
+        // name and all.
+        const bool empty = cat["channels"].toArray().isEmpty();
+        if (visible.isEmpty()
+            && !(empty && manages && hasPermission(roles_->channelPermissions(userId, 0, catId), ViewChannel))) continue;
 
         cat["channels"]   = visible;
         cat["overwrites"] = manages ? roles_->overwritesJson(catId, true) : QJsonArray();
