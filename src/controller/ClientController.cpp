@@ -1,6 +1,7 @@
 #include "ClientController.h"
 #include "../network/SecureProtocol.h"
 
+#include "../utils/AuthUtils.h"
 #include "../utils/SocketUtils.h"
 
 #include <QByteArray>
@@ -264,6 +265,12 @@ bool ClientController::consumeFrames() {
             dispatch(req.header.magic, decrypted.toStdString());
         } catch (const services::PoolTimeout& e) {
             // Transient: the pool is saturated, not the request's fault.
+            qWarning().nospace()
+                << "Handler for magic 0x" << Qt::hex << req.header.magic
+                << Qt::dec << " on socket " << socket << " gave up: " << e.what();
+            replyFailed(req.header.magic, "SERVER_BUSY");
+        } catch (const synapsys::auth_detail::HashGateBusy& e) {
+            // Every password hashing slot stayed taken: as transient as the pool.
             qWarning().nospace()
                 << "Handler for magic 0x" << Qt::hex << req.header.magic
                 << Qt::dec << " on socket " << socket << " gave up: " << e.what();

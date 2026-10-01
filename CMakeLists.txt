@@ -28,28 +28,17 @@ option(BUILD_TOOLS "Build the tools/ helper executables (e.g. idKeygen)" ON)
 # ---------------------------------------------------------------------------
 # Compiler warnings & hardening
 #
-# Warnings apply to every config. The hardening flags are only meaningful in
-# optimized builds. This target is Linux-only, so - unlike the Qt client's
-# CMakeLists, which has to skip these on Windows - RELRO/BIND_NOW are always
-# applicable here.
+# Warnings apply to every config. The hardening flags, and why each is there,
+# are in cmake/Hardening.cmake; each one is checked against the toolchain, so
+# GCC and Clang, glibc and musl, x86 and ARM all get what they support.
 # ---------------------------------------------------------------------------
 add_compile_options(-Wall -Wextra -Wpedantic)
+include(Hardening)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # Position-independent everywhere, so ASLR applies to the executable
-    # itself and not only to the libraries it loads.
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-    add_compile_options(-Wformat -Werror=format-security)
-    add_compile_options($<$<CONFIG:Release,RelWithDebInfo>:-fstack-protector-strong>)
-    add_compile_options($<$<CONFIG:Release,RelWithDebInfo>:-fstack-clash-protection>)
-    add_compile_definitions($<$<CONFIG:Release,RelWithDebInfo>:_FORTIFY_SOURCE=2>)
-    add_compile_definitions($<$<CONFIG:Release,RelWithDebInfo>:_GLIBCXX_ASSERTIONS>)
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i[3-6]86")
-        add_compile_options($<$<CONFIG:Release,RelWithDebInfo>:-fcf-protection=full>)
-    endif()
-    add_link_options($<$<CONFIG:Release,RelWithDebInfo>:-Wl,-z,relro,-z,now,-z,noexecstack>)
-    add_link_options($<$<CONFIG:Release,RelWithDebInfo>:-pie>)
-endif()
+# A driver or library installed outside the system's own directories
+# (mongo-cxx-driver built from source into /usr/local/lib64, say, which
+# Fedora does not search) stays findable from the installed binary.
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 
 if(ENABLE_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
     include(CheckIPOSupported)
@@ -64,7 +53,13 @@ endif()
 # ---------------------------------------------------------------------------
 # Dependencies
 # ---------------------------------------------------------------------------
-find_package(Qt6 REQUIRED COMPONENTS Core Network Sql Gui)
+# 6.8 is the oldest Qt this is built and tested against.
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql Gui)
+
+# The wide-character ncurses: the console prints the server name, the MOTD
+# and log lines as UTF-8, which the narrow library shows as M- escapes.
+set(CURSES_NEED_NCURSES TRUE)
+set(CURSES_NEED_WIDE TRUE)
 find_package(Curses REQUIRED)
 find_package(Sodium REQUIRED)
 find_package(MongoCxx REQUIRED)
@@ -176,6 +171,12 @@ install(FILES assets/icon.png assets/user.png
         DESTINATION assets)
 
 install(FILES packaging/linux/env.example
+        DESTINATION .)
+
+# The operator's manual: every .env setting, the console commands, roles and
+# migrations. The package is meant to be run from where it is unpacked, so the
+# manual belongs next to the binary it describes.
+install(FILES README.md SECURITY.md
         DESTINATION .)
 
 # AGPL-3.0 6 requires our own licence text to accompany the binary, and

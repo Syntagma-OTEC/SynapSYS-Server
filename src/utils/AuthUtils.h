@@ -78,14 +78,26 @@ namespace synapsys::auth_detail {
     };
 
     /**
+     * @class HashGateBusy
+     * @brief Thrown when no slot came free in time.
+     *
+     * Its own type so that a caller can answer "busy, try again", which it
+     * is, rather than "server error", which it is not.
+     */
+    class HashGateBusy : public std::runtime_error {
+    public:
+        HashGateBusy() : std::runtime_error("Password hashing is saturated; try again shortly") {}
+    };
+
+    /**
      * @struct HashSlot
      * @brief Holds a gate slot for the life of one computation.
-     * @throws std::runtime_error if no slot came free in time.
+     * @throws HashGateBusy if no slot came free in time.
      */
     struct HashSlot {
         HashSlot() {
             if (!HashGate::instance().acquire())
-                throw std::runtime_error("Password hashing is saturated; try again shortly");
+                throw HashGateBusy();
         }
         ~HashSlot() { HashGate::instance().release(); }
         HashSlot(const HashSlot&) = delete;
@@ -99,7 +111,8 @@ namespace synapsys::auth_detail {
  *        Call this on registration before inserting into the database.
  * @param transportHash The SHA-256 hash received from the client.
  * @return Argon2 hash string safe for database storage.
- * @throws std::runtime_error if hashing fails or too many hashes are already running.
+ * @throws HashGateBusy if too many hashes are already running.
+ * @throws std::runtime_error if hashing fails.
  */
 inline std::string hashPassword(const std::string& transportHash) {
     if (sodium_init() < 0)
@@ -124,7 +137,7 @@ inline std::string hashPassword(const std::string& transportHash) {
  * @param transportHash The SHA-256 hash received from the client.
  * @param storedArgon2Hash The Argon2 hash retrieved from the database.
  * @return true if the password matches, false otherwise.
- * @throws std::runtime_error if too many verifications are already running.
+ * @throws HashGateBusy if too many verifications are already running.
  */
 inline bool validateUser(const std::string& transportHash, const std::string& storedArgon2Hash) {
     if (sodium_init() < 0)

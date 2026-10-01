@@ -1,23 +1,96 @@
 # Building & Packaging (server)
 
-Linux-only. Two presets: `linux-debug`, `linux-release`.
+Linux only, on glibc or musl, with GCC or Clang.
+
+| Preset                | What it does                         |
+|-----------------------|--------------------------------------|
+| `linux-release`       | Optimized build with the default C++ compiler |
+| `linux-debug`         | Same, unoptimized, for debugging     |
+| `linux-clang-release` | Optimized build with Clang           |
+| `linux-clang-debug`   | Same, unoptimized                    |
+
+List them any time with `cmake --list-presets`.
+
+## Requirements
+
+- CMake 3.21 or newer, and Ninja
+- A C++17 compiler: GCC or Clang
+- Qt 6.8 or newer: Core, Gui, Network, Sql, and at runtime its MySQL/MariaDB
+  driver plugin (QMYSQL)
+- libsodium
+- ncurses, the wide-character build (`ncursesw`)
+- The MongoDB C++ driver, mongocxx/bsoncxx 4.x (tested with 4.3.1)
+- pkg-config
+
+Configure stops early if Qt is older than 6.8. Debian 13, Ubuntu 25.04,
+Fedora 42, Alpine 3.22 and later all have it. Ubuntu 24.04 LTS and Debian 12
+ship Qt 6.4, which is too old.
 
 ## Dependencies
 
+**Arch / Arch-based (pacman)**
+
 ```bash
-sudo apt install cmake ninja-build qt6-base-dev libqt6sql6-mysql \
-                  libncurses-dev libsodium-dev pkg-config
+sudo pacman -S --needed cmake ninja pkgconf qt6-base mariadb-libs \
+                         libsodium ncurses mongo-cxx-driver
 ```
 
-**MongoDB C++ driver (mongocxx/bsoncxx)** isn't packaged in the default Ubuntu
-repos, so it needs to come from somewhere else - either built from source
-(https://www.mongodb.com/docs/languages/cpp/cpp-driver/current/installation/)
-or, if you're already running the old CMakeLists successfully, whatever
-you've got installed already will keep working: `cmake/FindMongoCxx.cmake`
-tries pkg-config first, then falls back to the same manual search
-(`/usr/include/mongocxx/v_noabi`, `/usr/lib`) the old CMakeLists hardcoded.
-If your install lives somewhere else entirely, point at it with
-`-DMONGOCXX_ROOT_DIR=/path/to/install`.
+`qt6-base` contains the QMYSQL plugin; `mariadb-libs` is what it loads.
+
+**Debian 13 / Ubuntu 25.04 and later (apt)**
+
+```bash
+sudo apt install cmake ninja-build pkg-config qt6-base-dev libqt6sql6-mysql \
+                  libsodium-dev libncurses-dev
+```
+
+**Fedora (dnf)**
+
+```bash
+sudo dnf install cmake ninja-build pkgconf qt6-qtbase-devel qt6-qtbase-mysql \
+                  libsodium-devel ncurses-devel
+```
+
+**Alpine 3.22 and later (apk)**
+
+```bash
+sudo apk add build-base cmake samurai pkgconf qt6-qtbase-dev qt6-qtbase-mysql \
+             libsodium-dev ncurses-dev openssl-dev zlib-dev
+```
+
+Add `clang` to any of these to build with Clang.
+
+### The MongoDB C++ driver
+
+Arch packages a current one. Debian, Ubuntu and Fedora either do not package
+it or package an older major version; Alpine does not package it at all.
+Building it from source is the same everywhere. Version 4.3.1 needs version
+2.3 or newer of the C driver, so build that first:
+
+```bash
+wget https://github.com/mongodb/mongo-c-driver/releases/download/2.3.0/mongo-c-driver-2.3.0.tar.gz
+tar xzf mongo-c-driver-2.3.0.tar.gz && cd mongo-c-driver-2.3.0
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DBUILD_TESTING=OFF
+cmake --build build && sudo cmake --install build
+cd ..
+
+wget https://github.com/mongodb/mongo-cxx-driver/releases/download/r4.3.1/mongo-cxx-driver-r4.3.1.tar.gz
+tar xzf mongo-cxx-driver-r4.3.1.tar.gz && cd mongo-cxx-driver-r4.3.1
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_VERSION=4.3.1 -DENABLE_TESTS=OFF -DBUILD_TESTING=OFF
+cmake --build build && sudo cmake --install build
+```
+
+`-DBUILD_VERSION` is needed when building from the release tarball, which has
+no git history to work the version out from. Both install into `/usr/local`.
+
+`cmake/FindMongoCxx.cmake` finds the driver through its own CMake package
+first, then pkg-config, then a manual search. For an install somewhere else
+entirely, point at it with `-DMONGOCXX_ROOT_DIR=/path/to/prefix`. The
+installed server binary keeps a run path to wherever the driver was linked
+from, so a driver in `/usr/local/lib64`, which Fedora does not search, is
+still found when the server starts.
 
 ## Build
 
@@ -26,46 +99,108 @@ cmake --preset linux-release
 cmake --build --preset linux-release -j$(nproc)
 ```
 
-This copies `assets/` and a starter `.env` (from `env.example`) next
-to the binary, same as before - edit `build/linux-release/.env` before
-running.
+This copies `assets/` and, if there is none yet, a starter `.env` (from
+`env.example`) next to the binary. Edit `build/linux-release/.env` before
+running. An existing `.env` is never overwritten.
 
-## Package & install
+Run the unit tests with `./runtest.sh` (debug preset) or
+`./runtest.sh linux-release`.
+
+### With Clang
+
+```bash
+cmake --preset linux-clang-release
+cmake --build --preset linux-clang-release -j$(nproc)
+```
+
+Or pass `-DCMAKE_CXX_COMPILER=clang++` to any configure. Two things to know:
+
+- Clang must use the same C++ standard library as Qt and the MongoDB driver
+  were built with, which is libstdc++ on every common distribution, and
+  Clang's default there. Don't add `-stdlib=libc++` unless Qt and the driver
+  were built with libc++ too.
+- Release builds use ThinLTO under Clang. That needs `lld` or LLVM's gold
+  plugin; with neither, configure reports that LTO is not supported and the
+  build goes ahead without it.
+
+### On musl (Alpine)
+
+Nothing in the code depends on glibc, so a musl build is an ordinary build.
+Two things differ from glibc, and the build handles both:
+
+- musl gives each thread a 128 KiB stack where glibc gives 8 MiB. The server
+  links with `-z stack-size=8388608`, which musl honours for every thread
+  and glibc ignores, so threads get the same 8 MiB on both.
+- Alpine's compiler applies `_FORTIFY_SOURCE` through fortify-headers. The
+  build sets its own level after undefining the default, so there is no
+  redefinition warning.
+
+A binary built against glibc does not run on musl, nor the other way round,
+which is why the package name says which one it is for (see below).
+
+### Hardening
+
+Release, RelWithDebInfo and MinSizeRel builds get stack protector, stack
+clash protection, control-flow protection (CET on x86, BTI/PAC on AArch64),
+`_FORTIFY_SOURCE=3`, standard library assertions, full RELRO and a
+non-executable stack. Every build is position-independent and gets the 8 MiB
+thread stack. Each flag is checked against the compiler and linker first, so
+a toolchain that lacks one builds without it instead of failing. The details
+are in `cmake/Hardening.cmake`.
+
+LTO is on by default for Release builds where supported (`-DENABLE_LTO=OFF`
+to turn it off).
+
+## Package
 
 ```bash
 cpack --preset linux-release
 ```
 
-This produces `build/linux-release/synapsys-server-0.1.0-Linux.tar.gz`.
+This produces `build/linux-release/synapsys-server-<version>-linux-<cpu>.tar.gz`,
+or `...-linux-musl-<cpu>.tar.gz` from a musl build. Binaries in it are
+stripped.
+
+A package runs on systems with the same C library, the same CPU architecture,
+and libraries at least as new as the ones it was built against. To serve
+older distributions, build the package on the oldest one you target, in a
+container for example.
+
+## Install & run
+
 Extract it wherever you like:
 
 ```bash
-tar -xzf build/linux-release/synapsys-server-0.1.0-Linux.tar.gz
-cd synapsys-server-0.1.0-Linux
+tar -xzf synapsys-server-0.9.1-linux-x86_64.tar.gz
+cd synapsys-server-0.9.1-linux-x86_64
 ```
 
 That gives you a single flat directory:
 
 ```
-synapsys-server-0.1.0-Linux/
+synapsys-server-0.9.1-linux-x86_64/
 ├── SynapSYS-Server
 ├── idKeygen
+├── env.example
 ├── assets/
 │   ├── icon.png
 │   └── user.png
-└── .env.example
+├── README.md              every .env setting, console commands, roles
+├── SECURITY.md
+├── LICENSE, ADDITIONAL_TERMS.md, TRADEMARKS.md, THIRD_PARTY_LICENSES.md
+└── licenses/
 ```
 
 Copy the template to a real `.env` and edit it before running:
 
 ```bash
 cp env.example .env
-$EDITOR .env
 chmod 600 .env
+$EDITOR .env
 ```
 
 `SERVER_IDENTITY_SEED_B64` and `DATA_KEY_B64` need real values before the
-server will start. `idKeygen` ships in the package for exactly this - run it
+server will start. `idKeygen` ships in the package for exactly this. Run it
 once, paste the printed lines into `.env`, then delete the binary (or leave
 it, it's harmless idle):
 
@@ -79,8 +214,8 @@ A server that already has its identity only needs the data key:
 the database backups are kept; they cannot be read without it.
 
 If you're building from source directly rather than from the packaged
-tarball, `idKeygen` is included by default (`BUILD_TOOLS` defaults to
-`ON`) - build with `-DBUILD_TOOLS=OFF` if you specifically don't want it.
+tarball, `idKeygen` is included by default (`BUILD_TOOLS` defaults to `ON`).
+Build with `-DBUILD_TOOLS=OFF` if you specifically don't want it.
 
 ### Running it
 
@@ -98,13 +233,13 @@ created right there next to `.env` the first time the server needs it.
 
 If you want this running as a long-lived service (survives reboots,
 restarts on crash), that's on you to wire up with whatever your host
-already uses, systemd, runit, supervisord, tmux, a container entrypoint.
+already uses: systemd, runit, supervisord, tmux, a container entrypoint.
 Point it at this directory and run `SynapSYS-Server` from inside it.
 
 ### Uninstalling
 
 ```bash
-rm -rf synapsys-server-0.1.0-Linux
+rm -rf synapsys-server-0.9.1-linux-x86_64
 ```
 
 That's the whole footprint. Nothing else on the system gets touched.

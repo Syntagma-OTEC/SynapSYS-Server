@@ -19,6 +19,18 @@ using synapsys::services::MessageDatabase;
 using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
 
+// GCC reads the optional<> members of a mongocxx options object as possibly
+// uninitialized while one is filled in. Clang has neither the false positive
+// nor the warning group, and warns about the pragma instead.
+#if defined(__GNUC__) && !defined(__clang__)
+#define SYNAPSYS_MONGO_OPTIONS_BEGIN _Pragma("GCC diagnostic push") \
+                                     _Pragma("GCC diagnostic ignored \"-Wmaybe-uninitialized\"")
+#define SYNAPSYS_MONGO_OPTIONS_END   _Pragma("GCC diagnostic pop")
+#else
+#define SYNAPSYS_MONGO_OPTIONS_BEGIN
+#define SYNAPSYS_MONGO_OPTIONS_END
+#endif
+
 static mongocxx::instance& mongoInstance() {
     static mongocxx::instance inst{};
     return inst;
@@ -287,10 +299,9 @@ MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool 
 
         // Read first, to know which messages and channels are affected.
         mongocxx::options::find opts{};
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("deleted", 1)));
-#pragma GCC diagnostic pop
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(byAuthor.view(), opts)) {
             if (!removeMessages || getBool(doc, "deleted")) continue;
             if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
@@ -361,11 +372,10 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
         // Newest first, so the limit keeps the page nearest the cursor rather
         // than the oldest messages in the channel, then turned back around.
         mongocxx::options::find opts{};
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", -1)));
         opts.limit(static_cast<int64_t>(limit));
-#pragma GCC diagnostic pop
+SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<Message> messages;
         for (const auto& doc : coll.find(filterDoc.view(), opts))
@@ -389,11 +399,10 @@ std::vector<Message> MessageDatabase::fetchMessagesAfter(const QString& channelI
 
         // One past the limit, to know whether there were more without counting.
         mongocxx::options::find opts{};
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
         opts.limit(static_cast<int64_t>(limit) + 1);
-#pragma GCC diagnostic pop
+SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<Message> messages;
         for (const auto& doc : coll.find(filter.view(), opts))
@@ -413,11 +422,10 @@ QString MessageDatabase::newestMessageId(const QString& channelIdStr) {
         auto filter = make_document(kvp("channelId", channelIdStr.toStdString()));
 
         mongocxx::options::find opts{};
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", -1)));
         opts.projection(make_document(kvp("_id", 1)));
-#pragma GCC diagnostic pop
+SYNAPSYS_MONGO_OPTIONS_END
 
         auto result = coll.find_one(filter.view(), opts);
         return result ? getIdStr(result->view()) : QString();
@@ -575,10 +583,9 @@ std::vector<uint64_t> MessageDatabase::deleteMessagesInChannels(const std::vecto
         const auto filter = make_document(kvp("channelId", make_document(kvp("$in", ids))));
 
         mongocxx::options::find opts{};
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("_id", 1)));
-#pragma GCC diagnostic pop
+SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(filter.view(), opts))
             if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
                 removed.push_back(static_cast<uint64_t>(e.get_int64().value));

@@ -213,7 +213,8 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     } catch (const std::exception& e) {
         qWarning() << "Password hashing failed: " << e.what() << "\n";
         ctx.services.invites.release(inviteCode);
-        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
         return;
     }
 
@@ -403,7 +404,8 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             argon2NewPwd = hashPassword(newPwd.toStdString());
         } catch (const std::exception& e) {
             qWarning() << "Password hashing failed: " << e.what() << "\n";
-            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+            const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
             return false;
         }
     }
