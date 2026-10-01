@@ -1,6 +1,7 @@
 # Building & Packaging (server)
 
-Linux only, on glibc or musl, with GCC or Clang.
+Linux only, on glibc or musl, with GCC or Clang, and GNU, BusyBox or BSD
+userland tools alike.
 
 | Preset                | What it does                         |
 |-----------------------|--------------------------------------|
@@ -23,7 +24,7 @@ List them any time with `cmake --list-presets`.
 - pkg-config
 
 Configure stops early if Qt is older than 6.8. Debian 13, Ubuntu 25.04,
-Fedora 42, Alpine 3.22 and later all have it. Ubuntu 24.04 LTS and Debian 12
+Fedora 42, Alpine 3.22 and later, and Chimera Linux all have it. Ubuntu 24.04 LTS and Debian 12
 ship Qt 6.4, which is too old.
 
 ## Dependencies
@@ -58,32 +59,59 @@ sudo apk add build-base cmake samurai pkgconf qt6-qtbase-dev qt6-qtbase-mysql \
              libsodium-dev ncurses-dev openssl-dev zlib-dev
 ```
 
-Add `clang` to any of these to build with Clang.
+**Chimera Linux (apk, as root)**
+
+```bash
+apk add clang cmake ninja pkgconf qt6-qtbase-devel libsodium-devel ncurses-devel \
+        openssl3-devel zlib-ng-compat-devel libarchive-progs
+```
+
+Chimera packages no MariaDB or MySQL client, and its Qt ships only the SQLite
+driver. The server builds and its tests pass there, but it cannot reach
+MariaDB until MariaDB Connector/C and Qt's QMYSQL plugin are built from
+source. `libarchive-progs` provides `tar`, which Chimera's base system does
+not have.
+
+Add `clang` to any of these to build with Clang. On Chimera it is the only
+compiler, and the default.
 
 ### The MongoDB C++ driver
 
 Arch packages a current one. Debian, Ubuntu and Fedora either do not package
-it or package an older major version; Alpine does not package it at all.
-Building it from source is the same everywhere. Version 4.3.1 needs version
-2.3 or newer of the C driver, so build that first:
+it or package an older major version; Alpine and Chimera do not package it at
+all. Building it from source is the same everywhere. Version 4.3.1 needs
+version 2.3 or newer of the C driver, so build that first:
 
 ```bash
 wget https://github.com/mongodb/mongo-c-driver/releases/download/2.3.0/mongo-c-driver-2.3.0.tar.gz
 tar xzf mongo-c-driver-2.3.0.tar.gz && cd mongo-c-driver-2.3.0
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+sed -i.orig 's/"-Werror -DCMAKE_CXX_LINK_EXECUTABLE/"-DCMAKE_CXX_LINK_EXECUTABLE/' \
+    src/libmongoc/CMakeLists.txt
+cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DBUILD_TESTING=OFF
-cmake --build build && sudo cmake --install build
+cmake --build _build && sudo cmake --install _build
 cd ..
 
 wget https://github.com/mongodb/mongo-cxx-driver/releases/download/r4.3.1/mongo-cxx-driver-r4.3.1.tar.gz
 tar xzf mongo-cxx-driver-r4.3.1.tar.gz && cd mongo-cxx-driver-r4.3.1
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_VERSION=4.3.1 -DENABLE_TESTS=OFF -DBUILD_TESTING=OFF
-cmake --build build && sudo cmake --install build
+cmake --build _build && sudo cmake --install _build
 ```
 
-`-DBUILD_VERSION` is needed when building from the release tarball, which has
-no git history to work the version out from. Both install into `/usr/local`.
+Three things in there are not optional:
+
+- The `sed` line: version 2.3.0 of the C driver passes `-Werror` where CMake
+  only takes settings, and CMake 4 refuses it as an unknown warning category.
+  CMake 3 ignored it. The line removes it and nothing else.
+- `_build`, not `build`: the C driver keeps its own CMake modules in a source
+  directory called `build`, so deleting a build directory of that name to
+  start over deletes them too.
+- `-DBUILD_VERSION`: the release tarball has no git history to work the
+  version out from.
+
+Both install into `/usr/local`. Chimera has neither `wget` nor `curl` in its
+base system; fetch the two tarballs however you like.
 
 `cmake/FindMongoCxx.cmake` finds the driver through its own CMake package
 first, then pkg-config, then a manual search. For an install somewhere else
@@ -116,14 +144,14 @@ cmake --build --preset linux-clang-release -j$(nproc)
 Or pass `-DCMAKE_CXX_COMPILER=clang++` to any configure. Two things to know:
 
 - Clang must use the same C++ standard library as Qt and the MongoDB driver
-  were built with, which is libstdc++ on every common distribution, and
-  Clang's default there. Don't add `-stdlib=libc++` unless Qt and the driver
-  were built with libc++ too.
+  were built with: libstdc++ on most distributions, libc++ on Chimera, and in
+  each case Clang's default there, so there is nothing to pass. Don't add
+  `-stdlib=libc++` unless Qt and the driver were built with libc++ too.
 - Release builds use ThinLTO under Clang. That needs `lld` or LLVM's gold
   plugin; with neither, configure reports that LTO is not supported and the
   build goes ahead without it.
 
-### On musl (Alpine)
+### On musl (Alpine, Chimera)
 
 Nothing in the code depends on glibc, so a musl build is an ordinary build.
 Two things differ from glibc, and the build handles both:
@@ -168,7 +196,8 @@ container for example.
 
 ## Install & run
 
-Extract it wherever you like:
+Extract it wherever you like (on Chimera, `tar` comes from
+`libarchive-progs`):
 
 ```bash
 tar -xzf synapsys-server-0.9.1-linux-x86_64.tar.gz
