@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # Build and run the unit test suite.
 #
 # Defaults to the debug preset deliberately: Release defines NDEBUG, which
@@ -6,7 +6,7 @@
 # down for no benefit.
 #
 # Usage: ./runtest.sh [preset]      e.g. ./runtest.sh linux-release
-set -euo pipefail
+set -eu
 cd "$(dirname "$0")"
 
 PRESET="${1:-linux-debug}"
