@@ -9,7 +9,7 @@
  * overwrites a channel carries, and answers. Loading and storing them is the
  * server's business, and the client gets them over the wire.
  *
- * The model is Discord's, trimmed to what this server has:
+ * How it works:
  *
  *  - Every role carries a set of permissions and a position. A user's
  *    server-wide permissions are the union of their roles' permissions and
