@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
@@ -18,8 +19,17 @@ using synapsys::model::SocketType;
 namespace synapsys::network {
 
 namespace {
-    /** @brief What a socket is watched for: one read, then silence until re-armed. */
-    constexpr uint32_t kWatchFlags = EPOLLIN | EPOLLRDHUP | EPOLLONESHOT;
+    /** @brief What a socket is watched for while it may be read. */
+    constexpr uint32_t kReadFlags = EPOLLIN | EPOLLRDHUP;
+
+    /** @brief Events that mean a read is due: data, or the peer ending one way or another. */
+    constexpr uint32_t kReadableEvents = EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP;
+
+    /** @brief Events that mean a write is due, or that writing has become pointless. */
+    constexpr uint32_t kWritableEvents = EPOLLOUT | EPOLLERR | EPOLLHUP;
+
+    /** @brief Evictions are summarised at most this often, however many there are. */
+    constexpr auto kEvictLogInterval = std::chrono::seconds(10);
 }
 
 Reactor::Reactor(model::ServerContext& context,
@@ -76,13 +86,21 @@ void Reactor::stop() {
     workers_.waitForDone();
 
     // The loop has gone, so this thread is now the only one touching the map.
+    // finish() also closes each queue, so a broadcast still holding a layer
+    // is refused from here on instead of asking a loop that is gone to write.
     for (auto& [socket, conn] : connections_) {
         conn->controller->finish();
         activeConnections_.fetch_sub(1, std::memory_order_relaxed);
     }
     connections_.clear();
 
-    if (wakeFd_ >= 0)  { ::close(wakeFd_);  wakeFd_  = -1; }
+    {
+        // Under the lock requestWrite() takes, so a queue on another thread
+        // cannot signal a descriptor that is being closed here.
+        std::lock_guard<std::mutex> lock(requestMutex_);
+        stopped_ = true;
+        if (wakeFd_ >= 0) { ::close(wakeFd_); wakeFd_ = -1; }
+    }
     if (epollFd_ >= 0) { ::close(epollFd_); epollFd_ = -1; }
 }
 
@@ -91,6 +109,13 @@ void Reactor::adopt(SocketType socket, const std::string& peerAddress) {
         std::lock_guard<std::mutex> lock(requestMutex_);
         toAdopt_.emplace_back(socket, peerAddress);
     }
+    wake();
+}
+
+void Reactor::requestWrite(SocketType socket, const OutboundQueue* queue) {
+    std::lock_guard<std::mutex> lock(requestMutex_);
+    if (stopped_) return;
+    toWrite_.emplace_back(socket, queue);
     wake();
 }
 
@@ -130,10 +155,26 @@ void Reactor::loop() {
             auto it = connections_.find(fd);
             if (it == connections_.end()) continue;
 
+            // A copy: a failed re-arm below tears the connection down, and
+            // with it the map's reference.
+            const std::shared_ptr<Connection> conn = it->second;
+            const uint32_t got = events[i].events;
+
+            // Writes first, so a peer that has gone is found out by the write
+            // and the read that follows finds the end too.
+            if (conn->writeArmed && (got & kWritableEvents))
+                conn->writeArmed = conn->outbound->flush();
+
             // Read even on RDHUP or ERR. A peer that closed its write side may
             // still have left a whole frame in the buffer, and recv() reporting
             // 0 or -1 is how the connection learns it is over anyway.
-            handleReadable(it->second);
+            if (conn->readArmed && (got & kReadableEvents)) {
+                conn->readArmed = false;
+                handleReadable(conn);
+            }
+
+            // EPOLLONESHOT disarmed both interests, whichever fired.
+            updateInterest(conn);
         }
     }
 }
@@ -141,15 +182,28 @@ void Reactor::loop() {
 void Reactor::drainRequests() {
     std::vector<std::pair<SocketType, std::string>> adopting;
     std::vector<SocketType> rearming, closing;
+    std::vector<std::pair<SocketType, const OutboundQueue*>> writing;
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
         adopting.swap(toAdopt_);
         rearming.swap(toRearm_);
+        writing.swap(toWrite_);
         closing.swap(toClose_);
     }
 
     for (const auto& [fd, address] : adopting)  adoptNow(fd, address);
     for (SocketType fd : rearming)  rearm(fd);
+
+    for (const auto& [fd, queue] : writing) {
+        auto it = connections_.find(fd);
+        // A queue outlives its connection while anything holds its layer, and
+        // the descriptor stays open for as long, so a request naming a queue
+        // that is not this connection's is a stale one and nothing else.
+        if (it == connections_.end() || it->second->outbound.get() != queue) continue;
+        if (it->second->writeArmed) continue;
+        it->second->writeArmed = true;
+        updateInterest(it->second);
+    }
 
     // Last, so a socket that was re-armed and then closed in the same round
     // ends up closed rather than watched.
@@ -157,14 +211,19 @@ void Reactor::drainRequests() {
 }
 
 void Reactor::adoptNow(SocketType socket, const std::string& peerAddress) {
+    // Before this one counts, so it is never its own victim.
+    admitPreLogin(peerAddress);
+
     auto conn = std::make_shared<Connection>();
     conn->socket     = socket;
+    conn->address    = peerAddress;
     conn->adoptedAt  = std::chrono::steady_clock::now();
     conn->controller = std::make_unique<ClientController>(socket, context_, presence_, peerAddress);
-    conn->controller->begin();
+    conn->controller->begin([this, socket](OutboundQueue* queue) { requestWrite(socket, queue); });
+    conn->outbound   = conn->controller->outbound();
 
     epoll_event ev{};
-    ev.events  = kWatchFlags;
+    ev.events  = kReadFlags | EPOLLONESHOT;
     ev.data.fd = socket;
 
     if (epoll_ctl(epollFd_, EPOLL_CTL_ADD, socket, &ev) != 0) {
@@ -177,30 +236,124 @@ void Reactor::adoptNow(SocketType socket, const std::string& peerAddress) {
     connections_.emplace(socket, std::move(conn));
 }
 
+void Reactor::admitPreLogin(const std::string& address) {
+    /**
+     * @brief The connection to evict within one scope: the oldest idle one,
+     *        or failing that the oldest of all.
+     *
+     * Idle first, because one with a worker on it is more likely a real
+     * client in the middle of its login than a socket held for nothing.
+     */
+    struct Candidate {
+        std::shared_ptr<Connection> idle;   ///< Oldest with nothing running on it.
+        std::shared_ptr<Connection> any;    ///< Oldest of all.
+
+        /** @brief Weighs one more connection. */
+        void consider(const std::shared_ptr<Connection>& c, bool busy) {
+            if (!any || c->adoptedAt < any->adoptedAt) any = c;
+            if (!busy && (!idle || c->adoptedAt < idle->adoptedAt)) idle = c;
+        }
+
+        /** @brief The one to evict. */
+        std::shared_ptr<Connection> pick() const { return idle ? idle : any; }
+    };
+
+    int total = 0, here = 0;
+    Candidate overall, local;
+    for (auto& [socket, conn] : connections_) {
+        if (conn->evicted || conn->controller->loggedIn()) continue;
+        bool busy = false;
+        {
+            std::lock_guard<std::mutex> lock(conn->mutex);
+            busy = conn->inFlight;
+        }
+        ++total;
+        overall.consider(conn, busy);
+        if (conn->address == address) {
+            ++here;
+            local.consider(conn, busy);
+        }
+    }
+
+    if (maxPreLoginPerAddress_ > 0 && here >= maxPreLoginPerAddress_)
+        evict(local.pick(), "too many from one address waiting to log in");
+    else if (maxPreLogin_ > 0 && total >= maxPreLogin_)
+        evict(overall.pick(), "too many waiting to log in");
+}
+
+void Reactor::evict(const std::shared_ptr<Connection>& conn, const char* why) {
+    if (!conn) return;
+    conn->evicted = true;
+
+    // Summarised: whoever is causing evictions can cause them as fast as it
+    // can open sockets, and one line each would bury everything else.
+    ++evictedSinceLog_;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastEvictLog_ >= kEvictLogInterval) {
+        qWarning() << "Evicted" << evictedSinceLog_ << "connection(s) that had not logged in, to make room:" << why;
+        evictedSinceLog_ = 0;
+        lastEvictLog_ = now;
+    }
+
+    closeNowOrSoon(conn);
+}
+
+bool Reactor::closeNowOrSoon(const std::shared_ptr<Connection>& conn) {
+    {
+        std::lock_guard<std::mutex> lock(conn->mutex);
+        if (conn->inFlight) {
+            // A worker is on it: it asks for the close itself when it is done.
+            conn->closing = true;
+            return false;
+        }
+    }
+    // Nothing is running on it and the loop owns the map, so it may come
+    // down at once.
+    teardown(conn->socket);
+    return true;
+}
+
 void Reactor::sweepIdle() {
     const auto now = std::chrono::steady_clock::now();
     if (now - lastSweep_ < std::chrono::seconds(1)) return;
     lastSweep_ = now;
 
-    std::vector<SocketType> expired;
-    for (auto& [socket, conn] : connections_) {
-        if (conn->controller->loggedIn()) continue;
-        if (now - conn->adoptedAt < std::chrono::seconds(preLoginTimeoutSecs_)) continue;
+    const int stall = SecureLayer::sendStallSeconds();
+    const int preLoginStall = std::min(stall, OutboundQueue::kPreLoginStallSeconds);
+    const auto handshakeBudget = std::chrono::seconds(std::min(handshakeTimeoutSecs_, preLoginTimeoutSecs_));
+    const auto loginBudget = std::chrono::seconds(preLoginTimeoutSecs_);
 
-        std::lock_guard<std::mutex> lock(conn->mutex);
-        if (conn->inFlight) {
-            // A worker is on it: it asks for the close itself when it is done.
-            conn->closing = true;
-            continue;
+    std::vector<std::pair<std::shared_ptr<Connection>, const char*>> expired;
+    for (auto& [socket, conn] : connections_) {
+        const bool loggedIn = conn->controller->loggedIn();
+
+        // A peer that has stopped taking what it is sent is ended by its
+        // queue, which shuts the socket down; the read side sees the end and
+        // the connection comes down like any other that hung up.
+        conn->outbound->expireIfStalled(now, loggedIn ? stall : preLoginStall);
+
+        if (loggedIn || conn->evicted) continue;
+        {
+            // Not while a worker is on it. That may be the login itself, slow
+            // only because the machine is busy, and closing the connection
+            // under it would throw away a login that is about to succeed. It
+            // is judged again once the worker is done, which before login is
+            // never long: every request it may make is small and bounded.
+            std::lock_guard<std::mutex> lock(conn->mutex);
+            if (conn->inFlight) continue;
         }
-        // Disarmed since its last event and nobody running on it, so this
-        // thread may take it down directly, after the walk.
-        expired.push_back(socket);
+        const auto age = now - conn->adoptedAt;
+        if (!conn->controller->handshaken() && age >= handshakeBudget)
+            expired.emplace_back(conn, "no handshake");
+        else if (age >= loginBudget)
+            expired.emplace_back(conn, "no login");
     }
 
-    for (SocketType socket : expired) {
-        qWarning() << "Dropping socket" << socket << "- no login within" << preLoginTimeoutSecs_ << "seconds";
-        teardown(socket);
+    // After the walk: a teardown changes the map.
+    for (const auto& [conn, why] : expired) {
+        const SocketType socket = conn->socket;
+        if (closeNowOrSoon(conn))
+            qWarning() << "Dropping socket" << socket << "-" << why << "in time";
     }
 }
 
@@ -208,13 +361,24 @@ void Reactor::rearm(SocketType socket) {
     auto it = connections_.find(socket);
     if (it == connections_.end()) return;
 
-    epoll_event ev{};
-    ev.events  = kWatchFlags;
-    ev.data.fd = socket;
+    it->second->readArmed = true;
+    updateInterest(it->second);
+}
 
-    if (epoll_ctl(epollFd_, EPOLL_CTL_MOD, socket, &ev) != 0) {
-        qWarning() << "Reactor: could not re-arm socket" << socket << ":" << strerror(errno);
-        teardown(socket);
+void Reactor::updateInterest(const std::shared_ptr<Connection>& conn) {
+    uint32_t mask = 0;
+    if (conn->readArmed)  mask |= kReadFlags;
+    if (conn->writeArmed) mask |= EPOLLOUT;
+    // Nothing wanted is what the one-shot registration already says.
+    if (mask == 0) return;
+
+    epoll_event ev{};
+    ev.events  = mask | EPOLLONESHOT;
+    ev.data.fd = conn->socket;
+
+    if (epoll_ctl(epollFd_, EPOLL_CTL_MOD, conn->socket, &ev) != 0) {
+        qWarning() << "Reactor: could not re-arm socket" << conn->socket << ":" << strerror(errno);
+        teardown(conn->socket);
     }
 }
 
@@ -232,11 +396,22 @@ void Reactor::teardown(SocketType socket) {
     // which is what stops a reissued descriptor being written to.
     //
     // Safe without any further checking: teardown is only ever requested by a
-    // worker that has already put inFlight back to false, and the socket has
-    // been disarmed since its last event, so nothing is running on it.
+    // worker that has already put inFlight back to false, or done by this
+    // thread when nothing is running on it, and the socket has been disarmed
+    // since its last event.
     conn->controller->finish();
 
     activeConnections_.fetch_sub(1, std::memory_order_relaxed);
+
+    // The controller is destroyed on a worker. Its handlers clean up after
+    // themselves when destroyed, and that can mean the database: an upload
+    // left half done has its chunks deleted. Nothing that waits on I/O may
+    // run on this thread, which every other connection depends on. Taken out
+    // of the connection explicitly, because callers up the stack may still
+    // hold the connection itself, and whichever reference went last would
+    // otherwise decide where this runs.
+    std::shared_ptr<ClientController> controller(std::move(conn->controller));
+    workers_.start(QRunnable::create([controller]() mutable { controller.reset(); }));
 }
 
 void Reactor::handleReadable(const std::shared_ptr<Connection>& conn) {
@@ -295,7 +470,10 @@ void Reactor::runConnection(const std::shared_ptr<Connection>& conn) {
 
         bool keep = false;
         try {
-            keep = conn->controller->onBytes(chunk.constData(), static_cast<int>(chunk.size()));
+            // Marks this thread as the connection's own, which is what lets
+            // its replies wait for its peer when they have run far ahead.
+            OutboundQueue::OwnerScope owner(conn->outbound.get());
+            keep = conn->controller->onBytes(std::move(chunk));
         } catch (const std::exception& e) {
             qWarning() << "Connection on socket" << conn->socket << "failed:" << e.what();
         } catch (...) {

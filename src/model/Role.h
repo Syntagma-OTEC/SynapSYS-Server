@@ -82,11 +82,12 @@ namespace synapsys::model {
     /**
      * @brief Permissions the @everyone role may never be given.
      *
-     * Each of these lets a holder change who holds what; on a role every
-     * account has, that is the same as having no roles at all.
+     * Each of these lets a holder change who holds what, or see what only
+     * a few should (account ids, the audit log); on a role every account
+     * has, that is the same as having no roles at all.
      */
     inline constexpr quint64 kNeverOnEveryone = Administrator | ManageRoles | ManagePermissions | DeleteAccounts
-                                              | ManageChannels | KickMembers | BanMembers | ViewAccountIds;
+                                              | ManageChannels | KickMembers | BanMembers | ViewAccountIds | ViewAuditLog;
 
     /** @brief Id of the @everyone role, fixed so both sides know it without a lookup. */
     inline constexpr quint64 kEveryoneRoleId = 1;

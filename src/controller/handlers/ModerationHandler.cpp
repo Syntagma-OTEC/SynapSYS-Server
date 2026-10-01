@@ -83,6 +83,17 @@ bool ModerationHandler::handleUserManagementAction(
             // Handing a role on is handing its permissions on: only ones the
             // actor holds, however low the role sits.
             if (action == UserAction::AddRole && !canGrant(actorPerms, role->permissions)) return refuse("CANNOT_GRANT");
+            // And what its overwrites allow in channels and categories: each
+            // bounded by what the actor holds where it lands, as an overwrite
+            // set by hand would be.
+            if (action == UserAction::AddRole) {
+                for (const auto& placed : ctx.roles.overwritesForRole(roleId)) {
+                    const quint64 held = placed.category
+                        ? ctx.roles.channelPermissions(actorId, 0, placed.targetId)
+                        : ctx.roles.channelPermissions(actorId, placed.targetId, ctx.messageController.categoryOf(placed.targetId));
+                    if (!canGrant(held, placed.overwrite.allow)) return refuse("CANNOT_GRANT");
+                }
+            }
             const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId)
                                                                   : ctx.roles.unassign(targetUserId, roleId);
             if (!result.isEmpty()) return refuse(result.toLatin1().constData());

@@ -190,6 +190,20 @@ namespace synapsys::controller {
                        SocketType requesterSocket = -1);
 
     /**
+     * @brief How many times sessions have been revoked since the server started.
+     *
+     * Moved on by disconnectUserSessions(), which every ban, password change,
+     * recovery, forced password change and account deletion goes through. A
+     * login reads it before it looks the account up, and compares it when the
+     * connection becomes the account: a revocation that landed in between,
+     * while the password was being checked, is then caught before it counts.
+     * Read and moved only under ctx.state.mutex.
+     *
+     * @return The count.
+     */
+    uint64_t revocationEpochLocked();
+
+    /**
      * @brief Records something done to the server in the audit log.
      *
      * Called once it has taken effect. Never stands in the way of it: a
@@ -210,11 +224,13 @@ namespace synapsys::controller {
 
     /** @brief Longest channel message content accepted, in UTF-16 units. */
     /**
-     * @brief Whether a string is a transport password hash as the client makes them.
+     * @brief Whether a string is a login credential as the client makes them.
      *
-     * SHA-256 as lowercase hex, and nothing else: what is stored was hashed
-     * over exactly that shape, so anything else could never match, and a
-     * ten-megabyte "password" is refused before it is looked at.
+     * 32 bytes as lowercase hex, and nothing else: the credential of
+     * LoginCredential.h, or the SHA-256 that accounts from before it were
+     * stored under. What is stored was hashed over exactly that shape, so
+     * anything else could never match, and a ten-megabyte "password" is
+     * refused before it is looked at.
      */
     inline bool isTransportHash(const QString& s) {
         if (s.size() != 64) return false;
@@ -226,13 +242,43 @@ namespace synapsys::controller {
     /**
      * @brief Removes the characters that change how text reads without showing.
      *
-     * Bidirectional overrides and zero-width joiners let a name or a status
-     * display as something it is not; none of them belongs in one.
+     * Every format character (bidirectional marks and overrides, zero-width
+     * joiners, tag characters, the Arabic letter mark), and the fillers that
+     * draw nothing, let a name or a status display as something it is not;
+     * none of them belongs in one. Line breaks are left: a bio may have them.
      */
-    inline QString stripFormatChars(QString text) {
-        static const QRegularExpression format(QStringLiteral(
-        "[\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2060}-\\x{2064}\\x{2066}-\\x{2069}\\x{FEFF}]"));
-        return text.remove(format);
+    inline QString stripFormatChars(const QString& text) {
+        QString out;
+        out.reserve(text.size());
+        for (const char32_t c : text.toUcs4()) {
+            if (QChar::category(c) == QChar::Other_Format) continue;
+            // Blank on screen though not format characters: the Hangul and
+            // Mongolian fillers and the combining grapheme joiner.
+            if (c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0 || c == 0x034F || c == 0x180E) continue;
+            out += QString::fromUcs4(&c, 1);
+        }
+        return out;
+    }
+
+    /**
+     * @brief A name as it may be stored: one line, nothing invisible in it.
+     *
+     * For role, channel and category names. Format characters go, control
+     * characters and line and paragraph separators become spaces, and runs
+     * of white space become one, so a name can never pose as two lines of
+     * something else, in a list or in the audit log.
+     */
+    inline QString cleanName(const QString& text) {
+        QString out;
+        out.reserve(text.size());
+        for (const char32_t c : stripFormatChars(text).toUcs4()) {
+            const auto category = QChar::category(c);
+            const bool breaking = category == QChar::Other_Control || category == QChar::Separator_Line
+                                  || category == QChar::Separator_Paragraph;
+            if (breaking) out += QLatin1Char(' ');
+            else out += QString::fromUcs4(&c, 1);
+        }
+        return out.simplified();
     }
 
     /**

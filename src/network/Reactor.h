@@ -1,22 +1,35 @@
 /**
  * @file Reactor.h
- * @brief Reads every client socket from one thread and runs handlers on a pool.
+ * @brief Reads and writes every client socket from one thread and runs handlers on a pool.
  * @author SashexSRB
  *
  * The server used to give each connection a thread that blocked in recv() for
  * the connection's whole life, so the pool size was a hard ceiling on how many
  * clients could exist at once.
  *
- * Here one thread waits on epoll for all of them and does nothing but read.
- * The bytes go to a worker, and the worker is where handlers run - which
+ * Here one thread waits on epoll for all of them and does nothing but read,
+ * and write what is already queued, never waiting on either. The bytes read
+ * go to a worker, and the worker is where handlers run - which
  * matters, because handlers block on purpose: Argon2 is slow by design and
  * every database call waits. An event loop that called them inline would stall
  * every client behind one login, which is worse than the threads it replaced.
  *
- * Sockets stay blocking. epoll is used only to decide when a read will not
- * block, so sends keep their simple blocking loop and there is no output
- * buffering or half-written frame to track. A slow reader can still hold up a
- * broadcast, exactly as it could before.
+ * Sends do not block. Every frame goes to the connection's
+ * OutboundQueue, which writes what the socket takes at once and keeps the
+ * rest; when it keeps anything it asks this loop to watch the socket for
+ * room, and the loop writes more on EPOLLOUT. One registration per socket
+ * carries both interests, EPOLLONESHOT as before, and the loop re-arms
+ * whichever is still wanted after each event. A peer that stops reading
+ * therefore costs memory, up to its queue's cap, rather than the thread
+ * that was sending to it, and the broadcast that reached it goes on to
+ * everyone else.
+ *
+ * Connections that have not logged in are budgeted separately, because they
+ * cost the server something while being owed nothing: a handshake deadline
+ * much shorter than the login deadline, and a cap on how many there may be,
+ * overall and per address. A new one past either cap evicts the oldest
+ * rather than being refused, so a flood of idle sockets pushes itself out
+ * instead of keeping real clients from getting in.
  *
  * Two rules keep the rest honest:
  *
@@ -34,6 +47,7 @@
 #include "../controller/ClientController.h"
 #include "../controller/PresenceController.h"
 #include "../model/ServerContext.h"
+#include "OutboundQueue.h"
 
 #include <QByteArray>
 #include <QThreadPool>
@@ -100,6 +114,31 @@ namespace synapsys::network {
          */
         void setPreLoginTimeout(int seconds) { preLoginTimeoutSecs_ = seconds; }
 
+        /**
+         * @brief How long a connection may take to complete the handshake.
+         *
+         * The handshake is one small exchange that a real client finishes in
+         * a round trip, so this is much shorter than the login deadline.
+         *
+         * @param seconds The budget, from the moment the socket was adopted.
+         */
+        void setHandshakeTimeout(int seconds) { handshakeTimeoutSecs_ = seconds; }
+
+        /**
+         * @brief How many connections may be waiting to log in at once.
+         *
+         * A new connection past either limit evicts the oldest one that has
+         * not logged in, from its own address for the second, from anywhere
+         * for the first.
+         *
+         * @param total Across every address.
+         * @param perAddress From any one address.
+         */
+        void setPreLoginLimits(int total, int perAddress) {
+            maxPreLogin_ = total;
+            maxPreLoginPerAddress_ = perAddress;
+        }
+
     private:
         /**
          * @brief One client, plus the bookkeeping that keeps a single worker on it.
@@ -107,6 +146,21 @@ namespace synapsys::network {
         struct Connection {
             model::SocketType socket = -1;
             std::unique_ptr<controller::ClientController> controller;
+
+            /** @brief The controller's outbound queue, held here so the loop can flush it. */
+            std::shared_ptr<OutboundQueue> outbound;
+
+            /** @brief Peer address, for the per-address pre-login cap. */
+            std::string address;
+
+            /** @brief Watched for input. Loop thread only. */
+            bool readArmed = true;
+
+            /** @brief Watched for room to write. Loop thread only. */
+            bool writeArmed = false;
+
+            /** @brief Pushed out by a newer connection and on its way down. Loop thread only. */
+            bool evicted = false;
 
             /** @brief Guards everything below it. */
             std::mutex mutex;
@@ -145,6 +199,51 @@ namespace synapsys::network {
         /** @brief Asks epoll for one more read event on this socket. Loop thread only. */
         void rearm(model::SocketType socket);
 
+        /**
+         * @brief Tells epoll what is still wanted from a connection. Loop thread only.
+         *
+         * EPOLLONESHOT disarms both interests whenever either fires, so this
+         * runs after every event and every change of interest.
+         *
+         * @param conn The connection.
+         */
+        void updateInterest(const std::shared_ptr<Connection>& conn);
+
+        /**
+         * @brief Asks the loop to watch a socket for room to write.
+         *
+         * Called by an OutboundQueue, from whichever thread queued the output.
+         *
+         * @param socket The socket.
+         * @param queue The queue asking, so a request from a connection that
+         *        has since gone is not applied to whoever has its descriptor.
+         */
+        void requestWrite(model::SocketType socket, const OutboundQueue* queue);
+
+        /**
+         * @brief Makes room for a new connection within the pre-login limits. Loop thread only.
+         * @param address The new connection's peer address.
+         */
+        void admitPreLogin(const std::string& address);
+
+        /**
+         * @brief Ends a connection that has not logged in, to make room. Loop thread only.
+         * @param conn The connection.
+         * @param why For the log.
+         */
+        void evict(const std::shared_ptr<Connection>& conn, const char* why);
+
+        /**
+         * @brief Ends a connection from the loop, now if nothing is running on it.
+         *
+         * Loop thread only. With a worker on it, the worker asks for the
+         * teardown itself once it is done.
+         *
+         * @param conn The connection.
+         * @return true if it was torn down by this call.
+         */
+        bool closeNowOrSoon(const std::shared_ptr<Connection>& conn);
+
         /** @brief Unregisters, closes and forgets a connection. Loop thread only. */
         void teardown(model::SocketType socket);
 
@@ -170,13 +269,38 @@ namespace synapsys::network {
         /** @brief See setPreLoginTimeout. */
         int preLoginTimeoutSecs_ = 30;
 
+        /** @brief See setHandshakeTimeout. */
+        int handshakeTimeoutSecs_ = 5;
+
+        /** @brief See setPreLoginLimits. */
+        int maxPreLogin_ = 50;
+
+        /** @brief See setPreLoginLimits. */
+        int maxPreLoginPerAddress_ = 4;
+
+        /** @brief Evictions since they were last logged, which is at most every ten seconds. */
+        int evictedSinceLog_ = 0;
+
+        /** @brief When evictions were last logged. */
+        std::chrono::steady_clock::time_point lastEvictLog_{};
+
         /** @brief When the idle sweep last ran. */
         std::chrono::steady_clock::time_point lastSweep_{};
 
         std::mutex requestMutex_;
         std::vector<std::pair<model::SocketType, std::string>> toAdopt_;
         std::vector<model::SocketType> toRearm_;
+        std::vector<std::pair<model::SocketType, const OutboundQueue*>> toWrite_;
         std::vector<model::SocketType> toClose_;
+
+        /**
+         * @brief Set by stop(), under requestMutex_, before the wakeup descriptor closes.
+         *
+         * A broadcast still running on some thread after the loop has gone
+         * may queue output and ask for a write; this is what stops it writing
+         * to a descriptor that has been closed and perhaps reissued.
+         */
+        bool stopped_ = false;
     };
 
 }

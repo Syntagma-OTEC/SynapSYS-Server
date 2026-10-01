@@ -53,7 +53,11 @@ cmake --preset linux-release && cmake --build --preset linux-release
      backup cannot be read, and neither can the database if the key is lost.
      Never replace it on a server that has accounts.
 
-2. **Configure `.env`** — copy `env.example` and fill it in.
+2. **Configure `.env`** — copy `env.example` and fill it in, and make it
+   readable by the server's user only (`chmod 600 .env`). The server refuses
+   to start from a `.env` that other users can read; where access is
+   controlled some other way, such as a container's secret mount, set
+   `SYNAPSYS_ALLOW_SHARED_ENV=1` in the environment to start anyway.
 
 3. **Start the server.** The schema is created and migrated automatically. The
    startup log prints your identity fingerprint — publish it so users can
@@ -83,9 +87,14 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MAX_CLIENTS` | `200` | Concurrent connections. Connections beyond it are refused with an error the client shows. |
 | `MAX_CONNECTIONS_PER_ADDRESS` | `32` | Connections one address may hold at once, so a single host cannot use up `MAX_CLIENTS` on its own. Raise it behind a proxy or NAT that many users share. |
 | `PRELOGIN_TIMEOUT_SECS` | `30` | A connection that has not logged in by then is dropped. Logged-in connections are never timed out; TCP keepalive finds the dead ones. |
-| `SEND_STALL_SECS` | `15` | How long a frame waits for a client to take a single byte of it before that client is dropped. |
+| `HANDSHAKE_TIMEOUT_SECS` | `5` | A connection that has not completed the handshake by then is dropped. A real client does it in one round trip. |
+| `MAX_PRELOGIN_CONNECTIONS` | `MAX_CLIENTS / 4` | Connections that may be waiting to log in at once. Past it, the oldest of them is dropped to make room, so idle sockets cannot keep real clients out. |
+| `MAX_PRELOGIN_PER_ADDRESS` | `4` | The same, per address. Raise it behind a proxy or NAT that many users share. |
+| `SEND_STALL_SECS` | `15` | How long a client may take nothing at all of what is waiting for it before it is dropped (5 seconds at most before login). Sends never wait on a client: what it has not taken waits in its own queue, up to 8 MiB once logged in and 256 KiB before. |
 | `SOCKET_SEND_BUFFER_KB` | `512` | Kernel send buffer per connection. Smaller means a client that stops reading is noticed sooner. |
 | `CHAT_RATE_LIMIT` | `30` | Channel messages one account may send in ten seconds; past it, messages are refused for ten seconds. |
+| `RECOVERY_RATE_LIMIT` | `10` | Account-recovery requests one address may make in ten minutes; past it, recovery is refused for ten minutes. |
+| `MAX_SESSIONS_PER_ACCOUNT` | `5` | How many sessions one account may have at once, 1 to 50; a login past it is refused. |
 | `DB_POOL_SIZE` | `4` | MariaDB connections. Size alongside `MAX_CLIENTS`: every logged-in action borrows one, and clients block when the pool is exhausted. |
 | `USR_DB_*` | — | MariaDB host, user, password, database |
 | `MSG_DB_*` | — | MongoDB URI, database, collections |

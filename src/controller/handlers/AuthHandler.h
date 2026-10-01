@@ -40,9 +40,25 @@ namespace synapsys::controller {
         explicit AuthHandler(ServerContext& context);
 
         /**
+         * @brief Tells a client what to derive a login credential with.
+         *
+         * Answered before login, for any name: one nobody has gets a salt
+         * too, so the answer does not say whether an account exists. See
+         * UserDatabase::loginSaltFor() and LoginCredential.h.
+         *
+         * @param peerIp The budget is per address.
+         */
+        void handleLoginSalt(const std::string& message, SocketType clientSocket, const QString& peerIp,
+                             SecureLayer* secureLayer);
+
+        /**
          * @brief Authenticates a client and, on success, pushes the user
          *        record, channel structure and MOTD, and registers the
          *        connection in ServerState.
+         *
+         * An account still on scheme 1 is checked against the SHA-256 sent
+         * as legacyPassword, and stores the credential sent with it from
+         * then on.
          */
         bool handleLogin(const std::string& message, SocketType clientSocket, const QString& peerIp,
                          Client& client, SecureLayer* secureLayer);
@@ -79,9 +95,9 @@ namespace synapsys::controller {
         /**
          * @brief Issues a fresh set of backup codes for the authenticated account.
          *
-         * Replaces every existing code, used or unused. The plaintext set is
-         * returned to the caller once and never again - only Argon2 hashes are
-         * stored, exactly as at registration.
+         * Replaces every existing code, used or unused. The codes are made
+         * on the device and never sent: the request carries their verifiers,
+         * exactly as at registration, and takes the current password.
          *
          * The account is always the one on this connection; the request payload
          * carries no identity.
@@ -96,8 +112,9 @@ namespace synapsys::controller {
          * sends only the public half, as at registration. The current
          * password has to come with it: whoever holds the recovery key can
          * take the account, so a stolen session alone must not be enough.
-         * Every existing backup code is replaced, and the new set is returned
-         * once. The account is the one on this connection.
+         * Every existing backup code is replaced by the codes behind the
+         * verifiers sent, in the same transaction as the key. The account is
+         * the one on this connection.
          */
         void handleRecoveryProvision(const std::string& message, SocketType clientSocket,
                                      Client& client, SecureLayer* secureLayer);
@@ -117,24 +134,18 @@ namespace synapsys::controller {
         void handleAvatarRequest(const std::string& message, SocketType clientSocket,
                                   SecureLayer* secureLayer);
     private:
+        /**
+         * @brief How many sessions an account has now.
+         * @param userId The account.
+         * @return Its live connections.
+         */
+        int sessionsOf(uint64_t userId) const;
+
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
 
         /** @brief Hashes accepted in one MAGIC_AVATAR_REQUEST. */
         static constexpr int kMaxAvatarRequest = 64;
-
-        /**
-         * @brief Generates a fresh set of backup codes.
-         *
-         * @param plainOut  Receives the codes to show the user once.
-         * @param hashedOut Receives the Argon2 hashes to store.
-         * @return false if hashing failed, in which case neither list is usable.
-         *
-         * Shared by registration and regeneration so the two cannot drift - the
-         * alphabet, length and count are security-relevant and were previously
-         * inline in handleRegister.
-         */
-        static bool generateBackupCodes(QStringList& plainOut, QStringList& hashedOut);
 
     /**
      * @brief Checks the current password behind an account-changing request.

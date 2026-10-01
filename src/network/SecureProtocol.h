@@ -27,7 +27,8 @@
 //   SEQ      - 2-byte sequence number, unique within DIR+CATEGORY
 //
 // Categories:
-//   0x01 auth             0x06 presence          0xBB backup recovery
+//   0x00 connection       0x06 presence          0xBB backup recovery
+//   0x01 auth
 //   0x02 registration     0x07 typing            0xCC message edit/delete
 //   0x03 profile/account  0x08 system/errors     0xDD user management (admin)
 //   0x04 chat/messaging   0xAA recovery (seed)   0xEE DM / E2E crypto
@@ -35,10 +36,16 @@
 //   0x09 attachments      0x0A GIF search        0x0B roles and invites
 // ============================================================================
 
+// --- Connection (0x00) --------------------------------------------------------
+#define MAGIC_SERVER_INFO_REQUEST       0x00000001  // client -> server, first frame after key agreement: {}
+#define MAGIC_SERVER_INFO               0x10000001  // server -> client, {identityKey, signature, serverName, icon}
+
 // --- Auth (0x01) ------------------------------------------------------------
-#define MAGIC_LOGIN                     0x00010001  // client -> server
+#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password, legacyPassword?, salt?}; see LoginCredential.h
 #define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client
 #define MAGIC_LOGOUT                    0x00010002  // client -> server
+#define MAGIC_LOGIN_SALT                0x00010003  // client -> server, before login: {username}
+#define MAGIC_LOGIN_SALT_RESPONSE       0x10010003  // server -> client, {salt, scheme}; a name nobody has gets a salt too
 
 // --- Registration (0x02) -----------------------------------------------------
 #define MAGIC_REGISTER                  0x00020001  // client -> server
@@ -126,17 +133,17 @@
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID
-#define MAGIC_RECOVERY_VERIFY            0x00AA0002  // client sends signed challenge + new password hash
+#define MAGIC_RECOVERY_VERIFY            0x00AA0002  // client sends signed challenge + new login credential and salt
 #define MAGIC_RECOVERY_CHALLENGE         0x10AA0001  // server sends 32-byte random challenge
 #define MAGIC_RECOVERY_RESPONSE          0x10AA0002  // server confirms recovery ok/fail
-#define MAGIC_RECOVERY_PROVISION         0x00AA0003  // client -> server, authenticated: set the recovery key, issue fresh backup codes
-#define MAGIC_RECOVERY_PROVISION_RESPONSE 0x10AA0003 // server -> client, the new plaintext backup codes
+#define MAGIC_RECOVERY_PROVISION         0x00AA0003  // client -> server, authenticated: a new recovery key and backup-code verifiers
+#define MAGIC_RECOVERY_PROVISION_RESPONSE 0x10AA0003 // server -> client, {status} or {error}
 
 // --- Recovery: backup code flow (0xBB) -----------------------------------------------
-#define MAGIC_BACKUP_RECOVERY            0x00BB0001  // client -> server
+#define MAGIC_BACKUP_RECOVERY            0x00BB0001  // client -> server, {accountId, verifier | code, newPassword, newSalt}
 #define MAGIC_BACKUP_RECOVERY_RESPONSE   0x10BB0001  // server -> client
-#define MAGIC_BACKUP_REGENERATE          0x00BB0002  // client -> server, authenticated: issue a fresh set
-#define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, the new plaintext codes
+#define MAGIC_BACKUP_REGENERATE          0x00BB0002  // client -> server, authenticated: the verifiers of a fresh set
+#define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, {status} or {error}
 
 // --- User management, admin only (0xDD) -----------------------------------------------
 #define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, kick/ban/unban/delete/add_role/remove_role, {action, userId, roleId?}
@@ -205,7 +212,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 2;
+    constexpr quint8 kProtocolVersion = 3;
 
     /**
      * @brief Largest body a frame may declare.
@@ -254,7 +261,7 @@ namespace synapsys::network {
                                           const QByteArray& serverName,
                                           const QByteArray& iconHash,
                                           quint8 protocolVersion = kProtocolVersion) {
-        QByteArray out = QByteArrayLiteral("SynapSYS-handshake-v2");
+        QByteArray out = QByteArrayLiteral("SynapSYS-handshake-v3");
         appendFramed(out, QByteArray(1, static_cast<char>(protocolVersion)));
         appendFramed(out, clientNonce);
         appendFramed(out, clientPublicKey);
@@ -265,16 +272,58 @@ namespace synapsys::network {
     }
 
     /**
-     * @struct RequestHeader
-     * @brief Represents the header of a secure request.
+     * @brief How a frame is laid out, inside and out.
      *
-     * Contains magic number, status, body size, encryption flags, and AEAD nonce.
+     * On the wire a frame is its length, its nonce and its ciphertext, and
+     * nothing else: what kind of request or answer it is, its status and its
+     * sequence number are sealed with its body. Sealed too is padding, so a
+     * frame's length says only roughly how long its body is: at least
+     * kMinPaddedPlaintext, then the next power of two up to kPadQuantum, then
+     * the next multiple of kPadQuantum.
+     *
+     * The plaintext is: sequence number (8 bytes), magic (4), status (1),
+     * body length (4), body, zeros. Big-endian throughout.
+     */
+    namespace frame {
+        /** @brief Bytes before the body inside a frame. */
+        constexpr int kInnerHeaderSize = 8 + 4 + 1 + 4;
+
+        /** @brief The least a frame's plaintext is padded to. */
+        constexpr quint32 kMinPaddedPlaintext = 256;
+
+        /** @brief Past this, plaintexts are padded to a multiple of it. */
+        constexpr quint32 kPadQuantum = 64u * 1024u;
+
+        /**
+         * @brief How long a plaintext of @p length bytes is once padded.
+         * @param length Inner header and body together.
+         */
+        inline quint64 paddedLength(quint64 length) {
+            if (length <= kMinPaddedPlaintext) return kMinPaddedPlaintext;
+            if (length <= kPadQuantum) {
+                quint64 size = kMinPaddedPlaintext;
+                while (size < length) size <<= 1;
+                return size;
+            }
+            return (length + kPadQuantum - 1) / kPadQuantum * kPadQuantum;
+        }
+
+        /** @brief What every frame binds as associated data: the version it was sealed under. */
+        inline QByteArray associatedData() { return QByteArray("SynapSYS-frame-v3", 18); }   // with its terminating zero
+    }
+
+    /**
+     * @struct RequestHeader
+     * @brief The header of one frame.
+     *
+     * Only bodySize and the nonce travel in clear. Magic and status are read
+     * from inside the frame when it is opened, and flags says that it was.
      */
     struct RequestHeader {
-        quint32 magic;                  ///< Request type (login, chat, register...)
-        quint8  status;                 ///< Status code for request or response
+        quint32 magic;                  ///< Request type (login, chat, register...); known once opened
+        quint8  status;                 ///< Status code for request or response; known once opened
         quint32 bodySize;				///< Size of encrypted body in bytes
-        quint8  flags;					///< Applied encryption layers (LayerFlags bitmask)
+        quint8  flags;					///< LAYER_AEAD once the frame has been opened
         quint8  nonce[AEAD_NONCE_SIZE];	///< Nonce used for AEAD encryption
 
         /**
@@ -293,50 +342,19 @@ namespace synapsys::network {
         RequestHeader header;   ///< Request header
         QByteArray body;        ///< Encrypted payload
 
-        /** @brief Bytes of header in front of the nonce: magic, status, bodySize, flags. */
-        static constexpr int kHeaderSize = sizeof(quint32) + sizeof(quint8) + sizeof(quint32) + sizeof(quint8);
-
-        /**
-         * @brief The header fields exactly as they go on the wire.
-         *
-         * This is what the AEAD binds as associated data, so a relay that
-         * changes any of them produces a frame that will not open.
-         *
-         * @param magic Request type.
-         * @param status Status byte.
-         * @param bodySize Length of the encrypted body.
-         * @param flags Layer flags.
-         * @return The ten header bytes, big-endian.
-         */
-        static QByteArray headerBytes(quint32 magic, quint8 status, quint32 bodySize, quint8 flags) {
-            QByteArray out(kHeaderSize, 0);
-            uchar* p = reinterpret_cast<uchar*>(out.data());
-            qToBigEndian<quint32>(magic, p);
-            p[4] = status;
-            qToBigEndian<quint32>(bodySize, p + 5);
-            p[9] = flags;
-            return out;
-        }
+        /** @brief Bytes of header in front of the nonce: the body's length. */
+        static constexpr int kHeaderSize = sizeof(quint32);
 
         /**
          * @brief Serializes the SecureRequest to a QByteArray for sending over a socket.
-         * @return QByteArray containing serialized header + nonce + encrypted body.
+         * @return The body's length, the nonce and the encrypted body.
          */
         QByteArray serialize() const {
-            RequestHeader temp = header;
-            temp.bodySize = body.size();
-            QByteArray data;
-
-            QDataStream out(&data, QIODevice::WriteOnly);
-            out.setVersion(QDataStream::Qt_6_2);
-
-            out << temp.magic
-                << temp.status
-                << temp.bodySize
-                << temp.flags;
-
-            out.writeRawData(reinterpret_cast<const char*>(header.nonce), AEAD_NONCE_SIZE);
-            out.writeRawData(body.constData(), body.size());
+            QByteArray data(kHeaderSize + AEAD_NONCE_SIZE + body.size(), Qt::Uninitialized);
+            uchar* p = reinterpret_cast<uchar*>(data.data());
+            qToBigEndian<quint32>(static_cast<quint32>(body.size()), p);
+            memcpy(p + kHeaderSize, header.nonce, AEAD_NONCE_SIZE);
+            memcpy(p + kHeaderSize + AEAD_NONCE_SIZE, body.constData(), static_cast<size_t>(body.size()));
             return data;
         }
 
@@ -350,7 +368,8 @@ namespace synapsys::network {
          *
          * @param buffer Buffer containing (potentially several) requests. Not modified.
          * @param offset Byte offset to start parsing at.
-         * @param req Output request, populated on success.
+         * @param req Output request, populated on success; magic and status
+         *        are not known until SecureLayer::openFrame().
          * @param bytesConsumed Set to the byte length of the parsed request on
          *        success. Set to -1 if the header declares a body larger than
          *        @ref kMaxFrameBody, which no amount of further input can fix:
@@ -365,13 +384,7 @@ namespace synapsys::network {
             if (available < kHeaderSize + AEAD_NONCE_SIZE) return false; // header + nonce
 
             const uchar* data = reinterpret_cast<const uchar*>(buffer.constData()) + offset;
-
-            // Field order and big-endian encoding must exactly match serialize()'s
-            // QDataStream output (QDataStream defaults to BigEndian).
-            quint32 magic    = qFromBigEndian<quint32>(data + 0);
-            quint8  status   = data[4];
-            quint32 bodySize = qFromBigEndian<quint32>(data + 5);
-            quint8  flags    = data[9];
+            const quint32 bodySize = qFromBigEndian<quint32>(data);
 
             // Checked in 64 bits, before the cast: a body size in the top half
             // of the range would otherwise go negative and pass the check below.
@@ -383,10 +396,8 @@ namespace synapsys::network {
             const qint64 frameSize = static_cast<qint64>(kHeaderSize) + AEAD_NONCE_SIZE + bodySize;
             if (available < frameSize) return false; // full body not yet available
 
-            req.header.magic    = magic;
-            req.header.status   = status;
+            req.header = RequestHeader();
             req.header.bodySize = bodySize;
-            req.header.flags    = flags;
             memcpy(req.header.nonce, data + kHeaderSize, AEAD_NONCE_SIZE);
 
             req.body = buffer.mid(offset + kHeaderSize + AEAD_NONCE_SIZE, static_cast<int>(bodySize));

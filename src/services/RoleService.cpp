@@ -113,7 +113,7 @@ std::optional<RoleDef> RoleService::roleByName(const QString& name) const {
 QVector<quint64> RoleService::rolesOf(uint64_t userId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     QVector<quint64> out = userRoles_.value(userId);
-    if (owner_ == userId) out.prepend(kOwnerRoleId);
+    if (ownsLocked(userId)) out.prepend(kOwnerRoleId);
     return out;
 }
 
@@ -124,41 +124,54 @@ uint64_t RoleService::ownerId() const {
 
 bool RoleService::isOwner(uint64_t userId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return owner_ != 0 && owner_ == userId;
+    return ownsLocked(userId);
 }
 
 quint64 RoleService::serverPermissions(uint64_t userId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return model::serverPermissions(sortedLocked(), userRoles_.value(userId), owner_ == userId);
+    return model::serverPermissions(sortedLocked(), userRoles_.value(userId), ownsLocked(userId));
 }
 
 quint64 RoleService::channelPermissions(uint64_t userId, uint64_t channelId, uint64_t categoryId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return model::channelPermissions(sortedLocked(), userRoles_.value(userId), owner_ == userId,
+    return model::channelPermissions(sortedLocked(), userRoles_.value(userId), ownsLocked(userId),
                                      categoryId ? overwrites_.value(targetKey(categoryId, true)) : QVector<Overwrite>{},
                                      overwrites_.value(targetKey(channelId, false)));
 }
 
 int RoleService::topPosition(uint64_t userId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return model::topPosition(sortedLocked(), userRoles_.value(userId), owner_ == userId);
+    return model::topPosition(sortedLocked(), userRoles_.value(userId), ownsLocked(userId));
 }
 
 RoleDef RoleService::topRole(uint64_t userId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return model::topRole(sortedLocked(), userRoles_.value(userId), owner_ == userId);
+    return model::topRole(sortedLocked(), userRoles_.value(userId), ownsLocked(userId));
 }
 
 bool RoleService::canTarget(uint64_t actorId, uint64_t targetId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     const auto sorted = sortedLocked();
-    return model::canTarget(model::topPosition(sorted, userRoles_.value(actorId), owner_ == actorId), owner_ == actorId,
-                            model::topPosition(sorted, userRoles_.value(targetId), owner_ == targetId), owner_ == targetId);
+    return model::canTarget(model::topPosition(sorted, userRoles_.value(actorId), ownsLocked(actorId)), ownsLocked(actorId),
+                            model::topPosition(sorted, userRoles_.value(targetId), ownsLocked(targetId)), ownsLocked(targetId));
 }
 
 QVector<Overwrite> RoleService::overwrites(uint64_t targetId, bool category) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     return overwrites_.value(targetKey(targetId, category));
+}
+
+QVector<RoleService::RoleOverwrite> RoleService::overwritesForRole(quint64 roleId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    QVector<RoleOverwrite> out;
+    for (auto it = overwrites_.constBegin(); it != overwrites_.constEnd(); ++it) {
+        // The key is targetKey()'s: "c" or "h" and the id.
+        const bool category = it.key().startsWith(QLatin1Char('c'));
+        const uint64_t target = it.key().mid(1).toULongLong();
+        for (const Overwrite& w : *it)
+            if (w.roleId == roleId) out.append({ target, category, w });
+    }
+    return out;
 }
 
 QJsonArray RoleService::rolesJson() const {
@@ -462,5 +475,5 @@ void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
 void RoleService::forgetUser(uint64_t userId) {
     std::unique_lock<std::shared_mutex> lock(mutex_);
     userRoles_.remove(userId);
-    if (owner_ == userId) owner_ = 0;
+    if (ownsLocked(userId)) owner_ = 0;
 }

@@ -220,9 +220,10 @@ namespace synapsys::services {
         /**
          * @brief Removes an account and everything keyed to it.
          * @param userId The account to delete.
-         * @return false if there was no such account, or on error.
+         * @param forgetInAudit Also take it out of every audit log entry, in the same transaction.
+         * @return false if there was no such account, or on error; then nothing changed.
          */
-        bool deleteUser(const qint64& userId);
+        bool deleteUser(const qint64& userId, bool forgetInAudit = false);
 
         /**
          * @brief Every account, for the roster.
@@ -259,40 +260,119 @@ namespace synapsys::services {
          */
         bool deactivateUser(const qint64& userId);
 
-        bool verifyAndConsumeBackupCode(
-            const QString& accountId,
-            const QString& code
-        );
-
+        /** @brief What a client is told to derive its login credential with. */
+        struct LoginSalt {
+            QString salt;     ///< 32 hex characters.
+            int scheme = 2;   ///< 1 while the account still has the SHA-256 of its password; see User::passwordScheme().
+        };
 
         /**
-         * @brief Replaces every backup code for @p userId with @p hashedCodes.
+         * @brief The salt a login by @p username is derived with.
          *
-         * Used and unused codes alike are discarded - issuing a new set
-         * invalidates the old one entirely, which is the point. @p hashedCodes
-         * are Argon2 strings; the plaintext never reaches this class.
+         * A name no active account has gets a salt too, the same one every
+         * time, from the keyed name index: the answer does not say whether
+         * the account exists. A scheme-1 account has no salt yet and gets
+         * that same kind of salt, which it keeps once it logs in with it.
          *
-         * @return false if the user does not exist or the write failed.
+         * @param username The name as typed.
          */
-        bool replaceBackupCodes(
-            uint64_t userId,
-            const QStringList& hashedCodes
-        );
+        LoginSalt loginSaltFor(const QString& username);
 
         /**
+         * @brief What is stored for one backup code: a hash of its verifier.
+         *
+         * A verifier is Argon2id over a code of 60 random bits, so one hash
+         * more is all it needs at rest, and checking it costs nothing an
+         * unauthenticated caller could use to tie the server up.
+         *
+         * @param verifierHex The verifier, 64 hex characters.
+         * @return The stored form, or an empty string for something not shaped like a verifier.
+         */
+        static QString backupCodeDigest(const QString& verifierHex);
 
-         * @brief Records the account's recovery public key and the salt it was derived with.
+        /**
+         * @brief Checks a backup code's verifier and spends the code.
+         *
+         * Every stored code is compared, in constant time, whether or not one
+         * matched, and an account that does not exist answers like a wrong code.
+         *
+         * @param accountId The account being recovered.
+         * @param verifierHex The verifier the client derived from the code.
+         * @return true if it matched an unspent code, which is now spent.
+         */
+        bool verifyAndConsumeBackupCode(const QString& accountId, const QString& verifierHex);
 
+        /**
+         * @brief Checks a code from before verifiers, which the server made
+         *        and stored under Argon2, and spends it.
+         *
+         * The Argon2 checks run outside the transaction, through the hash
+         * gate, and the code is spent only if it is still there afterwards.
+         *
+         * @param accountId The account being recovered.
+         * @param code The code as it was issued, XXXXX-XXXXX.
+         * @return true if it matched an unspent code, which is now spent.
+         * @throws synapsys::auth_detail::HashGateBusy if no hashing slot came free.
+         */
+        bool verifyAndConsumeLegacyBackupCode(const QString& accountId, const QString& code);
+
+        /**
+         * @brief Replaces every backup code for @p userId with the codes behind @p verifiers.
+         *
+         * Used and unused codes alike are discarded: issuing a new set
+         * invalidates the old one entirely, which is the point.
+         *
          * @param userId The account.
-
-         * @param publicKeyHex The Ed25519 public key, 64 hex characters.
-
-         * @param saltHex The 16-byte Argon2 salt, 32 hex characters.
-
-         * @return false if the row was not updated.
-
+         * @param verifiers One verifier per new code; see backupCodeDigest().
+         * @return false if the user does not exist, a verifier is malformed, or the write failed.
          */
+        bool replaceBackupCodes(uint64_t userId, const QStringList& verifiers);
 
+        /**
+         * @brief Sets a new recovery key and a new set of backup codes, both or neither.
+         * @param userId The account.
+         * @param publicKeyHex The Ed25519 public key, 64 hex characters.
+         * @param saltHex The 16-byte Argon2 salt it was derived with, 32 hex characters.
+         * @param verifiers One verifier per new code.
+         * @return false if nothing was changed.
+         */
+        bool provisionRecovery(uint64_t userId, const QString& publicKeyHex, const QString& saltHex,
+                               const QStringList& verifiers);
+
+        /**
+         * @brief Moves a scheme-1 account to the login credential.
+         *
+         * Only if the account is still scheme 1 with @p oldHash: a password
+         * set meanwhile is not overwritten with the one just checked.
+         *
+         * @param userId The account.
+         * @param oldHash The stored hash the legacy password was checked against.
+         * @param newHash Argon2 over the credential.
+         * @param saltHex The salt the credential was derived with.
+         * @return true if the row was changed.
+         */
+        bool upgradeCredential(uint64_t userId, const QString& oldHash, const QString& newHash, const QString& saltHex);
+
+        /**
+         * @brief Sets a new credential, as a recovery does.
+         *
+         * Also clears a pending password change: a recovered account has
+         * just chosen its password.
+         *
+         * @param userId The account.
+         * @param newHash Argon2 over the credential.
+         * @param saltHex The salt the credential was derived with.
+         * @return true if the row was changed.
+         */
+        bool resetCredential(uint64_t userId, const QString& newHash, const QString& saltHex);
+
+        /**
+         * @brief Records the account's recovery public key and the salt it was derived with.
+         * @param userId The account.
+         * @param publicKeyHex The Ed25519 public key, 64 hex characters.
+         * @param saltHex The 16-byte Argon2 salt, 32 hex characters.
+         * @return false if the row was not updated.
+         */
         bool storeRecoveryKey(uint64_t userId, const QString& publicKeyHex, const QString& saltHex);
 
 
@@ -640,17 +720,41 @@ namespace synapsys::services {
         int pruneAuditLog(uint64_t beforeId);
 
         /**
-         * @brief Takes an account out of every entry, as actor and as target.
-         *
-         * For an account deleted with nothing left that names it: the
-         * entries stay, done by and to nobody in particular.
-         *
-         * @param userId The account.
-         * @return false if it could not be done.
+         * @brief Whether a username would pass for one already taken.
+         * @param username The name wanted, valid by policy.
+         * @param exceptUserId An account whose own name does not count, for a rename; 0 for none.
+         * @return true if another account's name has the same skeleton (utils::usernameSkeleton()).
          */
-        bool forgetInAuditLog(uint64_t userId);
+        bool usernameLooksTaken(const QString& username, uint64_t exceptUserId);
 
     private:
+        /**
+         * @brief Spends one stored backup-code entry, if the account still has it.
+         * @param accountId The account.
+         * @param entry The stored form of the code, compared in constant time.
+         * @return true if it was there and is now gone.
+         */
+        bool consumeBackupEntry(const QString& accountId, const QString& entry);
+
+        /**
+         * @brief Takes an account out of every audit entry, as actor and as target.
+         *
+         * Its entries as actor keep one random alias in place of the id, so
+         * they still read as one actor without leading back to the account.
+         *
+         * @param db A connection inside a transaction.
+         * @param userId The account.
+         * @return false on error.
+         */
+        bool forgetInAuditLog(QSqlDatabase& db, uint64_t userId);
+
+        /**
+         * @brief The keyed index of a username's skeleton.
+         * @param username The name.
+         * @return 64 hex characters.
+         */
+        QString skeletonIndex(const QString& username) const;
+
         /**
          * @brief Opens a sealed column of the row @p query is on.
          *

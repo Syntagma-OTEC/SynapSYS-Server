@@ -218,6 +218,16 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 1, {{"attachmentId", id}, {"error", code}});
     };
 
+    // Per account, and answered with the attachment it was for.
+    const QString budgetKey = QString::number(client.user.userId());
+    if (!ctx.services.transferLimiter.isAllowed(budgetKey)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 1,
+            {{"attachmentId", id}, {"error", "RATE_LIMITED"},
+             {"retryAfterSeconds", ctx.services.transferLimiter.secondsUntilUnlocked(budgetKey)}});
+        return;
+    }
+    ctx.services.transferLimiter.recordFailure(budgetKey);
+
     expireIdle();
     auto it = uploads_.find(id);
     if (it == uploads_.end()) return refuse("NOT_FOUND");
@@ -270,6 +280,15 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     auto refuse = [&]() {
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1, {{"attachmentId", id}, {"error", "NOT_FOUND"}});
     };
+    // Per account, and answered with the chunk it was for.
+    const QString budgetKey = QString::number(client.user.userId());
+    if (!ctx.services.transferLimiter.isAllowed(budgetKey)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1,
+            {{"attachmentId", id}, {"index", index}, {"error", "RATE_LIMITED"},
+             {"retryAfterSeconds", ctx.services.transferLimiter.secondsUntilUnlocked(budgetKey)}});
+        return;
+    }
+    ctx.services.transferLimiter.recordFailure(budgetKey);
     if (!isAttachmentId(id)) return refuse();
 
     const auto record = ctx.messageController.attachments().find(id);

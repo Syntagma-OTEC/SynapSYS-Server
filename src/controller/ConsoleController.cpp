@@ -11,10 +11,12 @@
 #include <thread>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <fcntl.h>
 #include <QThreadPool>
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QDateTime>
+#include <QDir>
 #include <QJsonArray>
 #include <QSet>
 #include <algorithm>
@@ -434,9 +436,26 @@ void ConsoleController::processKey(int ch) {
 
 void ConsoleController::logSensitive(const std::string& message) {
     if (headless_) {
-        const std::string line = message + "\n";
-        ssize_t written = ::write(STDERR_FILENO, line.data(), line.size());
-        (void) written;
+        // No screen, and standard error is kept by whatever runs the server
+        // (a service manager, a container): the line goes into a file only
+        // this user can read, and only where to find it goes out.
+        static const std::string path = QDir::current().absoluteFilePath(QStringLiteral("console-secrets.txt")).toStdString();
+        // Created owner-only from the first byte, not narrowed afterwards.
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd >= 0) {
+            const std::string line = message + "\n";
+            ssize_t stored = ::write(fd, line.data(), line.size());
+            (void) stored;
+            ::close(fd);
+            static bool told = false;
+            if (!told) {
+                told = true;
+                const std::string note = "[INFO] A secret for the operator was written to " + path
+                                         + " (readable by this user only); delete it once read\n";
+                ssize_t written = ::write(STDERR_FILENO, note.data(), note.size());
+                (void) written;
+            }
+        }
         return;
     }
 
@@ -711,7 +730,7 @@ void ConsoleController::whois(const QStringList& args) {
 
     log("[WHOIS] " + u.username().toStdString());
     log("  User id:     " + std::to_string(u.userId()));
-    log("  Account id:  " + u.accountId().toStdString());
+    logSensitive("  Account id:  " + u.accountId().toStdString());
     log("  Roles:       " + (roleNames.isEmpty() ? std::string("(none)") : roleNames.join(", ").toStdString()));
     log("  Status:      " + std::string(u.isActive() ? "active" : "banned"));
     log("  Created:     " + u.createdAt().toString("yyyy-MM-dd HH:mm").toStdString());
@@ -900,8 +919,10 @@ void ConsoleController::listLockouts() {
     for (const auto& [name, limiter] : limiters) {
         for (const auto& [key, secs] : limiter->lockouts()) {
             ++total;
-            log(std::string("  - ") + name + ": " + key.toStdString()
-                + " (" + std::to_string(secs) + "s left)");
+            // Screen only: a key is an address or a name, and SECURITY.md
+            // promises no address is ever recorded.
+            logSensitive(std::string("  - ") + name + ": " + key.toStdString()
+                         + " (" + std::to_string(secs) + "s left)");
         }
     }
     log("[INFO] " + std::to_string(total) + " active lockout(s)");
@@ -952,7 +973,9 @@ void ConsoleController::generateInvite(const QStringList& args) {
     }
     QString code = inviteCodeService.generate(hours);
     recordAudit(ctx_, model::kAuditConsole, model::audit::InviteCreate, model::AuditTarget::Invite, 0, { {"hours", hours} });
-    log("[INVITE] Generated one-time code: " + code.toStdString()
+    // On the screen for the operator to hand out, never in the log file:
+    // a code is a way in for whoever reads it first.
+    logSensitive("[INVITE] Generated one-time code: " + code.toStdString()
         + " (valid " + std::to_string(hours) + "h)");
 }
 
@@ -974,7 +997,7 @@ void ConsoleController::listInvites() {
         if (ic.used)                 state = "used by " + who(ic.usedBy);
         else if (ic.expiresAt < now) state = "expired";
         else { state = "unused, expires " + ic.expiresAt.toLocalTime().toString("yyyy-MM-dd HH:mm").toStdString(); ++unused; }
-        log("  - " + ic.code.toStdString() + "  " + state);
+        logSensitive("  - " + ic.code.toStdString() + "  " + state);
     }
     log("[INFO] " + std::to_string(unused) + " unused code(s)");
 }

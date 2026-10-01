@@ -63,7 +63,17 @@ namespace synapsys::model {
 
         /** @brief Throttles typing notices per user; past the limit they are dropped. */
         RateLimiter& typingLimiter;
+
+        /** @brief Throttles reads that cost the database and the line: history pages, lookups, avatars. */
         RateLimiter& queryLimiter;
+
+        /**
+         * @brief Throttles attachment chunks per user, sent and fetched alike.
+         *
+         * Each one is a database read or write of a quarter megabyte, and
+         * nothing else bounds how often one account asks for them.
+         */
+        RateLimiter& transferLimiter;
     };
 }
 

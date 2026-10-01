@@ -117,6 +117,15 @@ namespace synapsys::model {
         /** @return The stored Argon2 hash. Never sent to a client. */
         QString     hashedPassword() const { return hashedPassword_; }
 
+        /** @return The salt the login credential is derived with, as hex; empty for scheme 1. */
+        QString     loginSalt()      const { return loginSalt_; }
+
+        /**
+         * @return What the stored hash is over: 1 for the SHA-256 of the
+         *         password, from before LoginCredential.h; 2 for the credential.
+         */
+        int         passwordScheme() const { return passwordScheme_; }
+
         /**
          * @return The name of the highest role held, for display.
          *
@@ -186,6 +195,12 @@ namespace synapsys::model {
         void setProfilePictureHash(const QString& v) { profilePictureHash_ = v; }
         /** @param v The Argon2 hash to store. */
         void setHashedPassword(const QString& v) { hashedPassword_ = v; }
+
+        /** @param v The login salt, as hex. */
+        void setLoginSalt(const QString& v)      { loginSalt_ = v; }
+
+        /** @param v What the stored hash is over; see passwordScheme(). */
+        void setPasswordScheme(int v)            { passwordScheme_ = v; }
 
         /** @param v The name of the highest role held. */
         void setRole(const QString& v)           { role_ = v; }
@@ -305,6 +320,12 @@ namespace synapsys::model {
 
         /** @brief The stored Argon2 hash. */
         QString     hashedPassword_;
+
+        /** @brief The login salt, as hex. */
+        QString     loginSalt_;
+
+        /** @brief What the stored hash is over. */
+        int         passwordScheme_ = 2;
 
         /** @brief The name of the highest role held, for display. */
         QString     role_;

@@ -103,12 +103,24 @@ namespace synapsys::controller {
         return updated;
     }
 
+    namespace {
+        /** @brief See revocationEpochLocked(); guarded by the state mutex. */
+        uint64_t revocations = 0;
+    }
+
+    uint64_t revocationEpochLocked() {
+        return revocations;
+    }
+
     int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket) {
         // Collected under the lock, told and shut outside it: sendSecure blocks
         // on a blocking socket, and the accept thread needs this mutex.
         std::vector<std::shared_ptr<model::ClientChannel>> targets;
         {
             std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            // Before anything else, so a login checking its password right
+            // now finds out when it comes to register.
+            ++revocations;
             for (auto it = ctx.state.clients.begin(); it != ctx.state.clients.end();) {
                 if (static_cast<uint64_t>(it->user.userId()) != userId || it->socket == exceptSocket) {
                     ++it;
@@ -134,24 +146,13 @@ namespace synapsys::controller {
         const uint64_t userId = static_cast<uint64_t>(user.userId());
         if (userId == 0) return false;
 
-        QSet<QString> changedChannels;
-        try {
-            changedChannels = ctx.messageController.purgeAuthor(userId, options.removeMessages,
-                                                                options.removeMetadata, ctx.state.hardDelete);
-        } catch (const std::exception& e) {
-            qWarning() << "Deleting an account: its messages could not be dealt with:" << e.what();
-            return false;
-        }
-
-        // ON DELETE CASCADE takes keys, roles, conversation pairs and mailboxes.
-        if (!ctx.userDatabase.deleteUser(static_cast<qint64>(userId))) return false;
-        // Nothing left that names it means the audit log too: what it did
-        // and what was done to it stay, by and to nobody in particular.
-        if (options.removeMetadata && !ctx.userDatabase.forgetInAuditLog(userId))
-            qWarning() << "Deleting an account: the audit log still names it";
-        ctx.roles.forgetUser(userId);
-        ctx.services.invites.forgetUser(QString::number(userId), user.username());
-
+        // Closed first, so nothing is written as the account while what it
+        // left is being taken away, and no login slips in meanwhile: an
+        // inactive account cannot log in, and one checking its password now
+        // is caught by the revocation. Opened again if the deletion fails.
+        const bool wasActive = user.isActive();
+        if (wasActive) ctx.userDatabase.deactivateUser(static_cast<qint64>(userId));
+        auto reopen = [&] { if (wasActive) ctx.userDatabase.reactivateUser(static_cast<qint64>(userId)); };
         disconnectUserSessions(ctx, userId, QStringLiteral("ACCOUNT_DELETED"), requesterSocket);
         if (requesterSocket >= 0) {
             std::lock_guard<std::mutex> lock(ctx.state.mutex);
@@ -159,6 +160,27 @@ namespace synapsys::controller {
             clients.erase(std::remove_if(clients.begin(), clients.end(),
                 [requesterSocket](const model::Client& c) { return c.socket == requesterSocket; }), clients.end());
         }
+
+        QSet<QString> changedChannels;
+        try {
+            changedChannels = ctx.messageController.purgeAuthor(userId, options.removeMessages,
+                                                                options.removeMetadata, ctx.state.hardDelete);
+        } catch (const std::exception& e) {
+            qWarning() << "Deleting an account: its messages could not be dealt with:" << e.what();
+            reopen();
+            return false;
+        }
+
+        // ON DELETE CASCADE takes keys, roles, conversation pairs and mailboxes.
+        // Nothing left that names it means the audit log too: what it did and
+        // what was done to it stay, by and to nobody in particular, in the
+        // same transaction as the row.
+        if (!ctx.userDatabase.deleteUser(static_cast<qint64>(userId), options.removeMetadata)) {
+            reopen();
+            return false;
+        }
+        ctx.roles.forgetUser(userId);
+        ctx.services.invites.forgetUser(QString::number(userId), user.username());
 
         for (const QString& channelId : changedChannels) {
             if (channelId.isEmpty()) continue;

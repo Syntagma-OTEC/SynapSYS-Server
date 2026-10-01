@@ -61,16 +61,18 @@ namespace {
     class Sight {
     public:
         Sight(ServerContext& ctx, uint64_t viewerId, quint64 viewerPerms)
-            : ctx_(ctx), viewer_(viewerId), admin_((viewerPerms & Administrator) != 0), tree_(readTree(ctx)) {}
+            : ctx_(ctx), viewer_(viewerId), admin_((viewerPerms & Administrator) != 0),
+              managesPermissions_(hasPermission(viewerPerms, ManagePermissions)), tree_(readTree(ctx)) {}
 
         /**
          * @brief A channel or category as this reader may know it.
          * @param category True for a category.
          * @param id Its id.
          * @param storedName Its name when the entry was written.
-         * @return {id, name} when it may be named; {id, hidden} for one they
-         *         cannot see; {id, deleted, name?} for one that is gone, named
-         *         to administrators only.
+         * @return {id, name} when it may be named; {hidden} for one they
+         *         cannot see, not even its id, which is all it takes to act
+         *         on it; {id, deleted, name?} for one that is gone, named to
+         *         administrators only.
          */
         QJsonObject ref(bool category, uint64_t id, const QString& storedName) {
             QJsonObject out{ {"id", QString::number(id)} };
@@ -81,10 +83,7 @@ namespace {
                 if (admin_ && !storedName.isEmpty()) out["name"] = storedName;
                 return out;
             }
-            if (!visible(category, id)) {
-                out["hidden"] = true;
-                return out;
-            }
+            if (!visible(category, id)) return QJsonObject{ {"hidden", true} };
             out["name"] = *it;
             return out;
         }
@@ -103,10 +102,17 @@ namespace {
         /** @return Whether the reader is an administrator, who may read a deleted item's name. */
         bool admin() const { return admin_; }
 
+        /**
+         * @return Whether the reader may read the overwrite tables, which
+         *         say who is let into or kept out of what: as for the tree.
+         */
+        bool managesPermissions() const { return managesPermissions_; }
+
     private:
         ServerContext& ctx_;
         uint64_t viewer_;
         bool admin_;
+        bool managesPermissions_;
         Tree tree_;
         QHash<QString, bool> seen_;
     };
@@ -185,9 +191,15 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
         if (e.targetKind == AuditTarget::User && e.targetId != 0) userIds.insert(e.targetId);
     }
     const QHash<uint64_t, User> users = ctx.userDatabase.getUsersByIds(userIds);
-    auto person = [&](uint64_t id) {
+    auto person = [&](uint64_t id, uint64_t alias) {
         QJsonObject out{ {"id", QString::number(id)} };
-        if (id == 0) { out["forgotten"] = true; return out; }
+        if (id == 0) {
+            // Forgotten: no id and no name, only a few digits of its alias,
+            // so that what one deleted account did still reads as one.
+            out["forgotten"] = true;
+            if (alias != 0) out["alias"] = QString::number(alias, 16).left(6).toUpper();
+            return out;
+        }
         if (id == kAuditConsole) { out["console"] = true; return out; }
         const auto it = users.constFind(id);
         if (it == users.constEnd() || it->username().isEmpty()) out["deleted"] = true;
@@ -202,12 +214,20 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
             {"id", QString::number(e.id)},
             {"at", e.at.toString(Qt::ISODateWithMs)},
             {"action", e.action},
-            {"actor", person(e.actorId)},
+            {"actor", person(e.actorId, e.actorAlias)},
         };
         QJsonObject details = readableDetails(e.details, sight);
+        // Who was let in or kept out, and of what, is for those who could
+        // read the overwrite tables themselves.
+        if ((e.action == audit::OverwriteSet || e.action == audit::OverwriteClear) && !sight.managesPermissions()) {
+            for (const char* key : { "role", "allow", "deny", "allowBefore", "denyBefore" }) details.remove(QLatin1String(key));
+        }
         switch (e.targetKind) {
             case AuditTarget::User:
-                entry["target"] = person(e.targetId);
+                // A message deleted somewhere the reader cannot see says
+                // nothing of whose it was: that they post there is not theirs to learn.
+                if (details["inChannel"].toObject()["hidden"].toBool()) entry["target"] = QJsonObject{ {"hidden", true} };
+                else entry["target"] = person(e.targetId, 0);
                 break;
             case AuditTarget::Role: {
                 // Every role is in everyone's role list, so its name is no secret.
@@ -226,7 +246,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
                 if (target["hidden"].toBool()) details = QJsonObject();
                 // Gone, and the reader not one who may read the name it had.
                 else if (target["deleted"].toBool() && !sight.admin())
-                    for (const char* key : { "name", "from", "to" }) details.remove(QLatin1String(key));
+                    for (const char* key : { "name", "from", "to", "channels" }) details.remove(QLatin1String(key));
                 entry["target"] = target;
                 break;
             }

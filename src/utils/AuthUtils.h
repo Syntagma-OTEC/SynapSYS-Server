@@ -2,7 +2,8 @@
  * @file AuthUtils.h
  * @brief Server-side authentication utilities.
  *
- * Receives SHA-256 pre-hashed passwords from the client and applies
+ * Receives login credentials from the client (see LoginCredential.h, or
+ * for accounts from before it the SHA-256 of the password) and applies
  * Argon2 before storage. Verification re-applies Argon2 against the
  * stored hash. The server never sees the raw plaintext password.
  *
@@ -107,9 +108,9 @@ namespace synapsys::auth_detail {
 }
 
 /**
- * @brief Hashes a SHA-256 pre-hashed password using Argon2 for database storage.
+ * @brief Hashes a login credential using Argon2 for database storage.
  *        Call this on registration before inserting into the database.
- * @param transportHash The SHA-256 hash received from the client.
+ * @param transportHash The credential received from the client.
  * @return Argon2 hash string safe for database storage.
  * @throws HashGateBusy if too many hashes are already running.
  * @throws std::runtime_error if hashing fails.
@@ -132,9 +133,9 @@ inline std::string hashPassword(const std::string& transportHash) {
 }
 
 /**
- * @brief Verifies a SHA-256 pre-hashed password against a stored Argon2 hash.
+ * @brief Verifies a login credential against a stored Argon2 hash.
  *        Call this on login.
- * @param transportHash The SHA-256 hash received from the client.
+ * @param transportHash The credential received from the client.
  * @param storedArgon2Hash The Argon2 hash retrieved from the database.
  * @return true if the password matches, false otherwise.
  * @throws HashGateBusy if too many verifications are already running.

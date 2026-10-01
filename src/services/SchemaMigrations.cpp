@@ -1,10 +1,14 @@
 #include "SchemaMigrations.h"
 #include "FieldCipher.h"
+#include "../utils/UsernamePolicy.h"
 
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
+
+#include <optional>
+#include <vector>
 
 namespace synapsys::services {
     namespace {
@@ -45,6 +49,45 @@ namespace synapsys::services {
                     WHERE user_id = :id AND CHAR_LENGTH(recovery_salt) = 32
                 )SQL");
                 update.bindValue(":salt", cipher.seal(row.salt, "recovery_salt", row.id));
+                update.bindValue(":id", QVariant::fromValue(row.id));
+                if (!update.exec()) {
+                    error = update.lastError().text().toStdString();
+                    db.rollback();
+                    return false;
+                }
+            }
+            if (!db.commit()) {
+                error = db.lastError().text().toStdString();
+                db.rollback();
+                return false;
+            }
+            return true;
+        }
+
+        bool fillUsernameSkeletons(QSqlDatabase& db, const FieldCipher& cipher, std::string& error) {
+            QSqlQuery rows(db);
+            rows.setForwardOnly(true);
+            if (!rows.exec("SELECT user_id, username FROM users WHERE username_skeleton IS NULL")) {
+                error = rows.lastError().text().toStdString();
+                return false;
+            }
+            struct Row { quint64 id; QString username; };
+            std::vector<Row> pending;
+            while (rows.next()) {
+                const quint64 id = rows.value(0).toULongLong();
+                const std::optional<QString> name = cipher.open(rows.value(1).toString(), "username", id);
+                // One that does not open stays without a skeleton; it is an
+                // account nobody can log into either.
+                if (name && !name->isEmpty()) pending.push_back({ id, *name });
+            }
+            if (!db.transaction()) {
+                error = db.lastError().text().toStdString();
+                return false;
+            }
+            for (const Row& row : pending) {
+                QSqlQuery update(db);
+                update.prepare("UPDATE users SET username_skeleton = :skeleton WHERE user_id = :id");
+                update.bindValue(":skeleton", cipher.usernameIndex(QStringLiteral("skeleton:") + utils::usernameSkeleton(row.username)));
                 update.bindValue(":id", QVariant::fromValue(row.id));
                 if (!update.exec()) {
                     error = update.lastError().text().toStdString();
@@ -548,6 +591,57 @@ namespace synapsys::services {
                         ) ENGINE=InnoDB
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
+            {
+                13,
+                "username look-alikes, exact account ids, forgotten audit actors",
+                {
+                    // A keyed index of the name's skeleton, as for the name
+                    // itself: equal for names that pass for one another,
+                    // meaningless without the key. Not unique: names taken
+                    // before this may already collide, and may stay.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS username_skeleton CHAR(64) DEFAULT NULL
+                    )SQL",
+                    R"SQL(
+                        CREATE INDEX IF NOT EXISTS idx_users_username_skeleton
+                        ON users (username_skeleton)
+                    )SQL",
+                    // An account id is 32 hex digits and compared as such:
+                    // the table's collation folded case and accents, so many
+                    // spellings found the one row.
+                    R"SQL(
+                        ALTER TABLE users
+                        MODIFY COLUMN account_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+                    )SQL",
+                    // Who did what stays readable as one actor when that
+                    // actor's account is deleted without its metadata.
+                    R"SQL(
+                        ALTER TABLE audit_log
+                        ADD COLUMN IF NOT EXISTS actor_alias BIGINT UNSIGNED NOT NULL DEFAULT 0
+                    )SQL",
+                },
+                fillUsernameSkeletons
+            },
+
+            {
+                14,
+                "login credentials bound to the server",
+                {
+                    // Every account from before has scheme 1, the SHA-256
+                    // of the password, and moves to scheme 2 at its next
+                    // login; see LoginCredential.h.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS login_salt CHAR(32) CHARACTER SET ascii DEFAULT NULL
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS password_scheme TINYINT UNSIGNED NOT NULL DEFAULT 1
                     )SQL",
                 }
             },

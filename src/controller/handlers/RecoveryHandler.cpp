@@ -3,10 +3,12 @@
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
+#include "../../utils/LoginCredential.h"
 
 #include <sodium.h>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 namespace synapsys::controller {
 
@@ -100,8 +102,11 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     QString accountId = obj["accountId"].toString().trimmed().toUpper();
     QString signatureHex = obj["signature"].toString().trimmed();
     QString newPasswordHash = obj["newPassword"].toString().trimmed();
+    // Chosen by the client, which derived the new credential with it.
+    const QString newSalt = obj["newSalt"].toString().trimmed().toLower();
 
-    if (!isAccountId(accountId) || signatureHex.isEmpty() || !isTransportHash(newPasswordHash)) {
+    if (!isAccountId(accountId) || signatureHex.isEmpty() || !isTransportHash(newPasswordHash)
+        || !synapsys::auth::isLoginSalt(newSalt)) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
@@ -118,12 +123,17 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     QByteArray signature = QByteArray::fromHex(signatureHex.toLatin1());
     QByteArray challenge = QByteArray::fromHex(challengeHex.toLatin1());
 
+    // Not the bare challenge: under a domain of its own, naming this server,
+    // the account and the credential being set, so the signature is good for
+    // this recovery and for nothing else the key could be made to sign.
+    const QByteArray signedMessage = synapsys::auth::recoveryMessage(
+        ctx.services.identity.publicKeyBytes(), accountId, challenge, newSalt, newPasswordHash);
     const bool verified =
         pubKey.size() == crypto_sign_PUBLICKEYBYTES &&
         signature.size() == crypto_sign_BYTES &&
         crypto_sign_verify_detached(
             reinterpret_cast<const unsigned char*>(signature.constData()),
-            reinterpret_cast<const unsigned char*>(challenge.constData()), challenge.size(),
+            reinterpret_cast<const unsigned char*>(signedMessage.constData()), static_cast<unsigned long long>(signedMessage.size()),
             reinterpret_cast<const unsigned char*>(pubKey.constData())
         ) == 0;
 
@@ -137,7 +147,8 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     try {
         argon2Hash = hashPassword(newPasswordHash.toStdString());
     } catch (const std::exception& e) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
+        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
         return;
     }
 
@@ -149,16 +160,7 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
         return;
     }
 
-    const bool updated = UserDatabase::UpdateResult::Updated == ctx.userDatabase.updateUser(
-        user.userId(),
-        "",                          // no old password required for recovery
-        "",                          // no username change
-        QString::fromStdString(argon2Hash).toStdString(),
-        "",                          // no avatar change
-        true
-    );
-
-    if (!updated) {
+    if (!ctx.userDatabase.resetCredential(static_cast<uint64_t>(user.userId()), QString::fromStdString(argon2Hash), newSalt)) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "UPDATE_FAILED"}});
         return;
     }
@@ -169,6 +171,10 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     // on the old password.
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 0, {{"status", "success"}});
+    // A recovery is a new password nobody logged in to choose: if it was not
+    // the account's holder, this is where an administrator can see it.
+    recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::audit::MemberRecover,
+                synapsys::model::AuditTarget::User, static_cast<uint64_t>(user.userId()), { {"by", "seed"} });
 }
 
 void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, SocketType clientSocket,
@@ -183,26 +189,39 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
 
     QJsonObject obj = doc.object();
     QString accountId       = obj["accountId"].toString().trimmed().toUpper();
-    QString code            = obj["code"].toString().trimmed().toUpper();
+    // The code itself stays on the device; this is its verifier.
+    const QString verifier  = obj["verifier"].toString().trimmed().toLower();
+    // Or one of the codes this server made itself before verifiers, XXXXX-XXXXX.
+    const QString legacyCode = obj["code"].toString().trimmed().toUpper();
     QString newPasswordHash = obj["newPassword"].toString().trimmed();
+    const QString newSalt   = obj["newSalt"].toString().trimmed().toLower();
 
-    if (!isAccountId(accountId) || code.isEmpty() || code.size() > 16 || !isTransportHash(newPasswordHash)) {
+    static const QRegularExpression legacyShape(QStringLiteral("\\A[A-Z2-7]{5}-[A-Z2-7]{5}\\z"));
+    const bool byVerifier = !UserDatabase::backupCodeDigest(verifier).isEmpty();
+    const bool byLegacy   = !byVerifier && legacyShape.match(legacyCode).hasMatch();
+    if (!isAccountId(accountId) || (!byVerifier && !byLegacy) || !isTransportHash(newPasswordHash)
+        || !synapsys::auth::isLoginSalt(newSalt)) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
 
-    // Same answer for an unknown account and a wrong code.
-    if (!ctx.userDatabase.verifyAndConsumeBackupCode(accountId, code)) {
-        ctx.services.recoveryLimiter.recordFailure(peerIp);
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
-        return;
-    }
-
+    // Before the code is spent, so a server too busy to hash cannot cost
+    // the user one of their codes for nothing.
     std::string argon2Hash;
     try {
         argon2Hash = hashPassword(newPasswordHash.toStdString());
     } catch (const std::exception& e) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
+        return;
+    }
+
+    // Same answer for an unknown account and a wrong code.
+    const bool spent = byVerifier ? ctx.userDatabase.verifyAndConsumeBackupCode(accountId, verifier)
+                                  : ctx.userDatabase.verifyAndConsumeLegacyBackupCode(accountId, legacyCode);
+    if (!spent) {
+        ctx.services.recoveryLimiter.recordFailure(peerIp);
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
         return;
     }
 
@@ -212,22 +231,15 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         return;
     }
 
-    const bool updated = UserDatabase::UpdateResult::Updated == ctx.userDatabase.updateUser(
-        user.userId(),
-        "",
-        "",
-        QString::fromStdString(argon2Hash).toStdString(),
-        "",
-        true  // skip password verification
-    );
-
-    if (!updated) {
+    if (!ctx.userDatabase.resetCredential(static_cast<uint64_t>(user.userId()), QString::fromStdString(argon2Hash), newSalt)) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "UPDATE_FAILED"}});
         return;
     }
 
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
+    recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::audit::MemberRecover,
+                synapsys::model::AuditTarget::User, static_cast<uint64_t>(user.userId()), { {"by", "backupCode"} });
 }
 
 } // namespace synapsys::controller

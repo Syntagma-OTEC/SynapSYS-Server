@@ -75,6 +75,16 @@ private:
     /** @brief Rejects clientSocket with SERVER_FULL and closes it. */
     void rejectAtCapacity(SocketType clientSocket);
 
+    /**
+     * @brief Makes sure the process may open as many descriptors as it is configured to need.
+     *
+     * Raises the soft limit toward the hard one if that is short, and warns
+     * if even that is not enough: past the limit accept() fails, and every
+     * client trying to connect is turned away with nothing in the log to say
+     * why.
+     */
+    void checkDescriptorLimit();
+
     int port_;
     SocketType serverSocket_;
     std::atomic<bool> running_{false};
@@ -135,6 +145,7 @@ private:
     std::unique_ptr<RateLimiter> chatLimiter_;
     std::unique_ptr<RateLimiter> typingLimiter_;
         std::unique_ptr<RateLimiter> queryLimiter_;
+        std::unique_ptr<RateLimiter> transferLimiter_;
     std::unique_ptr<synapsys::services::GifSearch> gifSearch_;
 
     std::unique_ptr<ServerIcon> serverIcon_;

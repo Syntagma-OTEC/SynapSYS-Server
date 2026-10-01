@@ -41,9 +41,10 @@ namespace synapsys::model {
      *
      * No account has this id: user ids are snowflakes, far larger. Kept apart
      * from 0, which an entry's actor becomes when the account is forgotten,
-     * so a forgotten account never reads as the console.
+     * and from 1, which is User::kDeletedUserId on kept messages, so neither
+     * ever reads as the console.
      */
-    inline constexpr uint64_t kAuditConsole = 1;
+    inline constexpr uint64_t kAuditConsole = 2;
 
     /**
      * @struct AuditEntry
@@ -53,6 +54,7 @@ namespace synapsys::model {
         uint64_t    id = 0;        ///< Snowflake, so newer entries sort higher.
         QDateTime   at;            ///< When, in UTC.
         uint64_t    actorId = 0;   ///< Who did it; kAuditConsole for the server console, 0 for an account since forgotten.
+        uint64_t    actorAlias = 0; ///< For a forgotten actor: one random number per forgotten account, so its entries still read as one.
         QString     action;        ///< One of auditActions().
         AuditTarget targetKind = AuditTarget::None; ///< What it was done to.
         uint64_t    targetId = 0;  ///< Its id; 0 when there is none or it was forgotten.
@@ -83,6 +85,7 @@ namespace synapsys::model {
         inline const QString MemberRoleRemove = QStringLiteral("member.role_remove");
         inline const QString MemberOwner      = QStringLiteral("member.owner");
         inline const QString MemberForcePassword = QStringLiteral("member.force_password");
+        inline const QString MemberRecover    = QStringLiteral("member.recover");
         // Roles
         inline const QString RoleCreate  = QStringLiteral("role.create");
         inline const QString RoleUpdate  = QStringLiteral("role.update");
@@ -114,7 +117,7 @@ namespace synapsys::model {
         using namespace audit;
         static const QStringList all = {
             MemberRegister, MemberKick, MemberBan, MemberUnban, MemberDelete, MemberSelfDelete,
-            MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword,
+            MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword, MemberRecover,
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,

@@ -23,41 +23,32 @@ namespace synapsys::controller {
 namespace {
     // The handshake is one small JSON object. Anything larger arriving before
     // it is not a handshake, and letting it grow toward the frame buffer's
-    // ten megabytes before login is memory an unauthenticated peer controls.
+    // limit before login is memory an unauthenticated peer controls.
     constexpr int kMaxHandshakeBytes = 4096;
 
     // Until it has logged in, a peer sends a login, a registration or a
-    // recovery step, none of them more than a few kilobytes. What it may make
-    // this side hold before then is bounded well under the frame buffer.
-    constexpr int kMaxPreLoginBytes = 1024 * 1024;
+    // recovery step, none of them more than a few kilobytes, and the reactor
+    // hands over one read at a time. What it may make this side hold before
+    // then is one such frame and one read.
+    constexpr int kMaxPreLoginBytes = 128 * 1024;
 
-    // Longest the handshake answer may take to write. It is one small frame,
-    // and a peer that will not take it in this long is not going to.
-    constexpr int kHandshakeSendMs = 10 * 1000;
+    // A login, a registration and the steps of a recovery are a handful of
+    // frames. A peer that sends more before logging in is not doing any of
+    // those, and each one it sends costs a worker and possibly an Argon2.
+    constexpr int kMaxPreLoginFrames = 16;
 
-    /**
-     * @brief Writes bytes to a socket, giving up rather than waiting forever.
-     *
-     * A blocking send() on a peer that never reads parks the worker for good;
-     * this polls and writes what the socket takes, and stops at a deadline.
-     */
-    bool sendBounded(SocketType sock, const QByteArray& data) {
-        using namespace synapsys::network;
-        using namespace std::chrono;
-        prepareSend(sock);
-        const auto deadline = steady_clock::now() + milliseconds(kHandshakeSendMs);
-        size_t sent = 0;
-        while (sent < static_cast<size_t>(data.size())) {
-            const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
-            if (left <= 0) return false;
-            if (!waitWritable(sock, static_cast<int>(left))) continue;
-            const long n = platformSend(sock, data.constData() + sent, data.size() - sent);
-            if (n > 0) { sent += static_cast<size_t>(n); continue; }
-            if (n < 0 && (sendInterrupted() || sendTimedOut())) continue;
-            return false;
-        }
-        return true;
-    }
+    // A newer client may know a request an older server does not, and one is
+    // tolerated. A stream of them is not a client.
+    constexpr int kMaxUnknownMagics = 8;
+
+    // Warnings about one connection that are logged per window, after which
+    // they are only counted.
+    constexpr int kWarningsPerWindow = 5;
+    constexpr auto kWarningWindow = std::chrono::seconds(60);
+
+    // A buffer that held a large frame keeps its capacity after the frame is
+    // consumed. Past this, and mostly empty, it is given back.
+    constexpr int kSqueezeAbove = 256 * 1024;
 }
 
 ClientController::ClientController(
@@ -82,32 +73,18 @@ ClientController::ClientController(
     peerIp(QString::fromStdString(peerAddress))
 {}
 
-void ClientController::run() {
-    begin();
-
-    char buffer[65536];
-    while (!context.state.shuttingDown) {
-        const int bytesRecv = recv(socket, buffer, sizeof(buffer), 0);
-        if (bytesRecv <= 0) {
-            if (bytesRecv < 0) qDebug() << "recv error on socket" << socket;
-            break;
-        }
-        if (!onBytes(buffer, bytesRecv)) break;
-    }
-
-    // finish() drops this connection's reference to the descriptor; it closes
-    // once no broadcast is still holding it.
-    finish();
-}
-
-void ClientController::begin() {
+void ClientController::begin(network::OutboundQueue::WantWrite wantWrite) {
     handle_ = std::make_shared<model::SocketHandle>(socket);
+    outbound_ = std::make_shared<network::OutboundQueue>(handle_, std::move(wantWrite));
 }
 
-bool ClientController::onBytes(const char* data, int length) {
+bool ClientController::onBytes(QByteArray chunk) {
     if (context.state.shuttingDown) return false;
 
-    dataBuffer.append(data, length);
+    // Usually nothing is left over from the last read, and then the read
+    // itself becomes the buffer instead of being copied into it.
+    if (dataBuffer.isEmpty()) dataBuffer = std::move(chunk);
+    else dataBuffer.append(chunk);
 
     if (dataBuffer.size() > kMaxBufferSize) {
         qWarning() << "Client" << socket << "exceeded the buffer limit, disconnecting";
@@ -161,6 +138,8 @@ bool ClientController::consumeHandshake() {
         return false;
     }
 
+    // Every frame from here on goes through the queue, whoever sends it.
+    serverLayer->setSink(outbound_);
     secureLayer = serverLayer;
 
     // Discards anything pipelined behind the handshake. The whole buffer is
@@ -175,20 +154,30 @@ bool ClientController::consumeHandshake() {
     QByteArray toSign    = synapsys::network::handshakeTranscript(clientNonce, clientPub, serverPub, nameBytes, iconHash);
     QByteArray signature = context.services.identity.sign(toSign);
 
-    QJsonObject ack;
-    ack["type"]        = "HANDSHAKE_OK";
-    ack["proto"]       = static_cast<int>(synapsys::network::kProtocolVersion);
-    ack["pubkey"]      = QString::fromLatin1(serverPub.toBase64());
-    ack["identityKey"] = QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64());
-    ack["serverName"]  = context.services.identity.serverName();
-    ack["icon"]        = context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString();
-    ack["signature"]   = QString::fromLatin1(signature.toBase64());
+    // Who this server is goes inside the session, when the client asks for
+    // it: someone watching the line sees that a client connected, not to
+    // which server. The session key is unauthenticated until the client has
+    // checked this signature, and it sends nothing else until then.
+    serverInfo_ = QJsonObject{
+        {"identityKey", QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64())},
+        {"signature",   QString::fromLatin1(signature.toBase64())},
+        {"serverName",  context.services.identity.serverName()},
+        {"icon",        context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString()},
+    };
 
-    QByteArray ackData = QJsonDocument(ack).toJson(QJsonDocument::Compact);
-    if (!sendBounded(socket, ackData)) {
+    QJsonObject ack;
+    ack["type"]   = "HANDSHAKE_OK";
+    ack["proto"]  = static_cast<int>(synapsys::network::kProtocolVersion);
+    ack["pubkey"] = QString::fromLatin1(serverPub.toBase64());
+
+    // Queued like everything else, so a peer that handshakes and then does
+    // not read costs no worker; it is dropped once it has taken nothing for
+    // the pre-login stall budget.
+    if (!outbound_->enqueueRaw(QJsonDocument(ack).toJson(QJsonDocument::Compact))) {
         qWarning() << "Client" << socket << "did not take the handshake answer, disconnecting";
         return false;
     }
+    handshaken_.store(true, std::memory_order_relaxed);
 
     {
         auto channel = std::make_shared<model::ClientChannel>();
@@ -205,6 +194,7 @@ bool ClientController::consumeHandshake() {
 quint32 ClientController::responseMagicFor(quint32 requestMagic) {
     switch (requestMagic) {
         case MAGIC_LOGIN:                   return MAGIC_LOGIN_RESPONSE;
+        case MAGIC_LOGIN_SALT:              return MAGIC_LOGIN_SALT_RESPONSE;
         case MAGIC_REGISTER:                return MAGIC_REGISTER_RESPONSE;
         case MAGIC_UPDATE:
         case MAGIC_UPDATE_BIN:              return MAGIC_UPDATE_RESPONSE;
@@ -244,13 +234,156 @@ void ClientController::replyFailed(quint32 requestMagic, const char* code) {
                             QJsonObject{{"error", QString::fromLatin1(code)}});
 }
 
+bool ClientController::allowedBeforeLogin(quint32 magic) {
+    switch (magic) {
+        case MAGIC_SERVER_INFO_REQUEST:
+        case MAGIC_LOGIN_SALT:
+        case MAGIC_LOGIN:
+        case MAGIC_REGISTER:
+        case MAGIC_RECOVERY_REQUEST:
+        case MAGIC_RECOVERY_VERIFY:
+        case MAGIC_BACKUP_RECOVERY:
+            return true;
+        default:
+            return false;
+    }
+}
+
+quint32 ClientController::maxBodyFor(quint32 magic) {
+    // What a header declares is the ciphertext: the request as the client
+    // sealed it, plus an eight-byte sequence number and the tag. The margins
+    // are wide on purpose. A cap that refuses a real request breaks a client;
+    // one that is loose by a factor of two still bounds what a peer can make
+    // this side hold to something small.
+    constexpr quint32 KiB = 1024;
+    switch (magic) {
+        // Nothing: the client asks who the server is.
+        case MAGIC_SERVER_INFO_REQUEST:
+            return 4 * KiB;
+
+        // A name, a password hash, an invite code, a signature, a set of
+        // backup-code verifiers.
+        case MAGIC_LOGIN_SALT:
+        case MAGIC_LOGIN:
+        case MAGIC_REGISTER:
+        case MAGIC_RECOVERY_REQUEST:
+        case MAGIC_RECOVERY_VERIFY:
+        case MAGIC_BACKUP_RECOVERY:
+            return 16 * KiB;
+
+        // A channel id.
+        case MAGIC_TYPING_START:
+        case MAGIC_TYPING_STOP:
+            return 4 * KiB;
+
+        // kMaxChatContentLength characters, six bytes each at worst once
+        // escaped, beside up to ten attachments with their keys, the
+        // mentions and a reply.
+        case MAGIC_CHAT_SEND:
+        case MAGIC_MSG_EDIT:
+            return 128 * KiB;
+
+        // One kAttachmentChunkBytes chunk, in base64, and its id and index.
+        case MAGIC_ATTACH_CHUNK:
+            return 512 * KiB;
+
+        // An avatar of up to 256 KiB and a banner of up to 768 KiB, both
+        // already base64, beside a bio, a status and the password fields.
+        case MAGIC_UPDATE:
+            return 1536 * KiB;
+
+        // Up to 200 operations, among them a layout of thousands of channels
+        // and overwrites for every role on each.
+        case MAGIC_CHANNEL_UPDATE:
+            return kLargestRequestBody;
+
+        // Everything else is ids, keys and short text. The largest are DM
+        // ciphertexts of up to 96 KiB and control messages of up to 128 KiB,
+        // which are kept for an offline peer.
+        default:
+            return 256 * KiB;
+    }
+}
+
+bool ClientController::admitHeader(quint32 bodySize) {
+    // Refused by its declared length before the body is buffered, which is
+    // the only point at which refusing it saves anything. What it is, is
+    // inside it: checked once it is open, in admitFrame().
+    const quint32 cap = loggedIn_.load(std::memory_order_relaxed) ? kLargestFrame : kLargestPreLoginFrame;
+    if (bodySize > cap) {
+        if (mayWarn())
+            qWarning().nospace() << "Dropping socket " << socket << " - a frame declares " << bodySize
+                                 << " bytes, more than " << cap << " this connection can need";
+        return false;
+    }
+    return true;
+}
+
+bool ClientController::admitFrame(quint32 magic, qsizetype bodySize) {
+    // Before login only the requests that lead to one. Anything else is not
+    // refused with an answer, because every answer is a frame to write to a
+    // peer that may not be reading it; the connection simply ends.
+    if (!loggedIn_.load(std::memory_order_relaxed) && !allowedBeforeLogin(magic)) {
+        if (mayWarn())
+            qWarning().nospace() << "Dropping socket " << socket << " - magic 0x" << Qt::hex << magic
+                                 << Qt::dec << " before logging in";
+        return false;
+    }
+    // In the terms maxBodyFor() is written in: the body, its sequence
+    // number and the tag, as the ciphertext was before frames were padded.
+    const qint64 asSealed = static_cast<qint64>(bodySize) + 8 + crypto_aead_xchacha20poly1305_ietf_ABYTES;
+    if (asSealed > maxBodyFor(magic)) {
+        if (mayWarn())
+            qWarning().nospace() << "Dropping socket " << socket << " - a frame with magic 0x" << Qt::hex
+                                 << magic << Qt::dec << " holds " << bodySize << " bytes, more than "
+                                 << maxBodyFor(magic) << " that request can need";
+        return false;
+    }
+    return true;
+}
+
+bool ClientController::mayWarn() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - warnWindowStart_ >= kWarningWindow) {
+        if (warningsSuppressed_ > 0)
+            qWarning() << "Socket" << socket << ":" << warningsSuppressed_ << "further warnings were not logged";
+        warnWindowStart_ = now;
+        warningsInWindow_ = 0;
+        warningsSuppressed_ = 0;
+    }
+    if (warningsInWindow_ < kWarningsPerWindow) {
+        ++warningsInWindow_;
+        return true;
+    }
+    ++warningsSuppressed_;
+    return false;
+}
+
 bool ClientController::consumeFrames() {
     SecureRequest req;
 
     int offset = 0;
     int consumed = 0;
-    while (SecureRequest::deserializeAt(dataBuffer, offset, req, consumed)) {
+    for (;;) {
+        // The header is checked as soon as it is here, before the body it
+        // announces is waited for: refusing a frame by its declared size is
+        // only worth anything if the bytes are never buffered.
+        const qsizetype available = dataBuffer.size() - offset;
+        if (available >= SecureRequest::kHeaderSize) {
+            const uchar* header = reinterpret_cast<const uchar*>(dataBuffer.constData()) + offset;
+            if (!admitHeader(qFromBigEndian<quint32>(header)))
+                return false;
+        }
+
+        if (!SecureRequest::deserializeAt(dataBuffer, offset, req, consumed)) break;
         offset += consumed;
+
+        if (!loggedIn_.load(std::memory_order_relaxed) && ++preLoginFrames_ > kMaxPreLoginFrames) {
+            if (mayWarn())
+                qWarning() << "Dropping socket" << socket << "-" << kMaxPreLoginFrames
+                           << "frames and still not logged in";
+            return false;
+        }
 
         // A frame that does not open is not a glitch: the peer holds the key
         // and the sequence, so this is tampering, replay or a broken client.
@@ -262,34 +395,41 @@ bool ClientController::consumeFrames() {
             qWarning() << "Dropping socket" << socket << "- frame rejected:" << e.what();
             return false;
         }
+        if (!admitFrame(req.header.magic, decrypted.size())) return false;
 
+        bool keep = true;
         try {
-            dispatch(req.header.magic, decrypted.toStdString());
+            keep = dispatch(req.header.magic, decrypted.toStdString());
         } catch (const services::PoolTimeout& e) {
             // Transient: the pool is saturated, not the request's fault.
-            qWarning().nospace()
-                << "Handler for magic 0x" << Qt::hex << req.header.magic
-                << Qt::dec << " on socket " << socket << " gave up: " << e.what();
+            if (mayWarn())
+                qWarning().nospace()
+                    << "Handler for magic 0x" << Qt::hex << req.header.magic
+                    << Qt::dec << " on socket " << socket << " gave up: " << e.what();
             replyFailed(req.header.magic, "SERVER_BUSY");
         } catch (const synapsys::auth_detail::HashGateBusy& e) {
             // Every password hashing slot stayed taken: as transient as the pool.
-            qWarning().nospace()
-                << "Handler for magic 0x" << Qt::hex << req.header.magic
-                << Qt::dec << " on socket " << socket << " gave up: " << e.what();
+            if (mayWarn())
+                qWarning().nospace()
+                    << "Handler for magic 0x" << Qt::hex << req.header.magic
+                    << Qt::dec << " on socket " << socket << " gave up: " << e.what();
             replyFailed(req.header.magic, "SERVER_BUSY");
         } catch (const std::exception& e) {
             // Nothing above this catches, so an escaped exception would leave
             // the worker and call std::terminate, taking every client with it.
-            qWarning().nospace()
-                << "Handler for magic 0x" << Qt::hex << req.header.magic
-                << Qt::dec << " on socket " << socket << " threw: " << e.what();
+            if (mayWarn())
+                qWarning().nospace()
+                    << "Handler for magic 0x" << Qt::hex << req.header.magic
+                    << Qt::dec << " on socket " << socket << " threw: " << e.what();
             replyFailed(req.header.magic, "SERVER_ERROR");
         } catch (...) {
-            qWarning().nospace()
-                << "Handler for magic 0x" << Qt::hex << req.header.magic
-                << Qt::dec << " on socket " << socket << " threw a non-standard exception";
+            if (mayWarn())
+                qWarning().nospace()
+                    << "Handler for magic 0x" << Qt::hex << req.header.magic
+                    << Qt::dec << " on socket " << socket << " threw a non-standard exception";
             replyFailed(req.header.magic, "SERVER_ERROR");
         }
+        if (!keep) return false;
     }
 
     if (consumed < 0) {
@@ -297,11 +437,17 @@ bool ClientController::consumeFrames() {
         return false;
     }
 
-    if (offset > 0) dataBuffer.remove(0, offset);
+    if (offset > 0) {
+        dataBuffer.remove(0, offset);
+        // Removing from the front keeps the allocation, so a buffer that once
+        // held a large frame would otherwise hold its size for good.
+        if (dataBuffer.capacity() > kSqueezeAbove && dataBuffer.size() < dataBuffer.capacity() / 4)
+            dataBuffer.squeeze();
+    }
     return true;
 }
 
-void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
+bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     // A bootstrapped account works only until it has chosen its own password.
     // Changing it, logging out and minting backup codes are the whole surface.
     if (client.user.mustChangePassword()
@@ -309,14 +455,16 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         const quint32 responseMagic = responseMagicFor(magic);
         secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1,
                                 {{"error", "PASSWORD_CHANGE_REQUIRED"}});
-        return;
+        return true;
     }
 
     switch (magic) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
         case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;
+        case MAGIC_LOGIN_SALT:             auth_.handleLoginSalt(messageStr, socket, peerIp, secureLayer.get());                 break;
+        case MAGIC_SERVER_INFO_REQUEST:    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);                    break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
-        case MAGIC_ACCOUNT_DELETE:         handleAccountDeleteCommand(messageStr);                                               break;
+        case MAGIC_ACCOUNT_DELETE:         if (!handleAccountDeleteCommand(messageStr)) return false;                           break;
         case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
@@ -364,16 +512,29 @@ void ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
 
         default: {
-            qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
+            if (++unknownMagics_ > kMaxUnknownMagics) {
+                if (mayWarn())
+                    qWarning() << "Dropping socket" << socket << "-" << unknownMagics_ << "requests nothing handles";
+                return false;
+            }
+            if (mayWarn())
+                qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
             break;
         }
     }
+    return true;
 }
 
 void ClientController::handleLoginCommand(const std::string& messageStr) {
+    // The answer to a login that succeeds carries the account, the channel
+    // tree and what follows it from the same handler, which is more than the
+    // pre-login cap allows. So the attempt runs under the logged-in one, and
+    // is put back if it fails, when all that was sent is a short refusal.
+    outbound_->setLoggedIn(true);
     const bool loggedIn = auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
 
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
+    outbound_->setLoggedIn(loggedIn_.load(std::memory_order_relaxed));
 
     if (loggedIn && presenceController) {
         presenceController->userConnected(client.user);
@@ -391,14 +552,22 @@ void ClientController::handleUpdateCommand(const std::string& messageStr) {
     }
 }
 
-void ClientController::handleAccountDeleteCommand(const std::string& messageStr) {
+bool ClientController::handleAccountDeleteCommand(const std::string& messageStr) {
+    const bool hadAccount = client.user.userId() != 0;
     auth_.handleAccountDelete(messageStr, socket, client, secureLayer.get());
+    const bool deleted = hadAccount && client.user.userId() == 0;
 
-    // The account leaves everyone's member list, and this connection is no
-    // longer anybody's: a later request on it is refused as not logged in.
+    // The account leaves everyone's member list.
     if (presenceController) {
         presenceController->refreshUserList();
     }
+    if (!deleted) return true;
+
+    // And this connection ends with it: it was opened for an account that is
+    // gone, and every limit on it was that account's. The answer goes first.
+    loggedIn_.store(false, std::memory_order_relaxed);
+    if (outbound_) outbound_->drain(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
+    return false;
 }
 
 void ClientController::handleUserManagementCommand(const std::string& messageStr) {
@@ -412,6 +581,11 @@ void ClientController::handleUserManagementCommand(const std::string& messageStr
 void ClientController::finish() {
     if (finished_) return;
     finished_ = true;
+
+    // Whatever was still waiting is for a connection that has ended. Anyone
+    // still holding the layer is refused from here on rather than queueing
+    // more for nobody.
+    if (outbound_) outbound_->close();
 
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);

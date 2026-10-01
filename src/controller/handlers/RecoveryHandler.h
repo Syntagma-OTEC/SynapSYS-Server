@@ -41,10 +41,21 @@ namespace synapsys::controller {
         /** @brief Issues a random challenge for an account ID holding a recovery key. */
         void handleRecoveryRequest(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
-        /** @brief Verifies a signed challenge and, if valid, sets a new password. */
+        /**
+         * @brief Verifies a signed challenge and, if valid, sets a new password.
+         *
+         * What is signed is synapsys::auth::recoveryMessage(): the challenge
+         * under a domain of its own, with this server's identity key, the
+         * account and the new credential and salt.
+         */
         void handleRecoveryVerify(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
-        /** @brief Consumes a single-use backup code and sets a new password. */
+        /**
+         * @brief Consumes a single-use backup code and sets a new password.
+         *
+         * By the code's verifier, or by one of the codes the server made
+         * itself before there were verifiers.
+         */
         void handleBackupCodeRecovery(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
     private:

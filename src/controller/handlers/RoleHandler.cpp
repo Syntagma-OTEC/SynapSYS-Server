@@ -21,7 +21,7 @@ namespace {
 
     /** @brief Reads a role's editable fields from a request, over an existing role. */
     RoleDef readRole(const QJsonObject& obj, RoleDef base) {
-        if (obj.contains("name"))        base.name        = stripFormatChars(obj["name"].toString()).trimmed();
+        if (obj.contains("name"))        base.name        = cleanName(obj["name"].toString());
         if (obj.contains("color"))       base.color       = static_cast<quint32>(obj["color"].toInteger()) & 0xFFFFFF;
         if (obj.contains("permissions")) base.permissions = obj["permissions"].toString().toULongLong() & kAllPermissions;
         if (obj.contains("hoist"))       base.hoist       = obj["hoist"].toBool();

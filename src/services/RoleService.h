@@ -123,6 +123,23 @@ namespace synapsys::services {
          */
         QVector<model::Overwrite> overwrites(uint64_t targetId, bool category) const;
 
+        /**
+         * @struct RoleOverwrite
+         * @brief One overwrite that names a role, with where it is.
+         */
+        struct RoleOverwrite {
+            uint64_t targetId = 0;     ///< The channel or category.
+            bool category = false;     ///< True for a category.
+            model::Overwrite overwrite; ///< What it says.
+        };
+
+        /**
+         * @brief Every overwrite that names one role, wherever it is.
+         * @param roleId The role.
+         * @return The overwrites, in no particular order.
+         */
+        QVector<RoleOverwrite> overwritesForRole(quint64 roleId) const;
+
         /** @return Every role as JSON, highest first, for the role list push. */
         QJsonArray rolesJson() const;
 
@@ -243,6 +260,17 @@ namespace synapsys::services {
 
         /** @brief Every role sorted highest first. Caller holds a lock. */
         QVector<model::RoleDef> sortedLocked() const;
+
+        /**
+         * @brief Whether @p userId is the owner. Caller holds a lock.
+         *
+         * Zero is nobody, and owner_ is zero while nobody owns the server,
+         * so a lookup for an id that failed to parse must not match it.
+         *
+         * @param userId The account.
+         * @return true only for a real owner.
+         */
+        bool ownsLocked(uint64_t userId) const { return owner_ != 0 && owner_ == userId; }
 
         UserDatabase& db_;
         mutable std::shared_mutex mutex_;

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <optional>
 #include <sstream>
 #include <cstdlib>
@@ -26,6 +27,24 @@ namespace dotenv {
          * @brief Internal storage for key-value pairs.
          */
         std::unordered_map<std::string, std::string> vars;
+
+        /**
+         * @brief Keys given to forget(), which a later load() leaves out.
+         */
+        std::unordered_set<std::string> forgotten;
+
+        /**
+         * @brief Overwrites a string's characters before it is let go.
+         *
+         * Through a volatile pointer, so the compiler cannot decide that
+         * writes to memory about to be freed are not worth doing.
+         *
+         * @param s The string to blank.
+         */
+        static void wipe(std::string& s) {
+            volatile char* p = s.data();
+            for (std::size_t i = 0; i < s.size(); ++i) p[i] = 0;
+        }
 
         /**
          * @brief Trims whitespace from both ends of a string.
@@ -70,9 +89,29 @@ namespace dotenv {
                 // Kept here and nowhere else. The environment is readable by
                 // every process of the same user and inherited by any child,
                 // and this file holds the identity seed and the data key.
-                vars[key] = value;
+                if (forgotten.count(key) == 0) vars[key] = value;
+                wipe(value);
+                wipe(line);
             }
             return true;
+        }
+
+        /**
+         * @brief Blanks and drops a value, and keeps a later load() from reading it again.
+         *
+         * For secrets, once whatever needed them has derived its keys. Several
+         * services reload the file as they start, so erasing alone would not
+         * be enough.
+         *
+         * @param key Name of the variable.
+         */
+        void forget(const std::string& key) {
+            auto it = vars.find(key);
+            if (it != vars.end()) {
+                wipe(it->second);
+                vars.erase(it);
+            }
+            forgotten.insert(key);
         }
 
         /**

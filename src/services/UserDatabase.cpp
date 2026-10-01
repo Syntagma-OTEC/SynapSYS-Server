@@ -1,6 +1,8 @@
 #include "UserDatabase.h"
 #include "SchemaMigrations.h"
 #include "../utils/AuthUtils.h"
+#include "../utils/LoginCredential.h"
+#include "../utils/UsernamePolicy.h"
 
 #include <QSqlQuery>
 #include <QSqlError>
@@ -16,6 +18,7 @@
 #include <stdexcept>
 #include <limits>
 #include <algorithm>
+#include <optional>
 
 using synapsys::services::UserDatabase;
 
@@ -352,10 +355,13 @@ bool UserDatabase::insertUser(const User &user) {
             account_id,
             username,
             username_index,
+            username_skeleton,
             backup_codes,
             profile_picture,
             profile_picture_hash,
             hashed_password,
+            login_salt,
+            password_scheme,
             created_at,
             is_active
         )
@@ -364,10 +370,13 @@ bool UserDatabase::insertUser(const User &user) {
             :account_id,
             :username,
             :username_index,
+            :username_skeleton,
             :backup_codes,
             :profile_picture,
             :profile_picture_hash,
             :password,
+            :login_salt,
+            :password_scheme,
             :created_at,
             :is_active
         )
@@ -378,10 +387,18 @@ bool UserDatabase::insertUser(const User &user) {
     const quint64 userId = static_cast<quint64>(user.userId());
     query.bindValue(":username", cipher_->seal(user.username(), "username", userId));
     query.bindValue(":username_index", cipher_->usernameIndex(user.username()));
+    query.bindValue(":username_skeleton", skeletonIndex(user.username()));
     query.bindValue(":backup_codes", codesJson);
     query.bindValue(":profile_picture", user.profilePicture());
     query.bindValue(":profile_picture_hash", user.profilePictureHash());
     query.bindValue(":password", user.hashedPassword());
+    // A new account is never scheme 1: that is only what older ones are.
+    if (!synapsys::auth::isLoginSalt(user.loginSalt()) || user.passwordScheme() != 2) {
+        qWarning() << "insertUser: refusing an account without a login salt";
+        return false;
+    }
+    query.bindValue(":login_salt", user.loginSalt().toLower());
+    query.bindValue(":password_scheme", 2);
     query.bindValue(
         ":created_at",
         user.createdAt().toString(Qt::ISODate)
@@ -417,6 +434,8 @@ User UserDatabase::getUser(
                 is_active,
                 dm_mailbox_on,
                 must_change_password,
+                login_salt,
+                password_scheme,
                 bio,
                 custom_status,
                 banner_hash
@@ -430,7 +449,7 @@ User UserDatabase::getUser(
     } else {
         const QString lookup = QString::fromStdString(username);
 
-        // Accepts an account id as well as a username.
+        // By name, through its index; see below.
         query.prepare(R"SQL(
             SELECT
                 user_id,
@@ -443,17 +462,21 @@ User UserDatabase::getUser(
                 is_active,
                 dm_mailbox_on,
                 must_change_password,
+                login_salt,
+                password_scheme,
                 bio,
                 custom_status,
                 banner_hash
             FROM users
-            WHERE (username_index = :idx OR account_id = :lookup)
+            WHERE username_index = :idx
               AND is_active = 1
             LIMIT 1
         )SQL");
 
+        // By name only: an account id is looked up by getUserByAccountId().
+        // Matching either here gave a guesser a second name, and a column
+        // whose collation folds case and accents gave them a thousand more.
         query.bindValue(":idx", cipher_->usernameIndex(lookup));
-        query.bindValue(":lookup", lookup);
     }
 
     User user;
@@ -494,6 +517,8 @@ User UserDatabase::getUser(
         query.value("dm_mailbox_on").toBool()
     );
     user.setMustChangePassword(query.value("must_change_password").toBool());
+    user.setLoginSalt(query.value("login_salt").toString());
+    user.setPasswordScheme(query.value("password_scheme").toInt());
 
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
@@ -523,6 +548,8 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
             is_active,
             dm_mailbox_on,
             must_change_password,
+            login_salt,
+            password_scheme,
             bio,
             custom_status,
             banner_hash
@@ -563,6 +590,8 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
         query.value("dm_mailbox_on").toBool()
     );
     user.setMustChangePassword(query.value("must_change_password").toBool());
+    user.setLoginSalt(query.value("login_salt").toString());
+    user.setPasswordScheme(query.value("password_scheme").toInt());
 
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
@@ -732,24 +761,54 @@ bool UserDatabase::deactivateUser(const qint64 &userId) {
     return query.numRowsAffected() > 0;
 }
 
-bool UserDatabase::deleteUser(const qint64 &userId) {
+bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "deleteUser")) return false;
 
-    // ON DELETE CASCADE takes the prekeys and both mailboxes with it.
-    query.prepare(
-        "DELETE FROM users WHERE user_id = :user_id"
-    );
-
-    query.bindValue(":user_id", userId);
-
-    if (!query.exec()) {
-        qWarning() << "deleteUser failed:"
-                << query.lastError().text();
+    // In the same transaction as the row: an account gone but still named
+    // in the log would be the one outcome its holder asked not to have.
+    if (forgetInAudit && !forgetInAuditLog(db, static_cast<uint64_t>(userId))) {
+        db.rollback();
         return false;
     }
 
-    return query.numRowsAffected() > 0;
+    // ON DELETE CASCADE takes the prekeys and both mailboxes with it.
+    QSqlQuery query(db);
+    query.prepare(
+        "DELETE FROM users WHERE user_id = :user_id"
+    );
+    query.bindValue(":user_id", userId);
+    if (!query.exec() || query.numRowsAffected() <= 0) {
+        qWarning() << "deleteUser failed:"
+                << query.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "deleteUser");
+}
+
+QString UserDatabase::skeletonIndex(const QString& username) const {
+    // Domain-separated from the username index by a prefix no name can have.
+    return cipher_->usernameIndex(QStringLiteral("skeleton:") + utils::usernameSkeleton(username));
+}
+
+bool UserDatabase::usernameLooksTaken(const QString& username, uint64_t exceptUserId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        SELECT 1 FROM users
+        WHERE username_skeleton = :skeleton AND user_id <> :except
+        LIMIT 1
+    )SQL");
+    query.bindValue(":skeleton", skeletonIndex(username));
+    query.bindValue(":except", QVariant::fromValue<quint64>(exceptUserId));
+    if (!query.exec()) {
+        qWarning() << "usernameLooksTaken failed:" << query.lastError().text();
+        // Refused rather than let through: a name that cannot be checked is not free.
+        return true;
+    }
+    return query.next();
 }
 
 UserDatabase::UpdateResult UserDatabase::updateUser(
@@ -833,6 +892,8 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         values << cipher_->seal(qNewUsername, "username", rowId);
         fields << "username_index = ?";
         values << cipher_->usernameIndex(qNewUsername);
+        fields << "username_skeleton = ?";
+        values << skeletonIndex(qNewUsername);
     }
 
     if (passwordChange) {
@@ -918,13 +979,89 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         : UpdateResult::Failed;
 }
 
-bool UserDatabase::verifyAndConsumeBackupCode(
-    const QString &accountId,
-    const QString &code) {
+UserDatabase::LoginSalt UserDatabase::loginSaltFor(const QString& username) {
+    const QString index = cipher_->usernameIndex(username);
+
+    // Keyed through the index, so nobody without the key can tell this
+    // from a salt an account chose.
+    static const QByteArray tag("SynapSYS-decoy-salt", 20);   // with its terminating zero
+    unsigned char decoy[synapsys::auth::kLoginSaltBytes];
+    crypto_generichash_state state;
+    crypto_generichash_init(&state, nullptr, 0, sizeof(decoy));
+    crypto_generichash_update(&state, reinterpret_cast<const unsigned char*>(tag.constData()), static_cast<unsigned long long>(tag.size()));
+    const QByteArray indexBytes = index.toLatin1();
+    crypto_generichash_update(&state, reinterpret_cast<const unsigned char*>(indexBytes.constData()), static_cast<unsigned long long>(indexBytes.size()));
+    crypto_generichash_final(&state, decoy, sizeof(decoy));
+    LoginSalt answer{ QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(decoy), sizeof(decoy)).toHex()), 2 };
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        SELECT login_salt, password_scheme
+        FROM users
+        WHERE username_index = :idx
+          AND is_active = 1
+        LIMIT 1
+    )SQL");
+    query.bindValue(":idx", index);
+    if (!query.exec()) {
+        qWarning() << "loginSaltFor failed:" << query.lastError().text();
+        return answer;
+    }
+    if (!query.next()) return answer;
+    if (query.value("password_scheme").toInt() != 2) {
+        answer.scheme = 1;
+        return answer;
+    }
+    const QString stored = query.value("login_salt").toString();
+    if (synapsys::auth::isLoginSalt(stored)) answer.salt = stored.toLower();
+    return answer;
+}
+
+QString UserDatabase::backupCodeDigest(const QString& verifierHex) {
+    if (verifierHex.size() != 2 * synapsys::auth::kCredentialBytes) return {};
+    for (const QChar c : verifierHex)
+        if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return {};
+    const QByteArray raw = QByteArray::fromHex(verifierHex.toLatin1());
+    unsigned char digest[32];
+    crypto_generichash(digest, sizeof(digest), reinterpret_cast<const unsigned char*>(raw.constData()),
+                       static_cast<unsigned long long>(raw.size()), nullptr, 0);
+    return QStringLiteral("b2:") + QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(digest), sizeof(digest)).toHex());
+}
+
+namespace {
+    /** @brief The stored entries as a JSON array, for a write. */
+    QString codesJson(const QStringList& entries) {
+        QJsonArray codes;
+        for (const QString& entry : entries) codes.append(entry);
+        return QString::fromUtf8(QJsonDocument(codes).toJson(QJsonDocument::Compact));
+    }
+
+    /** @brief The stored form of each verifier, or nothing if one is malformed or repeated. */
+    std::optional<QStringList> digestsOf(const QStringList& verifiers) {
+        if (verifiers.size() != synapsys::auth::kBackupCodeCount) return std::nullopt;
+        QStringList out;
+        for (const QString& v : verifiers) {
+            const QString d = UserDatabase::backupCodeDigest(v);
+            if (d.isEmpty() || out.contains(d)) return std::nullopt;
+            out << d;
+        }
+        return out;
+    }
+
+    /** @brief Equal, in time that depends on neither string's content. */
+    bool sameEntry(const QString& a, const QString& b) {
+        const QByteArray x = a.toLatin1(), y = b.toLatin1();
+        return x.size() == y.size() && sodium_memcmp(x.constData(), y.constData(), static_cast<size_t>(x.size())) == 0;
+    }
+}
+
+bool UserDatabase::consumeBackupEntry(const QString& accountId, const QString& entry) {
+    if (entry.isEmpty()) return false;
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
-    if (!beginTransaction(db, "verifyAndConsumeBackupCode"))
+    if (!beginTransaction(db, "consumeBackupEntry"))
         return false;
 
     QSqlQuery query(db);
@@ -935,7 +1072,6 @@ bool UserDatabase::verifyAndConsumeBackupCode(
           AND is_active = 1
         FOR UPDATE
     )SQL");
-
     query.bindValue(":account_id", accountId);
 
     if (!query.exec() || !query.next()) {
@@ -943,37 +1079,22 @@ bool UserDatabase::verifyAndConsumeBackupCode(
         return false;
     }
 
-    const qint64 userId =
-            query.value("user_id").toLongLong();
-
-    const QJsonDocument codesDoc =
-            QJsonDocument::fromJson(
-                query.value("backup_codes").toString().toUtf8()
-            );
-
+    const qint64 userId = query.value("user_id").toLongLong();
+    const QJsonDocument codesDoc = QJsonDocument::fromJson(query.value("backup_codes").toString().toUtf8());
     if (!codesDoc.isArray()) {
         db.rollback();
         return false;
     }
 
-    QJsonArray remaining;
+    // Every entry compared, the match or not: the time taken says nothing
+    // of where in the set, or whether, the code was.
+    QStringList remaining;
     bool found = false;
-
-    const QByteArray codeBytes = code.toUtf8();
-
-    for (const QJsonValue &value: codesDoc.array()) {
+    for (const QJsonValue &value : codesDoc.array()) {
         const QString stored = value.toString();
-
-        if (!found &&
-            crypto_pwhash_str_verify(
-                stored.toUtf8().constData(),
-                codeBytes.constData(),
-                static_cast<unsigned long long>(codeBytes.size())
-            ) == 0) {
-            found = true;
-        } else {
-            remaining.append(stored);
-        }
+        const bool same = sameEntry(stored, entry);
+        if (same && !found) found = true;
+        else remaining << stored;
     }
 
     if (!found) {
@@ -987,76 +1108,166 @@ bool UserDatabase::verifyAndConsumeBackupCode(
         SET backup_codes = :codes
         WHERE user_id = :user_id
     )SQL");
-
-    update.bindValue(
-        ":codes",
-        QString::fromUtf8(
-            QJsonDocument(remaining)
-            .toJson(QJsonDocument::Compact)
-        )
-    );
+    update.bindValue(":codes", codesJson(remaining));
     update.bindValue(":user_id", userId);
 
     if (!update.exec() || update.numRowsAffected() != 1) {
-        qWarning()
-                << "verifyAndConsumeBackupCode: update failed:"
-                << update.lastError().text();
-
+        qWarning() << "consumeBackupEntry: update failed:" << update.lastError().text();
         db.rollback();
         return false;
     }
 
-    return commitTransaction(
-        db,
-        "verifyAndConsumeBackupCode"
-    );
+    return commitTransaction(db, "consumeBackupEntry");
 }
 
-bool UserDatabase::replaceBackupCodes(
-    uint64_t userId,
-    const QStringList &hashedCodes) {
+bool UserDatabase::verifyAndConsumeBackupCode(const QString &accountId, const QString &verifierHex) {
+    return consumeBackupEntry(accountId, backupCodeDigest(verifierHex));
+}
+
+bool UserDatabase::verifyAndConsumeLegacyBackupCode(const QString &accountId, const QString &code) {
+    QStringList stored;
+    {
+        auto guard = acquire();
+        QSqlQuery query(guard.db());
+        query.prepare(R"SQL(
+            SELECT backup_codes
+            FROM users
+            WHERE account_id = :account_id
+              AND is_active = 1
+            LIMIT 1
+        )SQL");
+        query.bindValue(":account_id", accountId);
+        if (!query.exec() || !query.next()) return false;
+        const QJsonDocument codesDoc = QJsonDocument::fromJson(query.value("backup_codes").toString().toUtf8());
+        for (const QJsonValue &value : codesDoc.array())
+            if (value.toString().startsWith(QLatin1String("$argon2"))) stored << value.toString();
+    }
+    if (stored.isEmpty()) return false;
+
+    // Outside any transaction, and through the gate: these are Argon2 checks
+    // anyone may ask for before logging in.
+    QString matched;
+    {
+        const synapsys::auth_detail::HashSlot slot;
+        const QByteArray codeBytes = code.toUtf8();
+        for (const QString& entry : stored) {
+            if (crypto_pwhash_str_verify(entry.toUtf8().constData(), codeBytes.constData(),
+                                         static_cast<unsigned long long>(codeBytes.size())) == 0) {
+                matched = entry;
+                break;
+            }
+        }
+    }
+    return consumeBackupEntry(accountId, matched);
+}
+
+bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifiers) {
+    const std::optional<QStringList> digests = digestsOf(verifiers);
+    if (!digests) return false;
+
     auto guard = acquire();
-    QSqlDatabase &db = guard.db();
-
-    QJsonArray codes;
-    for (const QString &hash: hashedCodes)
-        codes.append(hash);
-
-    QSqlQuery update(db);
+    QSqlQuery update(guard.db());
     update.prepare(R"SQL(
         UPDATE users
         SET backup_codes = :codes
         WHERE user_id = :user_id
           AND is_active = 1
     )SQL");
-
-    update.bindValue(
-        ":codes",
-        QString::fromUtf8(
-            QJsonDocument(codes)
-            .toJson(QJsonDocument::Compact)
-        )
-    );
+    update.bindValue(":codes", codesJson(*digests));
     update.bindValue(":user_id", QVariant::fromValue(userId));
 
     if (!update.exec()) {
-        qWarning()
-                << "replaceBackupCodes: update failed:"
-                << update.lastError().text();
+        qWarning() << "replaceBackupCodes: update failed:" << update.lastError().text();
         return false;
     }
-
-    // numRowsAffected() is 0 when the stored JSON happens to be identical,
-    // which cannot occur here - the codes are freshly random - so 0 means the
-    // user id matched nothing active.
+    // 0 means the user id matched nothing active: fresh codes are never the
+    // same JSON as the stored ones.
     if (update.numRowsAffected() != 1) {
-        qWarning()
-                << "replaceBackupCodes: no active user with id"
-                << userId;
+        qWarning() << "replaceBackupCodes: no active user with id" << userId;
         return false;
     }
-
     return true;
+}
+
+bool UserDatabase::provisionRecovery(uint64_t userId, const QString &publicKeyHex, const QString &saltHex,
+                                     const QStringList &verifiers) {
+    const std::optional<QStringList> digests = digestsOf(verifiers);
+    if (!digests) return false;
+
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "provisionRecovery"))
+        return false;
+
+    QSqlQuery update(db);
+    update.prepare(R"SQL(
+        UPDATE users
+        SET recovery_public_key = :pubkey,
+            recovery_salt = :salt,
+            backup_codes = :codes
+        WHERE user_id = :user_id
+          AND is_active = 1
+    )SQL");
+    update.bindValue(":pubkey", publicKeyHex);
+    update.bindValue(":salt", cipher_->seal(saltHex, "recovery_salt", static_cast<quint64>(userId)));
+    update.bindValue(":codes", codesJson(*digests));
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    if (!update.exec() || update.numRowsAffected() != 1) {
+        qWarning() << "provisionRecovery: update failed:" << update.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "provisionRecovery");
+}
+
+bool UserDatabase::upgradeCredential(uint64_t userId, const QString &oldHash, const QString &newHash,
+                                     const QString &saltHex) {
+    if (!synapsys::auth::isLoginSalt(saltHex) || newHash.isEmpty()) return false;
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(R"SQL(
+        UPDATE users
+        SET hashed_password = :new_hash,
+            login_salt = :salt,
+            password_scheme = 2
+        WHERE user_id = :user_id
+          AND is_active = 1
+          AND password_scheme = 1
+          AND hashed_password = :old_hash
+    )SQL");
+    update.bindValue(":new_hash", newHash);
+    update.bindValue(":salt", saltHex.toLower());
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    update.bindValue(":old_hash", oldHash);
+    if (!update.exec()) {
+        qWarning() << "upgradeCredential failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
+}
+
+bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, const QString &saltHex) {
+    if (!synapsys::auth::isLoginSalt(saltHex) || newHash.isEmpty()) return false;
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(R"SQL(
+        UPDATE users
+        SET hashed_password = :new_hash,
+            login_salt = :salt,
+            password_scheme = 2,
+            must_change_password = 0
+        WHERE user_id = :user_id
+          AND is_active = 1
+    )SQL");
+    update.bindValue(":new_hash", newHash);
+    update.bindValue(":salt", saltHex.toLower());
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!update.exec()) {
+        qWarning() << "resetCredential failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
 }
 
 bool UserDatabase::storeRecoveryKey(
@@ -1151,6 +1362,9 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
             hashed_password,
             created_at,
             is_active,
+            must_change_password,
+            login_salt,
+            password_scheme,
             bio,
             custom_status,
             banner_hash
@@ -1204,6 +1418,9 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
     user.setBannerHash(query.value("banner_hash").toString());
+    user.setMustChangePassword(query.value("must_change_password").toBool());
+    user.setLoginSalt(query.value("login_salt").toString());
+    user.setPasswordScheme(query.value("password_scheme").toInt());
 
     return user;
 }
@@ -2349,7 +2566,7 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
     // is bound. The limit is a number clamped above, one past it to tell
     // whether there is more.
     QString sql = QStringLiteral(
-        "SELECT entry_id, actor_id, action, target_kind, target_id, details FROM audit_log WHERE 1 = 1");
+        "SELECT entry_id, actor_id, action, target_kind, target_id, details, actor_alias FROM audit_log WHERE 1 = 1");
     if (q.before != 0) sql += QStringLiteral(" AND entry_id < :before");
     if (q.actorId != 0) sql += QStringLiteral(" AND actor_id = :actor_id");
     QStringList placeholders;
@@ -2382,6 +2599,7 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
         e.targetId = query.value(4).toULongLong();
         const QJsonDocument details = QJsonDocument::fromJson(query.value(5).toString().toUtf8());
         if (details.isObject()) e.details = details.object();
+        e.actorAlias = query.value(6).toULongLong();
         out.push_back(std::move(e));
     }
     return out;
@@ -2401,15 +2619,18 @@ int UserDatabase::pruneAuditLog(uint64_t beforeId) {
     return query.numRowsAffected();
 }
 
-bool UserDatabase::forgetInAuditLog(uint64_t userId) {
+bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
     if (userId == 0) return true;
-    auto guard = acquire();
-    QSqlDatabase& db = guard.db();
-    if (!beginTransaction(db, "forgetInAuditLog")) return false;
+    // One random alias for all of this account's entries: they still read
+    // as one actor, a moderator's record stays one record, and nothing in
+    // them leads back to who it was.
+    quint64 alias = 0;
+    while (alias == 0) randombytes_buf(&alias, sizeof(alias));
     QSqlQuery actor(db);
     actor.prepare(R"SQL(
-        UPDATE audit_log SET actor_id = 0 WHERE actor_id = :user_id
+        UPDATE audit_log SET actor_id = 0, actor_alias = :alias WHERE actor_id = :user_id
     )SQL");
+    actor.bindValue(":alias", QVariant::fromValue<quint64>(alias));
     actor.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
     QSqlQuery target(db);
     target.prepare(R"SQL(
@@ -2419,8 +2640,7 @@ bool UserDatabase::forgetInAuditLog(uint64_t userId) {
     target.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
     if (!actor.exec() || !target.exec()) {
         qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text();
-        db.rollback();
         return false;
     }
-    return commitTransaction(db, "forgetInAuditLog");
+    return true;
 }

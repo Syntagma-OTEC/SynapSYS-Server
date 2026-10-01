@@ -179,12 +179,27 @@ namespace synapsys::controller {
         bool showsCategory(uint64_t userId, uint64_t categoryId);
 
         /**
+         * @brief The channels in a category, as the cache has them.
+         * @param categoryId The category.
+         * @return Their ids, in no particular order.
+         */
+        std::vector<uint64_t> channelsIn(uint64_t categoryId);
+
+        /**
          * @brief The name of a channel or category, for an audit entry.
          * @param id The item.
          * @param isCategory True for a category.
          * @return Its name, empty if there is none.
          */
         QString itemName(uint64_t id, bool isCategory) { return msgDb.itemName(id, isCategory); }
+
+        /**
+         * @brief The key a channel's messages are encoded under.
+         * @param channelId The channel.
+         * @return The key.
+         * @throws std::runtime_error for a channel that does not exist or has none.
+         */
+        uint32_t channelKey(uint64_t channelId) { return msgDb.getChannelKey(channelId); }
 
         /**
          * @brief Whether a user may view a channel.

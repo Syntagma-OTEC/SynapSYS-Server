@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <QVector>
 #include <QPair>
+#include <map>
 #include <mutex>
 
 namespace synapsys::services {
@@ -20,9 +21,16 @@ namespace synapsys::services {
          * @param maxAttempts   Failures allowed within windowSeconds before lockout.
          * @param windowSeconds Rolling window during which failures count toward the limit.
          * @param lockoutSeconds How long a key stays locked out once the limit is hit.
+         * @param maxEntries    Most keys tracked at once; past it the one that failed longest ago is forgotten.
          */
+        RateLimiter(int maxAttempts, int windowSeconds, int lockoutSeconds, int maxEntries)
+            : maxAttempts_(maxAttempts), windowSeconds_(windowSeconds), lockoutSeconds_(lockoutSeconds),
+              maxEntries_(maxEntries > 0 ? maxEntries : kMaxEntries) {
+        }
+
+        /** @brief As above, with the default cap on tracked keys. */
         RateLimiter(int maxAttempts, int windowSeconds, int lockoutSeconds)
-            : maxAttempts_(maxAttempts), windowSeconds_(windowSeconds), lockoutSeconds_(lockoutSeconds) {
+            : RateLimiter(maxAttempts, windowSeconds, lockoutSeconds, kMaxEntries) {
         }
 
         /**
@@ -44,8 +52,23 @@ namespace synapsys::services {
         /** Records a failed attempt for `key`. Locks the key out if the threshold is now reached. */
         void recordFailure(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
-            auto& entry = entries_[key];
             auto now = QDateTime::currentDateTimeUtc();
+
+            // Keys are whatever peers send, names and addresses among them, so
+            // their number is the peers' to choose. Bounded here: the key that
+            // failed longest ago makes room, which is nearly always one whose
+            // window and lockout are long over.
+            auto it = entries_.find(key);
+            if (it == entries_.end()) {
+                while (entries_.size() >= maxEntries_ && !order_.empty())
+                    eraseLocked(entries_.find(order_.begin()->second));
+                it = entries_.insert(key, Entry{});
+            } else {
+                order_.erase(it->seq);
+            }
+            it->seq = nextSeq_++;
+            order_.emplace(it->seq, key);
+            Entry& entry = *it;
 
             // Reset the window if it's expired since the first failure
             if (!entry.windowStart.isValid() || entry.windowStart.secsTo(now) > windowSeconds_) {
@@ -58,17 +81,21 @@ namespace synapsys::services {
             if (entry.failureCount >= maxAttempts_) {
                 entry.lockedUntil = now.addSecs(lockoutSeconds_);
             }
-
-            // Keys are whatever peers send, names and addresses among them, and
-            // an entry is otherwise only dropped when its own key comes round
-            // again. Past a size nobody legitimate reaches, the expired go.
-            if (entries_.size() > kMaxEntries) sweepLocked(now);
         }
 
         /** Clears any tracked failures for `key`, call on a successful attempt. */
         void recordSuccess(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
-            entries_.remove(key);
+            eraseLocked(entries_.find(key));
+        }
+
+        /**
+         * @brief How many keys are tracked right now.
+         * @return The count.
+         */
+        int size() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return static_cast<int>(entries_.size());
         }
 
         /** @return seconds remaining until `key` is unlocked, or 0 if not locked.*/
@@ -98,23 +125,24 @@ namespace synapsys::services {
         }
 
     private:
-        /** @brief Entries past which a failure also sweeps out every expired one. */
+        /** @brief Most keys tracked at once unless the constructor says otherwise. */
         static constexpr int kMaxEntries = 50000;
 
         struct Entry {
             QDateTime windowStart;
             int       failureCount = 0;
             QDateTime lockedUntil;
+            quint64   seq = 0;      ///< When it last failed, as a position in order_.
         };
 
-        /** @brief Drops every entry whose lockout and window have both passed. Caller holds the lock. */
-        void sweepLocked(const QDateTime& now) {
-            for (auto it = entries_.begin(); it != entries_.end();) {
-                const bool lockExpired = !it->lockedUntil.isValid() || now >= it->lockedUntil;
-                const bool windowExpired = !it->windowStart.isValid() || it->windowStart.secsTo(now) > windowSeconds_;
-                if (lockExpired && windowExpired) it = entries_.erase(it);
-                else ++it;
-            }
+        /**
+         * @brief Forgets one entry and its place in the age order. Caller holds the lock.
+         * @param it The entry, or end() for none.
+         */
+        void eraseLocked(QHash<QString, Entry>::iterator it) {
+            if (it == entries_.end()) return;
+            order_.erase(it->seq);
+            entries_.erase(it);
         }
 
         /**
@@ -134,7 +162,7 @@ namespace synapsys::services {
             bool windowExpired = !it->windowStart.isValid() || it->windowStart.secsTo(now) > windowSeconds_;
 
             if (lockExpired && windowExpired) {
-                entries_.remove(key);
+                eraseLocked(it);
             }
         }
 
@@ -142,7 +170,17 @@ namespace synapsys::services {
         int windowSeconds_;
         int lockoutSeconds_;
 
+        /** @brief See the constructor. */
+        qsizetype maxEntries_;
+
         QHash<QString, Entry> entries_;
+
+        /** @brief Every tracked key by when it last failed, oldest first, so the oldest is found without a scan. */
+        std::map<quint64, QString> order_;
+
+        /** @brief The next value of Entry::seq. */
+        quint64 nextSeq_ = 0;
+
         std::mutex mutex_;
     };
 }

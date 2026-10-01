@@ -39,6 +39,15 @@ namespace synapsys::services {
         void initializeDefaultStructure();
 
         /**
+         * @brief Takes the author's name out of messages that still carry one, once.
+         *
+         * Messages from before authors were named by id held the name in
+         * the clear. Done the first time a server starts on a database, and
+         * recorded there, so it is not done again.
+         */
+        void dropLegacyUsernames();
+
+        /**
          * @brief Inserts a new message into the database.
          * @param message Message object to store.
          */

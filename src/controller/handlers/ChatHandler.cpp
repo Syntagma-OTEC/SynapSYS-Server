@@ -1,6 +1,7 @@
 #include "ChatHandler.h"
 
 #include "AttachmentHandler.h"
+#include "../../utils/NCCrypt.h"
 #include "HandlerSupport.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
@@ -46,6 +47,19 @@ namespace {
         return msgArray;
     }
 
+    /**
+     * @brief Whether a moderator may act on a message by its author.
+     *
+     * Their own always. Someone else's only when they outrank its author,
+     * the rule every other moderation action follows; an author whose
+     * account is gone has nobody left to outrank.
+     */
+    bool mayModerateAuthor(ServerContext& ctx, uint64_t actorId, uint64_t authorId) {
+        if (authorId == actorId) return true;
+        if (authorId == 0 || authorId == static_cast<uint64_t>(User::kDeletedUserId)) return true;
+        return ctx.roles.canTarget(actorId, authorId);
+    }
+
     bool isMessageId(const QString& s) {
         bool ok = false;
         return !s.isEmpty() && s.toLongLong(&ok) > 0 && ok;
@@ -54,6 +68,162 @@ namespace {
     /** @brief Whether a channel batch operation changes the tree rather than its permissions. */
     bool isStructureOp(const QString& type) {
         return type != QLatin1String("set_permissions") && type != QLatin1String("clear_permissions");
+    }
+
+    /**
+     * @brief A real id as the protocol sends ids: decimal text, not zero.
+     * @param value The field.
+     * @param id Set to the id.
+     * @return false for anything else.
+     */
+    bool positiveId(const QJsonValue& value, uint64_t& id) {
+        if (!value.isString()) return false;
+        const QString text = value.toString();
+        if (text.isEmpty() || text.size() > 20) return false;
+        for (const QChar c : text)
+            if (c < u'0' || c > u'9') return false;
+        bool ok = false;
+        id = text.toULongLong(&ok);
+        return ok && id != 0;
+    }
+
+    /** @brief Whether a string is a client id as the client makes them for items not created yet. */
+    bool isClientId(const QJsonValue& value) {
+        static const QRegularExpression shape(QStringLiteral("\\Atemp-[A-Za-z0-9_-]{1,59}\\z"));
+        return value.isString() && shape.match(value.toString()).hasMatch();
+    }
+
+    /** @brief The client ids made so far in one batch, by kind. */
+    struct MadeInBatch {
+        QSet<QString> categories;
+        QSet<QString> channels;
+    };
+
+    /**
+     * @brief Rewrites one operation into the only shape the batch applies, or refuses it.
+     *
+     * What is checked before the batch and what the batch then does must
+     * name the same thing. So each operation is rebuilt here from the fields
+     * that count, an item named by exactly one of a real id or a client id
+     * made earlier in the same batch, of the right kind, and the batch is
+     * handed what was rebuilt, never what was sent.
+     *
+     * @param op As sent.
+     * @param made Client ids of items made earlier in the batch; extended by creates.
+     * @param out Set to the rebuilt operation.
+     * @return Empty when it is well formed, otherwise an error code for the client.
+     */
+    QString canonicalOp(const QJsonObject& op, MadeInBatch& made, QJsonObject& out) {
+        const QString invalid = QStringLiteral("INVALID_FORMAT");
+        const QString type = op["type"].toString();
+        out = QJsonObject{ {"type", type} };
+
+        // An existing item by id, or one made earlier in this batch by its
+        // client id: one of them, never both, and never a client id unknown here.
+        auto target = [&](const QSet<QString>& sameKind, bool allowNew) -> bool {
+            const bool hasId = op.contains("id");
+            const bool hasClient = op.contains("client_id");
+            if (hasId == hasClient) return false;
+            if (hasId) {
+                uint64_t id = 0;
+                if (!positiveId(op["id"], id)) return false;
+                out["id"] = QString::number(id);
+                return true;
+            }
+            if (!allowNew || !isClientId(op["client_id"]) || !sameKind.contains(op["client_id"].toString())) return false;
+            out["client_id"] = op["client_id"].toString();
+            return true;
+        };
+        auto name = [&]() -> bool {
+            if (!op["name"].isString()) return false;
+            out["name"] = op["name"].toString();
+            return true;
+        };
+        auto fresh = [&](QSet<QString>& into) -> bool {
+            const QString id = op["client_id"].toString();
+            if (!isClientId(op["client_id"]) || made.categories.contains(id) || made.channels.contains(id)) return false;
+            out["client_id"] = id;
+            into.insert(id);
+            return true;
+        };
+
+        if (type == QLatin1String("create_category")) {
+            if (!name() || !fresh(made.categories)) return invalid;
+        } else if (type == QLatin1String("create_channel")) {
+            const QJsonValue cat = op["category_id"];
+            uint64_t catId = 0;
+            if (isClientId(cat) && made.categories.contains(cat.toString())) out["category_id"] = cat.toString();
+            else if (positiveId(cat, catId)) out["category_id"] = QString::number(catId);
+            else return invalid;
+            if (!name() || !fresh(made.channels)) return invalid;
+        } else if (type == QLatin1String("update_category") || type == QLatin1String("update_channel")) {
+            const bool category = type == QLatin1String("update_category");
+            if (!target(category ? made.categories : made.channels, true) || !name()) return invalid;
+        } else if (type == QLatin1String("delete_category") || type == QLatin1String("delete_channel")) {
+            const bool category = type == QLatin1String("delete_category");
+            if (!target(category ? made.categories : made.channels, true)) return invalid;
+        } else if (type == QLatin1String("set_default_channel")) {
+            // Only a channel that exists already can be the one everyone lands in.
+            if (!target(made.channels, false)) return invalid;
+        } else if (type == QLatin1String("set_permissions") || type == QLatin1String("clear_permissions")) {
+            const QString kind = op["kind"].toString();
+            if (kind != QLatin1String("channel") && kind != QLatin1String("category")) return invalid;
+            out["kind"] = kind;
+            uint64_t roleId = 0;
+            if (!positiveId(op["roleId"], roleId)) return invalid;
+            out["roleId"] = QString::number(roleId);
+            if (!target(kind == QLatin1String("category") ? made.categories : made.channels, true)) return invalid;
+            if (type == QLatin1String("set_permissions")) {
+                uint64_t allow = 0, deny = 0;
+                // Zero is a value here, so these take "0" as well.
+                const auto bitsOf = [](const QJsonValue& v, uint64_t& bits) {
+                    if (v.isString() && v.toString() == QLatin1String("0")) { bits = 0; return true; }
+                    return positiveId(v, bits);
+                };
+                if (!bitsOf(op["allow"], allow) || !bitsOf(op["deny"], deny)) return invalid;
+                out["allow"] = QString::number(allow & kChannelPermissions);
+                out["deny"] = QString::number(deny & kChannelPermissions);
+            }
+        } else if (type == QLatin1String("set_layout")) {
+            // Its own shape, checked in full by checkLayout() and the batch.
+            out = op;
+        } else {
+            return invalid;
+        }
+        return {};
+    }
+
+    /**
+     * @brief Whether an actor may see what a structure operation is about.
+     *
+     * A channel by canView(), a category by being in the actor's own tree.
+     * A category is deleted only with every channel in it, so only by
+     * someone who sees all of them, or an administrator. Items made in the
+     * same batch are the actor's own and pass.
+     *
+     * @return Empty when allowed, otherwise an error code for the client.
+     */
+    QString checkSight(ServerContext& ctx, const QJsonObject& op, uint64_t actorId, quint64 actorPerms) {
+        const QString forbidden = QStringLiteral("FORBIDDEN");
+        const QString type = op["type"].toString();
+        const uint64_t id = op["id"].toString().toULongLong();
+        if (type == QLatin1String("create_channel")) {
+            const uint64_t cat = op["category_id"].toString().toULongLong();
+            if (!op["category_id"].toString().startsWith(QLatin1String("temp-"))
+                && !ctx.messageController.showsCategory(actorId, cat)) return forbidden;
+            return {};
+        }
+        if (id == 0) return {}; // made in this batch, or not about an item
+        if (type == QLatin1String("update_channel") || type == QLatin1String("delete_channel")
+            || type == QLatin1String("set_default_channel")) {
+            if (!ctx.messageController.canView(actorId, id)) return forbidden;
+        } else if (type == QLatin1String("update_category") || type == QLatin1String("delete_category")) {
+            if (!ctx.messageController.showsCategory(actorId, id)) return forbidden;
+            if (type == QLatin1String("delete_category") && !(actorPerms & Administrator))
+                for (uint64_t channel : ctx.messageController.channelsIn(id))
+                    if (!ctx.messageController.canView(actorId, channel)) return forbidden;
+        }
+        return {};
     }
 
     /** @brief The overwrites a batch leaves on categories, by id or client id, up to the operation being checked. */
@@ -289,12 +459,31 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
 
     PendingOverwrites pending;
     bool laidOut = false;
+    MadeInBatch made;
+    QJsonArray canonical;
     for (const QJsonValue& v : opsArray) {
-        const QJsonObject op = v.toObject();
+        QJsonObject op;
+        if (!v.isObject()) {
+            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+            return;
+        }
+        const QString malformed = canonicalOp(v.toObject(), made, op);
+        if (!malformed.isEmpty()) {
+            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", malformed}});
+            return;
+        }
+        canonical.append(op);
         const QString type = op["type"].toString();
         if (isStructureOp(type)) {
             if (!hasPermission(actorPerms, ManageChannels)) {
                 secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+                return;
+            }
+            // Nobody renames, deletes, picks as the default or adds to what
+            // they cannot see. One answer for hidden and missing alike.
+            const QString seen = checkSight(ctx, op, actorId, actorPerms);
+            if (!seen.isEmpty()) {
+                secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", seen}});
                 return;
             }
             if (type == QLatin1String("set_layout")) {
@@ -327,7 +516,7 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         // away from a role above one's own is as much a change as granting.
         const QString kind = op["kind"].toString();
         const bool category = kind == QLatin1String("category");
-        const bool existing = op.contains("id") && !op.contains("client_id");
+        const bool existing = op.contains("id");
         quint64 held = actorPerms;
         QVector<Overwrite> current;
         if (existing) {
@@ -370,7 +559,8 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
     QString errorReason;
     std::vector<model::AuditEntry> applied;
 
-    bool success = ctx.messageController.applyChannelBatch(opsArray, tempToReal, errorReason, &applied);
+    // What was checked, not what was sent.
+    bool success = ctx.messageController.applyChannelBatch(canonical, tempToReal, errorReason, &applied);
     // Whatever took effect, the part before a failure included.
     for (const model::AuditEntry& e : applied) recordAudit(ctx, actorId, e.action, e.targetKind, e.targetId, e.details);
 
@@ -636,7 +826,8 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     // from the role service.
     const bool isOwnMessage = (authorUserId == requesterUserId);
     const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
-    if (!hasPermission(perms, ViewChannel) || (!isOwnMessage && !hasPermission(perms, ManageMessages))) {
+    if (!hasPermission(perms, ViewChannel) || (!isOwnMessage && !hasPermission(perms, ManageMessages))
+        || !mayModerateAuthor(ctx, requesterUserId, authorUserId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
@@ -673,11 +864,16 @@ void ChatHandler::handleTypingStatus(const std::string& message, SocketType clie
     if (!ctx.services.typingLimiter.isAllowed(limiterKey)) return;
     ctx.services.typingLimiter.recordFailure(limiterKey);
 
-    // Only where they could actually type.
-    if (!hasChannelPermission(ctx, static_cast<uint64_t>(client.user.userId()), channelId, SendMessages)) return;
+    // Only where they could actually type: where they see the channel and
+    // may write in it, as handleChat() asks. A hidden channel's typing bar
+    // is not somewhere to put one's name.
+    const uint64_t typist = static_cast<uint64_t>(client.user.userId());
+    if (!hasChannelPermission(ctx, typist, channelId, ViewChannel)
+        || !hasChannelPermission(ctx, typist, channelId, SendMessages)) return;
 
     QJsonObject payload;
-    payload["channelId"] = channelId;
+    // In the form every message has it, so it names the channel and nothing else.
+    payload["channelId"] = QString::number(channelId.toULongLong());
     payload["username"]  = client.user.username();
     payload["isTyping"]  = isTyping;
     ctx.messageController.broadcastTypingStatus(payload);
@@ -728,6 +924,7 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
         const quint64 perms = permsIn(channel);
         if (!hasPermission(perms, ViewChannel)) continue;
         if (authorUserId != requesterUserId && !hasPermission(perms, ManageMessages)) continue;
+        if (!mayModerateAuthor(ctx, requesterUserId, authorUserId)) continue;
 
         if (ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
             touched.insert(channel);
@@ -779,30 +976,61 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
         return;
     }
 
-    QVector<QPair<QString, QString>> items; // messageId -> new (target-channel) ciphertext
-    QString sourceChannelId;
+    // The messages as stored, not as the request says they read: re-encoded
+    // here under the target channel's key, so that moving never lets anyone
+    // put words in somebody else's mouth. The content a client sends is not used.
+    QVector<int64_t> ids;
     for (const auto& v : itemsArray) {
-        if (!v.isObject()) continue;
-        QJsonObject itemObj = v.toObject();
-        QString id      = itemObj["messageId"].toString();
-        QString content = itemObj["content"].toString();
-        if (id.isEmpty() || !isAcceptableChatContent(content)) continue;
+        const QString id = v.isObject() ? v.toObject()["messageId"].toString() : QString();
+        if (!isMessageId(id)) continue;
+        const int64_t asNumber = id.toLongLong();
+        if (!ids.contains(asNumber)) ids.append(asNumber);
+    }
+    std::vector<Message> stored = ctx.messageController.returnMessagesByIds(ids);
+    // In the order asked for, so the first one decides the source channel.
+    std::sort(stored.begin(), stored.end(), [&ids](const Message& a, const Message& b) {
+        return ids.indexOf(a.id().toLongLong()) < ids.indexOf(b.id().toLongLong());
+    });
 
+    uint32_t targetKey = 0;
+    try { targetKey = ctx.messageController.channelKey(targetChannelId.toULongLong()); }
+    catch (const std::exception&) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
+        return;
+    }
+
+    QVector<QPair<QString, QString>> items; // messageId -> its text under the target channel's key
+    QString sourceChannelId;
+    uint32_t sourceKey = 0;
+    for (const Message& m : stored) {
+        if (m.deleted()) continue;
+        const QString from = m.channelId();
+        if (from.isEmpty() || from == targetChannelId) continue;
         // One source channel per move. The broadcast names a single source,
         // so a batch drawn from several would leave clients showing stale
         // history for all but one of them.
-        const QString from = ctx.messageController.getChannelIdForMessage(id);
-        if (from.isEmpty() || from == targetChannelId) continue;
         if (sourceChannelId.isEmpty()) {
             if (!hasChannelPermission(ctx, requesterUserId, from, ManageMessages)) {
                 secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
                 return;
             }
+            try { sourceKey = ctx.messageController.channelKey(from.toULongLong()); }
+            catch (const std::exception&) { return; }
             sourceChannelId = from;
         }
         if (from != sourceChannelId) continue;
+        // Someone else's only if the mover outranks them, as for a delete.
+        if (!mayModerateAuthor(ctx, requesterUserId, m.userId())) continue;
 
-        items.push_back({id, content});
+        QString moved;
+        try {
+            const std::string plain = NCCrypt(sourceKey).msgDecrypt(m.content().toStdString());
+            moved = QString::fromStdString(NCCrypt(targetKey).msgEncrypt(plain));
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (!isAcceptableChatContent(moved)) continue;
+        items.push_back({ m.id(), moved });
     }
     if (items.isEmpty()) return;
 

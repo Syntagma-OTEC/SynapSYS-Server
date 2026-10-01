@@ -185,6 +185,23 @@ MessageDatabase::MessageDatabase() {
     pool_ = std::make_unique<mongocxx::pool>(mongoUri);
 
     initializeDefaultStructure();
+    dropLegacyUsernames();
+}
+
+void MessageDatabase::dropLegacyUsernames() {
+    withDb(*pool_, dbName(), [&](auto db) {
+        // Once per database, recorded, since it reads every message. Messages
+        // name their author by id, looked up when read, as usernames are
+        // sealed where this database is not; older ones also carried the
+        // name itself, in the clear and past its account's deletion.
+        auto meta = db["meta"];
+        const auto marker = make_document(kvp("_id", std::string("legacyUsernamesDropped")));
+        if (meta.find_one(marker.view())) return;
+        db[collName()].update_many(
+            make_document(kvp("username", make_document(kvp("$exists", true)))).view(),
+            make_document(kvp("$unset", make_document(kvp("username", "")))).view());
+        meta.insert_one(make_document(kvp("_id", std::string("legacyUsernamesDropped")), kvp("at", now())).view());
+    });
 }
 
 void MessageDatabase::initializeDefaultStructure() {
@@ -347,8 +364,11 @@ SYNAPSYS_MONGO_OPTIONS_END
             // Kept, but no longer anybody's. Earlier tombstones say nothing
             // but who deleted what when, so they go.
             coll.delete_many(make_document(kvp("user_id", asB64(userId)), kvp("deleted", true)).view());
+            // A name some older documents still carry goes with the id.
             coll.update_many(byAuthor.view(),
-                make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view());
+                make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId)))),
+                              kvp("$unset", make_document(kvp("username", ""))))
+                    .view());
         }
     });
     return purge;
@@ -628,6 +648,12 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 bool MessageDatabase::setDefaultChannel(uint64_t id) {
     return withCollection(*pool_, dbName(), "channels", [&](auto coll) {
+        // The channel first: clearing the old default for one that does not
+        // exist would leave none, and the real one deletable.
+        if (!coll.find_one(idFilter(id).view())) {
+            qWarning() << "setDefaultChannel: no such channel";
+            return false;
+        }
         coll.update_many(
             make_document(kvp("isDefault", true)),
             make_document(kvp("$set", make_document(kvp("isDefault", false))))

@@ -42,7 +42,11 @@ ciphertext and has no key material capable of decrypting it.
 
 - Session keys are agreed with an X3DH-style handshake (X25519 identity key,
   signed prekey, and a one-time prekey where available), run entirely between
-  the two clients. The derived key never crosses the wire.
+  the two clients. The derived key never crosses the wire. Both identity keys
+  and the mode the conversation was asked for are mixed into it, so a request
+  relayed with another mode than it was sent with leaves the two sides with
+  keys that read nothing. A request answered once is not answered again, and
+  one that would replace a conversation already under way is put to you first.
 - That agreed key is not used to encrypt anything. It seeds a Double Ratchet,
   which gives every single message its own key. The per-message step is
   one-way, so a key taken off a device today does not decrypt yesterday's
@@ -55,9 +59,15 @@ ciphertext and has no key material capable of decrypting it.
   associated data, so the server cannot replay a message into a different
   conversation, alter its timestamp, or renumber it within its chain without
   the recipient's client rejecting it.
+- Sealed with every message are its sender's random id for it and whether the
+  sender keeps it. An edit or a deletion names that id and is applied only to
+  a message by the same author, so the other side of a conversation cannot
+  reach yours whatever it sends.
 - Messages that arrive out of order — the mailbox delivers a backlog alongside
   live traffic — are handled by keeping the keys they skipped past. That store
-  is bounded, so a peer cannot make a client derive unlimited keys on demand.
+  is bounded, so a peer cannot make a client derive unlimited keys on demand;
+  once it is full the oldest key goes, and with it any chance of reading the
+  message it was kept for.
 - What is said *about* a conversation travels inside it too. Whether a side
   keeps history, an edit and the message it replaces, a deletion, and the end
   of the conversation are all sealed under the ratchet like any text, so the
@@ -76,7 +86,11 @@ ciphertext and has no key material capable of decrypting it.
 Messages in channels are **not** end-to-end encrypted.
 
 - They are encrypted in transit: every connection runs X25519 key agreement
-  and XChaCha20-Poly1305, so a network observer sees nothing useful.
+  and XChaCha20-Poly1305. What kind of request or answer each frame is travels
+  inside it, frames are padded to a few fixed sizes, and the server's name,
+  icon and identity key are sent only once the connection is encrypted. A
+  network observer sees that a client connected, when, and roughly how much
+  went each way.
 - Message content is additionally obfuscated with an internal transform keyed
   per channel — but **the server issues that key**, so the server can reverse
   it. That transform is obfuscation, not a security boundary, and is not
@@ -127,7 +141,7 @@ random 32-byte master key:
 
 | File | Contents |
 |---|---|
-| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id — once from your password, once per unused backup code |
+| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id (once from your password, once per unused backup code), and which server the account is on |
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
@@ -144,12 +158,29 @@ seals everything else. Changing your password rewrites only the vault file.
 Before this existed, every file was sealed directly from the password and a
 password change silently orphaned all of it.
 
+The account id in these names is the server's to choose. A vault records the
+server it belongs to, by its identity key, the first time it is opened, and is
+opened, set aside or deleted only for that server: a server cannot reach the
+direct messages this device keeps for an account on another.
+
 ### The two recovery paths do different things, on purpose
 
 **Backup codes keep your messages.** Each unused code wraps the same master key,
 so recovering with one reopens it and everything sealed under it stays readable.
 The code's wrap is deleted as it is used, in step with the server consuming it —
 a spent code stops working locally too.
+
+The codes are made on your device and never sent. The server is given a
+verifier for each, Argon2id over the code, and keeps a hash of that; what
+wraps the master key is derived from the code under another domain, so
+nothing the server holds or is sent opens your vault. Codes are twelve
+characters, shown as XXXX-XXXX-XXXX; case, spaces and dashes do not matter,
+and O, I and L read as 0, 1 and 1. Codes of the older XXXXX-XXXXX kind keep
+working until they are used or replaced.
+
+**The seed phrase signs for one recovery only.** What it signs names the
+server, the account, the server's challenge and the new password's
+credential, so a signature is good for that recovery and nothing else.
 
 **The seed phrase destroys them.** It is the nuclear option, and that is what the
 word means: it always works and it always costs you the history. On a successful
@@ -198,14 +229,19 @@ Messages in **ephemeral mode** are never written to disk — they exist only in
 memory for the lifetime of the session. That means "not persisted", not
 "cryptographically unrecoverable from RAM".
 
-A direct conversation starts with its history saved. **Switching history on or
-off mid-conversation takes both people.** One asks,
+A direct conversation starts with its history saved, or ephemeral if that is
+what was asked for: from its very first message, on both sides. **Switching
+history on or off mid-conversation takes both people.** One asks,
 the other agrees or declines; neither can change it alone. The request, the
 answer and the switch itself travel as messages inside the conversation's own
 end-to-end encryption, so the server can neither read nor forge them and only
 ever learns the mode a conversation started in. Each direction switches at a
-marker in its own stream of messages, so both devices agree on every message:
-nothing is kept on one side that the other treated as ephemeral. What was
+marker in its own stream of messages. Whatever happens to those markers, every
+message carries its sender's word on whether it is kept, sealed with it, and
+is kept by the other side only if the sender keeps it and that side agreed:
+nothing is kept on one side that the other treated as ephemeral, and a side
+that has not agreed keeps nothing of the other's. If the two disagree, the
+conversation says so. What was
 already saved stays when history is turned off, and turning it back on does
 not bring back what was said while it was off. The history file records that
 a switch happened, and when, so the gap still shows after a restart; while a
@@ -240,7 +276,7 @@ is what the software does, not a promise about any particular server.
 
 | What | How long | What for |
 |---|---|---|
-| Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your password, hashes of your unused backup codes, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
+| Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
 | Your profile: avatar, banner, bio and status (bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
@@ -364,11 +400,38 @@ rotated away.
 
 ---
 
+## Your password
+
+The password never leaves your device. What the server is sent, and keeps an
+Argon2 hash of, is a credential derived from it with Argon2id, salted with a
+salt of the account's own mixed with the server's identity key. The salt is
+chosen by your client when the account is made or recovered, and the server
+tells it to a login before the password is checked; for a name nobody has, it
+answers with a salt too, so the answer does not say whether an account exists.
+
+Because the server's key is in it, what one server is sent logs in nowhere
+else, not even to an account with the same name and password on another
+server, and a server that has it still has to pay an Argon2 for every guess at
+the password behind it.
+
+Accounts made before this kept the SHA-256 of the password. Their next login
+sends that once, beside the new credential, and the server keeps the
+credential from then on. A device that has logged in to an account with its
+credential never sends the old hash for it again. A remembered login from
+before is forgotten: type the password once and it is remembered afresh.
+
 ## Server identity and trust
 
 Each server has a long-term Ed25519 identity key and signs a client-supplied
 nonce during the handshake, so the connection cannot be silently
-man-in-the-middled by someone who does not hold that key.
+man-in-the-middled by someone who does not hold that key. The signature, the
+key and the server's name come inside the encrypted connection, and the
+client sends nothing but the question for them until it has checked them.
+
+Every login credential is bound to that key. **A server whose identity key is
+replaced cannot check any password made under the old one**: its users get
+back in with a backup code or their recovery phrase, which set a new password
+under the new key. Keep the key backed up with the database.
 
 Trust is **trust-on-first-use**: the first time you connect, the client shows
 the server's fingerprint and asks you to confirm it. It is pinned from then on,
@@ -404,6 +467,15 @@ design property, not a bug, but it is easy to assume otherwise.
 derived from your password separately from what is sent to the server, so the
 server never holds the value that opens your device files. But it is still the
 one password: somebody who learns it and has your device files has everything.
+
+**The local master key never changes.** A password change or a recovery
+rewraps it, so they do not help against someone who copied your vault once and
+learns an old password, or an old backup code, later. If you think that has
+happened, start again from the seed phrase, which replaces everything.
+
+**A vault records its server the first time it is opened after this.** Until
+then nothing ties a vault from before to a server; the first one it is opened
+for keeps it.
 
 **Seed-phrase recovery destroys your direct messages.** By design — see above.
 It is documented here rather than under a heading that implies it will be fixed,

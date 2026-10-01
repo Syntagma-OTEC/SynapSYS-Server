@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <QJsonDocument>
@@ -34,6 +35,45 @@
 using synapsys::network::SecureRequest;
 
 namespace synapsys::network {
+
+    /**
+     * @class FrameSink
+     * @brief Somewhere for sealed frames to go other than straight to the socket.
+     *
+     * The server gives every connection one: a bounded queue that a peer which
+     * has stopped reading fills up, instead of holding up the thread sending to
+     * it. Without one, as on the client, sendSecure writes each frame itself
+     * and waits until it is out.
+     */
+    class FrameSink {
+    public:
+        virtual ~FrameSink() = default;
+
+        /**
+         * @brief Takes one sealed frame, in the order frames were sealed.
+         *
+         * Called with the layer's send lock held, which is what keeps the
+         * order frames leave in the same as their sequence numbers, so it must
+         * never wait on the peer.
+         *
+         * @param magic The frame's magic, for the sink's own policy.
+         * @param frame The serialized frame.
+         * @return false if the connection is over and the frame was dropped.
+         */
+        virtual bool enqueue(quint32 magic, QByteArray&& frame) = 0;
+
+        /**
+         * @brief Called after enqueue, once the send lock is released.
+         *
+         * Where a sink that wants a frame gone before its caller carries on may
+         * wait for it, without every other thread sending to the same
+         * connection waiting too.
+         *
+         * @param magic The frame's magic.
+         * @return false if the connection ended meanwhile.
+         */
+        virtual bool settle(quint32 magic) = 0;
+    };
 
     /**
      * @class SecureLayer
@@ -166,8 +206,9 @@ namespace synapsys::network {
         /**
          * @brief Encrypts a payload into one complete wire frame.
          *
-         * The frame's header is bound as associated data and the next sequence
-         * number is prepended to the plaintext before sealing.
+         * The sequence number, the magic, the status and the body's length are
+         * sealed with the body, and the whole padded; see network::frame. On
+         * the wire is only the ciphertext's length and the nonce.
          *
          * @param magic Protocol identifier for the frame.
          * @param status Status byte, zero for success.
@@ -191,39 +232,39 @@ namespace synapsys::network {
         QByteArray sealFrameUnlocked(quint32 magic, quint8 status, const QByteArray& plaintext) {
             if (!ready())
                 throw std::runtime_error("No session key: cannot seal a frame");
-            if (static_cast<quint64>(plaintext.size()) + sizeof(quint64)
-                    + crypto_aead_xchacha20poly1305_ietf_ABYTES > kMaxFrameBody)
+            const quint64 padded = frame::paddedLength(static_cast<quint64>(plaintext.size()) + frame::kInnerHeaderSize);
+            if (padded + crypto_aead_xchacha20poly1305_ietf_ABYTES > kMaxFrameBody)
                 throw std::runtime_error("Frame body too large to send");
 
-            QByteArray sequenced(sizeof(quint64), 0);
-            qToBigEndian<quint64>(sendSeq_, reinterpret_cast<uchar*>(sequenced.data()));
-            sequenced.append(plaintext);
+            // Zeros past the body: the padding.
+            QByteArray inner(static_cast<int>(padded), '\0');
+            uchar* p = reinterpret_cast<uchar*>(inner.data());
+            qToBigEndian<quint64>(sendSeq_, p);
+            qToBigEndian<quint32>(magic, p + 8);
+            p[12] = status;
+            qToBigEndian<quint32>(static_cast<quint32>(plaintext.size()), p + 13);
+            memcpy(p + frame::kInnerHeaderSize, plaintext.constData(), static_cast<size_t>(plaintext.size()));
 
             SecureRequest res;
-            res.header.magic  = magic;
-            res.header.status = status;
-            res.header.flags  = LAYER_AEAD;
             // Random in the first sixteen bytes, the sequence number in the last
             // eight: unique per key by construction, whatever the RNG does.
             randombytes_buf(res.header.nonce, AEAD_NONCE_SIZE - sizeof(quint64));
             qToBigEndian<quint64>(sendSeq_, res.header.nonce + AEAD_NONCE_SIZE - sizeof(quint64));
             ++sendSeq_;
 
-            const quint32 bodySize = static_cast<quint32>(sequenced.size()) + crypto_aead_xchacha20poly1305_ietf_ABYTES;
-            const QByteArray aad = SecureRequest::headerBytes(magic, status, bodySize, LAYER_AEAD);
-
-            res.body.resize(static_cast<int>(bodySize));
+            const QByteArray aad = frame::associatedData();
+            res.body.resize(static_cast<int>(padded + crypto_aead_xchacha20poly1305_ietf_ABYTES));
             unsigned long long clen = 0;
             crypto_aead_xchacha20poly1305_ietf_encrypt(
                 reinterpret_cast<unsigned char*>(res.body.data()), &clen,
-                reinterpret_cast<const unsigned char*>(sequenced.constData()), sequenced.size(),
-                reinterpret_cast<const unsigned char*>(aad.constData()), aad.size(),
+                reinterpret_cast<const unsigned char*>(inner.constData()), static_cast<unsigned long long>(inner.size()),
+                reinterpret_cast<const unsigned char*>(aad.constData()), static_cast<unsigned long long>(aad.size()),
                 nullptr,
                 res.header.nonce,
                 reinterpret_cast<const unsigned char*>(sendKey_.constData())
             );
             res.body.resize(static_cast<int>(clen));
-            wipe(sequenced);
+            wipe(inner);
 
             return res.serialize();
         }
@@ -232,33 +273,31 @@ namespace synapsys::network {
         /**
          * @brief Authenticates and decrypts one received frame.
          *
-         * Refuses anything that is not AEAD, anything whose header does not
-         * match what was sealed, and anything out of sequence.
+         * Refuses anything that does not open under this direction's key and
+         * the version's associated data, anything out of sequence, and
+         * anything whose padding is not zeros or whose length does not fit.
+         * Fills in the frame's magic and status, which only the inside holds.
          *
-         * @param req The parsed frame.
+         * @param req The parsed frame; its header's magic, status and flags are set here.
          * @return The body as it was given to sealFrame.
          * @throws std::runtime_error on any failure. The connection must end.
          */
-        QByteArray openFrame(const SecureRequest& req) {
+        QByteArray openFrame(SecureRequest& req) {
             if (!ready())
                 throw std::runtime_error("No session key: cannot open a frame");
-            if (req.header.flags != LAYER_AEAD)
-                throw std::runtime_error("Frame is not AEAD-protected");
 
-            constexpr int kMinBody = crypto_aead_xchacha20poly1305_ietf_ABYTES + static_cast<int>(sizeof(quint64));
+            constexpr int kMinBody = crypto_aead_xchacha20poly1305_ietf_ABYTES + frame::kInnerHeaderSize;
             if (req.body.size() < kMinBody)
                 throw std::runtime_error("Frame too short to be authentic");
 
-            const QByteArray aad = SecureRequest::headerBytes(req.header.magic, req.header.status,
-                                                              req.header.bodySize, req.header.flags);
-
+            const QByteArray aad = frame::associatedData();
             QByteArray plain(req.body.size() - crypto_aead_xchacha20poly1305_ietf_ABYTES, 0);
             unsigned long long plen = 0;
             if (crypto_aead_xchacha20poly1305_ietf_decrypt(
                 reinterpret_cast<unsigned char*>(plain.data()), &plen,
                 nullptr,
-                reinterpret_cast<const unsigned char*>(req.body.constData()), req.body.size(),
-                reinterpret_cast<const unsigned char*>(aad.constData()), aad.size(),
+                reinterpret_cast<const unsigned char*>(req.body.constData()), static_cast<unsigned long long>(req.body.size()),
+                reinterpret_cast<const unsigned char*>(aad.constData()), static_cast<unsigned long long>(aad.size()),
                 req.header.nonce,
                 reinterpret_cast<const unsigned char*>(recvKey_.constData())
             ) != 0) {
@@ -266,38 +305,73 @@ namespace synapsys::network {
             }
             plain.resize(static_cast<int>(plen));
 
-            const quint64 seq = qFromBigEndian<quint64>(reinterpret_cast<const uchar*>(plain.constData()));
+            const uchar* p = reinterpret_cast<const uchar*>(plain.constData());
+            const quint64 seq = qFromBigEndian<quint64>(p);
             if (seq != recvSeq_) {
                 wipe(plain);
                 throw std::runtime_error("Frame out of sequence - replayed, dropped or reordered");
             }
+            const quint32 magic  = qFromBigEndian<quint32>(p + 8);
+            const quint8  status = p[12];
+            const quint32 length = qFromBigEndian<quint32>(p + 13);
+            const qint64 room = static_cast<qint64>(plain.size()) - frame::kInnerHeaderSize;
+            if (static_cast<qint64>(length) > room) {
+                wipe(plain);
+                throw std::runtime_error("Frame declares a body longer than it holds");
+            }
+            // Padding is zeros and nothing else: a sender that puts anything
+            // there is not one of ours.
+            const qint64 padStart = frame::kInnerHeaderSize + static_cast<qint64>(length);
+            if (padStart < plain.size()
+                && !sodium_is_zero(p + padStart, static_cast<size_t>(plain.size() - padStart))) {
+                wipe(plain);
+                throw std::runtime_error("Frame padding is not zeros");
+            }
             ++recvSeq_;
 
-            QByteArray body = plain.mid(sizeof(quint64));
-            wipe(plain);
-            return body;
+            req.header.magic  = magic;
+            req.header.status = status;
+            req.header.flags  = LAYER_AEAD;
+
+            // Cut in place rather than copied out: a body can be megabytes.
+            plain.truncate(static_cast<int>(padStart));
+            plain.remove(0, frame::kInnerHeaderSize);
+            return plain;
         }
 
         /**
-         * @brief Encrypts a payload and writes it to a socket as one frame.
+         * @brief Hands every later frame to @p sink instead of writing it here.
+         * @param sink Where sealed frames go; null to write them directly again.
+         */
+        void setSink(std::shared_ptr<FrameSink> sink) {
+            std::lock_guard<std::mutex> lock(sendMutex_);
+            sink_ = std::move(sink);
+        }
+
+        /**
+         * @brief Encrypts a payload and sends it as one frame.
          *
-         * Blocks until the frame is written or @ref kSendDeadlineSeconds
-         * passes, whichever comes first. Callers must still not hold a lock
-         * across this: a peer that has stopped reading holds it for the whole
-         * of that budget.
+         * With a sink set, the frame is handed to it and this returns without
+         * waiting for the peer, unless the sink's settle() chooses to. Without
+         * one, it blocks until the frame is written or
+         * @ref kSendDeadlineSeconds passes, whichever comes first; callers
+         * must then not hold a lock across this, since a peer that has stopped
+         * reading holds it for the whole of that budget.
          *
-         * @param sock Socket to write to.
+         * @param sock Socket to write to. Unused with a sink, which owns its own.
          * @param magic Protocol identifier for the frame.
          * @param status Status byte, zero for success.
          * @param payload Body to encrypt.
-         * @return false if the socket could not take the whole frame.
+         * @return false if the frame was refused, or the connection could not
+         *         take it or ended; true once it is written or queued.
          */
         bool sendSecure(SocketType sock, quint32 magic, quint8 status, const QJsonObject& payload) {
-            // Seal and write as one unit. Several threads send to one
-            // connection (its own handler, the roster broadcaster, relays from
-            // other users), and a frame sealed with sequence N that reaches the
-            // socket after N+1, or interleaved with it, is a dead connection.
-            std::lock_guard<std::mutex> lock(sendMutex_);
+            // Seal and write, or seal and queue, as one unit. Several threads
+            // send to one connection (its own handler, the roster broadcaster,
+            // relays from other users), and a frame sealed with sequence N that
+            // reaches the socket after N+1, or interleaved with it, is a dead
+            // connection.
+            std::unique_lock<std::mutex> lock(sendMutex_);
 
             QByteArray packet;
             try {
@@ -305,6 +379,13 @@ namespace synapsys::network {
             } catch (const std::exception& e) {
                 qWarning() << "Secure send on socket" << sock << "refused:" << e.what();
                 return false;
+            }
+
+            if (sink_) {
+                const std::shared_ptr<FrameSink> sink = sink_;
+                if (!sink->enqueue(magic, std::move(packet))) return false;
+                lock.unlock();
+                return sink->settle(magic);
             }
 
             prepareSend(sock);
@@ -478,6 +559,9 @@ namespace synapsys::network {
 
         /** @brief Serialises sealing and writing, so frames leave in sequence order. */
         std::mutex sendMutex_;
+
+        /** @brief Where sealed frames go instead of the socket, if anywhere. Guarded by sendMutex_. */
+        std::shared_ptr<FrameSink> sink_;
 
         /** @brief The stall budget, shared by every layer in the process. */
         static inline std::atomic<int> stallSeconds_{kDefaultSendStallSeconds};

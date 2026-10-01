@@ -80,14 +80,17 @@ uint64_t MessageController::categoryOf(uint64_t channelId) {
     return channelCategory_.value(channelId, 0);
 }
 
+std::vector<uint64_t> MessageController::channelsIn(uint64_t categoryId) {
+    std::vector<uint64_t> channels;
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it)
+        if (*it == categoryId) channels.push_back(it.key());
+    return channels;
+}
+
 bool MessageController::showsCategory(uint64_t userId, uint64_t categoryId) {
     if (!roles_ || categoryId == 0) return false;
-    std::vector<uint64_t> channels;
-    {
-        std::lock_guard<std::mutex> lock(channelCacheMutex_);
-        for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it)
-            if (*it == categoryId) channels.push_back(it.key());
-    }
+    const std::vector<uint64_t> channels = channelsIn(categoryId);
     for (uint64_t channel : channels)
         if (hasPermission(roles_->channelPermissions(userId, channel, categoryId), ViewChannel)) return true;
     if (!channels.empty()) return false;
@@ -290,7 +293,7 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
 
 bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error,
                                             std::vector<model::AuditEntry>& done) {
-    QString name     = stripFormatChars(op["name"].toString()).trimmed();
+    QString name     = cleanName(op["name"].toString());
     QString clientId = op["client_id"].toString();
 
     if (name.isEmpty() || clientId.isEmpty()) {
@@ -310,7 +313,7 @@ bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString
 
 bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error,
                                            std::vector<model::AuditEntry>& done) {
-    QString name     = stripFormatChars(op["name"].toString()).trimmed();
+    QString name     = cleanName(op["name"].toString());
     QString clientId = op["client_id"].toString();
     QString catIdStr = op["category_id"].toString();
 
@@ -350,7 +353,7 @@ bool MessageController::applyUpdateItem(const QJsonObject& op, const QHash<QStri
                                         std::vector<model::AuditEntry>& done) {
     QString idStr    = op["id"].toString();
     QString clientId = op["client_id"].toString();
-    QString name     = stripFormatChars(op["name"].toString()).trimmed();
+    QString name     = cleanName(op["name"].toString());
 
     uint64_t id = 0;
 
@@ -599,21 +602,26 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
     // The whole channel, not the raw pointers inside it. The send happens after
     // the lock is dropped, and a connection ending in between would otherwise
     // free the SecureLayer and close the descriptor this is about to use.
-    std::vector<std::shared_ptr<model::ClientChannel>> clientsSnapshot;
+    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
+    std::vector<Target> targets;
 
     {
         std::lock_guard<std::mutex> lock(context.mutex);
         std::unordered_set<SocketType> seen;
         for (const auto& client : context.clients) {
             if (!seen.insert(client.socket).second) continue;
-            if (wanted && !wanted(static_cast<uint64_t>(client.user.userId()))) continue;
             auto it = context.channels.find(client.socket);
             if (it != context.channels.end() && it->second && it->second->usable())
-                clientsSnapshot.push_back(it->second);
+                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
         }
     }
 
-    for (auto& channel : clientsSnapshot) {
+    // Who may see it is decided after the lock is dropped. It is a permission
+    // check per recipient, and the accept thread and every connection ending
+    // need this mutex in the meantime.
+    for (const Target& t : targets) {
+        if (wanted && !wanted(t.userId)) continue;
+        const auto& channel = t.channel;
         if (!sendSecure(channel->socket(), channel->layer.get(), magic, 0, payload)) {
             std::cerr << "Failed sending message to socket " << channel->socket() << std::endl;
         }

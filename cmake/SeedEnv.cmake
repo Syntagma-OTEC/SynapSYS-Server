@@ -7,9 +7,14 @@
 #
 # Expects SRC and DST on the command line.
 
+# Created readable by its owner only: it is about to hold the identity seed,
+# the data key and the database passwords, and the server refuses to start
+# from a .env that anyone else can read.
+
 if(EXISTS "${DST}")
     message(STATUS "Keeping the existing .env at ${DST}")
 else()
     file(COPY_FILE "${SRC}" "${DST}")
+    file(CHMOD "${DST}" PERMISSIONS OWNER_READ OWNER_WRITE)
     message(STATUS "Seeded a starter .env at ${DST} (edit before running)")
 endif()

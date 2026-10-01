@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QThread>
 #include <mutex>
@@ -13,6 +14,10 @@
 
 using synapsys::model::ServerContext;
 using synapsys::model::User;
+
+// Declared rather than included: this header is reached after ncurses in the
+// console, whose timeout() macro breaks QTimer's declaration.
+class QTimer;
 
 namespace synapsys::controller {
     /**
@@ -95,7 +100,28 @@ namespace synapsys::controller {
          */
         QJsonObject rosterEntry(const User& user) const;
 
+        /** @brief Shortest time between two rosters; changes within it are folded together. */
+        static constexpr qint64 kRosterIntervalMs = 1000;
+
+        /** @brief Sends the folded roster at the end of an interval. Created on this object's thread. */
+        QTimer* rosterTimer_ = nullptr;
+
+        /** @brief Time since the last roster was sent; invalid before the first. */
+        QElapsedTimer sinceLastRoster_;
+
     private slots:
+        /**
+         * @brief Sends the roster now, or once the current interval is over.
+         *
+         * Every change to who is online lands here, on this object's thread,
+         * so a burst of logins or departures costs one roster rather than one
+         * each.
+         */
+        void scheduleRoster();
+
+        /** @brief Notes the time and sends the roster. */
+        void sendRosterNow();
+
         /**
          * @brief Builds the roster and sends it to every client.
          *

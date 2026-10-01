@@ -83,8 +83,10 @@ namespace synapsys::controller {
         /**
          * @brief Shows a line to the operator without writing it to the log file.
          *
-         * For the one-time owner password: it belongs on the screen in front
-         * of whoever started the server, and nowhere that persists.
+         * For the one-time owner password, invite codes, account ids and the
+         * addresses in lockouts: they belong on the screen in front of
+         * whoever runs the server, and nowhere that persists. Without a
+         * screen, they go to console-secrets.txt, readable by this user only.
          *
          * @param message The line, without a trailing newline.
          */

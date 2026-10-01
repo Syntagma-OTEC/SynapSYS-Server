@@ -7,9 +7,9 @@
  *
  * The connection is driven from outside rather than driving itself. Bytes
  * arrive through onBytes() whenever somebody has read some, and the object
- * keeps whatever it could not use yet. That is what lets the same class run
- * under a thread blocked in recv() and under a reactor that reads when epoll
- * says a socket is ready, without either knowing about the other.
+ * keeps whatever it could not use yet. That is what lets the reactor read
+ * when epoll says a socket is ready and hand the bytes to whichever worker is
+ * free, without this class knowing about either.
  *
  * Still single-threaded per connection: nothing here is safe to call for one
  * socket from two threads at once, and whoever drives it has to guarantee that.
@@ -28,6 +28,7 @@
 #include "../model/ServerContext.h"
 #include "PresenceController.h"
 #include "../model/User.h"
+#include "../network/OutboundQueue.h"
 #include "../network/SecureLayer.h"
 #include "handlers/AttachmentHandler.h"
 #include "handlers/AuditHandler.h"
@@ -42,6 +43,7 @@
 #include <QByteArray>
 #include <QString>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -72,8 +74,10 @@ public:
 
     /**
      * @brief Prepares the connection. Call once, before any bytes.
+     * @param wantWrite Told when this connection has output the socket did
+     *        not take at once; see network::OutboundQueue.
      */
-    void begin();
+    void begin(network::OutboundQueue::WantWrite wantWrite);
 
     /**
      * @brief Consumes freshly read bytes, handshaking or dispatching as needed.
@@ -81,12 +85,12 @@ public:
      * Partial frames are kept until the rest arrives, so the caller may pass
      * whatever one read returned without caring where frame boundaries fell.
      *
-     * @param data   Bytes just read from the socket.
-     * @param length How many.
+     * @param chunk Bytes just read from the socket. Taken over rather than
+     *        copied when nothing was left over from the last read.
      * @return false when this connection is finished and the caller should
      *         close the socket and call finish(). Never closes it itself.
      */
-    bool onBytes(const char* data, int length);
+    bool onBytes(QByteArray chunk);
 
     /**
      * @brief Removes this connection from the shared server state.
@@ -105,12 +109,18 @@ public:
     bool loggedIn() const { return loggedIn_.load(std::memory_order_relaxed); }
 
     /**
-     * @brief Drives the connection from a thread of its own, blocking in recv().
+     * @brief Whether the handshake has completed on this connection.
      *
-     * Reads until the client goes away, then closes and finishes. Equivalent
-     * to a caller that loops on recv() and feeds onBytes().
+     * Read by the reactor, from its own thread, for the handshake deadline,
+     * which is much shorter than the one for logging in.
      */
-    void run();
+    bool handshaken() const { return handshaken_.load(std::memory_order_relaxed); }
+
+    /**
+     * @brief What is waiting to be written to this connection.
+     * @return The queue, or null before begin().
+     */
+    const std::shared_ptr<network::OutboundQueue>& outbound() const { return outbound_; }
 
 private:
     /**
@@ -136,6 +146,56 @@ private:
     static quint32 responseMagicFor(quint32 requestMagic);
 
     /**
+     * @brief Whether a request may be made before logging in.
+     * @param magic The request.
+     * @return true for login and the salt it is derived with, registration
+     *         and the recovery steps.
+     */
+    static bool allowedBeforeLogin(quint32 magic);
+
+    /**
+     * @brief The largest body a request of this kind can legitimately have.
+     *
+     * What kind of request a frame is, is sealed inside it, so this is
+     * checked once it is open; before that, admitHeader() bounds the frame
+     * by what the connection could need at all.
+     *
+     * @param magic The request.
+     * @return The most its body may be, plus the sequence number and the tag, in bytes.
+     */
+    static quint32 maxBodyFor(quint32 magic);
+
+    /**
+     * @brief Checks a frame's declared length before its body is read.
+     *
+     * Before login nothing a connection may ask for is large; after it,
+     * the largest request there is, padded.
+     *
+     * @param bodySize What the frame says its ciphertext is.
+     * @return false if the connection should be dropped.
+     */
+    bool admitHeader(quint32 bodySize);
+
+    /**
+     * @brief Checks an opened frame against what its kind allows.
+     * @param magic What the frame is.
+     * @param bodySize Its body, unpadded.
+     * @return false if the connection should be dropped.
+     */
+    bool admitFrame(quint32 magic, qsizetype bodySize);
+
+    /**
+     * @brief Whether another warning about this connection may be logged now.
+     *
+     * A peer can make the server warn about it once per frame, and frames
+     * are cheap to send. Past a few a minute the rest are counted instead,
+     * and the count is logged when the minute is up.
+     *
+     * @return true if the caller should log its warning.
+     */
+    bool mayWarn();
+
+    /**
      * @brief Tells the client its request failed, rather than leaving it waiting.
      * @param requestMagic The request that failed.
      * @param code The error code to put in the payload.
@@ -147,8 +207,10 @@ private:
      *        owns its magic.
      * @param magic      Protocol identifier of the request.
      * @param messageStr Decrypted request body.
+     * @return false if the connection should be dropped, which only an
+     *         unknown magic too many times over asks for.
      */
-    void dispatch(quint32 magic, const std::string& messageStr);
+    bool dispatch(quint32 magic, const std::string& messageStr);
 
     /**
      * @brief Logs the client in, then announces it and pushes DM state.
@@ -166,8 +228,10 @@ private:
     /**
      * @brief Deletes this connection's account on request, then rebroadcasts the roster.
      * @param messageStr Decrypted request body.
+     * @return false once the account is gone: the connection is then ended,
+     *         after the answer has had a moment to leave.
      */
-    void handleAccountDeleteCommand(const std::string& messageStr);
+    bool handleAccountDeleteCommand(const std::string& messageStr);
 
     /**
      * @brief Applies a moderation action, then rebroadcasts the roster.
@@ -175,8 +239,24 @@ private:
      */
     void handleUserManagementCommand(const std::string& messageStr);
 
-    /** @brief Largest amount of unparsed input held before giving up on a client. */
-    static constexpr int kMaxBufferSize = 10 * 1024 * 1024;
+    /** @brief The largest body maxBodyFor() allows any request. */
+    static constexpr quint32 kLargestRequestBody = 4u * 1024u * 1024u;
+
+    /** @brief The most any frame may declare once logged in: the largest request, padded. */
+    static constexpr quint32 kLargestFrame = kLargestRequestBody + network::frame::kPadQuantum;
+
+    /** @brief The most any frame may declare before login: the largest request allowed then, padded. */
+    static constexpr quint32 kLargestPreLoginFrame = 32u * 1024u + 64u;
+
+    /**
+     * @brief Largest amount of unparsed input held before giving up on a client.
+     *
+     * One frame of the largest kind, and one read's worth of whatever follows
+     * it: the reactor hands over at most one read at a time, and a frame
+     * whose header asks for more than its kind allows is refused before its
+     * body is buffered at all.
+     */
+    static constexpr int kMaxBufferSize = static_cast<int>(kLargestFrame) + 128 * 1024;
 
     /** @brief This connection's socket. Not owned: the driver closes it. */
     SocketType socket;
@@ -226,11 +306,43 @@ private:
     /** @brief Session crypto, null until the handshake completes. */
     std::shared_ptr<SecureLayer> secureLayer;
 
+    /**
+     * @brief Frames waiting for the peer to take them.
+     *
+     * Every send to this connection, from any thread, goes through it once
+     * the handshake has set it as the layer's sink.
+     */
+    std::shared_ptr<network::OutboundQueue> outbound_;
+
+    /** @brief Frames received before login, for the cap on how many there may be. */
+    int preLoginFrames_ = 0;
+
+    /** @brief Requests with a magic nothing handles, for the cap on how many are tolerated. */
+    int unknownMagics_ = 0;
+
+    /** @brief When the current warning window began; see mayWarn(). */
+    std::chrono::steady_clock::time_point warnWindowStart_{};
+
+    /** @brief Warnings logged in the current window. */
+    int warningsInWindow_ = 0;
+
+    /** @brief Warnings held back in the current window. */
+    int warningsSuppressed_ = 0;
+
     /** @brief Guards finish() against being run twice for one connection. */
     bool finished_ = false;
 
     /** @brief Set once a login succeeds; see loggedIn(). */
     std::atomic<bool> loggedIn_{false};
+
+    /** @brief Set once the handshake completes; see handshaken(). */
+    std::atomic<bool> handshaken_{false};
+
+    /**
+     * @brief Who this server is, for MAGIC_SERVER_INFO: its identity key, its
+     *        signature over this connection's handshake, its name and icon.
+     */
+    QJsonObject serverInfo_;
 };
 
 } // namespace synapsys::controller

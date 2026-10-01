@@ -6,7 +6,82 @@
 
 #include <sodium.h>
 
+#include <sys/resource.h>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
+#include <cstdlib>
+#include <cstring>
+
+#if defined(__SANITIZE_ADDRESS__)
+#define SYNAPSYS_UNDER_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SYNAPSYS_UNDER_ASAN 1
+#endif
+#endif
+
+namespace {
+    /**
+     * @brief Keeps the process's memory out of core files and away from debuggers.
+     *
+     * The identity seed and the data key, and every session key, live in this
+     * process. A core file is a copy of all of it, written wherever the
+     * system's core pattern says, often readable by more than this user.
+     * Not dumpable also means another process of the same user cannot attach
+     * to read it.
+     *
+     * Left alone under AddressSanitizer, whose leak checker attaches to the
+     * process the same way a debugger would and fails when it may not.
+     */
+    void disableCoreDumps() {
+        rlimit none{0, 0};
+        ::setrlimit(RLIMIT_CORE, &none);
+#if defined(__linux__) && !defined(SYNAPSYS_UNDER_ASAN)
+        ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#endif
+    }
+
+    /**
+     * @brief Refuses a .env that users other than this one can read.
+     *
+     * It holds the identity seed, the data key and the database passwords.
+     * A container that mounts its secrets with wider permissions, and keeps
+     * other users out some other way, can set
+     * SYNAPSYS_ALLOW_SHARED_ENV=1 in the real environment to start anyway.
+     *
+     * @param path The file.
+     * @return false if the server should not start.
+     */
+    bool envFileIsPrivate(const char* path) {
+        struct stat st{};
+        // A missing file is reported by the load that follows.
+        if (::stat(path, &st) != 0) return true;
+        if ((st.st_mode & (S_IRWXG | S_IRWXO)) == 0) return true;
+
+        const char* allow = std::getenv("SYNAPSYS_ALLOW_SHARED_ENV");
+        if (allow && std::strcmp(allow, "1") == 0) {
+            std::cerr << "WARNING: " << path << " is readable by other users (mode "
+                      << std::oct << (st.st_mode & 0777) << std::dec
+                      << "), and it holds the server's secrets. Starting anyway, "
+                         "because SYNAPSYS_ALLOW_SHARED_ENV=1.\n";
+            return true;
+        }
+        std::cerr << "FATAL: " << path << " is readable by other users (mode "
+                  << std::oct << (st.st_mode & 0777) << std::dec
+                  << "), and it holds the identity seed, the data key and the database passwords.\n"
+                     "       Run: chmod 600 " << path << "\n"
+                     "       (or set SYNAPSYS_ALLOW_SHARED_ENV=1 in the environment if access is controlled otherwise)\n";
+        return false;
+    }
+}
+
 int main(int argc, char* argv[]) {
+    // First, before anything secret is in memory.
+    disableCoreDumps();
+
     QCoreApplication app(argc, argv);
 
     for (int i = 1; i < argc; ++i) {
@@ -33,6 +108,8 @@ int main(int argc, char* argv[]) {
             return 0;
         }
     }
+
+    if (!envFileIsPrivate(".env")) return 1;
 
     if (!dotenv::config.load()) {
         std::cerr << "FATAL: Failed to load .env file\n";

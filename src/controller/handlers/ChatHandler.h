@@ -80,7 +80,12 @@ namespace synapsys::controller {
         /** @brief Deletes up to 200 messages, rank-checking each one individually. */
         void handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /** @brief Moves up to 200 messages to another channel. Moderator or above. */
+        /**
+         * @brief Moves up to 200 messages to another channel, re-encoded here.
+         *
+         * Needs Manage Messages at both ends, and outranking the author of any
+         * message that is not the mover's own.
+         */
         void handleMessageBulkMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         // --- Structure and presence --------------------------------------------

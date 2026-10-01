@@ -6,10 +6,16 @@
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/ImageUtils.h"
+#include "../../utils/LoginCredential.h"
 #include "../../utils/UsernamePolicy.h"
 
 #include <sodium.h>
+#include <sys/socket.h>
+#include <algorithm>
 #include <mutex>
+#include <chrono>
+#include <condition_variable>
+#include <optional>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -37,10 +43,100 @@ namespace {
 
     /** @brief Longer than any account's name: the policy allows 32, an account id is 32. */
     constexpr int kMaxLoginNameLength = 64;
+
+    /**
+     * @brief The backup-code verifiers a request carries, if they are a full set.
+     * @param value The request's "verifiers".
+     * @return kBackupCodeCount distinct verifiers, or nothing.
+     */
+    std::optional<QStringList> backupVerifiersIn(const QJsonValue& value) {
+        const QJsonArray array = value.toArray();
+        if (array.size() != synapsys::auth::kBackupCodeCount) return std::nullopt;
+        QStringList out;
+        for (const QJsonValue& v : array) {
+            const QString verifier = v.toString();
+            if (UserDatabase::backupCodeDigest(verifier).isEmpty() || out.contains(verifier)) return std::nullopt;
+            out << verifier;
+        }
+        return out;
+    }
+}
+
+namespace {
+    /**
+     * @brief One password check at a time for one account.
+     *
+     * The limiter is asked before a check and told after it, so checks run
+     * side by side would all be let through before the first failure counted,
+     * as many guesses as there are workers. Held from asking the limiter to
+     * telling it, this keeps its count exact. A second check for the same
+     * account waits its turn, briefly, rather than being turned away: two
+     * devices logging in at once is ordinary.
+     */
+    class OneCheckAtATime {
+    public:
+        /** @param key The account, as the limiter knows it. */
+        explicit OneCheckAtATime(const QString& key) : key_(key) {
+            std::unique_lock<std::mutex> lock(mutex());
+            held_ = released().wait_for(lock, std::chrono::seconds(2), [this] { return !keys().contains(key_); });
+            if (held_) keys().insert(key_);
+        }
+        ~OneCheckAtATime() {
+            if (!held_) return;
+            {
+                std::lock_guard<std::mutex> lock(mutex());
+                keys().remove(key_);
+            }
+            released().notify_all();
+        }
+        OneCheckAtATime(const OneCheckAtATime&) = delete;
+        OneCheckAtATime& operator=(const OneCheckAtATime&) = delete;
+
+        /** @return false when another check for the account ran on for too long. */
+        bool held() const { return held_; }
+
+    private:
+        static std::mutex& mutex() { static std::mutex m; return m; }
+        static std::condition_variable& released() { static std::condition_variable cv; return cv; }
+        static QSet<QString>& keys() { static QSet<QString> held; return held; }
+        QString key_;
+        bool held_ = false;
+    };
+
+    /** @brief Most sessions one account may have at once, from MAX_SESSIONS_PER_ACCOUNT (5 by default). */
+    int maxSessionsPerAccount() {
+        static const int cap = std::clamp(dotenv::config.get<int>("MAX_SESSIONS_PER_ACCOUNT", 5), 1, 50);
+        return cap;
+    }
+}
+
+int AuthHandler::sessionsOf(uint64_t userId) const {
+    std::lock_guard<std::mutex> lock(ctx.state.mutex);
+    int n = 0;
+    for (const auto& c : ctx.state.clients)
+        if (static_cast<uint64_t>(c.user.userId()) == userId) ++n;
+    return n;
 }
 
 AuthHandler::AuthHandler(ServerContext& context)
     : ctx(context) {}
+
+void AuthHandler::handleLoginSalt(const std::string& message, SocketType clientSocket, const QString& peerIp,
+                                  SecureLayer* secureLayer) {
+    // Asked before anyone has logged in, so budgeted by address.
+    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("salt:") + peerIp, clientSocket, secureLayer, MAGIC_LOGIN_SALT_RESPONSE)) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    // Trimmed as a login trims it, so both find the same account.
+    const QString username = doc.isObject() ? doc.object().value("username").toString().trimmed() : QString();
+    if (username.isEmpty() || username.size() > kMaxLoginNameLength) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_SALT_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    const UserDatabase::LoginSalt answer = ctx.userDatabase.loginSaltFor(username);
+    secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_SALT_RESPONSE, 0, {{"salt", answer.salt}, {"scheme", answer.scheme}});
+}
 
 bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocket, const QString& peerIp,
                                Client& client, SecureLayer* secureLayer) {
@@ -62,6 +158,10 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     QJsonObject obj = doc.object();
     QString username = obj["username"].toString().trimmed();
     QString passwordHash = obj["password"].toString().trimmed();
+    // Only for an account still on scheme 1: the SHA-256 of the password it
+    // was stored under, and the salt the credential above was derived with.
+    const QString legacyHash = obj["legacyPassword"].toString().trimmed();
+    const QString loginSalt  = obj["salt"].toString().trimmed().toLower();
 
     if (username.isEmpty() || passwordHash.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
@@ -81,11 +181,6 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         return false;
     }
     const QString limiterKey = limiterKeyFor(username);
-    if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
-        int wait = ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey);
-        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
-        return false;
-    }
 
     // By name only. Naming the account by id as well would let the limiter's
     // key, the name, be varied freely while the guesses all land on one account.
@@ -93,28 +188,84 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     // One answer for an unknown name and a wrong password, and one cost: an
     // unknown name is checked against a hash of nothing, so the time taken
     // does not say which of the two it was either.
-    User storedUser = ctx.userDatabase.getUser(0, username.toStdString());
-    const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
-    static const std::string decoyHash = hashPassword(std::string());
-    const bool valid = validateUser(passwordHash.toStdString(),
-                                    known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
-    if (!valid) {
-        ctx.services.loginLimiter.recordFailure(limiterKey);
-        ctx.services.loginIpLimiter.recordFailure(peerIp);
-        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
-        return false;
+    // What has been revoked so far; compared again when the connection
+    // becomes the account, below.
+    uint64_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        epoch = revocationEpochLocked();
+    }
+    User storedUser;
+    {
+        // Asking the limiter, checking the password and telling the limiter
+        // happen as one step per account.
+        const OneCheckAtATime oneAtATime(limiterKey);
+        if (!oneAtATime.held()) {
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+            return false;
+        }
+        if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
+            int wait = ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey);
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+            return false;
+        }
+        storedUser = ctx.userDatabase.getUser(0, username.toStdString());
+        const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
+        // An account from before the credential was bound to the server is
+        // checked once against the SHA-256 it was stored under, and keeps
+        // the credential from then on. That it is such an account the salt
+        // answer has already said.
+        const bool legacy = known && storedUser.passwordScheme() == 1;
+        static const std::string decoyHash = hashPassword(std::string());
+        bool valid = false;
+        if (legacy) {
+            valid = isTransportHash(legacyHash) && synapsys::auth::isLoginSalt(loginSalt)
+                    && validateUser(legacyHash.toStdString(), storedUser.hashedPassword().toStdString());
+        } else {
+            valid = validateUser(passwordHash.toStdString(),
+                                 known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
+        }
+        if (!valid) {
+            ctx.services.loginLimiter.recordFailure(limiterKey);
+            ctx.services.loginIpLimiter.recordFailure(peerIp);
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
+            return false;
+        }
+
+        if (legacy) {
+            const QString upgraded = QString::fromStdString(hashPassword(passwordHash.toStdString()));
+            if (!ctx.userDatabase.upgradeCredential(static_cast<uint64_t>(storedUser.userId()),
+                                                    storedUser.hashedPassword(), upgraded, loginSalt)) {
+                // Changed meanwhile, by a recovery or a password change:
+                // what was just checked is no longer the account's.
+                secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+                return false;
+            }
+            storedUser.setHashedPassword(upgraded);
+            storedUser.setLoginSalt(loginSalt);
+            storedUser.setPasswordScheme(2);
+        }
+
+        // The account's own budget is cleared by its holder logging in; the
+        // address's is not. An address that guesses at other accounts between
+        // its own logins would otherwise never run out of guesses.
+        ctx.services.loginLimiter.recordSuccess(limiterKey);
     }
 
-    // The account's own budget is cleared by its holder logging in; the
-    // address's is not. An address that guesses at other accounts between
-    // its own logins would otherwise never run out of guesses.
-    ctx.services.loginLimiter.recordSuccess(limiterKey);
-
     const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
+
+    // A few sessions per account, so one account cannot hold every slot.
+    if (sessionsOf(userId) >= maxSessionsPerAccount()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_SESSIONS"}});
+        return false;
+    }
     decorateWithRoles(ctx, storedUser);
     QJsonObject payload;
     payload["status"] = "success";
     payload["user"] = storedUser.toJsonObject(User::AvatarField::Inline);
+    // What the client derives this account's credential with, for the
+    // password checks a session makes: a remembered login never asked.
+    payload["loginSalt"] = storedUser.loginSalt();
     // What this account may do, and every role there is; the tree carries
     // what it may do in each channel it is allowed to see.
     payload["permissions"] = QString::number(ctx.roles.serverPermissions(userId));
@@ -127,16 +278,44 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
-    payload["message"] = QString("[SERVER]: ") + QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
-    secureLayer->sendSecure(clientSocket, MAGIC_SERVER_BROADCAST, 0, payload);
+    // The message alone: it used to go out with the whole login answer
+    // around it, the account, every role and the channel tree a second time.
+    secureLayer->sendSecure(clientSocket, MAGIC_SERVER_BROADCAST, 0, {{"message",
+        QString("[SERVER]: ") + QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"))}});
 
     // The connection becomes the account only now, with everything above
     // done: a failure part way must not leave it half logged in, refusing a
     // second attempt and yet unknown to every handler.
+    // Registered only if nothing was revoked meanwhile. If something was,
+    // the account is read again, and the login stands only if it is still
+    // active, with the same password and the same gate, and still within its
+    // sessions. Otherwise the connection goes: the answer above is not worth
+    // a session that a ban or a password change has already taken away.
     client.user = storedUser;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        ctx.state.clients.push_back(client);
+    bool registered = false;
+    for (int attempt = 0; attempt < 3 && !registered; ++attempt) {
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            if (revocationEpochLocked() == epoch) {
+                int sessions = 0;
+                for (const auto& c : ctx.state.clients)
+                    if (static_cast<uint64_t>(c.user.userId()) == userId) ++sessions;
+                if (sessions >= maxSessionsPerAccount()) break;
+                ctx.state.clients.push_back(client);
+                registered = true;
+                break;
+            }
+            epoch = revocationEpochLocked();
+        }
+        const User fresh = ctx.userDatabase.getUserAnyStatus(userId);
+        if (fresh.userId() == 0 || !fresh.isActive() || fresh.hashedPassword() != storedUser.hashedPassword()
+            || fresh.mustChangePassword() != storedUser.mustChangePassword()) break;
+    }
+    if (!registered) {
+        client.user = User();
+        qInfo() << "A login was withdrawn: the account changed while it was being checked";
+        ::shutdown(clientSocket, SHUT_RDWR);
+        return false;
     }
 
     // The name as the account has it, not as it was typed.
@@ -159,6 +338,10 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     QString username     = obj["username"].toString().trimmed();
     QString passwordHash = obj["password"].toString().trimmed();
     QString inviteCode   = obj["inviteCode"].toString().trimmed();
+    // Chosen by the client, which derived the credential with it.
+    const QString loginSalt = obj["salt"].toString().trimmed().toLower();
+    // The backup codes stay on the device; the server is given their verifiers.
+    const std::optional<QStringList> verifiers = backupVerifiersIn(obj["verifiers"]);
 
     if (username.isEmpty() || passwordHash.isEmpty() || inviteCode.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
@@ -171,6 +354,10 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     }
     if (!isTransportHash(passwordHash)) {
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "INVALID_PASSWORD"}});
+        return;
+    }
+    if (!synapsys::auth::isLoginSalt(loginSalt) || !verifiers) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
 
@@ -200,8 +387,11 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
     // A taken name gives the invite back, but not the address's budget: a
     // valid code is not a way to probe names for free.
-    if (ctx.userDatabase.getUser(0, username.toStdString()).userId() != 0) {
+    // A name that passes for one already taken counts as taken.
+    if (ctx.userDatabase.getUser(0, username.toStdString()).userId() != 0
+        || ctx.userDatabase.usernameLooksTaken(username, 0)) {
         ctx.services.invites.release(inviteCode);
+        ctx.services.inviteLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
         return;
     }
@@ -226,13 +416,8 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         accountId += QString("%1").arg(rawId[i], 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
 
-    QStringList plainCodes;
-    QStringList hashedCodes;
-    if (!generateBackupCodes(plainCodes, hashedCodes)) {
-        ctx.services.invites.release(inviteCode);
-        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
-        return;
-    }
+    QStringList storedCodes;
+    for (const QString& verifier : *verifiers) storedCodes << UserDatabase::backupCodeDigest(verifier);
 
     // assets/users.png does not change at runtime, so encode/decode once and reuse cached string instead of hitting disk on every registration.
     static const QString defaultPfpBase64 = [] {
@@ -249,8 +434,10 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         QString(),
         QDateTime::currentDateTime(),
         true,
-        hashedCodes
+        storedCodes
     );
+    user.setLoginSalt(loginSalt);
+    user.setPasswordScheme(2);
 
     if (ctx.userDatabase.insertUser(user)) {
         // Store recovery public key
@@ -260,13 +447,12 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         static const QRegularExpression recoverySaltShape(QStringLiteral("\\A[0-9a-fA-F]{32}\\z"));
         QString recoveryKey  = obj["recoveryKey"].toString().trimmed();
         QString recoverySalt = obj["recoverySalt"].toString().trimmed().toLower();
-        if (recoveryKeyShape.match(recoveryKey).hasMatch()) {
-            // A client from before salts were explicit derived with the
-            // username; that is recorded so its recovery still works.
-            if (!recoverySaltShape.match(recoverySalt).hasMatch())
-                recoverySalt = QString::fromLatin1(username.toUtf8().leftJustified(16, '\0', true).toHex());
+        if (recoveryKeyShape.match(recoveryKey).hasMatch() && recoverySaltShape.match(recoverySalt).hasMatch()) {
             ctx.userDatabase.storeRecoveryKey(userId, recoveryKey, recoverySalt);
         } else if (!recoveryKey.isEmpty()) {
+            // Without its own random salt a key is not stored: one derived
+            // with the username would hand that name to anyone who asks for
+            // the account's salt. The account can set recovery up again.
             qWarning() << "Ignoring a malformed recovery key from" << username;
         }
 
@@ -274,13 +460,6 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         payload["status"]    = "success";
         payload["user"]      = user.toJsonObject(User::AvatarField::Inline);
         payload["accountId"] = accountId;
-
-        // Plain codes go to the client once and are never stored.
-        QJsonArray codesArray;
-        for (const QString& c : plainCodes)
-            codesArray.append(c);
-        payload["backupCodes"] = codesArray;
-
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 0, payload);
         // By id: the name is looked up when the log is read. Not the invite
         // code, which someone reading the log could otherwise try elsewhere.
@@ -308,6 +487,9 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     QJsonObject obj = doc.object();
 
     const qint64 userId = client.user.userId();
+    // Each one ends in a roster rebuilt and sent to everyone, and may carry
+    // two images to decode.
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_UPDATE_RESPONSE)) return false;
     QString username = obj.value("username").toString();
     QString currentPwd = obj.value("current").toString();
     QString newPwd = obj.value("new").toString();
@@ -320,6 +502,11 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     }
     if (!username.isEmpty() && !utils::isValidUsername(username)) {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "INVALID_USERNAME"}});
+        return false;
+    }
+    // Nor a name that passes for somebody else's.
+    if (!username.isEmpty() && ctx.userDatabase.usernameLooksTaken(username, static_cast<uint64_t>(userId))) {
+        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "USER_EXISTS"}});
         return false;
     }
     if ((!newPwd.isEmpty() && !isTransportHash(newPwd)) || (!currentPwd.isEmpty() && !isTransportHash(currentPwd))) {
@@ -504,6 +691,11 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
 bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
                                         SecureLayer* secureLayer, quint32 responseMagic) {
     const QString limiterKey = sessionLimiterKeyFor(client);
+    const OneCheckAtATime oneAtATime(limiterKey);
+    if (!oneAtATime.held()) {
+        secureLayer->sendSecure(clientSocket, responseMagic, 1, {{"error", "SERVER_BUSY"}});
+        return false;
+    }
     if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
         secureLayer->sendSecure(clientSocket, responseMagic, 1,
             {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey)}});
@@ -569,31 +761,21 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
     // a session on its own must not be able to give itself a way back in
     // that outlives the password being changed.
     const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    const QString currentPwd = doc.isObject() ? doc.object().value("current").toString() : QString();
-    if (!verifyCurrentPassword(currentPwd, clientSocket, client, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
-
-    QStringList plainCodes;
-    QStringList hashedCodes;
-    if (!generateBackupCodes(plainCodes, hashedCodes)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1,
-                                {{"error", "SERVER_ERROR"}});
+    const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject();
+    // The codes are made on the device and never sent; these are their verifiers.
+    const std::optional<QStringList> verifiers = backupVerifiersIn(obj.value("verifiers"));
+    if (!verifiers) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
+    if (!verifyCurrentPassword(obj.value("current").toString(), clientSocket, client, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
 
-    if (!ctx.userDatabase.replaceBackupCodes(client.user.userId(), hashedCodes)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1,
-                                {{"error", "SERVER_ERROR"}});
+    if (!ctx.userDatabase.replaceBackupCodes(client.user.userId(), *verifiers)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
-
-    QJsonArray codesArray;
-    for (const QString& c : plainCodes)
-        codesArray.append(c);
-
-    QJsonObject payload;
-    payload["status"]      = "success";
-    payload["backupCodes"] = codesArray;
-    secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 0, payload);
+    secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 0, {{"status", "success"}});
 }
 
 void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -611,68 +793,22 @@ void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType
     const QString currentPwd   = obj.value("current").toString();
     const QString recoveryKey  = obj.value("recoveryKey").toString().trimmed().toLower();
     const QString recoverySalt = obj.value("recoverySalt").toString().trimmed().toLower();
-    if (!recoveryKeyShape.match(recoveryKey).hasMatch() || !recoverySaltShape.match(recoverySalt).hasMatch()) {
+    const std::optional<QStringList> verifiers = backupVerifiersIn(obj.value("verifiers"));
+    if (!recoveryKeyShape.match(recoveryKey).hasMatch() || !recoverySaltShape.match(recoverySalt).hasMatch() || !verifiers) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
     if (!verifyCurrentPassword(currentPwd, clientSocket, client, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
 
-    QStringList plainCodes;
-    QStringList hashedCodes;
-    if (!generateBackupCodes(plainCodes, hashedCodes)
-        || !ctx.userDatabase.storeRecoveryKey(userId, recoveryKey, recoverySalt)
-        || !ctx.userDatabase.replaceBackupCodes(client.user.userId(), hashedCodes)) {
+    // The phrase and the codes are one set: both are written or neither is.
+    if (!ctx.userDatabase.provisionRecovery(userId, recoveryKey, recoverySalt, *verifiers)) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
-
-    QJsonArray codesArray;
-    for (const QString& c : plainCodes)
-        codesArray.append(c);
-
-    QJsonObject payload;
-    payload["status"]      = "success";
-    payload["backupCodes"] = codesArray;
-    secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 0, payload);
+    secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 0, {{"status", "success"}});
 }
-
-bool AuthHandler::generateBackupCodes(QStringList& plainOut, QStringList& hashedOut) {
-    // 8 codes of 10 base32 characters - 50 bits each. The alphabet omits the
-    // characters that are easy to confuse when read off paper.
-    static const char* base32Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-    QStringList plain;
-    QStringList hashed;
-
-    for (int i = 0; i < 8; i++) {
-        QString code;
-        unsigned char buf[10];
-        randombytes_buf(buf, sizeof(buf));
-        for (int j = 0; j < 10; j++)
-            code += base32Chars[buf[j] % 32];
-        // Format as XXXXX-XXXXX for readability
-        code.insert(5, '-');
-        plain << code;
-
-        char hash[crypto_pwhash_STRBYTES];
-        std::string codeStd = code.toStdString();
-        if (crypto_pwhash_str(
-                hash,
-                codeStd.c_str(), codeStd.size(),
-                crypto_pwhash_OPSLIMIT_INTERACTIVE,
-                crypto_pwhash_MEMLIMIT_INTERACTIVE
-            ) != 0) {
-            return false;
-        }
-        hashed << QString::fromStdString(std::string(hash));
-    }
-
-    plainOut  = plain;
-    hashedOut = hashed;
-    return true;
-}
-
 
 } // namespace synapsys::controller

@@ -6,10 +6,15 @@
 #include "src/utils/AuthUtils.h"
 #include "src/utils/CoreUtils.h"
 #include "src/utils/ImageUtils.h"
+#include "src/utils/LoginCredential.h"
 #include "src/network/IdentityFingerprint.h"
 
 #include <sodium.h>
-#include <QCryptographicHash>
+#include <sys/resource.h>
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
 #include <vector>
 
 synapsys::controller::ConsoleController* synapsys::controller::g_console = nullptr;
@@ -66,6 +71,8 @@ int Server::run(QCoreApplication& app) {
     std::cout << "[INFO] Client capacity: " << maxClients_ << " concurrent connections, "
               << workerThreads << " worker threads\n";
 
+    checkDescriptorLimit();
+
     try {
         if (!userDatabase_.initializeDatabase()) {
             std::cerr << "Failed to initialize DB\n";
@@ -85,6 +92,25 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
+    // Before the owner is bootstrapped: its credential is bound to this key.
+    try {
+        serverIdentity_ = std::make_unique<ServerIdentity>();
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to load server identity: " << e.what() << "\n";
+        return -1;
+    }
+
+    // Both secrets are in use now, as derived keys: the identity above, and
+    // the data key inside the user database. Nothing reads them again, and
+    // the less often they sit in memory as text the less a crash or a stray
+    // read can carry off. Forgotten rather than only erased, because the
+    // databases constructed later reload the .env.
+    dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
+    dotenv::config.forget("DATA_KEY_B64");
+    std::cout << "[INFO] Server identity fingerprint: "
+              << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
+              << "\n";
+
     std::vector<std::string> bootstrapNotice;
     try {
         bootstrapNotice = bootstrapOwnerIfEmpty();
@@ -98,16 +124,6 @@ int Server::run(QCoreApplication& app) {
         std::cerr << "[WARN] No account holds the owner role. Give it to one from the console: /owner <username>\n";
     }
 
-    try {
-        serverIdentity_ = std::make_unique<ServerIdentity>();
-    } catch (const std::exception& e) {
-        std::cerr << "Failed to load server identity: " << e.what() << "\n";
-        return -1;
-    }
-    std::cout << "[INFO] Server identity fingerprint: "
-              << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
-              << "\n";
-
     inviteCodeService_ = std::make_unique<InviteCodeService>("invite_codes.json");
 
     loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
@@ -118,7 +134,10 @@ int Server::run(QCoreApplication& app) {
     loginIpLimiter_ = std::make_unique<RateLimiter>(20, 300, 300);   // 20 fails / 5 min -> 5 min lockout
     // Recovery runs before any login and costs an Argon2 per guess, so it is
     // budgeted per address and counts every request, not only failures.
-    recoveryLimiter_ = std::make_unique<RateLimiter>(10, 600, 600);  // 10 requests / 10 min -> 10 min lockout
+    // Configurable like the chat limit, because a test makes more recovery
+    // requests in a few minutes than anyone recovering an account would.
+    const int recoveriesPerTenMinutes = std::clamp(dotenv::config.get<int>("RECOVERY_RATE_LIMIT", 10), 1, 1000);
+    recoveryLimiter_ = std::make_unique<RateLimiter>(recoveriesPerTenMinutes, 600, 600);  // requests / 10 min -> 10 min lockout
     // Counts every upload, like the prekey limiter: sixty images in ten minutes
     // is a busy afternoon of screenshots, and a flood is refused past it.
     uploadLimiter_ = std::make_unique<RateLimiter>(60, 600, 300);    // 60 uploads / 10 min -> 5 min lockout
@@ -134,6 +153,9 @@ int Server::run(QCoreApplication& app) {
     // Reads that cost the database and the line: a history page, an unread
     // query, a lookup, a batch of avatars. Two a second is a person scrolling.
     queryLimiter_ = std::make_unique<RateLimiter>(120, 60, 30);                 // requests / min -> 30 s lockout
+    // Attachment chunks of 256 KiB: 1,200 a minute is some 300 MB, far past
+    // anyone viewing or sending files, and a bound on anyone scripting it.
+    transferLimiter_ = std::make_unique<RateLimiter>(1200, 60, 30);             // chunks / min -> 30 s lockout
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
@@ -157,7 +179,8 @@ int Server::run(QCoreApplication& app) {
         *gifLimiter_,
         *chatLimiter_,
         *typingLimiter_,
-        *queryLimiter_
+        *queryLimiter_,
+        *transferLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();
@@ -197,6 +220,13 @@ int Server::run(QCoreApplication& app) {
     reactor_ = std::make_unique<Reactor>(*serverContext_, presenceController_,
                                       workers_, activeConnections_);
     reactor_->setPreLoginTimeout(std::max(1, dotenv::config.get<int>("PRELOGIN_TIMEOUT_SECS", 30)));
+    reactor_->setHandshakeTimeout(std::max(1, dotenv::config.get<int>("HANDSHAKE_TIMEOUT_SECS", 5)));
+    // A quarter of the slots for connections that have not logged in yet, and
+    // a handful of those per address, so idle sockets cannot keep real
+    // clients out; past either, the oldest of them makes way.
+    reactor_->setPreLoginLimits(
+        std::max(1, dotenv::config.get<int>("MAX_PRELOGIN_CONNECTIONS", std::max(1, maxClients_ / 4))),
+        std::max(1, dotenv::config.get<int>("MAX_PRELOGIN_PER_ADDRESS", 4)));
     if (!reactor_->start()) {
         std::cerr << "FATAL: could not start the connection reactor\n";
         return -1;
@@ -270,10 +300,12 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
         password += alphabet[randombytes_uniform(30)];
     }
 
-    // What the client sends is the SHA-256 of the typed password; the server
-    // stores Argon2 over that. Same two steps here, on the same string.
-    const std::string transportHash = QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex().toStdString();
-    const std::string argon2 = hashPassword(transportHash);
+    // What the client sends is the credential of LoginCredential.h for the
+    // typed password; the server stores Argon2 over that. Same two steps
+    // here, on the same string, under this server's identity key.
+    const QString loginSalt = synapsys::auth::newLoginSalt();
+    const QString credential = synapsys::auth::loginCredential(password, loginSalt, serverIdentity_->publicKeyBytes());
+    const std::string argon2 = hashPassword(credential.toStdString());
 
     unsigned char rawId[16];
     randombytes_buf(rawId, sizeof(rawId));
@@ -295,6 +327,8 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
         {},
         true
     );
+    owner.setLoginSalt(loginSalt);
+    owner.setPasswordScheme(2);
 
     if (!userDatabase_.insertUser(owner))
         throw std::runtime_error("insert of the owner account failed");
@@ -313,6 +347,7 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
 }
 
 void Server::acceptClients() {
+    bool acceptStarved = false;
     while (running_) {
         sockaddr_in clientAddr{};
         socklen_t clientSize = sizeof(clientAddr);
@@ -321,8 +356,29 @@ void Server::acceptClients() {
 
         if (clientSocket == -1) {
             if (!running_) break;
-            std::cerr << "Problem with client connecting!\n";
+            const int error = errno;
+            // Out of descriptors or kernel memory. The pending connection
+            // stays in the backlog, so accept() fails again at once, and
+            // retrying straight away is a busy loop on one core that logs a
+            // line per turn. Said once, then retried at a pace that lets
+            // whatever is holding the descriptors let go.
+            if (error == EMFILE || error == ENFILE || error == ENOBUFS || error == ENOMEM) {
+                if (!acceptStarved) {
+                    std::cerr << "Cannot accept connections: " << std::strerror(error)
+                              << ". Retrying; raise the open-file limit or lower MAX_CLIENTS.\n";
+                    acceptStarved = true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
+            // A peer that reset before it was accepted, or a signal: nothing to do.
+            if (error == ECONNABORTED || error == EINTR || error == EPROTO) continue;
+            std::cerr << "Problem with client connecting: " << std::strerror(error) << "\n";
             continue;
+        }
+        if (acceptStarved) {
+            std::cerr << "Accepting connections again.\n";
+            acceptStarved = false;
         }
 
         // Refused here, with a message the client can render, rather than
@@ -358,6 +414,31 @@ void Server::acceptClients() {
         // still a client the server has admitted.
         activeConnections_.fetch_add(1, std::memory_order_relaxed);
         reactor_->adopt(clientSocket, peerAddress);
+    }
+}
+
+void Server::checkDescriptorLimit() {
+    // Every client is a descriptor, and so is every pooled database
+    // connection. MariaDB's pool and the two MongoDB pools all read
+    // DB_POOL_SIZE; the margin is the listening socket, epoll, the log, the
+    // invite file, Qt's own and whatever a GIF fetch opens.
+    const long poolSize = std::max(1, dotenv::config.get<int>("DB_POOL_SIZE", 16));
+    const rlim_t needed = static_cast<rlim_t>(maxClients_) + static_cast<rlim_t>(3 * poolSize) + 64;
+
+    rlimit limit{};
+    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return;
+    if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < needed) {
+        // The soft limit is ours to raise up to the hard one, and the usual
+        // default of 1024 is a historical number rather than a policy.
+        rlimit raised = limit;
+        raised.rlim_cur = (limit.rlim_max == RLIM_INFINITY) ? needed : std::min(needed, limit.rlim_max);
+        if (::setrlimit(RLIMIT_NOFILE, &raised) == 0) limit = raised;
+    }
+    if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < needed) {
+        std::cerr << "[WARN] The open-file limit is " << limit.rlim_cur << ", but MAX_CLIENTS="
+                  << maxClients_ << " and the database pools need about " << needed
+                  << ". Connections past the limit will be refused. Raise it (ulimit -n, or "
+                     "LimitNOFILE= under systemd) or lower MAX_CLIENTS.\n";
     }
 }
 

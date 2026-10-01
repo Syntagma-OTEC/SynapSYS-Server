@@ -45,4 +45,25 @@ namespace synapsys::utils {
         return !accountIdShape.match(username).hasMatch();
     }
 
+    /**
+     * @brief What a username looks like at a glance, for telling look-alikes apart.
+     *
+     * Lower-cased, with the letters and digits that pass for one another in
+     * most fonts folded together: 0 and o; 1, i and l; rn and m; vv and w.
+     * Two names with the same skeleton can be told apart only by looking
+     * closely, so only one of them may exist.
+     *
+     * @param username A valid username.
+     * @return Its skeleton.
+     */
+    inline QString usernameSkeleton(const QString& username) {
+        QString s = username.toLower();
+        s.replace(QLatin1Char('0'), QLatin1Char('o'));
+        s.replace(QLatin1Char('1'), QLatin1Char('l'));
+        s.replace(QLatin1Char('i'), QLatin1Char('l'));
+        s.replace(QStringLiteral("rn"), QStringLiteral("m"));
+        s.replace(QStringLiteral("vv"), QStringLiteral("w"));
+        return s;
+    }
+
 }

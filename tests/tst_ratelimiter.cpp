@@ -25,6 +25,8 @@ private slots:
     void successClearsAccumulatedFailures();
     void keysAreTrackedIndependently();
     void windowExpiryResetsTheCount();
+    void aFullTableForgetsTheKeyThatFailedLongestAgo();
+    void manyKeysStayWithinTheCap();
 };
 
 void TestRateLimiter::unseenKeyIsAllowed() {
@@ -114,6 +116,38 @@ void TestRateLimiter::windowExpiryResetsTheCount() {
     limiter.recordFailure(key);              // first failure of a fresh window
     limiter.recordFailure(key);
     QVERIFY(limiter.isAllowed(key));
+}
+
+void TestRateLimiter::aFullTableForgetsTheKeyThatFailedLongestAgo() {
+    RateLimiter limiter(2, 300, 60, 3);
+
+    limiter.recordFailure(QStringLiteral("first"));
+    limiter.recordFailure(QStringLiteral("second"));
+    limiter.recordFailure(QStringLiteral("third"));
+    // Failing again moves a key to the young end, so it is not the one to go.
+    limiter.recordFailure(QStringLiteral("first"));
+    QVERIFY(!limiter.isAllowed(QStringLiteral("first")));
+
+    limiter.recordFailure(QStringLiteral("fourth"));
+    QCOMPARE(limiter.size(), 3);
+
+    // "second" failed longest ago, so it was forgotten; one more failure is
+    // its first again, not the one that locks it out.
+    limiter.recordFailure(QStringLiteral("second"));
+    QVERIFY(limiter.isAllowed(QStringLiteral("second")));
+    QVERIFY(!limiter.isAllowed(QStringLiteral("first")));
+}
+
+void TestRateLimiter::manyKeysStayWithinTheCap() {
+    RateLimiter limiter(5, 300, 60, 1000);
+    QElapsedTimer clock;
+    clock.start();
+    for (int i = 0; i < 200000; ++i)
+        limiter.recordFailure(QStringLiteral("made-up-%1").arg(i));
+    QCOMPARE(limiter.size(), 1000);
+    // Every failure past the cap used to walk the whole table; this is a
+    // generous bound for 200k constant-time insertions on any machine.
+    QVERIFY2(clock.elapsed() < 10000, qPrintable(QStringLiteral("%1 ms").arg(clock.elapsed())));
 }
 
 QTEST_APPLESS_MAIN(TestRateLimiter)
