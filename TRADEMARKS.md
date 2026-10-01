@@ -65,7 +65,7 @@ the names.
 
 ## Asking
 
-Anything outside the above, just ask: **[contact address]**. Permission for
+Anything outside the above, just ask the project owner. Permission for
 reasonable uses is generally given, in writing, and quickly.
 
 ## If this policy and the AGPL ever appear to conflict
