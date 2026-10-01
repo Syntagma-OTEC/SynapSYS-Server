@@ -105,6 +105,13 @@ channel.** A holder of both can allow a role below their own into a private
 channel and then give themselves that role. Give that pair only to people you
 would let read everything.
 
+**The audit log shows only what its reader may see.** Reading it needs
+View Audit Log, checked by the server for every page. A channel or category
+the reader cannot see is shown as hidden, with nothing of what changed in
+it, and the name a deleted one had is shown to administrators only.
+People are named as they are called now, looked up when the log is read, so
+the log holds no usernames of its own.
+
 **Moving a channel to another category is a permission change.** A channel
 takes on its category's permissions, so moving it out of a private category
 can open it to everyone. The server treats such a move like editing those
@@ -241,6 +248,7 @@ is what the software does, not a promise about any particular server.
 | Channel messages: text, author, channel, time sent, whether and when it was edited, and whom it mentions | Until the message is deleted | Channel history |
 | Channel attachments: the encrypted file, who uploaded it, when, its size and the message it belongs to | Until the message is deleted | Channel history. The file's key travels in the message text, so the server can open a channel attachment just as it can read the message |
 | Channels, categories, roles and their permissions | Until deleted | The server's structure |
+| The audit log: what was done to the server, when, by which account (by user id) and to what: registrations, kicks, bans, role changes, channel and permission changes, invites made, and moderators deleting or moving other people's messages. Channel, category and role names as they were; never a username, an invite code, a password, an address or what a message said | 90 days, or as AUDIT_LOG_DAYS sets; an account deleted without its metadata is taken out of every entry at once | Letting those with View Audit Log see who changed what. Nothing in the protocol edits or removes an entry |
 | Invite codes: the code, when it was made and when it expires, and the user id of the account that used it | 30 days after it expires; the user id is forgotten as soon as that account is deleted | So that a code works once. Who made a code is not stored, only logged (see below) |
 
 Editing a message replaces its text; the earlier version is not kept. Deleting

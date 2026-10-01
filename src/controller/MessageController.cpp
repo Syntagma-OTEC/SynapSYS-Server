@@ -8,10 +8,13 @@
 
 #include "src/utils/CoreUtils.h"
 #include "src/services/RoleService.h"
+#include "handlers/HandlerSupport.h"
 
 using synapsys::controller::MessageController;
 using synapsys::model::Message;
 using namespace synapsys::model;
+namespace model = synapsys::model;
+namespace services = synapsys::services;
 
 namespace {
     /** @brief Longest name a channel or category may have. */
@@ -21,6 +24,22 @@ namespace {
      * @brief The real id an operation names, a client id from earlier in the batch included.
      * @return 0 if it is neither a number nor a client id already resolved.
      */
+    /** @brief An audit entry for something a batch did, its actor filled in by whoever ran the batch. */
+    void note(std::vector<model::AuditEntry>& done, const QString& action, model::AuditTarget kind, uint64_t id,
+              const QJsonObject& details) {
+        model::AuditEntry e;
+        e.action = action;
+        e.targetKind = kind;
+        e.targetId = id;
+        e.details = details;
+        done.push_back(std::move(e));
+    }
+
+    /** @brief A channel or category as an entry names it: its id and its name at the time. */
+    QJsonObject itemRef(uint64_t id, const QString& name) {
+        return QJsonObject{ {"id", QString::number(id)}, {"name", name} };
+    }
+
     uint64_t resolveItemId(const QString& idStr, const QHash<QString, uint64_t>& mappings) {
         if (idStr.startsWith(QLatin1String("temp-"))) return mappings.value(idStr, 0);
         bool ok = false;
@@ -132,9 +151,12 @@ void MessageController::handleClientLoginMessage(const std::string& message) {
     broadcastPayload(payload, MAGIC_USER_STATUS_UPDATE);
 }
 
-bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError) {
+bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError,
+                                          std::vector<model::AuditEntry>* applied) {
     outTempToReal.clear();
     outError.clear();
+    std::vector<model::AuditEntry> local;
+    std::vector<model::AuditEntry>& done = applied ? *applied : local;
 
     try {
         for (const QJsonValue& v : ops) {
@@ -147,44 +169,44 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
 
             switch (opType) {
             case ChannelOpType::CreateCategory:
-                if (!applyCreateCategory(op, outTempToReal, outError)) {
+                if (!applyCreateCategory(op, outTempToReal, outError, done)) {
                     return false;
                 }
                 break;
 
             case ChannelOpType::CreateChannel:
-                if (!applyCreateChannel(op, outTempToReal, outError)) {
+                if (!applyCreateChannel(op, outTempToReal, outError, done)) {
                     return false;
                 }
                 break;
 
             case ChannelOpType::UpdateItem:
-                if (!applyUpdateItem(op, outTempToReal, outError)) {
+                if (!applyUpdateItem(op, outTempToReal, outError, done)) {
                     return false;
                 }
                 break;
 
             case ChannelOpType::DeleteItem:
-                if (!applyDeleteItem(op, outTempToReal, outError)) {
+                if (!applyDeleteItem(op, outTempToReal, outError, done)) {
                     return false;
                 }
                 break;
 
             case ChannelOpType::SetDefaultChannel:
-                if (!applySetDefaultChannel(op, outError)) {
+                if (!applySetDefaultChannel(op, outError, done)) {
                     return false;
                 }
                 break;
 
             case ChannelOpType::SetPermissions:
             case ChannelOpType::ClearPermissions:
-                if (!applyPermissionOp(op, outTempToReal, opType == ChannelOpType::ClearPermissions, outError)) {
+                if (!applyPermissionOp(op, outTempToReal, opType == ChannelOpType::ClearPermissions, outError, done)) {
                     return false;
                 }
                 break;
 
             case ChannelOpType::SetLayout:
-                if (!applySetLayout(op, outTempToReal, outError)) {
+                if (!applySetLayout(op, outTempToReal, outError, done)) {
                     return false;
                 }
                 break;
@@ -207,7 +229,8 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
     }
 }
 
-bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error) {
+bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error,
+                                          std::vector<model::AuditEntry>& done) {
     if (!roles_) { error = "Roles are not available"; return false; }
 
     QString idStr    = op["id"].toString();
@@ -230,7 +253,13 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
     const quint64 roleId = op["roleId"].toString().toULongLong(&ok);
     if (!ok || roleId == 0) { error = "Invalid roleId in permission operation"; return false; }
 
+    // What it was, for the entry: from what to what.
+    quint64 beforeAllow = 0, beforeDeny = 0;
+    for (const Overwrite& w : roles_->overwrites(id, category))
+        if (w.roleId == roleId) { beforeAllow = w.allow; beforeDeny = w.deny; }
+
     QString result;
+    quint64 afterAllow = 0, afterDeny = 0;
     if (clear) {
         result = roles_->clearOverwrite(id, category, roleId);
     } else {
@@ -238,9 +267,20 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
         w.roleId = roleId;
         w.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
         w.deny  = op["deny"].toString().toULongLong() & kChannelPermissions;
+        afterAllow = w.allow;
+        afterDeny = w.deny;
         result = roles_->setOverwrite(id, category, w);
     }
     if (!result.isEmpty()) { error = QString("Permission operation failed: %1").arg(result); return false; }
+
+    const auto role = roles_->role(roleId);
+    note(done, clear ? model::audit::OverwriteClear : model::audit::OverwriteSet,
+         category ? model::AuditTarget::Category : model::AuditTarget::Channel, id, {
+             {"name", msgDb.itemName(id, category)},
+             {"role", QJsonObject{ {"id", QString::number(roleId)}, {"name", role ? role->name : QString()} }},
+             {"allowBefore", QString::number(beforeAllow)}, {"denyBefore", QString::number(beforeDeny)},
+             {"allow", QString::number(afterAllow)}, {"deny", QString::number(afterDeny)},
+         });
     return true;
 }
 
@@ -248,8 +288,9 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
 
 // HELPERS
 
-bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error) {
-    QString name     = op["name"].toString().trimmed();
+bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error,
+                                            std::vector<model::AuditEntry>& done) {
+    QString name     = stripFormatChars(op["name"].toString()).trimmed();
     QString clientId = op["client_id"].toString();
 
     if (name.isEmpty() || clientId.isEmpty()) {
@@ -263,11 +304,13 @@ bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString
 
     uint64_t newId = msgDb.createCategory(name.toStdString());
     mappings[clientId] = newId;
+    note(done, model::audit::CategoryCreate, model::AuditTarget::Category, newId, { {"name", name} });
     return true;
 }
 
-bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error) {
-    QString name     = op["name"].toString().trimmed();
+bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error,
+                                           std::vector<model::AuditEntry>& done) {
+    QString name     = stripFormatChars(op["name"].toString()).trimmed();
     QString clientId = op["client_id"].toString();
     QString catIdStr = op["category_id"].toString();
 
@@ -298,13 +341,16 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
 
     uint64_t newId = msgDb.createChannel(catId, name.toStdString());
     mappings[clientId] = newId;
+    note(done, model::audit::ChannelCreate, model::AuditTarget::Channel, newId,
+         { {"name", name}, {"inCategory", itemRef(catId, msgDb.itemName(catId, true))} });
     return true;
 }
 
-bool MessageController::applyUpdateItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error) {
+bool MessageController::applyUpdateItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error,
+                                        std::vector<model::AuditEntry>& done) {
     QString idStr    = op["id"].toString();
     QString clientId = op["client_id"].toString();
-    QString name     = op["name"].toString().trimmed();
+    QString name     = stripFormatChars(op["name"].toString()).trimmed();
 
     uint64_t id = 0;
 
@@ -339,15 +385,20 @@ bool MessageController::applyUpdateItem(const QJsonObject& op, const QHash<QStri
 
     bool isCategory = (op["type"].toString() == "update_category");
 
+    const QString before = msgDb.itemName(id, isCategory);
     if (!msgDb.updateItemName(id, name.toStdString(), isCategory)) {
         error = QString("Update failed for id %1 (item not found?)").arg(id);
         return false;
     }
 
+    note(done, isCategory ? model::audit::CategoryRename : model::audit::ChannelRename,
+         isCategory ? model::AuditTarget::Category : model::AuditTarget::Channel, id,
+         { {"from", before}, {"to", name} });
     return true;
 }
 
-bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error) {
+bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error,
+                                        std::vector<model::AuditEntry>& done) {
     QString idStr    = op["id"].toString();
     QString clientId = op["client_id"].toString();
 
@@ -383,6 +434,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     // The channels that went, a category's included, straight from the
     // database: one created earlier in this same batch is not in the cache yet.
+    const QString name = msgDb.itemName(id, isCategory);
     std::vector<uint64_t> removedChannels;
     if (!msgDb.deleteItem(id, isCategory, &removedChannels)) {
         error = QString("Delete failed for id %1 (item not found?)").arg(id);
@@ -399,10 +451,15 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
         for (uint64_t channel : removedChannels)
             if (isCategory) roles_->removeOverwritesFor(channel, false);
     }
+
+    QJsonObject details{ {"name", name} };
+    if (isCategory) details["channels"] = static_cast<int>(removedChannels.size());
+    note(done, isCategory ? model::audit::CategoryDelete : model::audit::ChannelDelete,
+         isCategory ? model::AuditTarget::Category : model::AuditTarget::Channel, id, details);
     return true;
 }
 
-bool MessageController::applySetDefaultChannel(const QJsonObject& op, QString& error) {
+bool MessageController::applySetDefaultChannel(const QJsonObject& op, QString& error, std::vector<model::AuditEntry>& done) {
     QString idStr = op["id"].toString();
     if (idStr.isEmpty()) {
         error = "Missing id in set_default_channel";
@@ -416,10 +473,13 @@ bool MessageController::applySetDefaultChannel(const QJsonObject& op, QString& e
         return false;
     }
 
+    note(done, model::audit::ChannelDefault, model::AuditTarget::Channel, newDefaultId,
+         { {"name", msgDb.itemName(newDefaultId, false)} });
     return true;
 };
 
-bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error) {
+bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error,
+                                       std::vector<model::AuditEntry>& done) {
     if (!op["layout"].isArray()) {
         error = "Missing layout in set_layout";
         return false;
@@ -443,7 +503,22 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
         }
         layout.push_back(std::move(category));
     }
-    return msgDb.applyLayout(layout, error);
+    std::vector<services::MessageDatabase::LayoutMove> moves;
+    bool reordered = false;
+    if (!msgDb.applyLayout(layout, error, &moves, &reordered)) return false;
+
+    // A move between categories is a change of who may see the channel, so
+    // each has an entry of its own. A plain reorder is one entry, and only
+    // when nothing moved: the moves already say what happened.
+    for (const auto& move : moves)
+        note(done, model::audit::ChannelMove, model::AuditTarget::Channel, move.channel, {
+            {"name", msgDb.itemName(move.channel, false)},
+            {"fromCategory", itemRef(move.from, msgDb.itemName(move.from, true))},
+            {"toCategory", itemRef(move.to, msgDb.itemName(move.to, true))},
+        });
+    if (reordered && moves.empty())
+        note(done, model::audit::ChannelReorder, model::AuditTarget::None, 0, {});
+    return true;
 }
 
 uint64_t MessageController::getDefaultChannelId() {

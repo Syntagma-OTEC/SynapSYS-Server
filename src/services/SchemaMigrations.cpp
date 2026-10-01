@@ -524,6 +524,34 @@ namespace synapsys::services {
                 sealRecoverySalts
             },
 
+            {
+                12,
+                "audit log",
+                {
+                    // No key on the users table: an entry outlives the
+                    // account it names, which is then simply nameless.
+                    // Names are never stored here, only ids; see AuditEntry.h.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS audit_log (
+                            entry_id     BIGINT UNSIGNED NOT NULL,
+                            created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            actor_id     BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            action       VARCHAR(48)     NOT NULL,
+                            target_kind  TINYINT         NOT NULL DEFAULT 0,
+                            target_id    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            details      TEXT            DEFAULT NULL,
+                            PRIMARY KEY (entry_id),
+                            KEY idx_audit_created (created_at),
+                            KEY idx_audit_actor (actor_id, entry_id),
+                            KEY idx_audit_target (target_kind, target_id),
+                            KEY idx_audit_action (action, entry_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

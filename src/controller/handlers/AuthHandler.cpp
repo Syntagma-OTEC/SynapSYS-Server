@@ -282,6 +282,10 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         payload["backupCodes"] = codesArray;
 
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 0, payload);
+        // By id: the name is looked up when the log is read. Not the invite
+        // code, which someone reading the log could otherwise try elsewhere.
+        recordAudit(ctx, static_cast<uint64_t>(userId), synapsys::model::audit::MemberRegister,
+                    synapsys::model::AuditTarget::User, static_cast<uint64_t>(userId));
     } else {
         ctx.services.invites.release(inviteCode);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
@@ -547,6 +551,9 @@ void AuthHandler::handleAccountDelete(const std::string& message, SocketType cli
     }
 
     secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 0, {{"status", "success"}});
+    // That an account went, by and to whom only if they let their traces stay.
+    const uint64_t named = options.removeMetadata ? 0 : userId;
+    recordAudit(ctx, named, synapsys::model::audit::MemberSelfDelete, synapsys::model::AuditTarget::User, named);
     // This connection is nobody's now: no "has logged out" for an account
     // that asked to leave no trace.
     client.user = User();

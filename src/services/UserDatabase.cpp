@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QUuid>
 #include <QVariant>
 #include <sodium.h>
@@ -14,6 +15,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <limits>
+#include <algorithm>
 
 using synapsys::services::UserDatabase;
 
@@ -2300,4 +2302,125 @@ bool UserDatabase::dmSessionAccepted(uint64_t a, uint64_t b) {
     query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
 
     return query.exec() && query.next();
+}
+
+// --- Audit log ---------------------------------------------------------------
+
+namespace {
+    /** @brief Largest details text kept for one entry; what the server writes is far smaller. */
+    constexpr int kMaxAuditDetailsBytes = 8 * 1024;
+
+    /** @brief The millisecond a snowflake was made in, as generateSnowflake() lays it out. */
+    QDateTime snowflakeTime(uint64_t id) {
+        return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(id >> 22), QTimeZone::UTC);
+    }
+}
+
+bool UserDatabase::appendAuditEntry(const synapsys::model::AuditEntry& entry) {
+    if (entry.id == 0 || entry.action.isEmpty()) return false;
+    QByteArray details = QJsonDocument(entry.details).toJson(QJsonDocument::Compact);
+    if (details.size() > kMaxAuditDetailsBytes) details = QByteArrayLiteral("{\"truncated\":true}");
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        INSERT INTO audit_log (entry_id, created_at, actor_id, action, target_kind, target_id, details)
+        VALUES (:entry_id, UTC_TIMESTAMP(), :actor_id, :action, :target_kind, :target_id, :details)
+    )SQL");
+    query.bindValue(":entry_id", QVariant::fromValue<quint64>(entry.id));
+    query.bindValue(":actor_id", QVariant::fromValue<quint64>(entry.actorId));
+    query.bindValue(":action", entry.action);
+    query.bindValue(":target_kind", static_cast<int>(entry.targetKind));
+    query.bindValue(":target_id", QVariant::fromValue<quint64>(entry.targetId));
+    query.bindValue(":details", QString::fromUtf8(details));
+    if (!query.exec()) {
+        qWarning() << "appendAuditEntry failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synapsys::model::AuditQuery& q, bool* more) {
+    std::vector<synapsys::model::AuditEntry> out;
+    if (more) *more = false;
+    const int limit = std::clamp(q.limit, 1, 100);
+
+    // Only fixed text goes into the statement; every value the reader chose
+    // is bound. The limit is a number clamped above, one past it to tell
+    // whether there is more.
+    QString sql = QStringLiteral(
+        "SELECT entry_id, actor_id, action, target_kind, target_id, details FROM audit_log WHERE 1 = 1");
+    if (q.before != 0) sql += QStringLiteral(" AND entry_id < :before");
+    if (q.actorId != 0) sql += QStringLiteral(" AND actor_id = :actor_id");
+    QStringList placeholders;
+    for (int i = 0; i < q.actions.size(); ++i) placeholders << QStringLiteral(":action%1").arg(i);
+    if (!placeholders.isEmpty()) sql += QStringLiteral(" AND action IN (%1)").arg(placeholders.join(QStringLiteral(", ")));
+    sql += QStringLiteral(" ORDER BY entry_id DESC LIMIT %1").arg(limit + 1);
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(sql);
+    if (q.before != 0) query.bindValue(":before", QVariant::fromValue<quint64>(q.before));
+    if (q.actorId != 0) query.bindValue(":actor_id", QVariant::fromValue<quint64>(q.actorId));
+    for (int i = 0; i < q.actions.size(); ++i) query.bindValue(placeholders[i], q.actions[i]);
+    if (!query.exec()) {
+        qWarning() << "auditEntries failed:" << query.lastError().text();
+        return out;
+    }
+
+    while (query.next()) {
+        if (static_cast<int>(out.size()) == limit) {
+            if (more) *more = true;
+            break;
+        }
+        synapsys::model::AuditEntry e;
+        e.id = query.value(0).toULongLong();
+        e.at = snowflakeTime(e.id);
+        e.actorId = query.value(1).toULongLong();
+        e.action = query.value(2).toString();
+        e.targetKind = static_cast<synapsys::model::AuditTarget>(query.value(3).toInt());
+        e.targetId = query.value(4).toULongLong();
+        const QJsonDocument details = QJsonDocument::fromJson(query.value(5).toString().toUtf8());
+        if (details.isObject()) e.details = details.object();
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+int UserDatabase::pruneAuditLog(uint64_t beforeId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        DELETE FROM audit_log WHERE entry_id < :before
+    )SQL");
+    query.bindValue(":before", QVariant::fromValue<quint64>(beforeId));
+    if (!query.exec()) {
+        qWarning() << "pruneAuditLog failed:" << query.lastError().text();
+        return 0;
+    }
+    return query.numRowsAffected();
+}
+
+bool UserDatabase::forgetInAuditLog(uint64_t userId) {
+    if (userId == 0) return true;
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "forgetInAuditLog")) return false;
+    QSqlQuery actor(db);
+    actor.prepare(R"SQL(
+        UPDATE audit_log SET actor_id = 0 WHERE actor_id = :user_id
+    )SQL");
+    actor.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    QSqlQuery target(db);
+    target.prepare(R"SQL(
+        UPDATE audit_log SET target_id = 0 WHERE target_kind = :kind AND target_id = :user_id
+    )SQL");
+    target.bindValue(":kind", static_cast<int>(synapsys::model::AuditTarget::User));
+    target.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!actor.exec() || !target.exec()) {
+        qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "forgetInAuditLog");
 }

@@ -59,12 +59,17 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
 
     QString result;
     quint64 touched = 0;
+    QString audited;
+    QJsonObject auditDetails;
 
     if (action == QLatin1String("create")) {
         const RoleDef def = readRole(obj, RoleDef{});
         // Only what the actor holds: a role is a way to hand permissions on.
         if (!canGrant(actorPerms, def.permissions)) return refuse("CANNOT_GRANT");
         result = ctx.roles.createRole(def, &touched);
+        audited = audit::RoleCreate;
+        auditDetails = { {"name", def.name}, {"permissions", QString::number(def.permissions)},
+                         {"color", static_cast<qint64>(def.color)}, {"hoist", def.hoist}, {"mentionable", def.mentionable} };
     } else if (action == QLatin1String("update")) {
         const quint64 roleId = obj["roleId"].toString().toULongLong();
         const auto existing = ctx.roles.role(roleId);
@@ -77,6 +82,20 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return refuse("CANNOT_GRANT");
         result = ctx.roles.updateRole(def);
         touched = roleId;
+        // What changed, each as from and to; nothing at all, no entry.
+        if (def.name != existing->name)
+            auditDetails["name"] = QJsonObject{ {"from", existing->name}, {"to", def.name} };
+        if (def.permissions != existing->permissions)
+            auditDetails["permissions"] = QJsonObject{ {"added", QString::number(def.permissions & ~existing->permissions)},
+                                                       {"removed", QString::number(existing->permissions & ~def.permissions)} };
+        if (def.color != existing->color)
+            auditDetails["color"] = QJsonObject{ {"from", static_cast<qint64>(existing->color)}, {"to", static_cast<qint64>(def.color)} };
+        if (def.hoist != existing->hoist) auditDetails["hoist"] = def.hoist;
+        if (def.mentionable != existing->mentionable) auditDetails["mentionable"] = def.mentionable;
+        if (!auditDetails.isEmpty()) {
+            audited = audit::RoleUpdate;
+            auditDetails["role"] = def.name;
+        }
     } else if (action == QLatin1String("delete")) {
         const quint64 roleId = obj["roleId"].toString().toULongLong();
         const auto existing = ctx.roles.role(roleId);
@@ -84,6 +103,8 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
         result = ctx.roles.deleteRole(roleId);
         touched = roleId;
+        audited = audit::RoleDelete;
+        auditDetails = { {"name", existing->name} };
     } else if (action == QLatin1String("reorder")) {
         QVector<quint64> order;
         for (const QJsonValue& v : obj["order"].toArray()) {
@@ -98,11 +119,15 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         }
         if (order.isEmpty()) return refuse("INVALID_FORMAT");
         result = ctx.roles.reorder(order);
+        audited = audit::RoleReorder;
     } else {
         return refuse("UNKNOWN_ACTION");
     }
 
     if (!result.isEmpty()) return refuse(result.toLatin1().constData());
+    if (!audited.isEmpty())
+        recordAudit(ctx, actorId, audited, audited == audit::RoleReorder ? AuditTarget::None : AuditTarget::Role,
+              audited == audit::RoleReorder ? 0 : touched, auditDetails);
 
     qInfo() << client.user.username() << "changed roles:" << action << (touched ? QString::number(touched) : QString());
     secureLayer->sendSecure(clientSocket, MAGIC_ROLE_MANAGE_RESPONSE, 0,
@@ -130,6 +155,8 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
     }
 
     const QString code = ctx.services.invites.generate(hours);
+    // How long it lasts, never the code: whoever reads the log could register with it.
+    recordAudit(ctx, actorId, audit::InviteCreate, AuditTarget::Invite, 0, { {"hours", hours} });
     qInfo() << client.user.username() << "created an invite code, valid" << hours << "h";
     secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 0, {
         {"status", "success"},

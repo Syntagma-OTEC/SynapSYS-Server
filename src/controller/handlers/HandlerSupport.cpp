@@ -1,8 +1,13 @@
 #include "HandlerSupport.h"
 
 #include "../../network/SecureProtocol.h"
+#include "../../utils/CoreUtils.h"
+#include "../../utils/dotenv.h"
 
+#include <QDateTime>
 #include <QDebug>
+
+#include <atomic>
 
 #include <sys/socket.h>
 #include <algorithm>
@@ -140,6 +145,10 @@ namespace synapsys::controller {
 
         // ON DELETE CASCADE takes keys, roles, conversation pairs and mailboxes.
         if (!ctx.userDatabase.deleteUser(static_cast<qint64>(userId))) return false;
+        // Nothing left that names it means the audit log too: what it did
+        // and what was done to it stay, by and to nobody in particular.
+        if (options.removeMetadata && !ctx.userDatabase.forgetInAuditLog(userId))
+            qWarning() << "Deleting an account: the audit log still names it";
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId), user.username());
 
@@ -163,6 +172,30 @@ namespace synapsys::controller {
         // Code points, not UTF-16 units: one astral character is two units but
         // still one code point to the transform.
         return content.toUcs4().size() >= 2;
+    }
+
+    void recordAudit(ServerContext& ctx, uint64_t actorId, const QString& action, model::AuditTarget kind,
+               uint64_t targetId, const QJsonObject& details) {
+        model::AuditEntry entry;
+        entry.id = generateSnowflake();
+        entry.actorId = actorId;
+        entry.action = action;
+        entry.targetKind = kind;
+        entry.targetId = targetId;
+        entry.details = details;
+        if (!ctx.userDatabase.appendAuditEntry(entry))
+            qWarning() << "Audit log: could not record" << action;
+
+        // At most once an hour, whichever worker gets there first.
+        static std::atomic<qint64> nextPrune{0};
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        qint64 due = nextPrune.load();
+        if (now < due || !nextPrune.compare_exchange_strong(due, now + 3600 * 1000)) return;
+        static const int days = std::clamp(dotenv::config.get<int>("AUDIT_LOG_DAYS", 90), 1, 3650);
+        const qint64 cutoffMs = now - qint64(days) * 24 * 3600 * 1000;
+        // The same layout generateSnowflake() writes: milliseconds above bit 22.
+        const int pruned = ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);
+        if (pruned > 0) qInfo() << "Audit log: removed" << pruned << "entries older than" << days << "days";
     }
 
 } // namespace synapsys::controller

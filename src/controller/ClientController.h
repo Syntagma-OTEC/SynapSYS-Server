@@ -30,6 +30,7 @@
 #include "../model/User.h"
 #include "../network/SecureLayer.h"
 #include "handlers/AttachmentHandler.h"
+#include "handlers/AuditHandler.h"
 #include "handlers/AuthHandler.h"
 #include "handlers/ChatHandler.h"
 #include "handlers/DMHandler.h"
@@ -201,6 +202,7 @@ private:
     // challenge issued or an upload begun on one socket cannot be continued
     // on another.
     AttachmentHandler attachments_;
+    AuditHandler audit_;
     AuthHandler auth_;
     ChatHandler chat_;
     DMHandler dm_;

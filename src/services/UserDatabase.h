@@ -27,6 +27,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <memory>
+#include "../model/AuditEntry.h"
 #include "../model/User.h"
 #include "../utils/dotenv.h"
 #include "FieldCipher.h"
@@ -609,6 +610,45 @@ namespace synapsys::services {
          * @return The messages, oldest first. They are deleted as they are read.
          */
         QVector<MailboxedDmMessage> drainDmMessageMailbox(uint64_t toUserId);
+
+        // --- Audit log ---------------------------------------------------------
+
+        /**
+         * @brief Records one entry.
+         *
+         * Its time is its id's: a snowflake carries the millisecond it was
+         * made in, so entries sort and expire by id alone.
+         *
+         * @param entry The entry, its id already set.
+         * @return false if it could not be written.
+         */
+        bool appendAuditEntry(const model::AuditEntry& entry);
+
+        /**
+         * @brief Reads entries, newest first.
+         * @param query Which ones; its limit is clamped to 1-100.
+         * @param more Set to whether older ones match as well.
+         * @return The entries.
+         */
+        std::vector<model::AuditEntry> auditEntries(const model::AuditQuery& query, bool* more);
+
+        /**
+         * @brief Removes entries made before an id, so the log keeps only so many days.
+         * @param beforeId A snowflake for the cut-off moment.
+         * @return How many went.
+         */
+        int pruneAuditLog(uint64_t beforeId);
+
+        /**
+         * @brief Takes an account out of every entry, as actor and as target.
+         *
+         * For an account deleted with nothing left that names it: the
+         * entries stay, done by and to nobody in particular.
+         *
+         * @param userId The account.
+         * @return false if it could not be done.
+         */
+        bool forgetInAuditLog(uint64_t userId);
 
     private:
         /**

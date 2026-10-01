@@ -1,0 +1,158 @@
+/**
+ * @file AuditEntry.h
+ * @brief One thing done to the server, by whom and to what, for the audit log.
+ * @author SashexSRB
+ *
+ * An entry names people by user id only. Usernames are sealed at rest and an
+ * entry is not, so a name is looked up when the log is read, never written
+ * into it; an account that is gone simply has no name any more. Nothing
+ * secret goes in: no invite codes, no passwords, no addresses, no message
+ * text. Channel and role names do, as they were at the time, since the
+ * thing named may be gone by the time anyone reads about it.
+ */
+
+#pragma once
+
+#include <QDateTime>
+#include <QHash>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+
+#include <cstdint>
+
+namespace synapsys::model {
+
+    /**
+     * @enum AuditTarget
+     * @brief What kind of thing an entry is about. Stored as its number.
+     */
+    enum class AuditTarget : int {
+        None     = 0, ///< Nothing in particular, as for a reorder.
+        User     = 1, ///< An account.
+        Role     = 2, ///< A role.
+        Channel  = 3, ///< A channel.
+        Category = 4, ///< A category.
+        Invite   = 5, ///< An invite code, never named.
+    };
+
+    /**
+     * @brief The actor of what the server console does.
+     *
+     * No account has this id: user ids are snowflakes, far larger. Kept apart
+     * from 0, which an entry's actor becomes when the account is forgotten,
+     * so a forgotten account never reads as the console.
+     */
+    inline constexpr uint64_t kAuditConsole = 1;
+
+    /**
+     * @struct AuditEntry
+     * @brief One recorded action.
+     */
+    struct AuditEntry {
+        uint64_t    id = 0;        ///< Snowflake, so newer entries sort higher.
+        QDateTime   at;            ///< When, in UTC.
+        uint64_t    actorId = 0;   ///< Who did it; kAuditConsole for the server console, 0 for an account since forgotten.
+        QString     action;        ///< One of auditActions().
+        AuditTarget targetKind = AuditTarget::None; ///< What it was done to.
+        uint64_t    targetId = 0;  ///< Its id; 0 when there is none or it was forgotten.
+        QJsonObject details;       ///< What changed; each action's fields are listed where it is recorded.
+    };
+
+    /**
+     * @struct AuditQuery
+     * @brief Which entries a reader asked for.
+     */
+    struct AuditQuery {
+        uint64_t    before = 0;  ///< Only entries older than this one; 0 for the newest.
+        int         limit = 50;  ///< How many at most.
+        QStringList actions;     ///< Only these actions; empty for all.
+        uint64_t    actorId = 0; ///< Only what this account did; 0 for anyone.
+    };
+
+    /** @brief The actions an entry may record, by group. Append only: stored entries name them. */
+    namespace audit {
+        // Members
+        inline const QString MemberRegister   = QStringLiteral("member.register");
+        inline const QString MemberKick       = QStringLiteral("member.kick");
+        inline const QString MemberBan        = QStringLiteral("member.ban");
+        inline const QString MemberUnban      = QStringLiteral("member.unban");
+        inline const QString MemberDelete     = QStringLiteral("member.delete");
+        inline const QString MemberSelfDelete = QStringLiteral("member.self_delete");
+        inline const QString MemberRoleAdd    = QStringLiteral("member.role_add");
+        inline const QString MemberRoleRemove = QStringLiteral("member.role_remove");
+        inline const QString MemberOwner      = QStringLiteral("member.owner");
+        inline const QString MemberForcePassword = QStringLiteral("member.force_password");
+        // Roles
+        inline const QString RoleCreate  = QStringLiteral("role.create");
+        inline const QString RoleUpdate  = QStringLiteral("role.update");
+        inline const QString RoleDelete  = QStringLiteral("role.delete");
+        inline const QString RoleReorder = QStringLiteral("role.reorder");
+        // Channels and categories
+        inline const QString CategoryCreate  = QStringLiteral("category.create");
+        inline const QString CategoryRename  = QStringLiteral("category.rename");
+        inline const QString CategoryDelete  = QStringLiteral("category.delete");
+        inline const QString ChannelCreate   = QStringLiteral("channel.create");
+        inline const QString ChannelRename   = QStringLiteral("channel.rename");
+        inline const QString ChannelDelete   = QStringLiteral("channel.delete");
+        inline const QString ChannelDefault  = QStringLiteral("channel.default");
+        inline const QString ChannelMove     = QStringLiteral("channel.move");
+        inline const QString ChannelReorder  = QStringLiteral("channel.reorder");
+        inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
+        inline const QString OverwriteClear  = QStringLiteral("overwrite.clear");
+        // Invites
+        inline const QString InviteCreate = QStringLiteral("invite.create");
+        inline const QString InviteRevoke = QStringLiteral("invite.revoke");
+        // Messages
+        inline const QString MessageDelete     = QStringLiteral("message.delete");
+        inline const QString MessageBulkDelete = QStringLiteral("message.bulk_delete");
+        inline const QString MessageBulkMove   = QStringLiteral("message.bulk_move");
+    }
+
+    /** @return Every action there is. */
+    inline const QStringList& auditActions() {
+        using namespace audit;
+        static const QStringList all = {
+            MemberRegister, MemberKick, MemberBan, MemberUnban, MemberDelete, MemberSelfDelete,
+            MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword,
+            RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
+            CategoryCreate, CategoryRename, CategoryDelete,
+            ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
+            OverwriteSet, OverwriteClear,
+            InviteCreate, InviteRevoke,
+            MessageDelete, MessageBulkDelete, MessageBulkMove,
+        };
+        return all;
+    }
+
+    /** @return The groups a reader may filter by. */
+    inline const QStringList& auditGroups() {
+        static const QStringList groups = {
+            QStringLiteral("members"), QStringLiteral("roles"), QStringLiteral("channels"),
+            QStringLiteral("invites"), QStringLiteral("messages"),
+        };
+        return groups;
+    }
+
+    /**
+     * @brief The actions in one group.
+     * @param group One of auditGroups().
+     * @return Its actions; empty for a group that does not exist.
+     */
+    inline QStringList auditActionsIn(const QString& group) {
+        static const QHash<QString, QStringList> prefixes = {
+            { QStringLiteral("members"),  { QStringLiteral("member.") } },
+            { QStringLiteral("roles"),    { QStringLiteral("role.") } },
+            { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("overwrite.") } },
+            { QStringLiteral("invites"),  { QStringLiteral("invite.") } },
+            { QStringLiteral("messages"), { QStringLiteral("message.") } },
+        };
+        QStringList out;
+        const QStringList wanted = prefixes.value(group);
+        for (const QString& action : auditActions())
+            for (const QString& prefix : wanted)
+                if (action.startsWith(prefix)) out << action;
+        return out;
+    }
+
+}

@@ -681,7 +681,17 @@ QJsonArray MessageDatabase::getChannelStructure() {
     });
 }
 
-bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QString& error) {
+QString MessageDatabase::itemName(uint64_t id, bool isCategory) {
+    return withCollection(*pool_, dbName(), isCategory ? "categories" : "channels", [&](auto coll) -> QString {
+        auto doc = coll.find_one(idFilter(id).view());
+        return doc ? getStr(doc->view(), "name") : QString();
+    });
+}
+
+bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QString& error,
+                                  std::vector<LayoutMove>* moves, bool* reordered) {
+    if (moves) moves->clear();
+    if (reordered) *reordered = false;
     return withDb(*pool_, dbName(), [&](auto db) -> bool {
         // As things stand, in the order they are shown, with where each is now.
         const auto positionOf = [](const bsoncxx::document::view& doc) -> int64_t {
@@ -741,14 +751,19 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
         for (size_t i = 0; i < categoryOrder.size(); ++i) {
             const uint64_t category = categoryOrder[i];
             const int64_t position = static_cast<int64_t>(i);
-            if (categoryPosition.value(category) != position)
+            if (categoryPosition.value(category) != position) {
                 categoryColl.update_one(idFilter(category).view(), make_document(kvp("$set", make_document(
                     kvp("position", bsoncxx::types::b_int64{position})))).view());
+                if (reordered) *reordered = true;
+            }
             const std::vector<uint64_t> inCategory = channelOrder.value(category);
             for (size_t j = 0; j < inCategory.size(); ++j) {
                 const uint64_t channel = inCategory[j];
                 const int64_t channelAt = static_cast<int64_t>(j);
-                if (categoryOfChannel.value(channel) == category && channelPosition.value(channel) == channelAt) continue;
+                const uint64_t was = categoryOfChannel.value(channel);
+                if (was == category && channelPosition.value(channel) == channelAt) continue;
+                if (was != category) { if (moves) moves->push_back({ channel, was, category }); }
+                else if (reordered) *reordered = true;
                 channelColl.update_one(idFilter(channel).view(), make_document(kvp("$set", make_document(
                     kvp("categoryId", asB64(category)),
                     kvp("position", bsoncxx::types::b_int64{channelAt})))).view());

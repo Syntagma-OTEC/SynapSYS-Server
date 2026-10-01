@@ -69,6 +69,8 @@ bool ModerationHandler::handleUserManagementAction(
     bool shouldDisconnectTarget = false;
     bool rolesChanged = false;
     QString reasonCode;
+    QString audited;
+    QJsonObject auditDetails;
 
     switch (action) {
         case UserAction::AddRole:
@@ -85,6 +87,8 @@ bool ModerationHandler::handleUserManagementAction(
                                                                   : ctx.roles.unassign(targetUserId, roleId);
             if (!result.isEmpty()) return refuse(result.toLatin1().constData());
             success = rolesChanged = true;
+            audited = action == UserAction::AddRole ? audit::MemberRoleAdd : audit::MemberRoleRemove;
+            auditDetails["role"] = QJsonObject{ {"id", QString::number(roleId)}, {"name", role->name} };
             break;
         }
 
@@ -92,22 +96,26 @@ bool ModerationHandler::handleUserManagementAction(
             success = true;
             shouldDisconnectTarget = true;
             reasonCode = "KICKED_BY_ADMIN";
+            audited = audit::MemberKick;
             break;
 
         case UserAction::Ban:
             success = ctx.userDatabase.deactivateUser(target.userId());
             shouldDisconnectTarget = success;
             reasonCode = "BANNED_BY_ADMIN";
+            audited = audit::MemberBan;
             break;
 
         case UserAction::Unban:
             success = ctx.userDatabase.reactivateUser(target.userId());
+            audited = audit::MemberUnban;
             break;
 
         case UserAction::Delete:
             // What the account wrote stays, under its id: removing it is the
             // account holder's choice, made when they delete it themselves.
             success = deleteAccount(ctx, target, AccountDeletion{});
+            audited = audit::MemberDelete;
             break;
 
         case UserAction::Unknown:
@@ -115,6 +123,7 @@ bool ModerationHandler::handleUserManagementAction(
     }
 
     if (!success) return refuse("ACTION_FAILED");
+    if (!audited.isEmpty()) recordAudit(ctx, actorId, audited, AuditTarget::User, targetUserId, auditDetails);
 
     // Every session, not the first one found: a user may be logged in more
     // than once, and a ban that leaves one of them authorised is not a ban.

@@ -13,6 +13,7 @@
 #include "../services/MessageDatabase.h"
 #include "../services/AttachmentDatabase.h"
 #include "../model/Role.h"
+#include "../model/AuditEntry.h"
 
 #include <QHash>
 #include <functional>
@@ -119,10 +120,13 @@ namespace synapsys::controller {
          * @param ops JSON array containing operations.
          * @param outTempToReal Mapping from temporary ID's to actual database IDs.
          * @param outError Error message if the operation fails.
+         * @param applied Filled with an audit entry, actor not set, for each
+         *        operation that took effect: on failure, the ones before it.
          * @retval true Success.
          * @retval false Failure.
          */
-        bool applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError);
+        bool applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError,
+                               std::vector<model::AuditEntry>* applied = nullptr);
 
         /**
          * @return Default channel ID.
@@ -173,6 +177,14 @@ namespace synapsys::controller {
          * @return true if it is in their tree.
          */
         bool showsCategory(uint64_t userId, uint64_t categoryId);
+
+        /**
+         * @brief The name of a channel or category, for an audit entry.
+         * @param id The item.
+         * @param isCategory True for a category.
+         * @return Its name, empty if there is none.
+         */
+        QString itemName(uint64_t id, bool isCategory) { return msgDb.itemName(id, isCategory); }
 
         /**
          * @brief Whether a user may view a channel.
@@ -374,9 +386,10 @@ namespace synapsys::controller {
          * @param mappings Temporary-to-real ID mapping.
          * @param clear true to remove the overwrite rather than set it.
          * @param error Output error message if the operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
          * @return false on failure.
          */
-        bool applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error);
+        bool applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Converts a string operation type into a ChannelOpType enum.
@@ -423,49 +436,54 @@ namespace synapsys::controller {
          * @param op Operation JSON object.
          * @param mappings Temporary-toreal ID mapping.
          * @param error Output error message if operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
          * @retval true Success.
          * @retval false Failure.
          */
-        bool applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error);
+        bool applyCreateCategory(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Handles creation of a channel.
          * @param op Operation JSON object.
          * @param mappings Temporary-to-real ID mapping.
          * @param error Output error message if operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
          * @retval true Success.
          * @retval false Failure.
          */
-        bool applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error);
+        bool applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Handles updating a channel or category.
          * @param op Operation JSON object.
          * @param mappings Temporary-to-real ID mapping.
          * @param error Output error message if operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
          * @retval true Success.
          * @retval false Failure.
          */
-        bool applyUpdateItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error);
+        bool applyUpdateItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Handles deletion of a channel or category.
          * @param op Operation JSON object.
          * @param mappings Temporary-to-real ID mapping.
          * @param error Output error message if operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
          * @retval true Success.
          * @retval false Failure.
          */
-        bool applyDeleteItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error);
+        bool applyDeleteItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Sets the default channel.
          * @param op Operation JSON object.
          * @param error Output error message if operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
          * @retval true Success.
          * @retval false Failure.
          */
-        bool applySetDefaultChannel(const QJsonObject& op, QString& error);
+        bool applySetDefaultChannel(const QJsonObject& op, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Puts categories and channels in the order a layout gives, moving channels between categories.
@@ -476,8 +494,9 @@ namespace synapsys::controller {
          * @param op Operation JSON object: layout, an array of {category, channels}.
          * @param mappings Temporary-to-real ID mapping, for items made earlier in the batch.
          * @param error Output error message if the operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
          * @return false on failure, with nothing moved.
          */
-        bool applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error);
+        bool applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
     };
 }

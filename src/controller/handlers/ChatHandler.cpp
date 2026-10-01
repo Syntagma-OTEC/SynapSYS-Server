@@ -368,8 +368,11 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
 
     QHash<QString, uint64_t> tempToReal;
     QString errorReason;
+    std::vector<model::AuditEntry> applied;
 
-    bool success = ctx.messageController.applyChannelBatch(opsArray, tempToReal, errorReason);
+    bool success = ctx.messageController.applyChannelBatch(opsArray, tempToReal, errorReason, &applied);
+    // Whatever took effect, the part before a failure included.
+    for (const model::AuditEntry& e : applied) recordAudit(ctx, actorId, e.action, e.targetKind, e.targetId, e.details);
 
     QJsonObject res;
     if (success) {
@@ -642,6 +645,11 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
         return;
     }
+    // Someone else's is moderation; one's own is nobody's business.
+    if (!isOwnMessage)
+        recordAudit(ctx, requesterUserId, model::audit::MessageDelete, model::AuditTarget::User, authorUserId,
+              { {"inChannel", QJsonObject{ {"id", actualChannel},
+                                           {"name", ctx.messageController.itemName(actualChannel.toULongLong(), false)} }} });
 
     QJsonObject broadcast;
     broadcast["messageId"] = messageId;
@@ -707,6 +715,7 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
     // the request's own idea of the channel is not consulted, so nobody can
     // make one channel's readers reload over a deletion somewhere else.
     QSet<QString> touched;
+    QHash<QString, int> othersDeleted;
     for (const auto& v : idsArray) {
         QString messageId = v.toString();
         if (!isMessageId(messageId)) continue;
@@ -720,8 +729,16 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
         if (!hasPermission(perms, ViewChannel)) continue;
         if (authorUserId != requesterUserId && !hasPermission(perms, ManageMessages)) continue;
 
-        if (ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) touched.insert(channel);
+        if (ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
+            touched.insert(channel);
+            if (authorUserId != requesterUserId) ++othersDeleted[channel];
+        }
     }
+
+    // One entry per channel, for the messages that were not the requester's own.
+    for (auto it = othersDeleted.constBegin(); it != othersDeleted.constEnd(); ++it)
+        recordAudit(ctx, requesterUserId, model::audit::MessageBulkDelete, model::AuditTarget::Channel, it.key().toULongLong(),
+              { {"name", ctx.messageController.itemName(it.key().toULongLong(), false)}, {"count", it.value()} });
 
     for (const QString& channel : touched) {
         QJsonObject broadcast;
@@ -791,6 +808,12 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
 
     auto movedIds = ctx.messageController.bulkMoveMessages(items, targetChannelId);
     if (movedIds.empty()) return;
+    recordAudit(ctx, requesterUserId, model::audit::MessageBulkMove, model::AuditTarget::Channel, sourceChannelId.toULongLong(), {
+        {"name", ctx.messageController.itemName(sourceChannelId.toULongLong(), false)},
+        {"toChannel", QJsonObject{ {"id", targetChannelId},
+                                   {"name", ctx.messageController.itemName(targetChannelId.toULongLong(), false)} }},
+        {"count", static_cast<int>(movedIds.size())},
+    });
 
     QJsonObject broadcast;
     broadcast["sourceChannelId"] = sourceChannelId;

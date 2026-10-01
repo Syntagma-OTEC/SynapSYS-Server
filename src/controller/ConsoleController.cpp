@@ -581,6 +581,7 @@ void ConsoleController::kickUser(const QStringList& args) {
     // Every session, as a kick from a client does; the first match alone left
     // a second device connected.
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(targetId), "KICKED_BY_ADMIN");
+    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberKick, model::AuditTarget::User, static_cast<uint64_t>(targetId));
     log("[INFO] Kicked user: " + target.toStdString() + " (" + std::to_string(n) + " session(s))");
 }
 
@@ -730,6 +731,7 @@ void ConsoleController::banUser(const QStringList& args) {
         return;
     }
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "BANNED_BY_ADMIN");
+    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberBan, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
     log("[INFO] Banned " + u.username().toStdString() + " (" + std::to_string(n) + " session(s) ended)");
 }
 
@@ -743,6 +745,7 @@ void ConsoleController::unbanUser(const QStringList& args) {
         log("[ERR] Could not unban " + u.username().toStdString());
         return;
     }
+    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberUnban, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
     log("[INFO] Unbanned " + u.username().toStdString());
 }
 
@@ -784,6 +787,8 @@ void ConsoleController::changeRole(const QString& who, const QString& roleName, 
 
     syncRolesToLiveClients(ctx_, id);
     RoleHandler::announceRoleChange(ctx_);
+    recordAudit(ctx_, model::kAuditConsole, give ? model::audit::MemberRoleAdd : model::audit::MemberRoleRemove,
+                model::AuditTarget::User, id, { {"role", QJsonObject{ {"id", QString::number(role->id)}, {"name", role->name} }} });
     log("[INFO] " + u.username().toStdString() + (give ? " now has " : " no longer has ") + role->name.toStdString());
 }
 
@@ -800,6 +805,7 @@ void ConsoleController::setOwner(const QStringList& args) {
     if (previous != 0) syncRolesToLiveClients(ctx_, previous);
     syncRolesToLiveClients(ctx_, static_cast<uint64_t>(u.userId()));
     RoleHandler::announceRoleChange(ctx_);
+    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberOwner, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
     log("[INFO] " + u.username().toStdString() + " is now the owner");
 }
 
@@ -815,6 +821,7 @@ void ConsoleController::forcePasswordChange(const QStringList& args) {
     // The flag is read into the session at login, so live sessions would
     // carry on unaffected. Ending them sends the user through the gate.
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "KICKED_BY_ADMIN");
+    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberForcePassword, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
     log("[INFO] " + u.username().toStdString() + " must change password at next login ("
         + std::to_string(n) + " session(s) ended)");
 }
@@ -944,6 +951,7 @@ void ConsoleController::generateInvite(const QStringList& args) {
         if (!isNumber || hours < 1 || hours > 720) { log("[ERR] Usage: /invite [hours 1-720]"); return; }
     }
     QString code = inviteCodeService.generate(hours);
+    recordAudit(ctx_, model::kAuditConsole, model::audit::InviteCreate, model::AuditTarget::Invite, 0, { {"hours", hours} });
     log("[INVITE] Generated one-time code: " + code.toStdString()
         + " (valid " + std::to_string(hours) + "h)");
 }
@@ -978,6 +986,7 @@ void ConsoleController::revokeInvite(const QStringList& args) {
         log("[ERR] No unused code " + code.toStdString());
         return;
     }
+    recordAudit(ctx_, model::kAuditConsole, model::audit::InviteRevoke, model::AuditTarget::Invite, 0);
     log("[INFO] Revoked invite code " + code.toStdString());
 }
 

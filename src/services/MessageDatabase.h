@@ -258,6 +258,16 @@ namespace synapsys::services {
         };
 
         /**
+         * @struct LayoutMove
+         * @brief A channel a layout put into another category.
+         */
+        struct LayoutMove {
+            uint64_t channel = 0; ///< The channel.
+            uint64_t from = 0;    ///< The category it was in.
+            uint64_t to = 0;      ///< The one it is in now.
+        };
+
+        /**
          * @brief Puts the categories and channels in a new order, moving channels between categories.
          *
          * What the layout names comes first, in its order. A category it
@@ -268,9 +278,20 @@ namespace synapsys::services {
          *
          * @param layout The categories in order, each with its channels.
          * @param error Set to a short reason when refused.
+         * @param moves Filled with the channels that changed category, if given.
+         * @param reordered Set to whether anything else changed place, if given.
          * @return false, with nothing written, if an id is unknown or named twice.
          */
-        bool applyLayout(const std::vector<LayoutCategory>& layout, QString& error);
+        bool applyLayout(const std::vector<LayoutCategory>& layout, QString& error,
+                         std::vector<LayoutMove>* moves = nullptr, bool* reordered = nullptr);
+
+        /**
+         * @brief The name of a channel or category.
+         * @param id The item.
+         * @param isCategory True for a category.
+         * @return Its name, empty if there is no such item.
+         */
+        QString itemName(uint64_t id, bool isCategory);
 
         /**
          * @return Default channel ID.

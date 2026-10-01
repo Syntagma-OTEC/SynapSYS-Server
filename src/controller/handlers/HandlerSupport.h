@@ -18,6 +18,7 @@
 #include "../../model/ServerContext.h"
 #include "src/model/Role.h"
 
+#include <QJsonObject>
 #include <QString>
 
 using synapsys::model::ServerContext;
@@ -187,6 +188,25 @@ namespace synapsys::controller {
      */
     bool deleteAccount(ServerContext& ctx, const model::User& user, const AccountDeletion& options,
                        SocketType requesterSocket = -1);
+
+    /**
+     * @brief Records something done to the server in the audit log.
+     *
+     * Called once it has taken effect. Never stands in the way of it: a
+     * write that fails is reported in the server log and the action stands.
+     * Entries older than AUDIT_LOG_DAYS (90 by default) are cleared out now
+     * and then on the way.
+     *
+     * @param ctx The server's shared state and services.
+     * @param actorId Who did it; model::kAuditConsole for the console.
+     * @param action One of model::auditActions().
+     * @param kind What it was done to.
+     * @param targetId Its id, or 0.
+     * @param details What changed. Ids and names of channels, categories and
+     *        roles only: never a username, which is sealed where this is not.
+     */
+    void recordAudit(ServerContext& ctx, uint64_t actorId, const QString& action, model::AuditTarget kind,
+               uint64_t targetId, const QJsonObject& details = {});
 
     /** @brief Longest channel message content accepted, in UTF-16 units. */
     /**

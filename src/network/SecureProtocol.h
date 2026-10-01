@@ -109,6 +109,8 @@
 #define MAGIC_ROLE_LIST                  0x100B0002  // server -> client, {roles: [RoleDef...]}
 #define MAGIC_INVITE_CREATE              0x000B0003  // client -> server, {hours}
 #define MAGIC_INVITE_CREATE_RESPONSE     0x100B0003  // server -> client, {code, expiresAt} or {error}
+#define MAGIC_AUDIT_LOG_REQUEST          0x000B0004  // client -> server, {ref?, before?, limit?, group?, action?, actorId?}; View Audit Log only
+#define MAGIC_AUDIT_LOG_RESPONSE         0x100B0004  // server -> client, {ref, entries: [...], hasMore} or {ref, error}
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
