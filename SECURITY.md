@@ -157,7 +157,7 @@ The indirection matters: the password wraps the master key, and the master key
 seals everything else. Changing your password rewrites only the vault file.
 
 The account id in these names is the server's to choose. A vault records the
-server it belongs to, by its identity key, the first time it is opened, and is
+server it belongs to, by its identity key, when it is made, and is
 opened, set aside or deleted only for that server: a server cannot reach the
 direct messages this device keeps for an account on another.
 
@@ -231,13 +231,12 @@ Messages in **ephemeral mode** are never written to disk — they exist only in
 memory for the lifetime of the session. That means "not persisted", not
 "cryptographically unrecoverable from RAM".
 
-A direct conversation starts with its history saved, or ephemeral if that is
-what was asked for: from its very first message, on both sides. **Switching
+A direct conversation starts with its history saved, on both sides. **Switching
 history on or off mid-conversation takes both people.** One asks,
 the other agrees or declines; neither can change it alone. The request, the
 answer and the switch itself travel as messages inside the conversation's own
-end-to-end encryption, so the server can neither read nor forge them and only
-ever learns the mode a conversation started in. Each direction switches at a
+end-to-end encryption, so the server can neither read nor forge them, nor tell
+whether a conversation keeps its history. Each direction switches at a
 marker in its own stream of messages. Whatever happens to those markers, every
 message carries its sender's word on whether it is kept, sealed with it, and
 is kept by the other side only if the sender keeps it and that side agreed:
@@ -246,8 +245,7 @@ that has not agreed keeps nothing of the other's. If the two disagree, the
 conversation says so. What was
 already saved stays when history is turned off, and turning it back on does
 not bring back what was said while it was off. The history file records that
-a switch happened, and when, so the gap still shows after a restart; while a
-conversation has been ephemeral from its start, nothing at all is written.
+a switch happened, and when, so the gap still shows after a restart.
 
 **Exporting** saves a conversation's saved history as one HTML file wherever
 you choose, images included; files and videos are named, not included. That

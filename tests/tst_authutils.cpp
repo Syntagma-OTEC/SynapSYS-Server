@@ -2,8 +2,8 @@
  * @file tst_authutils.cpp
  * @brief Argon2 password storage.
  *
- * The client sends SHA-256(password) as the transport credential; the server
- * stretches that with Argon2id before storage. These tests pin the two
+ * The client sends a login credential derived from the password (see
+ * LoginCredential.h); the server stretches that with Argon2id before storage. These tests pin the two
  * properties that matter if the user table ever leaks: the stored value is
  * salted (so identical passwords do not produce identical rows) and it is a
  * real Argon2id digest rather than something cheaper.

@@ -66,7 +66,7 @@ void MessageController::purgeOrphanedMessages() {
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(orphans);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
-              << orphans.size() << " deleted channel(s)\n";
+              << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
 
 void MessageController::refreshChannelCache() {

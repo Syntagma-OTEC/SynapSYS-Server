@@ -112,18 +112,15 @@ namespace synapsys::services {
          * @brief Forgets which codes an account was registered with.
          *
          * For a deleted account. The code stays used; only the link to the
-         * account goes. Files from before ids were recorded hold the name, so
-         * that is matched too.
+         * account goes.
          *
          * @param userId The account's user id.
-         * @param username Its name, for entries that recorded one.
          */
-        void forgetUser(const QString& userId, const QString& username) {
+        void forgetUser(const QString& userId) {
             std::lock_guard<std::mutex> lock(mutex_);
             bool changed = false;
             for (auto& ic : codes_) {
-                if (ic.usedBy.isEmpty()) continue;
-                if (ic.usedBy != userId && (username.isEmpty() || ic.usedBy != username)) continue;
+                if (ic.usedBy.isEmpty() || ic.usedBy != userId) continue;
                 ic.usedBy.clear();
                 changed = true;
             }

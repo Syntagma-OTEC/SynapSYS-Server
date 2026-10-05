@@ -41,11 +41,11 @@
 #define MAGIC_SERVER_INFO               0x10000001  // server -> client, {identityKey, signature, serverName, icon}
 
 // --- Auth (0x01) ------------------------------------------------------------
-#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password, legacyPassword?, salt?}; see LoginCredential.h
+#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password}; see LoginCredential.h
 #define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client
 #define MAGIC_LOGOUT                    0x00010002  // client -> server
 #define MAGIC_LOGIN_SALT                0x00010003  // client -> server, before login: {username}
-#define MAGIC_LOGIN_SALT_RESPONSE       0x10010003  // server -> client, {salt, scheme}; a name nobody has gets a salt too
+#define MAGIC_LOGIN_SALT_RESPONSE       0x10010003  // server -> client, {salt}; a name nobody has gets a salt too
 
 // --- Registration (0x02) -----------------------------------------------------
 #define MAGIC_REGISTER                  0x00020001  // client -> server
@@ -140,7 +140,7 @@
 #define MAGIC_RECOVERY_PROVISION_RESPONSE 0x10AA0003 // server -> client, {status} or {error}
 
 // --- Recovery: backup code flow (0xBB) -----------------------------------------------
-#define MAGIC_BACKUP_RECOVERY            0x00BB0001  // client -> server, {accountId, verifier | code, newPassword, newSalt}
+#define MAGIC_BACKUP_RECOVERY            0x00BB0001  // client -> server, {accountId, verifier, newPassword, newSalt}
 #define MAGIC_BACKUP_RECOVERY_RESPONSE   0x10BB0001  // server -> client
 #define MAGIC_BACKUP_REGENERATE          0x00BB0002  // client -> server, authenticated: the verifiers of a fresh set
 #define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, {status} or {error}
@@ -168,7 +168,7 @@
 // Direct messages
 #define MAGIC_DM_MESSAGE_SEND             0x00EE0008  // client -> server
 #define MAGIC_DM_MESSAGE_RECEIVE          0x10EE0008  // server -> recipient
-#define MAGIC_DM_MESSAGE_SEND_RESPONSE    0x10EE0009  // server -> sender, delivery ack (was 0x00.., fixed direction)
+#define MAGIC_DM_MESSAGE_SEND_RESPONSE    0x10EE0009  // server -> sender, delivery ack
 #define MAGIC_DM_MAILBOX_PREF_UPDATE      0x00EE000A  // client -> server
 
 // DM session lifecycle
@@ -177,11 +177,9 @@
 #define MAGIC_DM_REQUEST_REJECT           0x00EE000D  // client -> server, reject an incoming DM request
 #define MAGIC_DM_SESSION_END              0x00EE000E  // client -> server, close a DM session
 
-// DM message edit/delete
+// DM message edit (a deletion is sealed inside the conversation, see DmControl.h)
 #define MAGIC_DM_MESSAGE_EDIT             0x00EE000F  // client -> server
 #define MAGIC_DM_MESSAGE_EDIT_RECEIVE     0x10EE000F  // server -> recipient
-#define MAGIC_DM_MESSAGE_DELETE           0x00EE0010  // client -> server
-#define MAGIC_DM_MESSAGE_DELETE_RECEIVE   0x10EE0010  // server -> recipient
 
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients

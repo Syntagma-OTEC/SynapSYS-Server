@@ -11,11 +11,10 @@
  *          its own and relies on the AEAD and X25519 layers around it for
  *          confidentiality and integrity.
  *
- * v7 masks the nonce with a key-only keystream and emits it as two ordinary
- * code points at the front of the ciphertext, rather than the eight literal
- * ASCII hex characters earlier versions used. That only stops the nonce from
+ * The nonce is masked with a key-only keystream and emitted as two ordinary
+ * code points at the front of the ciphertext. That only stops the nonce from
  * looking like a nonce; anyone with the algorithm and the key still recovers
- * it. Not wire-compatible with v6 or earlier.
+ * it.
  *
  * The dense-index helpers, the SplitMix64 rotor PRNG and the Unicode range
  * constants live in NCCrypt.cpp, since nothing outside that file uses them.

@@ -1,37 +1,19 @@
 /**
-* @file SchemaMigrations.h
+ * @file SchemaMigrations.h
  * @brief Ordered, versioned schema changes applied at server startup.
  * @author SashexSRB
  *
- * Replaces the previous approach, where initializeDatabase() issued a fixed
- * set of CREATE TABLE IF NOT EXISTS statements and the header told you to drop
- * the database if the schema had changed. That is viable exactly until someone
- * other than you is running an instance with data in it.
- *
  * Each migration is applied once, in version order, and recorded in the
- * schema_version table. See UserDatabase::runMigrations() for the runner and
- * for what happens when one fails partway.
+ * schema_version table. The first is the baseline: the whole schema as it
+ * stands. See UserDatabase::runMigrations() for the runner and for what
+ * happens when one fails partway.
  */
 
 #pragma once
 
-#include <string>
 #include <vector>
 
-class QSqlDatabase;
-
 namespace synapsys::services {
-
-    class FieldCipher;
-
-    /**
-     * @brief A migration step that needs code rather than SQL.
-     * @param db The migrating connection.
-     * @param cipher The users table's field cipher.
-     * @param error Set to why it failed.
-     * @return false on failure; the migration is then not recorded.
-     */
-    using MigrationTransform = bool (*)(QSqlDatabase& db, const FieldCipher& cipher, std::string& error);
 
     /**
      * @struct Migration
@@ -40,20 +22,24 @@ namespace synapsys::services {
      * Statements are applied in sequence. MySQL/MariaDB implicitly commits on
      * DDL, so a Migration is NOT atomic: if statement three of five fails, the
      * first two have already taken effect and cannot be undone.
-     *
-     * A transform, where there is one, runs after the statements, for changes
-     * SQL cannot make such as sealing values under a key the database never
-     * sees. Like the statements it must be safe to run again.
      */
     struct Migration {
-        int version;                        ///< Strictly ascending, starting at 1.
+        int version;                        ///< Strictly ascending.
         const char* name;                   ///< Short description, stored for the audit trail.
         std::vector<const char*> statements;///< Applied in order. Must each be idempotent.
-        MigrationTransform transform = nullptr; ///< Runs after the statements, if set.
     };
 
     /**
-     * @brief Every migration, ascending by version.
+     * @brief The baseline's version.
+     *
+     * A database recorded at kBaselineVersion - 1 holds the same schema with
+     * one column more, which the baseline drops; one recorded lower than that
+     * is refused. See UserDatabase::runMigrations().
+     */
+    inline constexpr int kBaselineVersion = 15;
+
+    /**
+     * @brief Every migration, ascending by version, the baseline first.
      *
      * Append only. Never edit a migration that has run against a real
      * database - deployed instances have already recorded it and will not

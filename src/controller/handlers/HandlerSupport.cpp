@@ -180,7 +180,7 @@ namespace synapsys::controller {
             return false;
         }
         ctx.roles.forgetUser(userId);
-        ctx.services.invites.forgetUser(QString::number(userId), user.username());
+        ctx.services.invites.forgetUser(QString::number(userId));
 
         for (const QString& channelId : changedChannels) {
             if (channelId.isEmpty()) continue;

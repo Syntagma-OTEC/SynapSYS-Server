@@ -260,23 +260,17 @@ namespace synapsys::services {
          */
         bool deactivateUser(const qint64& userId);
 
-        /** @brief What a client is told to derive its login credential with. */
-        struct LoginSalt {
-            QString salt;     ///< 32 hex characters.
-            int scheme = 2;   ///< 1 while the account still has the SHA-256 of its password; see User::passwordScheme().
-        };
-
         /**
          * @brief The salt a login by @p username is derived with.
          *
          * A name no active account has gets a salt too, the same one every
          * time, from the keyed name index: the answer does not say whether
-         * the account exists. A scheme-1 account has no salt yet and gets
-         * that same kind of salt, which it keeps once it logs in with it.
+         * the account exists.
          *
          * @param username The name as typed.
+         * @return 32 hex characters.
          */
-        LoginSalt loginSaltFor(const QString& username);
+        QString loginSaltFor(const QString& username);
 
         /**
          * @brief What is stored for one backup code: a hash of its verifier.
@@ -303,20 +297,6 @@ namespace synapsys::services {
         bool verifyAndConsumeBackupCode(const QString& accountId, const QString& verifierHex);
 
         /**
-         * @brief Checks a code from before verifiers, which the server made
-         *        and stored under Argon2, and spends it.
-         *
-         * The Argon2 checks run outside the transaction, through the hash
-         * gate, and the code is spent only if it is still there afterwards.
-         *
-         * @param accountId The account being recovered.
-         * @param code The code as it was issued, XXXXX-XXXXX.
-         * @return true if it matched an unspent code, which is now spent.
-         * @throws synapsys::auth_detail::HashGateBusy if no hashing slot came free.
-         */
-        bool verifyAndConsumeLegacyBackupCode(const QString& accountId, const QString& code);
-
-        /**
          * @brief Replaces every backup code for @p userId with the codes behind @p verifiers.
          *
          * Used and unused codes alike are discarded: issuing a new set
@@ -338,20 +318,6 @@ namespace synapsys::services {
          */
         bool provisionRecovery(uint64_t userId, const QString& publicKeyHex, const QString& saltHex,
                                const QStringList& verifiers);
-
-        /**
-         * @brief Moves a scheme-1 account to the login credential.
-         *
-         * Only if the account is still scheme 1 with @p oldHash: a password
-         * set meanwhile is not overwritten with the one just checked.
-         *
-         * @param userId The account.
-         * @param oldHash The stored hash the legacy password was checked against.
-         * @param newHash Argon2 over the credential.
-         * @param saltHex The salt the credential was derived with.
-         * @return true if the row was changed.
-         */
-        bool upgradeCredential(uint64_t userId, const QString& oldHash, const QString& newHash, const QString& saltHex);
 
         /**
          * @brief Sets a new credential, as a recovery does.
@@ -425,20 +391,6 @@ namespace synapsys::services {
          */
 
         bool setMustChangePassword(uint64_t userId, bool value);
-
-        /**
-         * @brief Gives every account still holding an oversized still avatar the one passed in.
-         *
-         * Accounts used to start with the default picture as it lay on disk,
-         * well over what an upload may be and what clients take, so nobody
-         * else ever saw it. Every still avatar uploaded since is a PNG of at
-         * most @p maxStillBase64; one larger is that old default.
-         *
-         * @param replacement The default as it is now made, base64.
-         * @param maxStillBase64 The largest a still avatar may be.
-         * @return How many accounts were changed; -1 on failure.
-         */
-        int replaceOversizedStillAvatars(const QString& replacement, qsizetype maxStillBase64);
 
 
         /**

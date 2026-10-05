@@ -8,7 +8,6 @@
 #include <sodium.h>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QRegularExpression>
 
 namespace synapsys::controller {
 
@@ -191,15 +190,10 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     QString accountId       = obj["accountId"].toString().trimmed().toUpper();
     // The code itself stays on the device; this is its verifier.
     const QString verifier  = obj["verifier"].toString().trimmed().toLower();
-    // Or one of the codes this server made itself before verifiers, XXXXX-XXXXX.
-    const QString legacyCode = obj["code"].toString().trimmed().toUpper();
     QString newPasswordHash = obj["newPassword"].toString().trimmed();
     const QString newSalt   = obj["newSalt"].toString().trimmed().toLower();
 
-    static const QRegularExpression legacyShape(QStringLiteral("\\A[A-Z2-7]{5}-[A-Z2-7]{5}\\z"));
-    const bool byVerifier = !UserDatabase::backupCodeDigest(verifier).isEmpty();
-    const bool byLegacy   = !byVerifier && legacyShape.match(legacyCode).hasMatch();
-    if (!isAccountId(accountId) || (!byVerifier && !byLegacy) || !isTransportHash(newPasswordHash)
+    if (!isAccountId(accountId) || UserDatabase::backupCodeDigest(verifier).isEmpty() || !isTransportHash(newPasswordHash)
         || !synapsys::auth::isLoginSalt(newSalt)) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
@@ -217,9 +211,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     }
 
     // Same answer for an unknown account and a wrong code.
-    const bool spent = byVerifier ? ctx.userDatabase.verifyAndConsumeBackupCode(accountId, verifier)
-                                  : ctx.userDatabase.verifyAndConsumeLegacyBackupCode(accountId, legacyCode);
-    if (!spent) {
+    if (!ctx.userDatabase.verifyAndConsumeBackupCode(accountId, verifier)) {
         ctx.services.recoveryLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
         return;

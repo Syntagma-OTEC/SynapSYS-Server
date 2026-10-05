@@ -145,8 +145,8 @@ hierarchy below, and it is the way to hand the owner role on.
 
 ## Roles and permissions
 
-Discord-style: every account holds `@everyone` plus any roles it has been given,
-and its permissions are the union of theirs.
+Every account holds `@everyone` plus any roles it has been given, and its
+permissions are the union of theirs.
 
 - **Owner** is held by exactly one account and holds every permission. Nobody
   can act on the owner, and the role cannot be given away from the client — only
@@ -154,10 +154,8 @@ and its permissions are the union of theirs.
   it changes.
 - **@everyone** is every account. Only its permissions can be edited; the
   default is view channels, send messages and attach files.
-- **Administrator** and **Moderator** are seeded on first start (and, on an
-  upgrade from before roles, from the old `users.role` column, where the oldest
-  administrator became the owner; that column is gone since). They are ordinary
-  roles after that: edit, reorder or delete them.
+- **Administrator** and **Moderator** are seeded on first start. They are
+  ordinary roles after that: edit, reorder or delete them.
 
 Server-wide permissions: Administrator (everything, and channel overwrites stop
 applying), Manage Roles, Manage Channels, Manage Permissions, Create Invites,
@@ -177,17 +175,15 @@ convenience.
 
 ## Operating notes
 
-**Schema migrations** run at startup, in order, recorded in `schema_version`.
-Existing databases adopt the baseline with no manual step. Migrations are not
-atomic — MariaDB commits DDL implicitly — so if one fails the server refuses to
-start rather than serve a half-migrated schema. Back up before upgrading.
+**Schema migrations** run at startup, in order, recorded in `schema_version`;
+the first is the whole schema. Migrations are not atomic — MariaDB commits DDL
+implicitly — so if one fails the server refuses to start rather than serve a
+half-migrated schema. Back up before upgrading.
 
-**Upgrading to encrypted usernames.** A server from before `DATA_KEY_B64` will
-not start until it has one: run `./idKeygen --data-key`, which prints only
-the data key and leaves the identity alone, and add the line to `.env`. On the
-next start migration 8 encrypts every existing username and bio in place, and
-migration 9 drops the old `users.role` column. Back up first; after that the
-database is only readable with the key.
+**The data key.** Usernames, bios, statuses and recovery salts are encrypted
+under `DATA_KEY_B64`, and the server will not start without it. `./idKeygen
+--data-key` prints a new one without touching the identity. Back it up with
+the database: without it the database cannot be read.
 
 **Deleting accounts.** An account holder can delete their own account from
 Settings → Profile & Settings → Security, choosing whether their channel
@@ -198,9 +194,9 @@ database holds about it goes. What stays is listed in SECURITY.md.
 
 **Deleting channels.** A deleted channel takes its messages and their files
 with it, and a deleted category takes every channel in it. The default
-channel and its category are refused. At startup, messages whose channel no
-longer exists, left by servers from before this, are removed and counted in
-the log.
+channel and its category are refused. The channel and its messages live in
+different databases, so a server stopped between the two can leave messages
+behind; they are removed at the next start and counted in the log.
 
 **Presence broadcasts scale poorly.** The full roster is sent to every client
 on every join, leave and profile or role change. It carries each account's

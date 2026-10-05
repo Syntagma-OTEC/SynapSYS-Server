@@ -2,7 +2,7 @@
  * @file tst_fieldcipher.cpp
  * @brief Sealing of the users table's personal columns.
  *
- * What the migration and every read depend on: a value opens only where it
+ * What every write and read depend on: a value opens only where it
  * was sealed, under the key it was sealed with, and the username index is
  * stable, case-blind and keyed.
  */

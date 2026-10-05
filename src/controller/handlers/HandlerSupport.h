@@ -227,8 +227,7 @@ namespace synapsys::controller {
      * @brief Whether a string is a login credential as the client makes them.
      *
      * 32 bytes as lowercase hex, and nothing else: the credential of
-     * LoginCredential.h, or the SHA-256 that accounts from before it were
-     * stored under. What is stored was hashed over exactly that shape, so
+     * LoginCredential.h. What is stored was hashed over exactly that shape, so
      * anything else could never match, and a ten-megabyte "password" is
      * refused before it is looked at.
      */

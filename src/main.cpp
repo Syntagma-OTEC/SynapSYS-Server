@@ -129,7 +129,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Checked here rather than left to the database to throw, so a server
-    // upgraded without the key says what to do instead of aborting.
+    // started without the key says what to do instead of aborting.
     try {
         synapsys::services::FieldCipher::fromEnvironment();
     } catch (const std::exception& e) {

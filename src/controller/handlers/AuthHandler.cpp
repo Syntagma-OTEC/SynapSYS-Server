@@ -180,8 +180,7 @@ void AuthHandler::handleLoginSalt(const std::string& message, SocketType clientS
         return;
     }
 
-    const UserDatabase::LoginSalt answer = ctx.userDatabase.loginSaltFor(username);
-    secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_SALT_RESPONSE, 0, {{"salt", answer.salt}, {"scheme", answer.scheme}});
+    secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_SALT_RESPONSE, 0, {{"salt", ctx.userDatabase.loginSaltFor(username)}});
 }
 
 bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocket, const QString& peerIp,
@@ -204,10 +203,6 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     QJsonObject obj = doc.object();
     QString username = obj["username"].toString().trimmed();
     QString passwordHash = obj["password"].toString().trimmed();
-    // Only for an account still on scheme 1: the SHA-256 of the password it
-    // was stored under, and the salt the credential above was derived with.
-    const QString legacyHash = obj["legacyPassword"].toString().trimmed();
-    const QString loginSalt  = obj["salt"].toString().trimmed().toLower();
 
     if (username.isEmpty() || passwordHash.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
@@ -257,39 +252,14 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         }
         storedUser = ctx.userDatabase.getUser(0, username.toStdString());
         const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
-        // An account from before the credential was bound to the server is
-        // checked once against the SHA-256 it was stored under, and keeps
-        // the credential from then on. That it is such an account the salt
-        // answer has already said.
-        const bool legacy = known && storedUser.passwordScheme() == 1;
         static const std::string decoyHash = hashPassword(std::string());
-        bool valid = false;
-        if (legacy) {
-            valid = isTransportHash(legacyHash) && synapsys::auth::isLoginSalt(loginSalt)
-                    && validateUser(legacyHash.toStdString(), storedUser.hashedPassword().toStdString());
-        } else {
-            valid = validateUser(passwordHash.toStdString(),
-                                 known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
-        }
+        const bool valid = validateUser(passwordHash.toStdString(),
+                                        known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
         if (!valid) {
             ctx.services.loginLimiter.recordFailure(limiterKey);
             ctx.services.loginIpLimiter.recordFailure(peerIp);
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
             return false;
-        }
-
-        if (legacy) {
-            const QString upgraded = QString::fromStdString(hashPassword(passwordHash.toStdString()));
-            if (!ctx.userDatabase.upgradeCredential(static_cast<uint64_t>(storedUser.userId()),
-                                                    storedUser.hashedPassword(), upgraded, loginSalt)) {
-                // Changed meanwhile, by a recovery or a password change:
-                // what was just checked is no longer the account's.
-                secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
-                return false;
-            }
-            storedUser.setHashedPassword(upgraded);
-            storedUser.setLoginSalt(loginSalt);
-            storedUser.setPasswordScheme(2);
         }
 
         // The account's own budget is cleared by its holder logging in; the
@@ -481,7 +451,6 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         storedCodes
     );
     user.setLoginSalt(loginSalt);
-    user.setPasswordScheme(2);
 
     if (ctx.userDatabase.insertUser(user)) {
         // Store recovery public key
@@ -803,7 +772,7 @@ void AuthHandler::handleAccountDelete(const std::string& message, SocketType cli
     options.removeMessages = obj.value("removeMessages").toBool(false);
     options.removeMetadata = obj.value("removeMetadata").toBool(false);
 
-    // Read fresh, for the name the invite file may still hold from before ids.
+    // Read fresh: deleteAccount works from the stored record, not the session's copy.
     const User account = ctx.userDatabase.getUser(userId);
     if (account.userId() == 0 || !deleteAccount(ctx, account, options, clientSocket)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});

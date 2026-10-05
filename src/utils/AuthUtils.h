@@ -2,9 +2,8 @@
  * @file AuthUtils.h
  * @brief Server-side authentication utilities.
  *
- * Receives login credentials from the client (see LoginCredential.h, or
- * for accounts from before it the SHA-256 of the password) and applies
- * Argon2 before storage. Verification re-applies Argon2 against the
+ * Receives login credentials from the client (see LoginCredential.h) and
+ * applies Argon2 before storage. Verification re-applies Argon2 against the
  * stored hash. The server never sees the raw plaintext password.
  *
  * Every Argon2 computation costs MEMLIMIT_MODERATE of memory and a good

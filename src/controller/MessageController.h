@@ -66,8 +66,10 @@ namespace synapsys::controller {
         /**
          * @brief Deletes messages, and their files, whose channel is gone.
          *
-         * Run once at startup, for what servers from before channel
-         * deletion took the messages along left in the database.
+         * Run once at startup. Deleting a channel deletes its messages too,
+         * but not in one transaction with the channel, across two
+         * databases: a server stopped between the two leaves them, and this
+         * is where they go.
          */
         void purgeOrphanedMessages();
 

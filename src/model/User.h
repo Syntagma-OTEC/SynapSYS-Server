@@ -23,11 +23,7 @@ namespace synapsys::model {
      * @brief One account, as the database holds it and as it crosses the wire.
      *
      * There is one identifier, userId. The table is keyed on it and nothing
-     * else; an account_id exists but is a separate, user-facing string. A
-     * second id() used to sit alongside userId() holding - depending on where
-     * the record came from - either the same number or zero, which is the kind
-     * of thing that works right up until someone passes the wrong one to a
-     * DELETE.
+     * else; an account_id exists but is a separate, user-facing string.
      */
     class User {
     public:
@@ -53,8 +49,8 @@ namespace synapsys::model {
          * profile_picture_hash column, and the client's on-disk store. Hashing
          * the base64 rather than the decoded bytes is deliberate - it is what
          * MariaDB's SHA2(profile_picture, 256) computes over the same column,
-         * so the backfill in migration 2 and this function agree without the
-         * server having to decode anything.
+         * so the database and this function agree without the server having
+         * to decode anything.
          */
         static QString avatarHashOf(const QString& base64) {
             if (base64.isEmpty()) return {};
@@ -117,14 +113,8 @@ namespace synapsys::model {
         /** @return The stored Argon2 hash. Never sent to a client. */
         QString     hashedPassword() const { return hashedPassword_; }
 
-        /** @return The salt the login credential is derived with, as hex; empty for scheme 1. */
+        /** @return The salt the login credential is derived with, as hex. */
         QString     loginSalt()      const { return loginSalt_; }
-
-        /**
-         * @return What the stored hash is over: 1 for the SHA-256 of the
-         *         password, from before LoginCredential.h; 2 for the credential.
-         */
-        int         passwordScheme() const { return passwordScheme_; }
 
         /**
          * @return The name of the highest role held, for display.
@@ -198,9 +188,6 @@ namespace synapsys::model {
 
         /** @param v The login salt, as hex. */
         void setLoginSalt(const QString& v)      { loginSalt_ = v; }
-
-        /** @param v What the stored hash is over; see passwordScheme(). */
-        void setPasswordScheme(int v)            { passwordScheme_ = v; }
 
         /** @param v The name of the highest role held. */
         void setRole(const QString& v)           { role_ = v; }
@@ -323,9 +310,6 @@ namespace synapsys::model {
 
         /** @brief The login salt, as hex. */
         QString     loginSalt_;
-
-        /** @brief What the stored hash is over. */
-        int         passwordScheme_ = 2;
 
         /** @brief The name of the highest role held, for display. */
         QString     role_;

@@ -55,10 +55,6 @@ namespace synapsys::controller {
          * @brief Authenticates a client and, on success, pushes the user
          *        record, channel structure and MOTD, and registers the
          *        connection in ServerState.
-         *
-         * An account still on scheme 1 is checked against the SHA-256 sent
-         * as legacyPassword, and stores the credential sent with it from
-         * then on.
          */
         bool handleLogin(const std::string& message, SocketType clientSocket, const QString& peerIp,
                          Client& client, SecureLayer* secureLayer);

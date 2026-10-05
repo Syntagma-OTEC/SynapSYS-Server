@@ -111,14 +111,6 @@ int Server::run(QCoreApplication& app) {
               << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
               << "\n";
 
-    // Accounts from before the default picture was made like an upload.
-    {
-        const int replaced = userDatabase_.replaceOversizedStillAvatars(defaultAvatarBase64("assets/user.png"),
-                                                                        kMaxStillAvatarBase64);
-        if (replaced > 0)
-            std::cout << "[INFO] Gave " << replaced << " account(s) the default picture at its proper size.\n";
-    }
-
     std::vector<std::string> bootstrapNotice;
     try {
         bootstrapNotice = bootstrapOwnerIfEmpty();
@@ -127,8 +119,8 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
     if (roles_->ownerId() == 0) {
-        // A database from before roles that never had an administrator. The
-        // server runs, but nobody can manage anything until this is done.
+        // Only if the owner role was taken from everyone from the console.
+        // The server runs, but nobody can manage anything until it is given.
         std::cerr << "[WARN] No account holds the owner role. Give it to one from the console: /owner <username>\n";
     }
 
@@ -336,7 +328,6 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
         true
     );
     owner.setLoginSalt(loginSalt);
-    owner.setPasswordScheme(2);
 
     if (!userDatabase_.insertUser(owner))
         throw std::runtime_error("insert of the owner account failed");

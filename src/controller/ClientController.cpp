@@ -489,7 +489,6 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DM_REQUEST_REJECT:      dm_.handleDmRequestReject(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_DM_SESSION_END:         dm_.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_DM_MESSAGE_EDIT:        dm_.handleDmMessageEdit(messageStr, socket, client, secureLayer.get());               break;
-        case MAGIC_DM_MESSAGE_DELETE:      dm_.handleDmMessageDelete(messageStr, socket, client, secureLayer.get());             break;
 
         case MAGIC_USER_MGMT_ACTION:       handleUserManagementCommand(messageStr);                                              break;
 

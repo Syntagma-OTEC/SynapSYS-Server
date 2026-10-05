@@ -155,15 +155,6 @@ namespace synapsys::controller {
         void handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief Relays a direct-message deletion.
-         * @param message      Decrypted request body.
-         * @param clientSocket Socket the request arrived on.
-         * @param client       This connection's client record.
-         * @param secureLayer  Session crypto, used to reply.
-         */
-        void handleDmMessageDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
-
-        /**
          * @brief Called once after a successful login: pushes the remaining
          *        one-time-prekey count and drains both offline mailboxes.
          *

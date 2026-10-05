@@ -130,10 +130,9 @@ void TestInviteCodeService::forgetUserUnlinksOnlyThatAccount() {
         InviteCodeService svc(path_);
         QCOMPARE(svc.validateAndConsume(svc.generate(), QStringLiteral("1001")), InviteResult::Valid);
         QCOMPARE(svc.validateAndConsume(svc.generate(), QStringLiteral("1002")), InviteResult::Valid);
-        // An entry from before ids were recorded, holding the name.
-        QCOMPARE(svc.validateAndConsume(svc.generate(), QStringLiteral("alice")), InviteResult::Valid);
+        QCOMPARE(svc.validateAndConsume(svc.generate(), QStringLiteral("1001")), InviteResult::Valid);
 
-        svc.forgetUser(QStringLiteral("1001"), QStringLiteral("alice"));
+        svc.forgetUser(QStringLiteral("1001"));
     }
 
     InviteCodeService reader(path_);

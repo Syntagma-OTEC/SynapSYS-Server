@@ -187,7 +187,7 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
     QJsonObject out;
     out["status"]          = "success";
     out["userId"]          = userIdStr;
-    out["dhPublicKey"]     = identity.dhPublicKey;               // hex, matches legacy format
+    out["dhPublicKey"]     = identity.dhPublicKey;               // hex
     out["signPublicKey"]   = identity.signPublicKey;              // base64
     out["timestamp"]       = QString::number(timestampMs);
     out["serverSignature"] = QString::fromLatin1(signature.toBase64());
@@ -407,12 +407,13 @@ void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, Sec
 
     auto pendingControl = ctx.userDatabase.drainDmControlMailbox(userId);
     for (const auto& m : pendingControl) {
-        quint32 magic = MAGIC_DM_REQUEST;
-        if (m.kind == "ACCEPT")      magic = MAGIC_DM_REQUEST_ACCEPT;
+        quint32 magic = 0;
+        if (m.kind == "REQUEST")     magic = MAGIC_DM_REQUEST;
+        else if (m.kind == "ACCEPT") magic = MAGIC_DM_REQUEST_ACCEPT;
         else if (m.kind == "REJECT") magic = MAGIC_DM_REQUEST_REJECT;
         else if (m.kind == "END")    magic = MAGIC_DM_SESSION_END;
         else if (m.kind == "EDIT")   magic = MAGIC_DM_MESSAGE_EDIT_RECEIVE;
-        else if (m.kind == "DELETE") magic = MAGIC_DM_MESSAGE_DELETE_RECEIVE;
+        if (magic == 0) continue;   // a kind this server no longer queues
         secureLayer->sendSecure(clientSocket, magic, 0, m.payload);
     }
 
@@ -606,31 +607,6 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
     relayPayload["msgNum"]     = QString::number(static_cast<quint32>(obj["msgNum"].toString().toUInt()));
 
     relayOrQueueDmControl(toUserId, fromUserId, "EDIT", MAGIC_DM_MESSAGE_EDIT_RECEIVE, relayPayload);
-}
-
-void DMHandler::handleDmMessageDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
-
-    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-    if (doc.isNull() || !doc.isObject()) return;
-    QJsonObject obj = doc.object();
-
-    QString toUserIdStr = obj["toUserId"].toString().trimmed();
-    QString messageId   = obj["messageId"].toString().trimmed();
-
-    bool ok = false;
-    uint64_t toUserId = toUserIdStr.toULongLong(&ok);
-    if (!ok || toUserId == 0 || messageId.isEmpty() || messageId.size() > 32) return;
-
-    uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
-    if (dmMessageWait(ctx, client) != 0) return;
-    if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
-
-    QJsonObject relayPayload;
-    relayPayload["fromUserId"] = QString::number(fromUserId);
-    relayPayload["messageId"]  = messageId;
-
-    relayOrQueueDmControl(toUserId, fromUserId, "DELETE", MAGIC_DM_MESSAGE_DELETE_RECEIVE, relayPayload);
 }
 
 } // namespace synapsys::controller
