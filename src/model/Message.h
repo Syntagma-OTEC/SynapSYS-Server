@@ -61,6 +61,16 @@ namespace synapsys::model {
         /** @return When the message was sent. */
         QDateTime timestamp() const { return timestamp_; }
 
+        /**
+         * @brief When this device had the message, in milliseconds; 0 if it was not noted.
+         *
+         * What a direct conversation is kept in order by. timestamp() is the
+         * sender's clock, sealed with the message, which says when it was
+         * written but can be off by any amount; the order things reached
+         * this device in is the order they were seen in. Never sent.
+         */
+        qint64 arrivedAtMs() const { return arrivedAtMs_; }
+
         /** @return The channel it belongs to, empty for none. */
         QString channelId() const { return channelId_; }
 
@@ -97,6 +107,9 @@ namespace synapsys::model {
 
         /** @param id The server-assigned message id. */
         void setId(const QString& id)           { id_ = id; }
+
+        /** @brief See arrivedAtMs(). */
+        void setArrivedAtMs(qint64 ms)          { arrivedAtMs_ = ms; }
 
         /** @param id The author's user id. */
         void setUserId(const uint64_t id)       { userId_ = id; }
@@ -211,10 +224,9 @@ namespace synapsys::model {
          * @return A string in the format "username - dd.MM.yyyy at HH:mm: content"
          */
         QString toFormattedString() const {
+            // One call: a name holding "%3" must not pull the content into its place.
             return QString("%1 - %2: %3")
-                    .arg(username_)
-                    .arg(timestamp_.toString("dd.MM.yyyy 'at' HH:mm"))
-                    .arg(content_);
+                    .arg(username_, timestamp_.toString("dd.MM.yyyy 'at' HH:mm"), content_);
         }
 
     private:
@@ -232,6 +244,9 @@ namespace synapsys::model {
 
         /** @brief When the message was sent. */
         QDateTime timestamp_;
+
+        /** @brief See arrivedAtMs(). */
+        qint64 arrivedAtMs_ = 0;
 
         /** @brief Channel it belongs to, empty for none. */
         QString channelId_;
