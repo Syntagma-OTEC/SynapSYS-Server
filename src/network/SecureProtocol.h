@@ -121,6 +121,13 @@
 #define MAGIC_AUDIT_LOG_REQUEST          0x000B0004  // client -> server, {ref?, before?, limit?, group?, action?, actorId?}; View Audit Log only
 #define MAGIC_AUDIT_LOG_RESPONSE         0x100B0004  // server -> client, {ref, entries: [...], hasMore} or {ref, error}
 
+// --- Server settings (0x0C) ------------------------------------------------------
+#define MAGIC_SETTINGS_REQUEST           0x000C0001  // client -> server, administrators: {}
+#define MAGIC_SETTINGS_RESPONSE          0x100C0001  // server -> client, {status, settings: {name: {value, min, max, default}}} or {error}
+#define MAGIC_SETTINGS_UPDATE            0x000C0002  // client -> server, administrators: {name, value}
+#define MAGIC_SETTINGS_UPDATE_RESPONSE   0x100C0002  // server -> client, {status, settings} or {error}
+#define MAGIC_SETTINGS_CHANGED           0x200C0002  // server -> all clients, {limits: {name: value}}
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
@@ -132,6 +139,11 @@
 #define MAGIC_MSG_BULK_MOVE_BROADCAST    0x20CC0004  // server -> clients
 #define MAGIC_MSG_LOOKUP                 0x00CC0005  // client -> server, messages by id, for reply previews
 #define MAGIC_MSG_LOOKUP_RESPONSE        0x10CC0005  // server -> client
+#define MAGIC_PIN_SET                    0x00CC0006  // client -> server, {messageId, pinned}
+#define MAGIC_PIN_SET_RESPONSE           0x10CC0006  // server -> client, {messageId, status} or {messageId, error, max?}
+#define MAGIC_PIN_BROADCAST              0x20CC0006  // server -> clients that see the channel, {channelId, messageId, pinned, pinnedBy?, pinnedAt?}
+#define MAGIC_PIN_LIST                   0x00CC0007  // client -> server, {channelId}
+#define MAGIC_PIN_LIST_RESPONSE          0x10CC0007  // server -> client, {status, channelId, messages, max} or {error}
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID

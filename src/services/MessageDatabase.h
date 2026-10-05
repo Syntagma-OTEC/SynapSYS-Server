@@ -105,6 +105,40 @@ namespace synapsys::services {
         AuthorPurge purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata,
                                 bool hardDelete, uint64_t anonymousId);
 
+        /** @brief What came of asking to pin or unpin a message. */
+        enum class PinResult {
+            Done,      ///< Pinned, or unpinned.
+            Unchanged, ///< It already was.
+            NotFound,  ///< No such message, a withdrawn one, or a notice.
+            Full,      ///< Its channel has as many pins as it may.
+        };
+
+        /**
+         * @brief Pins or unpins a message.
+         * @param messageId The message.
+         * @param pin true to pin, false to unpin.
+         * @param by Who pins it.
+         * @param maxPerChannel How many pins its channel may hold.
+         * @param channelId Set to the channel it is in, when it exists.
+         * @return What happened.
+         */
+        PinResult setPinned(const QString& messageId, bool pin, uint64_t by, int maxPerChannel, QString* channelId);
+
+        /**
+         * @brief The pinned messages of a channel.
+         * @param channelIdStr The channel.
+         * @param limit The most to return.
+         * @return Newest pin first.
+         */
+        std::vector<Message> pinnedMessages(const QString& channelIdStr, int limit);
+
+        /**
+         * @brief Removes the notices about a message, such as that it was pinned.
+         * @param messageId The message they are about.
+         * @return The ids of the notices removed.
+         */
+        std::vector<QString> removeNoticesAbout(const QString& messageId);
+
         /**
          * @brief Moves several messages into one channel.
          * @param items Message id and current channel id, per message.
@@ -326,6 +360,8 @@ namespace synapsys::services {
         QHash<uint64_t, uint64_t> channelCategories();
 
     private:
+        /** @brief Creates the indexes the queries here rely on, if they are not there yet. */
+        void ensureIndexes();
 
         /**
          * @brief Returns the configured database name.

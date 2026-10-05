@@ -681,10 +681,35 @@ bool MessageController::editMessage(const QString& messageId, const QString& new
 }
 
 bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
+    const QString channelId = msgDb.getChannelIdForMessage(messageId);
     if (!msgDb.deleteMessage(messageId, authorUserId, hardDelete)) return false;
     // A soft delete keeps the tombstone, not what it showed.
     attachmentDb.removeForMessages({ messageId.toULongLong() });
+    // A notice about a message that is gone points at nothing: it goes too.
+    for (const QString& notice : msgDb.removeNoticesAbout(messageId))
+        broadcastMessageDelete(QJsonObject{ {"messageId", notice}, {"channelId", channelId}, {"hard", true} });
     return true;
+}
+
+services::MessageDatabase::PinResult MessageController::setPinned(const QString& messageId, bool pin, uint64_t by,
+                                                                  int maxPerChannel, QString* channelId) {
+    return msgDb.setPinned(messageId, pin, by, maxPerChannel, channelId);
+}
+
+std::vector<Message> MessageController::pinnedMessages(const QString& channelId, int limit) {
+    return msgDb.pinnedMessages(channelId, limit);
+}
+
+void MessageController::postPinNotice(const QString& channelId, uint64_t pinner, const QString& pinnerName,
+                                      const QString& messageId) {
+    // No text: what it says is the client's to write, from who and which.
+    Message notice(pinnerName, QString(), channelId);
+    notice.setUserId(pinner);
+    notice.setKind(QStringLiteral("pin"), messageId);
+    const uint64_t id = generateSnowflake();
+    notice.setId(QString::number(id));
+    msgDb.insertMessageWithId(notice, id);
+    broadcastToChannel(QJsonObject{ {"message", notice.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channelId.toULongLong());
 }
 
 QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata, bool hardDelete) {

@@ -8,6 +8,7 @@
 #include <string>
 #include <QJsonObject>
 #include "../network/SecureLayer.h"
+#include "../network/SecureProtocol.h"
 #include "../model/ServerState.h"
 #include "../model/Message.h"
 #include "../services/MessageDatabase.h"
@@ -196,6 +197,14 @@ namespace synapsys::controller {
         QString itemName(uint64_t id, bool isCategory) { return msgDb.itemName(id, isCategory); }
 
         /**
+         * @brief Tells everyone logged in the server's limits, after one changed.
+         * @param limits Setting name to value.
+         */
+        void broadcastLimits(const QJsonObject& limits) {
+            broadcastPayload(QJsonObject{ {"limits", limits} }, MAGIC_SETTINGS_CHANGED);
+        }
+
+        /**
          * @brief The key a channel's messages are encoded under.
          * @param channelId The channel.
          * @return The key.
@@ -262,6 +271,35 @@ namespace synapsys::controller {
         bool editMessage(const QString& messageId,
                  const QString& newContent,
                  uint64_t authorUserId);
+
+        /**
+         * @brief Pins or unpins a message; see MessageDatabase::setPinned().
+         * @param messageId The message.
+         * @param pin true to pin, false to unpin.
+         * @param by Who pins it.
+         * @param maxPerChannel How many pins its channel may hold.
+         * @param channelId Set to the channel it is in.
+         * @return What happened.
+         */
+        services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by,
+                                                       int maxPerChannel, QString* channelId);
+
+        /**
+         * @brief A channel's pinned messages, newest pin first.
+         * @param channelId The channel.
+         * @param limit The most to return.
+         * @return The messages.
+         */
+        std::vector<Message> pinnedMessages(const QString& channelId, int limit);
+
+        /**
+         * @brief Writes the notice that a message was pinned into its channel, and sends it to everyone there.
+         * @param channelId The channel.
+         * @param pinner Who pinned it.
+         * @param pinnerName Their name, as the notice shows it live.
+         * @param messageId The message pinned.
+         */
+        void postPinNotice(const QString& channelId, uint64_t pinner, const QString& pinnerName, const QString& messageId);
 
         /**
          * @brief Deletes a message, or marks it deleted, and with it the files it named.

@@ -96,6 +96,17 @@ namespace synapsys::controller {
         /** @brief Relays a typing indicator to the rest of the channel. */
         void handleTypingStatus(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool isTyping);
 
+        /**
+         * @brief Pins or unpins a message, for those who may pin in its channel.
+         *
+         * Answers on MAGIC_PIN_SET_RESPONSE; a change goes to everyone who
+         * sees the channel, a pin with a notice in it, and into the audit log.
+         */
+        void handlePinSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Lists a channel's pinned messages, for those who see it. */
+        void handlePinList(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;

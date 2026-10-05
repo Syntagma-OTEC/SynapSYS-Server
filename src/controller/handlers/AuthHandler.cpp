@@ -296,6 +296,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     payload["gifSearch"] = ctx.services.gifs.enabled();
     // The largest file this server takes, so a client can say so before uploading.
     payload["attachmentMaxBytes"] = maxAttachmentFileBytes();
+    // The limits the owner can change, such as how many pins a channel holds.
+    payload["limits"] = ctx.services.settings.values();
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 

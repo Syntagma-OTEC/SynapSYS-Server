@@ -12,6 +12,7 @@
 #include "../services/RateLimiter.h"
 #include "../network/ServerIcon.h"
 #include "../services/GifSearch.h"
+#include "../services/ServerSettings.h"
 
 using synapsys::network::ServerIdentity;
 using synapsys::services::InviteCodeService;
@@ -74,6 +75,9 @@ namespace synapsys::model {
          * nothing else bounds how often one account asks for them.
          */
         RateLimiter& transferLimiter;
+
+        /** @brief The limits the owner can change while the server runs. */
+        services::ServerSettings& settings;
     };
 }
 

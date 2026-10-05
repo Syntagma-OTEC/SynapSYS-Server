@@ -18,7 +18,11 @@ namespace synapsys::model {
      * @brief A chat message: who sent it, what it says, when, and where.
      *
      * Carries its own edited and deleted flags, so a client can render a
-     * message that has been changed or withdrawn without a second lookup.
+     * message that has been changed or withdrawn without a second lookup,
+     * and whether and by whom it is pinned.
+     *
+     * A message of a kind other than the default is a notice the server
+     * wrote, not anybody's text: "pin" says its author pinned target().
      */
     class Message {
     public:
@@ -105,6 +109,21 @@ namespace synapsys::model {
          */
         QVector<quint64> mentionRoles() const { return mentionRoles_; }
 
+        /** @return When it was pinned; invalid while it is not. */
+        QDateTime pinnedAt() const { return pinnedAt_; }
+
+        /** @return Who pinned it; 0 while it is not pinned. */
+        quint64 pinnedBy() const { return pinnedBy_; }
+
+        /** @return Whether it is pinned. */
+        bool pinned() const { return pinnedAt_.isValid(); }
+
+        /** @return Empty for a message; "pin" for the notice of a pin. */
+        QString kind() const { return kind_; }
+
+        /** @return For a notice, the message it is about; empty otherwise. */
+        QString target() const { return target_; }
+
         /** @param id The server-assigned message id. */
         void setId(const QString& id)           { id_ = id; }
 
@@ -142,6 +161,20 @@ namespace synapsys::model {
         void setMentionRoles(const QVector<quint64>& roles) { mentionRoles_ = roles; }
 
         /**
+         * @brief Pins or unpins it.
+         * @param at When it was pinned; invalid to unpin.
+         * @param by Who pinned it.
+         */
+        void setPinned(const QDateTime& at, quint64 by) { pinnedAt_ = at; pinnedBy_ = at.isValid() ? by : 0; }
+
+        /**
+         * @brief Makes it a notice; see kind().
+         * @param kind "pin", or empty for a message.
+         * @param target The message the notice is about.
+         */
+        void setKind(const QString& kind, const QString& target) { kind_ = kind; target_ = target; }
+
+        /**
          * @brief Serialises the message for transport.
          * @return The message as a JSON object.
          */
@@ -166,6 +199,14 @@ namespace synapsys::model {
             }
             if (!channelId_.isEmpty()) obj["channelId"] = channelId_;
             if (edited_ && editedAt_.isValid()) obj["editedAt"] = editedAt_.toUTC().toString(Qt::ISODateWithMs);
+            if (pinnedAt_.isValid()) {
+                obj["pinnedAt"] = pinnedAt_.toUTC().toString(Qt::ISODateWithMs);
+                obj["pinnedBy"] = QString::number(pinnedBy_);
+            }
+            if (!kind_.isEmpty()) {
+                obj["kind"] = kind_;
+                obj["target"] = target_;
+            }
             return obj;
         }
 
@@ -216,6 +257,12 @@ namespace synapsys::model {
             }
             if (obj.contains("editedAt"))
                 msg.editedAt_ = QDateTime::fromString(obj["editedAt"].toString(), Qt::ISODate);
+            if (obj.contains("pinnedAt")) {
+                msg.pinnedAt_ = QDateTime::fromString(obj["pinnedAt"].toString(), Qt::ISODate);
+                msg.pinnedBy_ = msg.pinnedAt_.isValid() ? obj["pinnedBy"].toString().toULongLong() : 0;
+            }
+            msg.kind_ = obj["kind"].toString();
+            msg.target_ = msg.kind_.isEmpty() ? QString() : obj["target"].toString();
             return msg;
         }
 
@@ -268,5 +315,17 @@ namespace synapsys::model {
 
         /** @brief The roles the message may ping; see mentionRoles(). */
         QVector<quint64> mentionRoles_;
+
+        /** @brief See pinnedAt(). */
+        QDateTime pinnedAt_;
+
+        /** @brief See pinnedBy(). */
+        quint64 pinnedBy_ = 0;
+
+        /** @brief See kind(). */
+        QString kind_;
+
+        /** @brief See target(). */
+        QString target_;
     };
 }

@@ -110,6 +110,10 @@ namespace synapsys::model {
         inline const QString MessageDelete     = QStringLiteral("message.delete");
         inline const QString MessageBulkDelete = QStringLiteral("message.bulk_delete");
         inline const QString MessageBulkMove   = QStringLiteral("message.bulk_move");
+        inline const QString MessagePin        = QStringLiteral("message.pin");
+        inline const QString MessageUnpin      = QStringLiteral("message.unpin");
+        // Settings
+        inline const QString SettingsUpdate    = QStringLiteral("settings.update");
     }
 
     /** @return Every action there is. */
@@ -123,7 +127,8 @@ namespace synapsys::model {
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
             OverwriteSet, OverwriteClear,
             InviteCreate, InviteRevoke,
-            MessageDelete, MessageBulkDelete, MessageBulkMove,
+            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin,
+            SettingsUpdate,
         };
         return all;
     }
@@ -132,7 +137,7 @@ namespace synapsys::model {
     inline const QStringList& auditGroups() {
         static const QStringList groups = {
             QStringLiteral("members"), QStringLiteral("roles"), QStringLiteral("channels"),
-            QStringLiteral("invites"), QStringLiteral("messages"),
+            QStringLiteral("invites"), QStringLiteral("messages"), QStringLiteral("settings"),
         };
         return groups;
     }
@@ -149,6 +154,7 @@ namespace synapsys::model {
             { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("overwrite.") } },
             { QStringLiteral("invites"),  { QStringLiteral("invite.") } },
             { QStringLiteral("messages"), { QStringLiteral("message.") } },
+            { QStringLiteral("settings"), { QStringLiteral("settings.") } },
         };
         QStringList out;
         const QStringList wanted = prefixes.value(group);

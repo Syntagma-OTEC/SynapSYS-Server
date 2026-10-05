@@ -160,6 +160,8 @@ int Server::run(QCoreApplication& app) {
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
 
+    serverSettings_ = std::make_unique<synapsys::services::ServerSettings>(userDatabase_);
+
     serverIcon_ = std::make_unique<ServerIcon>();
     if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
 
@@ -180,7 +182,8 @@ int Server::run(QCoreApplication& app) {
         *chatLimiter_,
         *typingLimiter_,
         *queryLimiter_,
-        *transferLimiter_
+        *transferLimiter_,
+        *serverSettings_
     });
 
     serverSocket_ = SocketUtils::createSocket();

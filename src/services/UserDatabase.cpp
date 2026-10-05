@@ -1964,6 +1964,34 @@ UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
 // DM mailbox preference
 // ---------------------------------------------------------------------------
 
+QHash<QString, QString> UserDatabase::serverSettings() {
+    QHash<QString, QString> out;
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    if (!query.exec(QStringLiteral("SELECT name, value FROM server_settings"))) {
+        qWarning() << "serverSettings failed:" << query.lastError().text();
+        return out;
+    }
+    while (query.next()) out.insert(query.value(0).toString(), query.value(1).toString());
+    return out;
+}
+
+bool UserDatabase::storeServerSetting(const QString& name, const QString& value) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        INSERT INTO server_settings (name, value) VALUES (:name, :value)
+        ON DUPLICATE KEY UPDATE value = VALUES(value)
+    )SQL");
+    query.bindValue(":name", name);
+    query.bindValue(":value", value);
+    if (!query.exec()) {
+        qWarning() << "storeServerSetting failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
 synapsys::model::Presence UserDatabase::presenceOf(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());

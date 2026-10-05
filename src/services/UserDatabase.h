@@ -602,6 +602,20 @@ namespace synapsys::services {
         QVector<DmControlMessage> drainDmControlMailbox(uint64_t toUserId);
 
         /**
+         * @brief The server settings set from the app.
+         * @return Name to value; a setting never set has no entry.
+         */
+        QHash<QString, QString> serverSettings();
+
+        /**
+         * @brief Keeps a server setting.
+         * @param name The setting.
+         * @param value Its value.
+         * @return false on a write error.
+         */
+        bool storeServerSetting(const QString& name, const QString& value);
+
+        /**
          * @brief The presence an account chose.
          * @param userId The account.
          * @return Its choice; Online if it has none or cannot be read.

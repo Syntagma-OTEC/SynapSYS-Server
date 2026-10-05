@@ -6,6 +6,7 @@
 #include <bsoncxx/types.hpp>
 #include <mongocxx/client.hpp>
 #include <mongocxx/options/find.hpp>
+#include <mongocxx/options/index.hpp>
 #include <algorithm>
 #include <chrono>
 #include <QJsonArray>
@@ -121,7 +122,16 @@ namespace {
         msg.setMentionRoles(getU64Array(doc, "mentionRoles"));
         if (auto editedAt = getDate(doc, "editedAt"); editedAt.isValid())
             msg.setEditedAt(editedAt);
+        if (auto pinnedAt = getDate(doc, "pinnedAt"); pinnedAt.isValid())
+            msg.setPinned(pinnedAt, getU64(doc, "pinnedBy"));
+        if (const QString kind = getStr(doc, "kind"); !kind.isEmpty())
+            msg.setKind(kind, getStr(doc, "target"));
         return msg;
+    }
+
+    /** @brief Only messages people wrote, not the notices the server writes about them. */
+    bsoncxx::document::value notANotice() {
+        return make_document(kvp("$exists", false));
     }
 
     /** @brief Categories and channels in the order they are shown. */
@@ -186,6 +196,27 @@ MessageDatabase::MessageDatabase() {
     pool_ = std::make_unique<mongocxx::pool>(mongoUri);
 
     initializeDefaultStructure();
+    ensureIndexes();
+}
+
+void MessageDatabase::ensureIndexes() {
+    // A channel's pins are a handful among all its messages: an index over
+    // just those, newest first, is what lists them and counts them.
+    try {
+        withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+            // The options keep a view of these, not a copy: they have to outlive the call.
+            const auto onlyPinned = make_document(kvp("pinnedAt", make_document(kvp("$exists", true))));
+            const auto keys = make_document(kvp("channelId", 1), kvp("pinnedAt", -1));
+            mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.name("pinned_by_channel");
+            opts.partial_filter_expression(onlyPinned.view());
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(keys.view(), opts);
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the index of pinned messages:" << e.what();
+    }
 }
 
 void MessageDatabase::initializeDefaultStructure() {
@@ -247,6 +278,10 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         doc.append(kvp("timestamp", bsoncxx::types::b_date{
             std::chrono::milliseconds{message.timestamp().toMSecsSinceEpoch()}
         }));
+        if (!message.kind().isEmpty()) {
+            doc.append(kvp("kind", message.kind().toStdString()));
+            doc.append(kvp("target", message.target().toStdString()));
+        }
 
         coll.insert_one(doc.view());
     });
@@ -273,7 +308,8 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
         auto filter = make_document(
             kvp("_id", asB64(msgId)),
             kvp("user_id", asB64(authorUserId)),
-            kvp("deleted", make_document(kvp("$ne", true)))
+            kvp("deleted", make_document(kvp("$ne", true))),
+            kvp("kind", notANotice())
         );
         if (!coll.find_one(filter.view())) return false;
 
@@ -305,12 +341,13 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
             return result && result->deleted_count() > 0;
         }
 
-        // soft delete - wipe content, mark deleted
+        // soft delete - wipe content, mark deleted, and no longer pinned
         auto update = make_document(
             kvp("$set", make_document(
                 kvp("deleted", true),
                 kvp("content", std::string{})
-            ))
+            )),
+            kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", "")))
         );
         auto result = coll.update_one(filter.view(), update.view());
         return result && result->modified_count() > 0;
@@ -343,7 +380,9 @@ SYNAPSYS_MONGO_OPTIONS_END
             // A tombstone keeps who, where and when: that is the metadata.
             coll.update_many(
                 make_document(kvp("user_id", asB64(userId)), kvp("deleted", false)).view(),
-                make_document(kvp("$set", make_document(kvp("deleted", true), kvp("content", std::string{})))).view());
+                make_document(kvp("$set", make_document(kvp("deleted", true), kvp("content", std::string{}))),
+                              kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""))))
+                    .view());
         } else {
             // Kept, but no longer anybody's. Earlier tombstones say nothing
             // but who deleted what when, so they go.
@@ -365,7 +404,9 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
             int64_t msgId = 0;
             if (!parseId(idStr, msgId)) continue;
 
-            auto filter = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))));
+            // A notice stays with the channel it is about; a pin goes with its message.
+            auto filter = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))),
+                                        kvp("kind", notANotice()));
             auto update = make_document(kvp("$set", make_document(
                 kvp("channelId", targetChannelId.toStdString()),
                 kvp("content", newContent.toStdString())
@@ -474,6 +515,78 @@ std::vector<Message> MessageDatabase::fetchMessagesByIds(const QVector<int64_t>&
             messages.push_back(messageFromDoc(doc));
         return messages;
     });
+}
+
+MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, bool pin, uint64_t by,
+                                                      int maxPerChannel, QString* channelId) {
+    int64_t msgId = 0;
+    if (!parseId(messageId, msgId)) return PinResult::NotFound;
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> PinResult {
+        // A message somebody wrote and nobody withdrew; never a notice.
+        auto filter = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))),
+                                    kvp("kind", notANotice()));
+        const auto found = coll.find_one(filter.view());
+        if (!found) return PinResult::NotFound;
+        const QString channel = getStr(found->view(), "channelId");
+        if (channelId) *channelId = channel;
+        const bool isPinned = getDate(found->view(), "pinnedAt").isValid();
+        if (pin == isPinned) return PinResult::Unchanged;
+
+        if (!pin) {
+            auto update = make_document(kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""))));
+            auto result = coll.update_one(filter.view(), update.view());
+            return result && result->modified_count() > 0 ? PinResult::Done : PinResult::Unchanged;
+        }
+
+        // Counted first: two pins at the same moment can overshoot by one,
+        // which is a pin too many, not a way past the limit.
+        const auto pinned = make_document(kvp("channelId", channel.toStdString()),
+                                          kvp("pinnedAt", make_document(kvp("$exists", true))));
+        if (coll.count_documents(pinned.view()) >= maxPerChannel) return PinResult::Full;
+
+        // Only while it is still unpinned, so a race leaves the first pin standing.
+        auto unpinned = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))),
+                                      kvp("kind", notANotice()), kvp("pinnedAt", make_document(kvp("$exists", false))));
+        auto update = make_document(kvp("$set", make_document(kvp("pinnedAt", now()), kvp("pinnedBy", asB64(by)))));
+        auto result = coll.update_one(unpinned.view(), update.view());
+        return result && result->modified_count() > 0 ? PinResult::Done : PinResult::Unchanged;
+    });
+}
+
+std::vector<Message> MessageDatabase::pinnedMessages(const QString& channelIdStr, int limit) {
+    if (channelIdStr.isEmpty()) return {};
+    limit = std::clamp(limit, 1, 1000);
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        auto filter = make_document(kvp("channelId", channelIdStr.toStdString()),
+                                    kvp("pinnedAt", make_document(kvp("$exists", true))),
+                                    kvp("deleted", make_document(kvp("$ne", true))));
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("pinnedAt", -1)));
+        opts.limit(static_cast<int64_t>(limit));
+SYNAPSYS_MONGO_OPTIONS_END
+        std::vector<Message> messages;
+        for (const auto& doc : coll.find(filter.view(), opts))
+            messages.push_back(messageFromDoc(doc));
+        return messages;
+    });
+}
+
+std::vector<QString> MessageDatabase::removeNoticesAbout(const QString& messageId) {
+    std::vector<QString> removed;
+    if (messageId.isEmpty()) return removed;
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        auto filter = make_document(kvp("target", messageId.toStdString()),
+                                    kvp("kind", make_document(kvp("$exists", true))));
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& doc : coll.find(filter.view(), opts)) removed.push_back(getIdStr(doc));
+        if (!removed.empty()) coll.delete_many(filter.view());
+    });
+    return removed;
 }
 
 uint64_t MessageDatabase::createCategory(const std::string& name) {

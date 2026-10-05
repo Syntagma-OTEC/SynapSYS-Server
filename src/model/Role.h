@@ -64,17 +64,18 @@ namespace synapsys::model {
         AttachFiles       = 1ull << 18,  ///< Send images in it.
         MentionEveryone   = 1ull << 19,  ///< Ping @everyone and @here in it.
         ManageMessages    = 1ull << 20,  ///< Delete and move other people's messages in it.
+        PinMessages       = 1ull << 21,  ///< Pin and unpin messages in it.
     };
 
     /** @brief Every permission there is. */
     inline constexpr quint64 kAllPermissions =
         Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
         | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog
-        | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages;
+        | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
 
     /** @brief The permissions an overwrite may allow or deny. */
     inline constexpr quint64 kChannelPermissions =
-        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages;
+        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
 
     /** @brief What the @everyone role starts out with. */
     inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles;
@@ -446,7 +447,7 @@ namespace synapsys::model {
     inline QVector<Permission> allPermissions() {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
                  KickMembers, BanMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog,
-                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages };
+                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages };
     }
 
     /**
@@ -471,6 +472,7 @@ namespace synapsys::model {
             case AttachFiles:       return "attach_files";
             case MentionEveryone:   return "mention_everyone";
             case ManageMessages:    return "manage_messages";
+            case PinMessages:       return "pin_messages";
         }
         return "unknown";
     }

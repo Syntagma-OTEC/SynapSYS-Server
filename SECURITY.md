@@ -146,7 +146,7 @@ random 32-byte master key:
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
 | `dm_session_<accountId>_<peer>.json` | Ratchet state per conversation |
-| `dm_history_<accountId>_<peer>.json` | Message history while history is on, and when it was switched on or off |
+| `dm_history_<accountId>_<peer>.json` | Message history while history is on, when it was switched on or off, and which messages are pinned |
 | `dm_unread_<accountId>.json` | How many messages each conversation has waiting |
 | `known_servers.json` | Pinned server identity keys (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
@@ -283,14 +283,18 @@ is what the software does, not a promise about any particular server.
 | Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
 | Your profile: avatar, banner, bio and status (bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
+| Server settings changed from the app, such as how many pins a channel may hold | Until changed again | Limits that outlast a restart. Every account is told the values |
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
 | Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
-| Channel messages: text, author, channel, time sent, whether and when it was edited, and whom it mentions | Until the message is deleted | Channel history |
+| Channel messages: text, author, channel, time sent, whether and when it was edited, whom it mentions, and whether, when and by whom it was pinned. A pin also leaves a notice in the channel saying who pinned which message | Until the message is deleted; its notices go with it | Channel history and pins |
 | Channel attachments: the encrypted file, who uploaded it, when, its size and the message it belongs to | Until the message is deleted | Channel history. The file's key travels in the message text, so the server can open a channel attachment just as it can read the message |
 | Channels, categories, roles and their permissions | Until deleted | The server's structure |
-| The audit log: what was done to the server, when, by which account (by user id) and to what: registrations, kicks, bans, role changes, channel and permission changes, invites made, and moderators deleting or moving other people's messages. Channel, category and role names as they were; never a username, an invite code, a password, an address or what a message said | 90 days, or as AUDIT_LOG_DAYS sets; an account deleted without its metadata is taken out of every entry at once | Letting those with View Audit Log see who changed what. Nothing in the protocol edits or removes an entry |
+| The audit log: what was done to the server, when, by which account (by user id) and to what: registrations, kicks, bans, role changes, channel and permission changes, invites made, moderators deleting or moving other people's messages, pins and unpins (which message, by id), and changes to the server's limits. Channel, category and role names as they were; never a username, an invite code, a password, an address or what a message said | 90 days, or as AUDIT_LOG_DAYS sets; an account deleted without its metadata is taken out of every entry at once | Letting those with View Audit Log see who changed what. Nothing in the protocol edits or removes an entry |
 | Invite codes: the code, when it was made and when it expires, and the user id of the account that used it | 30 days after it expires; the user id is forgotten as soon as that account is deleted | So that a code works once. Who made a code is not stored, only logged (see below) |
+
+Pins in a direct conversation travel inside its encryption like edits do: the
+server never learns that anything was pinned, or which message.
 
 Editing a message replaces its text; the earlier version is not kept. Deleting
 one wipes its text and its attachments, and it disappears from the

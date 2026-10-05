@@ -242,11 +242,29 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                17,
+                "server settings",
+                {
+                    // Values set from the app; a setting with no row takes its default from the .env.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS server_settings (
+                            name       VARCHAR(64)  NOT NULL,
+                            value      VARCHAR(255) NOT NULL,
+                            updated_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                            PRIMARY KEY (name)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     17,
+            //     18,
             //     "short description",
             //     {
             //         R"SQL(

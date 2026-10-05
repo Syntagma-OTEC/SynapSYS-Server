@@ -879,6 +879,98 @@ void ChatHandler::handleTypingStatus(const std::string& message, SocketType clie
     ctx.messageController.broadcastTypingStatus(payload);
 }
 
+void ChatHandler::handlePinSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PIN_SET_RESPONSE)) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    const QJsonObject obj = doc.object();
+    const QString messageId = obj.value("messageId").toString();
+    if (!doc.isObject() || !isMessageId(messageId) || !obj.value("pinned").isBool()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "MISSING_FIELDS"}});
+        return;
+    }
+    const bool pin = obj.value("pinned").toBool();
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_PIN_SET_RESPONSE)) return;
+
+    // Where the message is now, not where the request says it is.
+    const QString where = ctx.messageController.getChannelIdForMessage(messageId);
+    const quint64 perms = where.isEmpty() ? 0 : channelPermissions(ctx, actorId, where);
+    if (!hasPermission(perms, ViewChannel)) {
+        // One unseen is one that is not there, as far as the asker is concerned.
+        secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "MESSAGE_NOT_FOUND"}});
+        return;
+    }
+    if (!hasPermission(perms, PinMessages)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "FORBIDDEN"}});
+        return;
+    }
+
+    const int max = ctx.services.settings.value(services::ServerSettings::kMaxPinsPerChannel);
+    QString channelId;
+    switch (ctx.messageController.setPinned(messageId, pin, actorId, max, &channelId)) {
+        case services::MessageDatabase::PinResult::NotFound:
+            secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "MESSAGE_NOT_FOUND"}});
+            return;
+        case services::MessageDatabase::PinResult::Full:
+            secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1,
+                                    {{"messageId", messageId}, {"error", "PIN_LIMIT"}, {"max", max}});
+            return;
+        case services::MessageDatabase::PinResult::Unchanged:
+            // Already as asked: nothing to tell anyone else.
+            secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 0, {{"messageId", messageId}, {"status", "success"}});
+            return;
+        case services::MessageDatabase::PinResult::Done:
+            break;
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 0, {{"messageId", messageId}, {"status", "success"}});
+
+    QJsonObject told{ {"channelId", channelId}, {"messageId", messageId}, {"pinned", pin} };
+    if (pin) {
+        told["pinnedBy"] = QString::number(actorId);
+        told["pinnedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    }
+    ctx.messageController.broadcastToChannel(told, MAGIC_PIN_BROADCAST, channelId.toULongLong());
+    if (pin) ctx.messageController.postPinNotice(channelId, actorId, client.user.username(), messageId);
+
+    // Which message, never what it says.
+    recordAudit(ctx, actorId, pin ? model::audit::MessagePin : model::audit::MessageUnpin, model::AuditTarget::Channel,
+                channelId.toULongLong(),
+                { {"name", ctx.messageController.itemName(channelId.toULongLong(), false)}, {"messageId", messageId} });
+}
+
+void ChatHandler::handlePinList(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PIN_LIST_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QString given = obj.value("channelId").toString();
+    if (!isMessageId(given)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+    const QString channelId = QString::number(given.toULongLong());
+
+    const uint64_t userId = userIdOn(ctx, clientSocket);
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_PIN_LIST_RESPONSE)) return;
+    if (!hasChannelPermission(ctx, userId, channelId, ViewChannel)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 1, {{"channelId", channelId}, {"error", "FORBIDDEN"}});
+        return;
+    }
+
+    // Every pin there is, up to the most the channel may hold now; one the
+    // limit was lowered under is still listed until somebody unpins it.
+    const int max = ctx.services.settings.value(services::ServerSettings::kMaxPinsPerChannel);
+    auto messages = ctx.messageController.pinnedMessages(channelId, 1000);
+    secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 0, {
+        {"status", "success"},
+        {"channelId", channelId},
+        {"messages", messagesToJson(ctx, messages)},
+        {"max", max}
+    });
+}
+
 void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
 

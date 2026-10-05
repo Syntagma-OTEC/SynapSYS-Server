@@ -100,6 +100,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MSG_DB_*` | — | MongoDB URI, database, collections |
 | `MAX_ATTACHMENT_MB` | `25` | Largest file, video or image one message may carry, in MB, up to `4096`. Uploads are written to MongoDB a chunk at a time as they arrive, so this bounds disk, not memory; DM files wait there until their recipient collects them, so size the disk for it. Clients are told at login. |
 | `MAX_ATTACHMENT_STORAGE_MB` | `2048` | Most attachment bytes one account may have stored at once, sent files and parked DM files together. Past it, uploads are refused with `STORAGE_QUOTA` until something of theirs is deleted. |
+| `MAX_PINS_PER_CHANNEL` | `50` | How many messages a channel may have pinned at once, 1 to `1000`. Only the default: administrators can change it in the app under Server Settings → Limits, which is kept in the database and wins over this. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
 | `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames, bios and statuses at rest. Secret, and needed to read any backup. |

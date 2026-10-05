@@ -135,6 +135,48 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     announceRoleChange(ctx);
 }
 
+void RoleHandler::handleSettingsRequest(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!hasServerPermission(ctx, actorId, Administrator)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_RESPONSE, 0,
+                            {{"status", "success"}, {"settings", ctx.services.settings.describe()}});
+}
+
+void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!hasServerPermission(ctx, actorId, Administrator)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_SETTINGS_UPDATE_RESPONSE)) return;
+
+    const QJsonObject obj = parse(message);
+    const QString name = obj.value("name").toString();
+    // A whole number, said as one: 50.5 and "50" are not.
+    const QJsonValue given = obj.value("value");
+    const double asked = given.toDouble(-1);
+    if (!given.isDouble() || asked != static_cast<double>(static_cast<int>(asked))) {
+        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+    int previous = 0;
+    if (!ctx.services.settings.set(name, static_cast<int>(asked), &previous)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+
+    if (previous != static_cast<int>(asked)) {
+        recordAudit(ctx, actorId, audit::SettingsUpdate, AuditTarget::None, 0,
+                    { {"name", name}, {"from", previous}, {"to", static_cast<int>(asked)} });
+        ctx.messageController.broadcastLimits(ctx.services.settings.values());
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 0,
+                            {{"status", "success"}, {"settings", ctx.services.settings.describe()}});
+}
+
 void RoleHandler::handleInviteCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_CREATE_RESPONSE)) return;
 

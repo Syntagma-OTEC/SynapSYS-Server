@@ -222,6 +222,10 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_ROLE_MANAGE:             return MAGIC_ROLE_MANAGE_RESPONSE;
         case MAGIC_INVITE_CREATE:           return MAGIC_INVITE_CREATE_RESPONSE;
         case MAGIC_AUDIT_LOG_REQUEST:       return MAGIC_AUDIT_LOG_RESPONSE;
+        case MAGIC_SETTINGS_REQUEST:        return MAGIC_SETTINGS_RESPONSE;
+        case MAGIC_SETTINGS_UPDATE:         return MAGIC_SETTINGS_UPDATE_RESPONSE;
+        case MAGIC_PIN_SET:                 return MAGIC_PIN_SET_RESPONSE;
+        case MAGIC_PIN_LIST:                return MAGIC_PIN_LIST_RESPONSE;
         default:                            return 0;
     }
 }
@@ -513,6 +517,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_GIF_SEARCH:             gifs_.handleSearch(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_ROLE_MANAGE:            roleHandler_.handleManage(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_INVITE_CREATE:          roleHandler_.handleInviteCreate(messageStr, socket, client, secureLayer.get());       break;
+        case MAGIC_SETTINGS_REQUEST:       roleHandler_.handleSettingsRequest(messageStr, socket, client, secureLayer.get());    break;
+        case MAGIC_SETTINGS_UPDATE:        roleHandler_.handleSettingsUpdate(messageStr, socket, client, secureLayer.get());     break;
+        case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_PIN_LIST:               chat_.handlePinList(messageStr, socket, secureLayer.get());                           break;
         case MAGIC_AUDIT_LOG_REQUEST:      audit_.handleRequest(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
 

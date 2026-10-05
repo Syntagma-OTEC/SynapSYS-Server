@@ -48,6 +48,17 @@ namespace synapsys::controller {
          */
         void handleInviteCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief Sends the server settings, with their ranges and defaults, to an administrator. */
+        void handleSettingsRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Changes one server setting, for an administrator.
+         *
+         * Answers on MAGIC_SETTINGS_UPDATE_RESPONSE with every setting as it
+         * now is, tells everyone the new limits, and logs the change.
+         */
+        void handleSettingsUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /**
          * @brief Sends everyone the role list, their channel tree and the roster.
          *
