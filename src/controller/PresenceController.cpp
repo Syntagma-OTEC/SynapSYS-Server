@@ -5,6 +5,8 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QTimer>
+#include <algorithm>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -23,15 +25,15 @@ void PresenceController::moveToWorkerThread(QThread* thread) {
     thread->start();
 }
 
-void PresenceController::userConnected(const User& user) {
+void PresenceController::userConnected(const User& user, model::SocketType socket) {
     emit userConnectedSignal(user);
-    // A new connection has no roster at all, so the next one goes out even if
-    // it matches the last one sent. With rosters folded together that is a
-    // real case: a departure and an arrival of the same account inside one
-    // interval leave the roster as it was.
+    // A new connection has no roster at all, so it is sent one even if it
+    // matches the last one sent. With rosters folded together that is a real
+    // case: a departure and an arrival of the same account inside one
+    // interval leave the roster as it was, and so does an invisible login.
     {
         std::lock_guard<std::mutex> lock(cacheMtx);
-        cachedJson.clear();
+        freshSockets_.insert(socket);
     }
     QMetaObject::invokeMethod(this, "scheduleRoster", Qt::QueuedConnection);
 }
@@ -63,7 +65,7 @@ void PresenceController::sendRosterNow() {
     broadcastActiveUsers();
 }
 
-void PresenceController::broadcastActiveUsers() const {
+void PresenceController::broadcastActiveUsers() {
     // Qt cannot carry an exception out of a queued slot: it aborts the process.
     // getUsers() below throws when the connection pool is saturated, so a
     // database that stops answering used to take the whole server with it. A
@@ -89,29 +91,41 @@ QJsonObject PresenceController::rosterEntry(const User& user) const {
     return entry;
 }
 
-void PresenceController::broadcastActiveUsersOrThrow() const {
+void PresenceController::broadcastActiveUsersOrThrow() {
     QJsonArray activeUsersArray;
     QJsonArray inactiveUsersArray;
-    std::set<std::string> activeUsersSet;
+    std::set<uint64_t> shownOnline;
 
     // Copied out under the lock and decorated after it: every entry asks the
     // role service for its roles, and the accept thread and every connection
-    // ending need this mutex meanwhile.
-    std::vector<User> live;
+    // ending need this mutex meanwhile. One entry per account, however many
+    // sessions it has: away only if every one of them is.
+    struct Live { User user; bool everySessionAway; };
+    std::vector<Live> live;
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         for (const auto& client : context.state.clients) {
-            if (!client.user.username().isEmpty() && client.user.isActive())
-                live.push_back(client.user);
+            if (client.user.username().isEmpty() || !client.user.isActive()) continue;
+            const auto same = std::find_if(live.begin(), live.end(), [&client](const Live& l) {
+                return l.user.userId() == client.user.userId();
+            });
+            if (same == live.end()) live.push_back({ client.user, client.away });
+            else same->everySessionAway = same->everySessionAway && client.away;
         }
     }
-    for (const User& user : live) {
-        activeUsersArray.append(rosterEntry(user));
-        activeUsersSet.insert(user.username().toStdString());
+    for (const Live& l : live) {
+        // Invisible is listed below with everyone who is not connected,
+        // exactly as they are: from the database, with nothing added.
+        const std::optional<Presence> shown = shownPresence(l.user.presence(), l.everySessionAway);
+        if (!shown) continue;
+        QJsonObject entry = rosterEntry(l.user);
+        entry["presence"] = presenceName(*shown);
+        activeUsersArray.append(entry);
+        shownOnline.insert(static_cast<uint64_t>(l.user.userId()));
     }
 
     for (const auto& user : context.userDatabase.getUsers()) {
-        if (activeUsersSet.find(user.username().toStdString()) == activeUsersSet.end()) {
+        if (shownOnline.find(static_cast<uint64_t>(user.userId())) == shownOnline.end()) {
             inactiveUsersArray.append(rosterEntry(user));
         }
     }
@@ -122,10 +136,16 @@ void PresenceController::broadcastActiveUsersOrThrow() const {
 
     std::string fullJson = QJsonDocument(fullObj).toJson(QJsonDocument::Compact).toStdString();
 
+    // Unchanged, it goes only to connections that have none yet.
+    std::set<SocketType> onlyTo;
+    bool unchanged = false;
     {
         std::lock_guard<std::mutex> lock(cacheMtx);
-        if (fullJson == cachedJson) return;
+        unchanged = fullJson == cachedJson;
+        if (unchanged && freshSockets_.empty()) return;
+        if (unchanged) onlyTo = freshSockets_;
         cachedJson = fullJson;
+        freshSockets_.clear();
     }
 
     auto redact = [](const QJsonArray& arr) {
@@ -148,6 +168,7 @@ void PresenceController::broadcastActiveUsersOrThrow() const {
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         for (const auto& client : context.state.clients) {
+            if (unchanged && onlyTo.find(client.socket) == onlyTo.end()) continue;
             auto it = context.state.channels.find(client.socket);
             if (it == context.state.channels.end() || !it->second || !it->second->usable()) continue;
             targets.emplace_back(it->second, static_cast<uint64_t>(client.user.userId()));

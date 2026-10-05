@@ -35,6 +35,7 @@ namespace synapsys::model {
     struct Client {
         SocketType socket;  ///< Socket descriptor for communication.
         User user;          ///< User information for this client.
+        bool away = false;  ///< Whether this session says its device has been left alone; see Presence.h.
 
         /**
          * @brief Constructs a Client object.

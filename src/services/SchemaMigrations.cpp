@@ -230,11 +230,23 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                16,
+                "presence the account chose",
+                {
+                    // 0 online, 1 idle, 2 do not disturb, 3 invisible; see Presence.h.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS presence TINYINT UNSIGNED NOT NULL DEFAULT 0
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     16,
+            //     17,
             //     "short description",
             //     {
             //         R"SQL(

@@ -602,6 +602,21 @@ namespace synapsys::services {
         QVector<DmControlMessage> drainDmControlMailbox(uint64_t toUserId);
 
         /**
+         * @brief The presence an account chose.
+         * @param userId The account.
+         * @return Its choice; Online if it has none or cannot be read.
+         */
+        model::Presence presenceOf(uint64_t userId);
+
+        /**
+         * @brief Keeps the presence an account chose, for its next logins.
+         * @param userId The account.
+         * @param presence The choice.
+         * @return false on a write error.
+         */
+        bool setPresence(uint64_t userId, model::Presence presence);
+
+        /**
          * @brief Sets whether messages are held while a user is offline.
          * @param userId The account to change.
          * @param enabled true to hold messages.

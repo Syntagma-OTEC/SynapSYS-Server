@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QThread>
 #include <mutex>
+#include <set>
 #include "../model/ServerContext.h"
 #include "../model/User.h"
 
@@ -51,8 +52,9 @@ namespace synapsys::controller {
         /**
          * @brief Announces an arrival and refreshes the roster.
          * @param user The user who just logged in.
+         * @param socket Their connection, which has no roster yet.
          */
-        void userConnected(const User& user);
+        void userConnected(const User& user, model::SocketType socket);
 
         /**
          * @brief Announces a departure and refreshes the roster.
@@ -83,15 +85,24 @@ namespace synapsys::controller {
         /** @brief The last roster sent, so an unchanged one is not resent. */
         static std::string cachedJson;
 
-        /** @brief Guards cachedJson. */
+        /** @brief Guards cachedJson and freshSockets_. */
         static std::mutex cacheMtx;
+
+        /**
+         * @brief Connections that logged in since the last roster went out, and have none.
+         *
+         * A roster that has not changed goes to these alone. Sent to everyone,
+         * it would say that somebody had just connected, which for an
+         * invisible account is what it must not say.
+         */
+        std::set<model::SocketType> freshSockets_;
 
         /**
          * @brief Builds and sends the roster, letting failures out.
          *
          * Separate so broadcastActiveUsers stays a slot that cannot throw.
          */
-        void broadcastActiveUsersOrThrow() const;
+        void broadcastActiveUsersOrThrow();
 
         /**
          * @brief One user as the roster carries them.
@@ -128,6 +139,6 @@ namespace synapsys::controller {
          * Administrators receive account ids, everyone else a redacted copy.
          * Returns early when the result matches what was last sent.
          */
-        void broadcastActiveUsers() const;
+        void broadcastActiveUsers();
     };
 }

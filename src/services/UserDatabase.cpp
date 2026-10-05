@@ -1964,6 +1964,37 @@ UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
 // DM mailbox preference
 // ---------------------------------------------------------------------------
 
+synapsys::model::Presence UserDatabase::presenceOf(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        SELECT presence
+        FROM users
+        WHERE user_id = :user_id
+        LIMIT 1
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec() || !query.next()) return model::Presence::Online;
+    return model::presenceFromStored(query.value(0).toInt());
+}
+
+bool UserDatabase::setPresence(uint64_t userId, model::Presence presence) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        UPDATE users
+        SET presence = :val
+        WHERE user_id = :user_id
+    )SQL");
+    query.bindValue(":val", static_cast<int>(presence));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec()) {
+        qWarning() << "setPresence failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
 bool UserDatabase::setDmMailboxPreference(
     uint64_t userId,
     bool enabled) {

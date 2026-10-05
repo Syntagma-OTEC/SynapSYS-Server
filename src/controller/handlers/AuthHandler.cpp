@@ -276,12 +276,17 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         return false;
     }
     decorateWithRoles(ctx, storedUser);
+    // Read before the connection counts as the account's, so an invisible
+    // one is never in a roster as online, not even for an instant.
+    storedUser.setPresence(ctx.userDatabase.presenceOf(userId));
     QJsonObject payload;
     payload["status"] = "success";
     payload["user"] = storedUser.toJsonObject(User::AvatarField::Inline);
     // What the client derives this account's credential with, for the
     // password checks a session makes: a remembered login never asked.
     payload["loginSalt"] = storedUser.loginSalt();
+    // What the account chose, which only its own sessions are told.
+    payload["presence"] = model::presenceName(storedUser.presence());
     // What this account may do, and every role there is; the tree carries
     // what it may do in each channel it is allowed to see.
     payload["permissions"] = QString::number(ctx.roles.serverPermissions(userId));
@@ -336,7 +341,9 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
 
     // The name as the account has it, not as it was typed.
     qInfo() << storedUser.username() << " has logged in.";
-    ctx.messageController.handleClientLoginMessage(storedUser.username().toStdString());
+    // Not announced for an account that shows as not connected.
+    if (storedUser.presence() != model::Presence::Invisible)
+        ctx.messageController.handleClientLoginMessage(storedUser.username().toStdString());
     return true;
 }
 

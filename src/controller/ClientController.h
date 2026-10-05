@@ -226,6 +226,16 @@ private:
     void handleUpdateCommand(const std::string& messageStr);
 
     /**
+     * @brief Takes the presence this account chose, or whether this session is away.
+     *
+     * A choice is kept for the account's next logins and told to each of its
+     * sessions; either way the roster is sent again with what it now shows.
+     *
+     * @param messageStr Decrypted request body: {choice?, away?}.
+     */
+    void handlePresenceSet(const std::string& messageStr);
+
+    /**
      * @brief Deletes this connection's account on request, then rebroadcasts the roster.
      * @param messageStr Decrypted request body.
      * @return false once the account is gone: the connection is then ended,

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "Presence.h"
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -149,6 +150,14 @@ namespace synapsys::model {
         /** @return The one line shown under the name in the members list; empty for none. */
         QString customStatus()       const { return customStatus_; }
 
+        /**
+         * @brief The presence the account chose; see Presence.h.
+         *
+         * Never part of toJsonObject(): whether an account chose to be
+         * invisible is its own business, and the roster says only what it shows.
+         */
+        Presence presence()          const { return presence_; }
+
         /** @return The hash naming the banner image, fetched like an avatar; empty for none. */
         QString bannerHash()         const { return bannerHash_; }
 
@@ -157,6 +166,7 @@ namespace synapsys::model {
 
         /** @param v The custom status, at most kStatusMaxLength characters. */
         void setCustomStatus(const QString& v)   { customStatus_ = v; }
+        void setPresence(Presence v)             { presence_ = v; }
 
         /** @param v The banner's hash. */
         void setBannerHash(const QString& v)     { bannerHash_ = v; }
@@ -336,6 +346,9 @@ namespace synapsys::model {
 
         /** @brief One line shown under the name in the members list. */
         QString customStatus_;
+
+        /** @brief See presence(). */
+        Presence presence_ = Presence::Online;
 
         /** @brief Hash naming the banner image, served by the avatar fetch. */
         QString bannerHash_;

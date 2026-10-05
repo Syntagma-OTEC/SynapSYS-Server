@@ -74,6 +74,8 @@
 // --- Presence (0x06) -----------------------------------------------------------
 #define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, active/inactive users list
 #define MAGIC_USER_STATUS_UPDATE        0x10060002  // server -> client, join/leave/online/offline
+#define MAGIC_PRESENCE_SET              0x00060003  // client -> server, {choice?, away?}; see Presence.h
+#define MAGIC_PRESENCE_CHOICE           0x10060003  // server -> every session of the account, {choice}
 
 // --- Typing indicators (0x07) ---------------------------------------------------
 #define MAGIC_TYPING_START              0x00070001  // client -> server

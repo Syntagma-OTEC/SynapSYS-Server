@@ -5,12 +5,15 @@
 #include "../utils/SocketUtils.h"
 
 #include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDebug>
 #include <QThreadPool>
 #include <iostream>
 #include <cstring>
 #include <string>
 #include <memory>
+#include <optional>
 #include <algorithm>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -271,9 +274,10 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
 
-        // A channel id.
+        // A channel id; a presence.
         case MAGIC_TYPING_START:
         case MAGIC_TYPING_STOP:
+        case MAGIC_PRESENCE_SET:
             return 4 * KiB;
 
         // kMaxChatContentLength characters, six bytes each at worst once
@@ -484,6 +488,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_PREKEY_BUNDLE_REQUEST:  dm_.handlePrekeyBundleRequest(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_DM_MESSAGE_SEND:        dm_.handleDmMessageSend(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_DM_MAILBOX_PREF_UPDATE: dm_.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_PRESENCE_SET:           handlePresenceSet(messageStr);                                                       break;
         case MAGIC_DM_REQUEST:             dm_.handleDmRequest(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DM_REQUEST_ACCEPT:      dm_.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_DM_REQUEST_REJECT:      dm_.handleDmRequestReject(messageStr, socket, client, secureLayer.get());             break;
@@ -537,7 +542,7 @@ void ClientController::handleLoginCommand(const std::string& messageStr) {
     outbound_->setLoggedIn(loggedIn_.load(std::memory_order_relaxed));
 
     if (loggedIn && presenceController) {
-        presenceController->userConnected(client.user);
+        presenceController->userConnected(client.user, socket);
         dm_.sendDmPostLoginData(socket, client, secureLayer.get());
     }
 }
@@ -550,6 +555,58 @@ void ClientController::handleUpdateCommand(const std::string& messageStr) {
     if (changed && presenceController) {
         presenceController->refreshUserList();
     }
+}
+
+void ClientController::handlePresenceSet(const std::string& messageStr) {
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (userId == 0) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr));
+    if (!doc.isObject()) return;
+    const QJsonObject obj = doc.object();
+
+    // Read whole before anything changes: a request with one bad part does nothing.
+    std::optional<model::Presence> choice;
+    if (obj.contains("choice")) {
+        choice = model::presenceFromName(obj.value("choice").toString());
+        if (!choice) return;
+    }
+    std::optional<bool> away;
+    if (obj.contains("away")) {
+        if (!obj.value("away").isBool()) return;
+        away = obj.value("away").toBool();
+    }
+    if (!choice && !away) return;
+
+    // Each is a roster to everyone: dropped past the budget, like typing
+    // notices, which nobody waits for an answer to either.
+    const QString limiterKey = QStringLiteral("presence:") + QString::number(userId);
+    if (!context.services.typingLimiter.isAllowed(limiterKey)) return;
+    context.services.typingLimiter.recordFailure(limiterKey);
+
+    if (choice && !context.userDatabase.setPresence(userId, *choice)) return;
+
+    // Every session of the account carries the choice; only this one its own away.
+    std::vector<std::shared_ptr<model::ClientChannel>> sessions;
+    {
+        std::lock_guard<std::mutex> lock(context.state.mutex);
+        for (auto& c : context.state.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) != userId) continue;
+            if (away && c.socket == socket) c.away = *away;
+            if (!choice) continue;
+            c.user.setPresence(*choice);
+            auto ch = context.state.channels.find(c.socket);
+            if (ch != context.state.channels.end() && ch->second && ch->second->usable()) sessions.push_back(ch->second);
+        }
+    }
+    if (choice) {
+        client.user.setPresence(*choice);
+        const QJsonObject told{{"choice", model::presenceName(*choice)}};
+        for (const auto& ch : sessions)
+            context.messageController.sendSecure(ch->socket(), ch->layer.get(), MAGIC_PRESENCE_CHOICE, 0, told);
+    }
+
+    if (presenceController) presenceController->refreshUserList();
 }
 
 bool ClientController::handleAccountDeleteCommand(const std::string& messageStr) {
@@ -587,10 +644,15 @@ void ClientController::finish() {
     // more for nobody.
     if (outbound_) outbound_->close();
 
+    // Read from the shared record, which a choice made in another session
+    // reaches: this connection's own copy may be older.
+    bool invisible = client.user.presence() == model::Presence::Invisible;
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         context.state.channels.erase(socket);
 
+        for (const Client& c : context.state.clients)
+            if (c.socket == socket) invisible = c.user.presence() == model::Presence::Invisible;
         auto it = std::remove_if(context.state.clients.begin(), context.state.clients.end(),
             [this](const Client& c) { return c.socket == socket; });
         context.state.clients.erase(it, context.state.clients.end());
@@ -611,8 +673,9 @@ void ClientController::finish() {
         const QString name = client.user.username();
         ServerContext& ctx = context;
         PresenceController* presence = presenceController;
-        QThreadPool::globalInstance()->start([name, &ctx, presence] {
-            ctx.messageController.handleClientLoginMessage(name.toStdString() + " has logged out.");
+        QThreadPool::globalInstance()->start([name, invisible, &ctx, presence] {
+            // Nobody was told it came, so nobody is told it went.
+            if (!invisible) ctx.messageController.handleClientLoginMessage(name.toStdString() + " has logged out.");
             if (presence) presence->userDisconnected(name);
         });
     }

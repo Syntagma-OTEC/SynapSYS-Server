@@ -283,6 +283,7 @@ is what the software does, not a promise about any particular server.
 | Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
 | Your profile: avatar, banner, bio and status (bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
+| The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
 | Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
 | Channel messages: text, author, channel, time sent, whether and when it was edited, and whom it mentions | Until the message is deleted | Channel history |
@@ -331,9 +332,17 @@ it is written to disk or to the log.
   down guessing at passwords, invite codes and recovery. Attempts are
   counted per address and per username, and a lockout lasts until it runs out
   or the server restarts.
-- **Presence and typing.** Who is online is shown to every account, and who is
-  typing to everyone who can see that channel. Neither is recorded: there is
-  no "last seen" time and no login history.
+- **Presence and typing.** Who is online, idle or not to be disturbed is shown
+  to every account, and who is typing to everyone who can see that channel.
+  Your client tells the server when nobody has touched your computer for five
+  minutes, and again when somebody does; that is all it says of what you do.
+  None of it is recorded: there is no "last seen" time and no login history.
+- **Invisible** shows you to everyone else exactly as an account that is not
+  connected, and your logins and logouts are not announced. The server still
+  knows you are connected, and what you do still shows as always: a message
+  you send, or your typing in a channel. With direct messages not held for
+  you while you are away, someone you have a conversation with can tell you
+  are connected: their message reaches you instead of being refused.
 - **Direct messages to someone who is online** pass straight through as
   ciphertext and are not stored.
 - **GIF searches.** The server asks KLIPY on your behalf, so KLIPY sees the
