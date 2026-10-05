@@ -220,6 +220,16 @@ nothing decrypted is written to disk. Files in an ephemeral conversation are
 kept sealed in a folder emptied at every login and logout, their keys only in
 memory.
 
+**Profile pictures and banners** are public to the server, like the rest of a
+profile, and every member's client draws them. A still one is decoded by the
+server, PNG only and under strict limits, and stored as a PNG the server made
+itself. An animated one is never decoded by the server: it is read block by
+block, its comments and any other application's data are dropped, and it is
+written out again from the frames, their timing and the loop count, within a
+fixed size, frame count and picture size (256 by 256 for an avatar, 600 by 240
+for a banner). Every client then decodes it under the same limits as an
+animated image in a message, and plays it only while it is on screen.
+
 **Desktop notifications** are handed to your desktop's notification service,
 outside the encryption, and it may keep a history. A notification for a direct
 message therefore only ever says who wrote, never what; channel notifications

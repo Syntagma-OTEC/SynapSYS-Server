@@ -100,6 +100,21 @@ inline constexpr int kBannerStoredWidth = 600;
 /** @brief Height every stored banner is scaled to fit. */
 inline constexpr int kBannerStoredHeight = 240;
 
+/** @brief Most a still avatar may be as uploaded, base64: ample for the 256x256 PNG the client sends. */
+inline constexpr qsizetype kMaxStillAvatarBase64 = 256 * 1024;
+
+/** @brief Most a still banner may be as uploaded, base64. */
+inline constexpr qsizetype kMaxStillBannerBase64 = 768 * 1024;
+
+/** @brief Most an animated avatar may be, in bytes of GIF. */
+inline constexpr qsizetype kMaxAnimatedAvatarBytes = 1024 * 1024;
+
+/** @brief Most an animated banner may be, in bytes of GIF. */
+inline constexpr qsizetype kMaxAnimatedBannerBytes = 2 * 1024 * 1024;
+
+/** @brief Base64 of @p bytes bytes, the size it travels and is stored at. */
+constexpr qsizetype base64Size(qsizetype bytes) { return (bytes + 2) / 3 * 4; }
+
 /**
  * @brief Decodes an uploaded avatar under strict limits and re-encodes it.
  *
@@ -153,6 +168,30 @@ inline bool normalizeAvatarBase64(const QString& base64In, QString& base64Out) {
  * @param base64Out Receives the normalised PNG, base64, on success.
  * @return false if the bytes are not a PNG within limits.
  */
+/**
+ * @brief The picture an account starts with, made like any upload.
+ *
+ * Read from the server's asset and put through normalizeAvatarBase64(), so
+ * it is the same bounded PNG every other avatar is, whatever size the file
+ * on disk happens to be.
+ *
+ * @param path The image file.
+ * @return The avatar, base64; empty if the file is missing or will not do.
+ */
+inline QString defaultAvatarBase64(const QString& path) {
+    QImageReader reader(path);
+    reader.setAutoTransform(false);
+    const QImage image = reader.read();
+    if (image.isNull()) return {};
+    // Handed to the same check as an upload, as PNG.
+    const QByteArray png = imageToBase64(image.width() > kMaxAvatarSourceEdge || image.height() > kMaxAvatarSourceEdge
+                                             ? image.scaled(kAvatarStoredEdge, kAvatarStoredEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                             : image,
+                                         "PNG");
+    QString normalized;
+    return normalizeAvatarBase64(QString::fromLatin1(png), normalized) ? normalized : QString();
+}
+
 inline bool normalizeBannerBase64(const QString& base64In, QString& base64Out) {
     QByteArray bytes = QByteArray::fromBase64(base64In.toLatin1());
     if (bytes.isEmpty()) return false;

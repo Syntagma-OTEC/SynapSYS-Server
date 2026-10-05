@@ -5,6 +5,7 @@
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
+#include "../../utils/GifSanitizer.h"
 #include "../../utils/ImageUtils.h"
 #include "../../utils/LoginCredential.h"
 #include "../../utils/UsernamePolicy.h"
@@ -107,6 +108,51 @@ namespace {
     int maxSessionsPerAccount() {
         static const int cap = std::clamp(dotenv::config.get<int>("MAX_SESSIONS_PER_ACCOUNT", 5), 1, 50);
         return cap;
+    }
+
+    /** @brief What became of an uploaded picture. */
+    enum class Picture { Ok, TooLarge, Invalid };
+
+    /** @brief The bounds one kind of picture is held to. */
+    struct PictureLimits {
+        qsizetype maxStillBase64;
+        qsizetype maxAnimatedBytes;
+        int       maxWidth;
+        int       maxHeight;
+        bool (*normalizeStill)(const QString&, QString&);
+    };
+
+    /**
+     * @brief Replaces an upload with what may be stored in its place.
+     *
+     * A still picture becomes a PNG this server produced, as before; an
+     * animated one, a GIF it put back together without decoding a frame
+     * (see GifSanitizer.h). Either way, never the bytes as they came.
+     *
+     * @param base64 The upload; replaced on success.
+     * @param limits Which kind of picture it is.
+     * @return Ok, or why it was refused.
+     */
+    Picture normalizePicture(QString& base64, const PictureLimits& limits) {
+        // The larger of the two bounds first, before anything is decoded.
+        if (base64.size() > base64Size(limits.maxAnimatedBytes)) return Picture::TooLarge;
+        const auto result = QByteArray::fromBase64Encoding(base64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        const QByteArray& decoded = result.decoded;
+        if (!result || decoded.isEmpty()) return Picture::Invalid;
+
+        if (synapsys::gif::looksLikeGif(decoded)) {
+            if (decoded.size() > limits.maxAnimatedBytes) return Picture::TooLarge;
+            QByteArray rebuilt;
+            if (!synapsys::gif::sanitize(decoded, limits.maxWidth, limits.maxHeight, rebuilt)) return Picture::Invalid;
+            base64 = QString::fromLatin1(rebuilt.toBase64());
+            return Picture::Ok;
+        }
+
+        if (base64.size() > limits.maxStillBase64) return Picture::TooLarge;
+        QString normalized;
+        if (!limits.normalizeStill(base64, normalized)) return Picture::Invalid;
+        base64 = normalized;
+        return Picture::Ok;
     }
 }
 
@@ -419,11 +465,9 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     QStringList storedCodes;
     for (const QString& verifier : *verifiers) storedCodes << UserDatabase::backupCodeDigest(verifier);
 
-    // assets/users.png does not change at runtime, so encode/decode once and reuse cached string instead of hitting disk on every registration.
-    static const QString defaultPfpBase64 = [] {
-        QByteArray encoded = imageFileToBase64("assets/user.png");
-        return encoded.isEmpty() ? QString() : QString::fromLatin1(encoded);
-    }();
+    // assets/user.png does not change at runtime, so it is made once, the
+    // way an upload is, and the result reused for every registration.
+    static const QString defaultPfpBase64 = defaultAvatarBase64("assets/user.png");
 
     User user(
         userId,
@@ -514,25 +558,18 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         return false;
     }
 
-    // Unbounded avatars are a denial of service any account can mount.
-    // 256 KiB leaves ample room for the 256x256 PNG the client sends.
-    static constexpr int kMaxAvatarBase64 = 256 * 1024;
-    if (avatar.size() > kMaxAvatarBase64) {
-        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
-            {{"error", "AVATAR_TOO_LARGE"}});
-        return false;
-    }
-
-    // Never stored as uploaded. What every other client decodes is a PNG this
-    // server produced under strict limits, not bytes a user chose.
+    // Unbounded avatars are a denial of service any account can mount, and
+    // none is stored as uploaded: what every other client decodes is what
+    // this server produced or put back together, within fixed bounds.
     if (!avatar.isEmpty()) {
-        QString normalized;
-        if (!normalizeAvatarBase64(avatar, normalized)) {
+        static const PictureLimits kAvatar{ kMaxStillAvatarBase64, kMaxAnimatedAvatarBytes,
+                                            kAvatarStoredEdge, kAvatarStoredEdge, &normalizeAvatarBase64 };
+        const Picture result = normalizePicture(avatar, kAvatar);
+        if (result != Picture::Ok) {
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
-                {{"error", "AVATAR_INVALID"}});
+                {{"error", result == Picture::TooLarge ? "AVATAR_TOO_LARGE" : "AVATAR_INVALID"}});
             return false;
         }
-        avatar = normalized;
     }
 
     // The member card's fields. A bio and a custom status are text, bounded
@@ -564,17 +601,17 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         extras.customStatus = status;
     }
     extras.clearBanner = obj.value("clearBanner").toBool(false);
-    const QString banner = obj.value("banner").toString();
-    static constexpr int kMaxBannerBase64 = 768 * 1024;
-    if (banner.size() > kMaxBannerBase64) {
-        secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "BANNER_TOO_LARGE"}});
-        return false;
-    }
+    QString banner = obj.value("banner").toString();
     if (!banner.isEmpty() && !extras.clearBanner) {
-        if (!normalizeBannerBase64(banner, extras.banner)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "BANNER_INVALID"}});
+        static const PictureLimits kBanner{ kMaxStillBannerBase64, kMaxAnimatedBannerBytes,
+                                            kBannerStoredWidth, kBannerStoredHeight, &normalizeBannerBase64 };
+        const Picture result = normalizePicture(banner, kBanner);
+        if (result != Picture::Ok) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+                {{"error", result == Picture::TooLarge ? "BANNER_TOO_LARGE" : "BANNER_INVALID"}});
             return false;
         }
+        extras.banner = banner;
     }
 
     // A password change is a password guess with a session attached. It
@@ -675,17 +712,48 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
         if (wanted.size() >= kMaxAvatarRequest) break;
     }
 
-    QJsonObject avatars;
-    if (!wanted.isEmpty()) {
-        const QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(wanted);
-        for (auto it = found.constBegin(); it != found.constEnd(); ++it)
-            avatars[it.key()] = it.value();
+    // An animated picture is megabytes, so the answer is read a few at a
+    // time and sent in frames of about kAvatarFrameBytes, letting the
+    // outbound queue hold this handler back between them. Past
+    // kAvatarRequestBytes the rest are named as deferred, for the client to
+    // ask for again, instead of all of them riding on one request.
+    static constexpr qsizetype kAvatarReadBatch    = 8;
+    static constexpr qsizetype kAvatarFrameBytes   = 2 * 1024 * 1024;
+    static constexpr qsizetype kAvatarRequestBytes = 32 * 1024 * 1024;
+
+    const QStringList order(wanted.cbegin(), wanted.cend());
+    QJsonObject frame;
+    QJsonArray deferred;
+    qsizetype frameBytes = 0, total = 0;
+    for (qsizetype start = 0; start < order.size(); start += kAvatarReadBatch) {
+        if (total >= kAvatarRequestBytes) {
+            for (qsizetype i = start; i < order.size(); ++i) deferred.append(order[i]);
+            break;
+        }
+        const QStringList batch = order.mid(start, kAvatarReadBatch);
+        const QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(QSet<QString>(batch.cbegin(), batch.cend()));
+        for (const QString& hash : batch) {
+            const auto it = found.constFind(hash);
+            if (it == found.constEnd()) continue;
+            const qsizetype size = it.value().size();
+            if (total > 0 && total + size > kAvatarRequestBytes) { deferred.append(hash); continue; }
+            if (!frame.isEmpty() && frameBytes + size > kAvatarFrameBytes) {
+                secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", frame}});
+                frame = QJsonObject();
+                frameBytes = 0;
+            }
+            frame[hash] = it.value();
+            frameBytes += size;
+            total += size;
+        }
     }
 
     // Hashes with no row are simply left out. The client records what it asked
     // for and does not ask again, so an avatar that has since been replaced
     // costs one unanswered request rather than a loop.
-    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", avatars}});
+    QJsonObject last{{"avatars", frame}};
+    if (!deferred.isEmpty()) last["deferred"] = deferred;
+    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, last);
 }
 
 bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,

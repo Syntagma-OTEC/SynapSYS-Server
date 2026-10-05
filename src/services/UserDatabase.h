@@ -426,6 +426,20 @@ namespace synapsys::services {
 
         bool setMustChangePassword(uint64_t userId, bool value);
 
+        /**
+         * @brief Gives every account still holding an oversized still avatar the one passed in.
+         *
+         * Accounts used to start with the default picture as it lay on disk,
+         * well over what an upload may be and what clients take, so nobody
+         * else ever saw it. Every still avatar uploaded since is a PNG of at
+         * most @p maxStillBase64; one larger is that old default.
+         *
+         * @param replacement The default as it is now made, base64.
+         * @param maxStillBase64 The largest a still avatar may be.
+         * @return How many accounts were changed; -1 on failure.
+         */
+        int replaceOversizedStillAvatars(const QString& replacement, qsizetype maxStillBase64);
+
 
         /**
 

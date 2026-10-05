@@ -684,56 +684,32 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
     if (hashes.isEmpty())
         return result;
 
-    QStringList placeholders;
-    placeholders.reserve(hashes.size());
-
-    int index = 0;
-
-    for (const QString &hash: hashes) {
-        Q_UNUSED(hash)
-        placeholders << QString(":h%1").arg(index++);
-    }
-
     auto guard = acquire();
-    QSqlQuery query(guard.db());
 
-    // No DISTINCT: deduplicating a LONGTEXT costs a temporary table, and the
-    // QHash below does it for free.
+    // One indexed lookup per hash, the first row only. A hash names one
+    // image however many accounts hold it, and every account that kept the
+    // default picture holds the same one: an IN list over the column read
+    // that image once per such account.
     // Banners live in the same store: one hash names one image, whichever
-    // column it sits in, so the client fetches both the same way. The
-    // second list has its own placeholders, since a name binds once.
-    QStringList bannerPlaceholders;
-    for (int i = 0; i < placeholders.size(); ++i) bannerPlaceholders << QString(":b%1").arg(i);
-    query.prepare(QString(R"SQL(
-        SELECT profile_picture_hash AS h, profile_picture AS img
-        FROM users
-        WHERE profile_picture_hash IN (%1)
-        UNION ALL
-        SELECT banner_hash AS h, banner AS img
-        FROM users
-        WHERE banner_hash IN (%2)
-    )SQL").arg(placeholders.join(", "), bannerPlaceholders.join(", ")));
+    // column it sits in, so the client fetches both the same way.
+    QSqlQuery avatar(guard.db());
+    avatar.prepare(QStringLiteral("SELECT profile_picture FROM users WHERE profile_picture_hash = :h LIMIT 1"));
+    QSqlQuery banner(guard.db());
+    banner.prepare(QStringLiteral("SELECT banner FROM users WHERE banner_hash = :h LIMIT 1"));
 
-    index = 0;
-
-    for (const QString &hash: hashes) {
-        query.bindValue(QString(":h%1").arg(index), hash);
-        query.bindValue(QString(":b%1").arg(index), hash);
-        ++index;
-    }
-
-    if (!query.exec()) {
-        qWarning() << "getAvatarsByHash failed:"
-                << query.lastError().text();
-        return result;
-    }
-
-    while (query.next()) {
-        const QString hash = query.value("h").toString();
-        const QString image = query.value("img").toString();
-
-        if (!hash.isEmpty() && !image.isEmpty())
-            result.insert(hash, image);
+    for (const QString &hash : hashes) {
+        QString image;
+        for (QSqlQuery* query : { &avatar, &banner }) {
+            query->bindValue(":h", hash);
+            if (!query->exec()) {
+                qWarning() << "getAvatarsByHash failed:" << query->lastError().text();
+                return result;
+            }
+            if (query->next()) image = query->value(0).toString();
+            query->finish();
+            if (!image.isEmpty()) break;
+        }
+        if (!image.isEmpty()) result.insert(hash, image);
     }
 
     return result;
@@ -2381,6 +2357,30 @@ int UserDatabase::countUsers() {
     if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM users")) || !query.next())
         return -1;
     return query.value(0).toInt();
+}
+
+int UserDatabase::replaceOversizedStillAvatars(const QString& replacement, qsizetype maxStillBase64) {
+    if (replacement.isEmpty()) return 0;
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    // PNG only, by its base64 prefix: an animated avatar may be larger.
+    query.prepare(R"SQL(
+        UPDATE users
+        SET profile_picture = :picture,
+            profile_picture_hash = :hash
+        WHERE profile_picture LIKE 'iVBOR%'
+          AND CHAR_LENGTH(profile_picture) > :max
+    )SQL");
+    query.bindValue(":picture", replacement);
+    query.bindValue(":hash", User::avatarHashOf(replacement));
+    query.bindValue(":max", QVariant::fromValue<qlonglong>(maxStillBase64));
+
+    if (!query.exec()) {
+        qWarning() << "replaceOversizedStillAvatars failed:" << query.lastError().text();
+        return -1;
+    }
+    return query.numRowsAffected();
 }
 
 bool UserDatabase::setMustChangePassword(uint64_t userId, bool value) {

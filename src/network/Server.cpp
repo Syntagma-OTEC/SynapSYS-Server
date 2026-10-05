@@ -111,6 +111,14 @@ int Server::run(QCoreApplication& app) {
               << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
               << "\n";
 
+    // Accounts from before the default picture was made like an upload.
+    {
+        const int replaced = userDatabase_.replaceOversizedStillAvatars(defaultAvatarBase64("assets/user.png"),
+                                                                        kMaxStillAvatarBase64);
+        if (replaced > 0)
+            std::cout << "[INFO] Gave " << replaced << " account(s) the default picture at its proper size.\n";
+    }
+
     std::vector<std::string> bootstrapNotice;
     try {
         bootstrapNotice = bootstrapOwnerIfEmpty();
@@ -313,13 +321,13 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
     for (unsigned char b : rawId) accountId += QString("%1").arg(b, 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
 
-    const QByteArray defaultPfp = imageFileToBase64("assets/user.png");
+    const QString defaultPfp = defaultAvatarBase64("assets/user.png");
 
     User owner(
         static_cast<qint64>(generateSnowflake()),
         QStringLiteral("admin"),
         accountId,
-        defaultPfp.isEmpty() ? QString() : QString::fromLatin1(defaultPfp),
+        defaultPfp,
         QString::fromStdString(argon2),
         QString(),
         QDateTime::currentDateTime(),

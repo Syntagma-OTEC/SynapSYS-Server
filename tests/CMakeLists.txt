@@ -44,3 +44,5 @@ synapsys_add_test(tst_role)             # header-only
 synapsys_add_test(tst_framing)          # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 synapsys_add_test(tst_logincredential)  # header-only
+synapsys_add_test(tst_gifsanitizer)     # header-only; Qt Gui only to check that what it keeps decodes
+target_link_libraries(tst_gifsanitizer PRIVATE Qt6::Gui)

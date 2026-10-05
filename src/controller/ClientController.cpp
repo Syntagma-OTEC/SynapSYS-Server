@@ -287,10 +287,11 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_ATTACH_CHUNK:
             return 512 * KiB;
 
-        // An avatar of up to 256 KiB and a banner of up to 768 KiB, both
-        // already base64, beside a bio, a status and the password fields.
+        // An animated avatar of up to 1 MiB or banner of up to 2 MiB, as
+        // base64, beside a bio, a status and the password fields. A client
+        // with both to send sends them one update at a time.
         case MAGIC_UPDATE:
-            return 1536 * KiB;
+            return kLargestRequestBody;
 
         // Up to 200 operations, among them a layout of thousands of channels
         // and overwrites for every role on each.
