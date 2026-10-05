@@ -147,11 +147,15 @@ random 32-byte master key:
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
 | `dm_session_<accountId>_<peer>.json` | Ratchet state per conversation |
 | `dm_history_<accountId>_<peer>.json` | Message history while history is on, and when it was switched on or off |
+| `dm_unread_<accountId>.json` | How many messages each conversation has waiting |
 | `known_servers.json` | Pinned server identity keys (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
 | `read_state_<accountId>.json` | Where you stopped reading in each channel (not sealed) |
 | `wallpaper.jpg` | Your wallpaper, re-encoded when you chose it (not secret, not sealed) |
 | `profilePictureCache.cch` | Which avatar each name in your message history had, for showing history offline (not secret, not sealed) |
+
+What you have written but not sent is kept for each channel and conversation
+in memory only, until you log out, and is never written to disk.
 
 The indirection matters: the password wraps the master key, and the master key
 seals everything else. Changing your password rewrites only the vault file.
