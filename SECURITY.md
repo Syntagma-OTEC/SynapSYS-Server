@@ -155,8 +155,6 @@ random 32-byte master key:
 
 The indirection matters: the password wraps the master key, and the master key
 seals everything else. Changing your password rewrites only the vault file.
-Before this existed, every file was sealed directly from the password and a
-password change silently orphaned all of it.
 
 The account id in these names is the server's to choose. A vault records the
 server it belongs to, by its identity key, the first time it is opened, and is
@@ -175,8 +173,7 @@ verifier for each, Argon2id over the code, and keeps a hash of that; what
 wraps the master key is derived from the code under another domain, so
 nothing the server holds or is sent opens your vault. Codes are twelve
 characters, shown as XXXX-XXXX-XXXX; case, spaces and dashes do not matter,
-and O, I and L read as 0, 1 and 1. Codes of the older XXXXX-XXXXX kind keep
-working until they are used or replaced.
+and O, I and L read as 0, 1 and 1.
 
 **The seed phrase signs for one recovery only.** What it signs names the
 server, the account, the server's challenge and the new password's
@@ -189,11 +186,6 @@ account, and a new DM identity is generated at next login. Your peers will see a
 changed fingerprint.
 
 Use a backup code if you have one. Use the seed phrase when you do not.
-
-Accounts registered before this shipped have no backup-code wraps, so for them
-both paths behave like the seed phrase. Generating a new set of codes from
-Settings -> Profile & Settings -> Security fixes that: the wraps are written from the fresh codes,
-and backup-code recovery starts preserving messages from then on.
 
 **Link previews** are fetched by the sender's client when a link is pasted,
 and travel inside the message: title, description and a picture, the picture as
@@ -384,7 +376,7 @@ rotated away.
   what you wrote:
 
   | Delete my messages | Delete my metadata | Your channel messages |
-    |---|---|---|
+      |---|---|---|
   | no | no | Stay under your account's id, shown as Deleted User |
   | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go |
   | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time |
@@ -404,9 +396,7 @@ rotated away.
   who outranks it. The account goes as above; its messages stay under its id.
 - **A channel** takes every message in it along when it is deleted, markers
   and files included, and a category takes all of its channels. The default
-  channel, and the category holding it, cannot be deleted. Messages left
-  behind by channels deleted on older versions of the server are removed the
-  first time it starts after the upgrade.
+  channel, and the category holding it, cannot be deleted.
 
 ---
 
@@ -423,12 +413,6 @@ Because the server's key is in it, what one server is sent logs in nowhere
 else, not even to an account with the same name and password on another
 server, and a server that has it still has to pay an Argon2 for every guess at
 the password behind it.
-
-Accounts made before this kept the SHA-256 of the password. Their next login
-sends that once, beside the new credential, and the server keeps the
-credential from then on. A device that has logged in to an account with its
-credential never sends the old hash for it again. A remembered login from
-before is forgotten: type the password once and it is remembered afresh.
 
 ## Server identity and trust
 
@@ -455,11 +439,10 @@ that fingerprint out-of-band with the operator the first time if you can.
 These are real and currently unaddressed. They are listed because you should
 be able to make an informed decision, not because they are acceptable forever.
 
-**DM identities are pinned, but first contact is still unverified.** The client
-now remembers each peer's DM identity key the first time it sees it and refuses
+**DM identities are pinned, but first contact is unverified.** The client
+remembers each peer's DM identity key the first time it sees it and refuses
 to agree a new session key if it ever changes without you approving the change —
-the same trust-on-first-use rule it already applies to the server's own
-identity. A server that substitutes a key after you have talked to someone is
+the same trust-on-first-use rule it applies to the server's own identity. A server that substitutes a key after you have talked to someone is
 caught.
 
 What pinning cannot catch is a substitution present from the very first
@@ -482,10 +465,6 @@ one password: somebody who learns it and has your device files has everything.
 rewraps it, so they do not help against someone who copied your vault once and
 learns an old password, or an old backup code, later. If you think that has
 happened, start again from the seed phrase, which replaces everything.
-
-**A vault records its server the first time it is opened after this.** Until
-then nothing ties a vault from before to a server; the first one it is opened
-for keeps it.
 
 **Seed-phrase recovery destroys your direct messages.** By design — see above.
 It is documented here rather than under a heading that implies it will be fixed,
