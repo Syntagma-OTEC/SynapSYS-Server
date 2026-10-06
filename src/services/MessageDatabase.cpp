@@ -15,6 +15,8 @@
 #include <sodium/randombytes.h>
 #include "../utils/CoreUtils.h"
 #include "src/model/Role.h"
+#include <QElapsedTimer>
+#include <iostream>
 
 using synapsys::services::MessageDatabase;
 using bsoncxx::builder::basic::kvp;
@@ -197,6 +199,65 @@ MessageDatabase::MessageDatabase() {
 
     initializeDefaultStructure();
     ensureIndexes();
+    search_ = std::make_unique<SearchIndex>([this](uint64_t channelId) { return getChannelKey(channelId); });
+}
+
+MessageDatabase::~MessageDatabase() {
+    stopping_ = true;
+    if (indexer_.joinable()) indexer_.join();
+}
+
+void MessageDatabase::startIndexing() {
+    if (indexer_.joinable()) return;
+    // Before the thread starts: anything changed from here on is noted for it.
+    search_->beginBuild(0);
+    indexer_ = std::thread([this] {
+        try {
+            buildIndex();
+        } catch (const std::exception& e) {
+            // Without an index there is no search, and everything else goes on.
+            std::cerr << "[ERROR] Search index could not be built: " << e.what() << "\n";
+        }
+    });
+}
+
+void MessageDatabase::buildIndex() {
+    QElapsedTimer clock;
+    clock.start();
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        // What people wrote in channels and still stands: no notices, no
+        // conversations, no tombstones.
+        const auto stored = make_document(
+            kvp("channelId", make_document(kvp("$exists", true))),
+            kvp("kind", notANotice()),
+            kvp("deleted", make_document(kvp("$ne", true))));
+        search_->beginBuild(coll.count_documents(stored.view()));
+
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("_id", 1)));
+        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("user_id", 1),
+                                      kvp("timestamp", 1), kvp("content", 1), kvp("pinnedAt", 1)));
+        opts.batch_size(2000);
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& doc : coll.find(stored.view(), opts)) {
+            if (stopping_) return;
+            const auto idElem = doc["_id"];
+            if (!idElem || idElem.type() != bsoncxx::type::k_int64) continue;
+            SearchIndex::Entry e;
+            e.id = static_cast<uint64_t>(idElem.get_int64().value);
+            e.channelId = getStr(doc, "channelId").toULongLong();
+            e.authorId = getU64(doc, "user_id");
+            e.timestampMs = getDate(doc, "timestamp").toMSecsSinceEpoch();
+            e.pinned = getDate(doc, "pinnedAt").isValid();
+            e.content = getStr(doc, "content");
+            if (e.channelId != 0) search_->buildAdd(e);
+        }
+    });
+    if (stopping_) return;
+    search_->finishBuild();
+    std::cout << "[INFO] Search index ready: " << search_->size() << " message(s) in "
+              << clock.elapsed() << " ms\n";
 }
 
 void MessageDatabase::ensureIndexes() {
@@ -285,6 +346,10 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
 
         coll.insert_one(doc.view());
     });
+    // A channel message people wrote is searched; a notice or a conversation's is not.
+    if (message.kind().isEmpty() && !message.channelId().isEmpty())
+        search_->add(SearchIndex::Entry{ msgId, message.channelId().toULongLong(), message.userId(),
+                                         message.timestamp().toMSecsSinceEpoch(), false, message.content() });
 }
 
 uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
@@ -322,7 +387,9 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
         );
 
         auto result = coll.update_one(filter.view(), update.view());
-        return result && result->modified_count() > 0;
+        const bool edited = result && result->modified_count() > 0;
+        if (edited) search_->edit(static_cast<uint64_t>(msgId), newContent);
+        return edited;
     });
 }
 
@@ -338,7 +405,9 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
 
         if (hardDelete) {
             auto result = coll.delete_one(filter.view());
-            return result && result->deleted_count() > 0;
+            const bool deleted = result && result->deleted_count() > 0;
+            if (deleted) search_->remove(static_cast<uint64_t>(msgId));
+            return deleted;
         }
 
         // soft delete - wipe content, mark deleted, and no longer pinned
@@ -350,7 +419,9 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
             kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", "")))
         );
         auto result = coll.update_one(filter.view(), update.view());
-        return result && result->modified_count() > 0;
+        const bool deleted = result && result->modified_count() > 0;
+        if (deleted) search_->remove(static_cast<uint64_t>(msgId));
+        return deleted;
     });
 }
 
@@ -391,6 +462,8 @@ SYNAPSYS_MONGO_OPTIONS_END
                 make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view());
         }
     });
+    if (removeMessages) search_->remove(purge.removedIds);
+    else search_->reassignAuthor(userId, anonymousId);
     return purge;
 }
 
@@ -412,7 +485,10 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
                 kvp("content", newContent.toStdString())
             )));
             auto result = coll.update_one(filter.view(), update.view());
-            if (result && result->modified_count() > 0) movedIds.push_back(idStr);
+            if (result && result->modified_count() > 0) {
+                movedIds.push_back(idStr);
+                search_->move(static_cast<uint64_t>(msgId), targetChannelId.toULongLong());
+            }
         }
     });
     return movedIds;
@@ -536,7 +612,9 @@ MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, 
         if (!pin) {
             auto update = make_document(kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""))));
             auto result = coll.update_one(filter.view(), update.view());
-            return result && result->modified_count() > 0 ? PinResult::Done : PinResult::Unchanged;
+            if (!result || result->modified_count() == 0) return PinResult::Unchanged;
+            search_->setPinned(static_cast<uint64_t>(msgId), false);
+            return PinResult::Done;
         }
 
         // Counted first: two pins at the same moment can overshoot by one,
@@ -550,7 +628,9 @@ MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, 
                                       kvp("kind", notANotice()), kvp("pinnedAt", make_document(kvp("$exists", false))));
         auto update = make_document(kvp("$set", make_document(kvp("pinnedAt", now()), kvp("pinnedBy", asB64(by)))));
         auto result = coll.update_one(unpinned.view(), update.view());
-        return result && result->modified_count() > 0 ? PinResult::Done : PinResult::Unchanged;
+        if (!result || result->modified_count() == 0) return PinResult::Unchanged;
+        search_->setPinned(static_cast<uint64_t>(msgId), true);
+        return PinResult::Done;
     });
 }
 
@@ -737,6 +817,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         coll.delete_many(filter.view());
     });
+    search_->remove(removed);
     return removed;
 }
 

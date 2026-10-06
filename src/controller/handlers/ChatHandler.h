@@ -107,6 +107,15 @@ namespace synapsys::controller {
         /** @brief Lists a channel's pinned messages, for those who see it. */
         void handlePinList(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
 
+        /**
+         * @brief Finds messages in the channels the asker may read.
+         *
+         * Answers on MAGIC_SEARCH_RESPONSE with a page of messages, newest
+         * first, and how many match in all; with INDEXING and how far along
+         * it is while the index is still being built at startup.
+         */
+        void handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;

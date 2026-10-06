@@ -146,6 +146,7 @@ private:
     std::unique_ptr<RateLimiter> typingLimiter_;
         std::unique_ptr<RateLimiter> queryLimiter_;
         std::unique_ptr<RateLimiter> transferLimiter_;
+        std::unique_ptr<RateLimiter> searchLimiter_;
     std::unique_ptr<synapsys::services::GifSearch> gifSearch_;
     std::unique_ptr<synapsys::services::ServerSettings> serverSettings_;
 

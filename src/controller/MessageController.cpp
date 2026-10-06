@@ -52,6 +52,8 @@ namespace {
 MessageController::MessageController(ServerState& ctx) : context(ctx) {
     refreshChannelCache();
     purgeOrphanedMessages();
+    // After the purge, so what it removed is never read.
+    msgDb.startIndexing();
 }
 
 void MessageController::purgeOrphanedMessages() {
@@ -78,6 +80,14 @@ void MessageController::refreshChannelCache() {
 uint64_t MessageController::categoryOf(uint64_t channelId) {
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     return channelCategory_.value(channelId, 0);
+}
+
+std::vector<uint64_t> MessageController::allChannels() {
+    std::vector<uint64_t> channels;
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    channels.reserve(static_cast<size_t>(channelCategory_.size()));
+    for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it) channels.push_back(it.key());
+    return channels;
 }
 
 std::vector<uint64_t> MessageController::channelsIn(uint64_t categoryId) {

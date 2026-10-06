@@ -153,6 +153,9 @@ int Server::run(QCoreApplication& app) {
     // Reads that cost the database and the line: a history page, an unread
     // query, a lookup, a batch of avatars. Two a second is a person scrolling.
     queryLimiter_ = std::make_unique<RateLimiter>(120, 60, 30);                 // requests / min -> 30 s lockout
+    // Searches apart from those, as they are typed: one per pause in the
+    // typing. The index answers in microseconds; this bounds a script.
+    searchLimiter_ = std::make_unique<RateLimiter>(180, 60, 10);                // queries / min -> 10 s lockout
     // Attachment chunks of 256 KiB: 1,200 a minute is some 300 MB, far past
     // anyone viewing or sending files, and a bound on anyone scripting it.
     transferLimiter_ = std::make_unique<RateLimiter>(1200, 60, 30);             // chunks / min -> 30 s lockout
@@ -183,6 +186,7 @@ int Server::run(QCoreApplication& app) {
         *typingLimiter_,
         *queryLimiter_,
         *transferLimiter_,
+        *searchLimiter_,
         *serverSettings_
     });
 

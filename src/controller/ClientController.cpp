@@ -291,6 +291,10 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_MSG_EDIT:
             return 128 * KiB;
 
+        // A query: a few hundred characters and up to 200 channel ids.
+        case MAGIC_SEARCH:
+            return 16 * KiB;
+
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
         case MAGIC_ATTACH_CHUNK:
             return 512 * KiB;
@@ -521,6 +525,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_SETTINGS_UPDATE:        roleHandler_.handleSettingsUpdate(messageStr, socket, client, secureLayer.get());     break;
         case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_PIN_LIST:               chat_.handlePinList(messageStr, socket, secureLayer.get());                           break;
+        case MAGIC_SEARCH:                 chat_.handleSearch(messageStr, socket, secureLayer.get());                            break;
         case MAGIC_AUDIT_LOG_REQUEST:      audit_.handleRequest(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
 

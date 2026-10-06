@@ -212,6 +212,12 @@ namespace synapsys::controller {
          */
         uint32_t channelKey(uint64_t channelId) { return msgDb.getChannelKey(channelId); }
 
+        /** @brief Every channel message, by its words; kept in step with the database. */
+        services::SearchIndex& searchIndex() { return msgDb.searchIndex(); }
+
+        /** @brief Every channel there is. */
+        std::vector<uint64_t> allChannels();
+
         /**
          * @brief Whether a user may view a channel.
          * @param userId The account.

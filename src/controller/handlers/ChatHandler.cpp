@@ -4,6 +4,7 @@
 #include "../../utils/NCCrypt.h"
 #include "HandlerSupport.h"
 #include "../../model/Role.h"
+#include "../../model/SearchText.h"
 #include "../../network/SecureProtocol.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <QPair>
 #include <QSet>
 #include <QVector>
+#include <unordered_set>
 
 using namespace synapsys::model;
 
@@ -612,14 +614,35 @@ void ChatHandler::handleMessageHistoryRequest(const std::string& message, Socket
         return;
     }
 
-    auto messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
-    const int returned = static_cast<int>(messages.size());
-
     QJsonObject payload;
     payload["channelId"] = channelId;
+
+    const QString around = obj["around"].toString();
+    const QString after  = obj["after"].toString();
+    std::vector<Message> messages;
+    if (isMessageId(around)) {
+        // A window with the message in it: as many older as newer, to be
+        // paged from in both directions. Up to and including it, then after it.
+        const QString through = QString::number(around.toULongLong() + 1);
+        messages = ctx.messageController.returnChannelHistory(channelId, through, limit / 2 + 1);
+        const bool older = static_cast<int>(messages.size()) == limit / 2 + 1;
+        bool newer = false;
+        auto later = ctx.messageController.returnMessagesAfter(channelId, around, limit / 2, newer);
+        messages.insert(messages.end(), later.begin(), later.end());
+        payload["around"] = around;
+        payload["hasMore"] = older;
+        payload["hasNewer"] = newer;
+    } else if (isMessageId(after)) {
+        bool newer = false;
+        messages = ctx.messageController.returnMessagesAfter(channelId, after, limit, newer);
+        payload["after"] = after;
+        payload["hasNewer"] = newer;
+    } else {
+        messages = ctx.messageController.returnChannelHistory(channelId, before, limit);
+        payload["hasMore"] = (static_cast<int>(messages.size()) == std::min(limit, 100));
+        payload["before"] = before;
+    }
     payload["messages"] = messagesToJson(ctx, messages);
-    payload["hasMore"] = (returned == std::min(limit, 100));
-    payload["before"] = before;
 
     secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 0, payload);
 }
@@ -968,6 +991,105 @@ void ChatHandler::handlePinList(const std::string& message, SocketType clientSoc
         {"channelId", channelId},
         {"messages", messagesToJson(ctx, messages)},
         {"max", max}
+    });
+}
+
+void ChatHandler::handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE)) return;
+
+    static constexpr int kMaxChannels = 200;
+    static constexpr int kMaxPeople   = 25;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    // Echoed, so the client can tell the answer to its latest query from older ones.
+    const int requestId = obj.value("requestId").toInt();
+    auto fail = [&](const char* error, QJsonObject extra = {}) {
+        extra["requestId"] = requestId;
+        extra["error"] = error;
+        secureLayer->sendSecure(clientSocket, MAGIC_SEARCH_RESPONSE, 1, extra);
+    };
+
+    // Ids as the protocol sends them, each a real one, and not too many.
+    auto idList = [](const QJsonValue& v, int max, std::vector<uint64_t>& out) {
+        if (v.isUndefined() || v.isNull()) return true;
+        if (!v.isArray() || v.toArray().size() > max) return false;
+        for (const QJsonValue& e : v.toArray()) {
+            const QString s = e.toString();
+            if (!isMessageId(s)) return false;
+            out.push_back(s.toULongLong());
+        }
+        return true;
+    };
+
+    services::SearchIndex::Query query;
+    query.text = obj.value("text").toString();
+    std::vector<uint64_t> wanted;
+    if (query.text.size() > 4 * search::kMaxQueryChars
+        || !idList(obj.value("channelIds"), kMaxChannels, wanted)
+        || !idList(obj.value("authorIds"), kMaxPeople, query.authors)
+        || !idList(obj.value("mentionIds"), kMaxPeople, query.mentions)) {
+        fail("BAD_QUERY");
+        return;
+    }
+    query.has = static_cast<uint8_t>(obj.value("has").toInt() & (search::HasLink | search::HasImage
+                                                                  | search::HasFile | search::HasVideo));
+    if (obj.value("pinned").isBool()) query.pinned = obj.value("pinned").toBool();
+    if (obj.value("after").isDouble())  query.afterMs  = static_cast<int64_t>(obj.value("after").toDouble());
+    if (obj.value("before").isDouble()) query.beforeMs = static_cast<int64_t>(obj.value("before").toDouble());
+    const QString olderThan = obj.value("olderThan").toString();
+    if (isMessageId(olderThan)) query.olderThan = olderThan.toULongLong();
+    query.limit = search::kPageSize;
+
+    // Something to look for: a query of nothing would list every message.
+    const bool filtered = !query.authors.empty() || !query.mentions.empty() || query.has != 0
+                       || query.pinned.has_value() || obj.value("after").isDouble() || obj.value("before").isDouble();
+    if (search::terms(query.text).isEmpty() && !filtered) {
+        fail("EMPTY_QUERY");
+        return;
+    }
+
+    const uint64_t userId = userIdOn(ctx, clientSocket);
+    if (!requestBudget(ctx.services.searchLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE)) return;
+
+    // Only where they may read, decided now. A channel asked for that they
+    // may not read, or that is not there, is the same: nothing is in it.
+    for (uint64_t channel : ctx.messageController.allChannels())
+        if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+    if (!wanted.empty()) {
+        std::unordered_set<uint64_t> asked(wanted.begin(), wanted.end());
+        for (auto it = query.channels.begin(); it != query.channels.end();)
+            it = asked.count(*it) ? std::next(it) : query.channels.erase(it);
+    }
+
+    services::SearchIndex& index = ctx.messageController.searchIndex();
+    const auto found = index.search(query);
+    if (!found) {
+        fail("INDEXING", QJsonObject{ {"progress", index.progress()} });
+        return;
+    }
+
+    // In the order found; any deleted between the query and now are left out.
+    QVector<int64_t> ids;
+    for (uint64_t id : found->ids) ids.append(static_cast<int64_t>(id));
+    std::vector<Message> fetched = ctx.messageController.returnMessagesByIds(ids);
+    QHash<QString, size_t> at;
+    for (size_t i = 0; i < fetched.size(); ++i) at.insert(fetched[i].id(), i);
+    std::vector<Message> messages;
+    messages.reserve(fetched.size());
+    for (uint64_t id : found->ids) {
+        const auto it = at.constFind(QString::number(id));
+        if (it == at.constEnd()) continue;
+        const Message& m = fetched[*it];
+        if (m.deleted() || !query.channels.count(m.channelId().toULongLong())) continue;
+        messages.push_back(m);
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_SEARCH_RESPONSE, 0, {
+        {"requestId", requestId},
+        {"status", "success"},
+        {"total", static_cast<double>(found->total)},
+        {"more", found->more},
+        {"messages", messagesToJson(ctx, messages)}
     });
 }
 

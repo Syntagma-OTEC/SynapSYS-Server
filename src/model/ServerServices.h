@@ -76,6 +76,9 @@ namespace synapsys::model {
          */
         RateLimiter& transferLimiter;
 
+        /** @brief Throttles searches per user, kept apart so searching never stops history from loading. */
+        RateLimiter& searchLimiter;
+
         /** @brief The limits the owner can change while the server runs. */
         services::ServerSettings& settings;
     };

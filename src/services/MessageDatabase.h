@@ -13,7 +13,10 @@
 #include <vector>
 #include <string>
 #include <memory>
+#include <atomic>
+#include <thread>
 #include "../model/Message.h"
+#include "SearchIndex.h"
 
 using synapsys::model::Message;
 
@@ -30,8 +33,19 @@ namespace synapsys::services {
         /** @brief Constructs a MsgDatabase object and initializes the MongoDB client. */
         MessageDatabase();
 
-        /** @brief Destroys the MsgDatabase object and releases MongoDB resources. */
-        ~MessageDatabase() = default;
+        /** @brief Stops indexing, if it is still going, and releases MongoDB resources. */
+        ~MessageDatabase();
+
+        /**
+         * @brief Builds the search index from every stored channel message, on a thread of its own.
+         *
+         * Searches are answered once it is done; changes made meanwhile are
+         * kept and applied then. Called once, after the channels are tidied.
+         */
+        void startIndexing();
+
+        /** @brief The search index, kept in step with every change made here. */
+        SearchIndex& searchIndex() { return *search_; }
 
         /**
          * @brief Initializes default database structure, collections, and indexes.
@@ -373,8 +387,16 @@ namespace synapsys::services {
          */
         std::string collName() const;
 
+        /** @brief Feeds every stored channel message to the index. Runs on indexer_. */
+        void buildIndex();
+
         std::unique_ptr<mongocxx::pool> pool_;
         std::string dbName_;
         std::string collName_;
+
+        /** @brief After pool_, which it reads through; stopped before it goes. */
+        std::unique_ptr<SearchIndex> search_;
+        std::thread indexer_;
+        std::atomic<bool> stopping_{false};
     };
 }
