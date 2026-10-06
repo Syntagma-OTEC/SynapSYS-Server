@@ -35,6 +35,7 @@
 //   0x05 channels         0xFA avatars
 //   0x09 attachments      0x0A GIF search        0x0B roles and invites
 //   0x0C server settings  0x0D server emoji and stickers
+//   0x0E threads          0x0F polls and forms
 // ============================================================================
 
 // --- Connection (0x00) --------------------------------------------------------
@@ -156,6 +157,29 @@
 #define MAGIC_THREAD_FOLLOW              0x000E0005  // client -> server, {threadId, on}
 #define MAGIC_THREAD_FOLLOW_RESPONSE     0x100E0005  // server -> client, {status, thread} or {error}
 #define MAGIC_THREAD_UPDATE              0x200E0001  // server -> clients that see the channel, {op, thread} or {op: "deleted", threadId, channelId}
+
+// --- Polls and forms (0x0F) -----------------------------------------------------
+// A card is a message of kind "poll" or "form" (see model/Card.h): its words
+// sealed in the content under the channel's key, its shape (the spec) beside
+// them. Messages carry their card's state as "card", for whoever asked:
+//   poll: {options, multiple, showVoters, closesAt?, closed, counts: [n], voters: n,
+//          picks?: [[userId]] (when showVoters), mine?: [i]}
+//   form: {questions: [{type, required, choices?}], closesAt?, closed, responses: n, answered?}
+// Voting and answering count as Send Messages; a card is closed by its author
+// or by Manage Messages; a form's answers are read by the same.
+#define MAGIC_CARD_CREATE                0x000F0001  // client -> server, Send Messages: {channelId, kind, content, spec, closesIn}
+#define MAGIC_CARD_CREATE_RESPONSE       0x100F0001  // server -> client, {status, messageId} or {error}
+#define MAGIC_CARD_VOTE                  0x000F0002  // client -> server, {messageId, picks: [i]} ([] takes the vote back)
+#define MAGIC_CARD_VOTE_RESPONSE         0x100F0002  // server -> client, {status, messageId, channelId, card} or {messageId, error}
+#define MAGIC_CARD_CLOSE                 0x000F0003  // client -> server, its author or Manage Messages: {messageId}
+#define MAGIC_CARD_CLOSE_RESPONSE        0x100F0003  // server -> client, {status, messageId} or {messageId, error}
+#define MAGIC_CARD_SUBMIT                0x000F0004  // client -> server, {messageId, answers: [{q, text|picks|number|date|scale}]}
+#define MAGIC_CARD_SUBMIT_RESPONSE       0x100F0004  // server -> client, {status, messageId, channelId, card} or {messageId, error}
+#define MAGIC_CARD_MINE                  0x000F0005  // client -> server, {messageId}
+#define MAGIC_CARD_MINE_RESPONSE         0x100F0005  // server -> client, {status, messageId, answers | null} or {messageId, error}
+#define MAGIC_CARD_ANSWERS               0x000F0006  // client -> server, its author or Manage Messages: {messageId, offset?}
+#define MAGIC_CARD_ANSWERS_RESPONSE      0x100F0006  // server -> client, {status, messageId, channelId, offset, responses: [{userId, at, answers}], more, total} or {messageId, error}
+#define MAGIC_CARD_UPDATE                0x200F0001  // server -> clients that see the channel, {channelId, messageId, card} (no "mine"/"answered")
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server

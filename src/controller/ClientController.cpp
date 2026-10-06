@@ -72,6 +72,7 @@ ClientController::ClientController(
     recovery_(context),
     roleHandler_(context),
     threads_(context),
+    cards_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -237,6 +238,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_THREAD_RENAME:           return MAGIC_THREAD_RENAME_RESPONSE;
         case MAGIC_THREAD_DELETE:           return MAGIC_THREAD_DELETE_RESPONSE;
         case MAGIC_THREAD_FOLLOW:           return MAGIC_THREAD_FOLLOW_RESPONSE;
+        case MAGIC_CARD_CREATE:             return MAGIC_CARD_CREATE_RESPONSE;
+        case MAGIC_CARD_VOTE:               return MAGIC_CARD_VOTE_RESPONSE;
+        case MAGIC_CARD_CLOSE:              return MAGIC_CARD_CLOSE_RESPONSE;
+        case MAGIC_CARD_SUBMIT:             return MAGIC_CARD_SUBMIT_RESPONSE;
+        case MAGIC_CARD_MINE:               return MAGIC_CARD_MINE_RESPONSE;
+        case MAGIC_CARD_ANSWERS:            return MAGIC_CARD_ANSWERS_RESPONSE;
         default:                            return 0;
     }
 }
@@ -321,6 +328,22 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_THREAD_DELETE:
         case MAGIC_THREAD_FOLLOW:
             return 4 * KiB;
+
+        // A card: its sealed words, a message's worth at most, beside its shape.
+        case MAGIC_CARD_CREATE:
+            return 128 * KiB;
+
+        // A message id and up to ten option places, or an offset.
+        case MAGIC_CARD_VOTE:
+        case MAGIC_CARD_CLOSE:
+        case MAGIC_CARD_MINE:
+        case MAGIC_CARD_ANSWERS:
+            return 4 * KiB;
+
+        // Answers to twenty questions: written ones sealed, up to a paragraph
+        // each, six bytes a character at worst once escaped.
+        case MAGIC_CARD_SUBMIT:
+            return 384 * KiB;
 
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
         case MAGIC_ATTACH_CHUNK:
@@ -559,6 +582,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_THREAD_RENAME:          threads_.handleRename(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_THREAD_DELETE:          threads_.handleDelete(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_THREAD_FOLLOW:          threads_.handleFollow(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_CARD_CREATE:            cards_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_CARD_VOTE:              cards_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CARD_CLOSE:             cards_.handleClose(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_CARD_SUBMIT:            cards_.handleSubmit(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_CARD_MINE:              cards_.handleMine(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CARD_ANSWERS:           cards_.handleAnswers(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;

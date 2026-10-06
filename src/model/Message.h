@@ -34,8 +34,11 @@ namespace synapsys::model {
      * message that has been changed or withdrawn without a second lookup,
      * whether and by whom it is pinned, and who reacted to it with what.
      *
-     * A message of a kind other than the default is a notice the server
-     * wrote, not anybody's text: "pin" says its author pinned target().
+     * A message of kind "pin" is a notice the server wrote, not anybody's
+     * text: it says its author pinned target(). One of kind "poll" or "form"
+     * is somebody's card, its words sealed in the content like any text and
+     * its state, the votes or how many answered, sent beside it as card();
+     * see model/Card.h.
      */
     class Message {
     public:
@@ -140,8 +143,17 @@ namespace synapsys::model {
         /** @param id The thread started from it; empty for none. */
         void setThreadId(const QString& id) { threadId_ = id; }
 
-        /** @return Empty for a message; "pin" for the notice of a pin. */
+        /** @return Empty for a message; "pin" for the notice of a pin; "poll" or "form" for a card. */
         QString kind() const { return kind_; }
+
+        /** @return Whether it is a notice the server wrote, with no text of its own. */
+        bool isNotice() const { return kind_ == QLatin1String("pin"); }
+
+        /** @return A card's state as the server sent it for whoever asked; empty for anything else. */
+        const QJsonObject& card() const { return card_; }
+
+        /** @param card A card's state; see card(). */
+        void setCard(const QJsonObject& card) { card_ = card; }
 
         /** @return For a notice, the message it is about; empty otherwise. */
         QString target() const { return target_; }
@@ -213,7 +225,7 @@ namespace synapsys::model {
 
         /**
          * @brief Makes it a notice; see kind().
-         * @param kind "pin", or empty for a message.
+         * @param kind "pin", "poll" or "form", or empty for a message.
          * @param target The message the notice is about.
          */
         void setKind(const QString& kind, const QString& target) { kind_ = kind; target_ = target; }
@@ -252,6 +264,7 @@ namespace synapsys::model {
                 obj["kind"] = kind_;
                 obj["target"] = target_;
             }
+            if (!card_.isEmpty()) obj["card"] = card_;
             if (!reactions_.isEmpty()) {
                 QJsonArray reactions;
                 for (const Reaction& r : reactions_) {
@@ -317,6 +330,8 @@ namespace synapsys::model {
             }
             msg.kind_ = obj["kind"].toString();
             msg.target_ = msg.kind_.isEmpty() ? QString() : obj["target"].toString();
+            if (obj["card"].isObject() && (msg.kind_ == QLatin1String("poll") || msg.kind_ == QLatin1String("form")))
+                msg.card_ = obj["card"].toObject();
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);
             for (const QJsonValue& v : obj["reactions"].toArray()) {
@@ -392,6 +407,9 @@ namespace synapsys::model {
 
         /** @brief See target(). */
         QString target_;
+
+        /** @brief See card(). Never stored with the message: the server adds it as it sends. */
+        QJsonObject card_;
 
         /** @brief See reactions(). */
         QVector<Reaction> reactions_;

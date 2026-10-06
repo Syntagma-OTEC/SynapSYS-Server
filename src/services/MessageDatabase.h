@@ -439,6 +439,74 @@ namespace synapsys::services {
         /** @return The thread after a message by @p authorId, who follows it from then on. */
         std::optional<model::Thread> noteThreadMessage(uint64_t id, uint64_t authorId);
 
+        // --- Cards: polls and forms (model/Card.h) ---
+
+        /** @brief A card as kept: its shape, and what has been answered on it in all. */
+        struct CardRecord {
+            uint64_t    id = 0;          ///< Its message.
+            QString     kind;            ///< "poll" or "form".
+            uint64_t    channelId = 0;   ///< Where its message is.
+            QJsonObject spec;            ///< Its shape, as checked when it was made.
+            QDateTime   closesAt;        ///< When it stops taking answers; invalid for never.
+            QDateTime   closedAt;        ///< When it was closed by hand; invalid while open.
+            QVector<int> counts;         ///< A poll's votes per option.
+            int         voters = 0;      ///< A poll's voters.
+            int         responses = 0;   ///< A form's responses.
+
+            /** @return Whether it takes no more votes or answers at @p now. */
+            bool closed(const QDateTime& now) const {
+                return closedAt.isValid() || (closesAt.isValid() && now >= closesAt);
+            }
+        };
+
+        /**
+         * @brief Makes a card: keeps its shape, then stores its message.
+         * @param message The message, of the card's kind, its id set to @p id.
+         * @param spec Its shape, already checked.
+         * @param closesAt When it closes; invalid for never.
+         */
+        void createCard(const Message& message, uint64_t id, const QJsonObject& spec, const QDateTime& closesAt);
+
+        /** @return The card of message @p id. */
+        std::optional<CardRecord> card(uint64_t id);
+
+        /**
+         * @brief The state each card is sent with; see SecureProtocol.h.
+         * @param ids Card messages; others are left out.
+         * @param viewer Whose own vote or answer goes with it; 0 for nobody's, as in a broadcast.
+         */
+        QHash<uint64_t, QJsonObject> cardStates(const std::vector<uint64_t>& ids, uint64_t viewer);
+
+        /** @brief How a vote or an answer went. */
+        enum class CardAnswer { Done, NotFound, Closed };
+
+        /**
+         * @brief Sets someone's vote on a poll, keeping the counts with it.
+         * @param picks The options picked, already checked; empty takes the vote back.
+         */
+        CardAnswer vote(uint64_t id, uint64_t userId, const QVector<int>& picks);
+
+        /** @brief Sets someone's answers to a form, replacing any they gave before; already checked. */
+        CardAnswer submit(uint64_t id, uint64_t userId, const QJsonArray& answers);
+
+        /** @return Whether the card was there, and open, to close. */
+        bool closeCard(uint64_t id);
+
+        /** @return What @p userId answered on form @p id; nothing when they have not. */
+        std::optional<QJsonArray> answersBy(uint64_t id, uint64_t userId);
+
+        /**
+         * @brief A page of a form's responses, the earliest first.
+         * @return [{userId, at, answers}]; @p more set to whether a page follows.
+         */
+        QJsonArray responsesTo(uint64_t id, int offset, int limit, bool* more);
+
+        /** @brief Removes the cards of messages that are gone, with every vote and answer on them. */
+        void removeCards(const std::vector<uint64_t>& messageIds);
+
+        /** @brief Takes back every vote and answer @p userId gave, the counts with them. */
+        void removeCardAnswersBy(uint64_t userId);
+
     private:
         /** @brief How many messages a thread holds, withdrawn ones and notices left out. */
         template <typename Db>

@@ -1,4 +1,8 @@
 #include "SearchIndex.h"
+#include "../model/Card.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include "../model/SearchText.h"
 #include "../utils/NCCrypt.h"
@@ -89,6 +93,20 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
         // Found by its author and place still, just not by its words.
         qWarning() << "Search: message" << entry.id << "could not be read:" << e.what();
         return p;
+    }
+    // A card is found by what it asks and offers, not by the shape its words are kept in.
+    if (entry.card) {
+        const QJsonObject words = QJsonDocument::fromJson(plain.toUtf8()).object();
+        QStringList parts;
+        if (words.contains(QStringLiteral("question"))) {
+            const model::cards::PollText t = model::cards::PollText::fromJson(words);
+            parts << t.question << t.options;
+        } else {
+            const model::cards::FormText t = model::cards::FormText::fromJson(words);
+            parts << t.title << t.description;
+            for (const auto& q : t.questions) parts << q.label << q.choices;
+        }
+        plain = parts.join(QLatin1Char('\n'));
     }
     const search::Searchable s = search::searchable(plain);
     const QSet<QString> words = search::words(s.text);

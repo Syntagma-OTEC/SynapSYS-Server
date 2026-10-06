@@ -7,6 +7,7 @@
 #include <mongocxx/client.hpp>
 #include <mongocxx/options/find.hpp>
 #include <mongocxx/options/index.hpp>
+#include <mongocxx/options/find_one_and_update.hpp>
 #include <algorithm>
 #include <optional>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <sodium/randombytes.h>
 #include "../utils/CoreUtils.h"
 #include "src/model/Role.h"
+#include "../model/Card.h"
 #include <QElapsedTimer>
 #include <iostream>
 
@@ -144,9 +146,46 @@ namespace {
         return msg;
     }
 
-    /** @brief Only messages people wrote, not the notices the server writes about them. */
+    /** @brief Only messages people wrote, cards among them, not the notices the server writes about them. */
     bsoncxx::document::value notANotice() {
+        return make_document(kvp("$ne", std::string("pin")));
+    }
+
+    /** @brief Only text people wrote: no notices, and no cards, whose words are not edited or moved. */
+    bsoncxx::document::value plainText() {
         return make_document(kvp("$exists", false));
+    }
+
+    /** @return A JSON object kept as text in @p field; empty when it is not there or not one. */
+    QJsonObject getJsonObject(const bsoncxx::document::view& doc, const char* field) {
+        const QJsonDocument parsed = QJsonDocument::fromJson(getStr(doc, field).toUtf8());
+        return parsed.isObject() ? parsed.object() : QJsonObject();
+    }
+
+    /** @return A JSON array kept as text in @p field; empty when it is not there or not one. */
+    QJsonArray getJsonArray(const bsoncxx::document::view& doc, const char* field) {
+        const QJsonDocument parsed = QJsonDocument::fromJson(getStr(doc, field).toUtf8());
+        return parsed.isArray() ? parsed.array() : QJsonArray();
+    }
+
+    /** @return The int32 or int64 values of an array field; empty when it is not one. */
+    QVector<int> getIntArray(const bsoncxx::document::view& doc, const char* field) {
+        QVector<int> out;
+        if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& v : e.get_array().value) {
+                if (v.type() == bsoncxx::type::k_int32) out.append(v.get_int32().value);
+                else if (v.type() == bsoncxx::type::k_int64) out.append(static_cast<int>(v.get_int64().value));
+            }
+        return out;
+    }
+
+    /** @return An int32 or int64 field; 0 when it is not there. */
+    int getInt(const bsoncxx::document::view& doc, const char* field) {
+        if (auto e = doc[field]) {
+            if (e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+            if (e.type() == bsoncxx::type::k_int64) return static_cast<int>(e.get_int64().value);
+        }
+        return 0;
     }
 
     /** @brief Categories and channels in the order they are shown. */
@@ -268,7 +307,7 @@ void MessageDatabase::buildIndex() {
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
         opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("user_id", 1),
-                                      kvp("timestamp", 1), kvp("content", 1), kvp("pinnedAt", 1)));
+                                      kvp("timestamp", 1), kvp("content", 1), kvp("pinnedAt", 1), kvp("kind", 1)));
         opts.batch_size(2000);
 SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(stored.view(), opts)) {
@@ -282,6 +321,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             e.timestampMs = getDate(doc, "timestamp").toMSecsSinceEpoch();
             e.pinned = getDate(doc, "pinnedAt").isValid();
             e.content = getStr(doc, "content");
+            e.card = model::cards::isCardKind(getStr(doc, "kind"));
             if (e.channelId != 0) search_->buildAdd(e);
         }
     });
@@ -318,6 +358,20 @@ SYNAPSYS_MONGO_OPTIONS_END
         });
     } catch (const std::exception& e) {
         qWarning() << "Could not create the indexes of threads:" << e.what();
+    }
+    // One vote or response per person and card; a card's, and a person's, found quickly.
+    try {
+        withCollection(*pool_, dbName(), "card_answers", [&](auto coll) {
+            mongocxx::options::index unique{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            unique.unique(true);
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("card", 1), kvp("user", 1)).view(), unique);
+            coll.create_index(make_document(kvp("card", 1), kvp("at", 1)).view());
+            coll.create_index(make_document(kvp("user", 1)).view());
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the indexes of card answers:" << e.what();
     }
 }
 
@@ -403,10 +457,11 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
 
         coll.insert_one(doc.view());
     });
-    // A channel message people wrote is searched; a notice or a conversation's is not.
-    if (message.kind().isEmpty() && !message.channelId().isEmpty())
+    // A channel message people wrote is searched, a card by its words; a notice or a conversation's is not.
+    if (!message.isNotice() && !message.channelId().isEmpty())
         search_->add(SearchIndex::Entry{ msgId, message.channelId().toULongLong(), message.userId(),
-                                         message.timestamp().toMSecsSinceEpoch(), false, message.content() });
+                                         message.timestamp().toMSecsSinceEpoch(), false, message.content(),
+                                         model::cards::isCardKind(message.kind()) });
 }
 
 uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
@@ -431,7 +486,7 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
             kvp("_id", asB64(msgId)),
             kvp("user_id", asB64(authorUserId)),
             kvp("deleted", make_document(kvp("$ne", true))),
-            kvp("kind", notANotice())
+            kvp("kind", plainText())
         );
         if (!coll.find_one(filter.view())) return false;
 
@@ -537,8 +592,9 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
             if (!parseId(idStr, msgId)) continue;
 
             // A notice stays with the channel it is about; a pin goes with its message.
+            // A card stays where it was answered: its answers are sealed under that channel's key.
             auto filter = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))),
-                                        kvp("kind", notANotice()));
+                                        kvp("kind", plainText()));
             auto update = make_document(kvp("$set", make_document(
                 kvp("channelId", targetChannelId.toStdString()),
                 kvp("content", newContent.toStdString())
@@ -1296,5 +1352,268 @@ int MessageDatabase::pinnedCount(const QString& channelIdStr) {
                                     kvp("pinnedAt", make_document(kvp("$exists", true))),
                                     kvp("deleted", make_document(kvp("$ne", true))));
         return static_cast<int>(coll.count_documents(filter.view()));
+    });
+}
+
+// --- Cards: polls and forms ---
+
+void MessageDatabase::createCard(const Message& message, uint64_t id, const QJsonObject& spec, const QDateTime& closesAt) {
+    withCollection(*pool_, dbName(), "cards", [&](auto coll) {
+        bsoncxx::builder::basic::document doc;
+        doc.append(kvp("_id", asB64(id)));
+        doc.append(kvp("kind", message.kind().toStdString()));
+        doc.append(kvp("channelId", asB64(message.channelId().toULongLong())));
+        // Kept as the text it was checked as: read back exactly, numbers and all.
+        doc.append(kvp("spec", QJsonDocument(spec).toJson(QJsonDocument::Compact).toStdString()));
+        if (closesAt.isValid()) doc.append(kvp("closesAt", dateOf(closesAt)));
+        if (message.kind() == model::cards::kPoll) {
+            bsoncxx::builder::basic::array counts;
+            const int options = spec["options"].toInt();
+            for (int i = 0; i < options; ++i) counts.append(0);
+            doc.append(kvp("counts", counts));
+            doc.append(kvp("voters", 0));
+        } else {
+            doc.append(kvp("responses", 0));
+        }
+        doc.append(kvp("created", now()));
+        coll.insert_one(doc.view());
+    });
+    // The card first: a message is never seen without the card it shows.
+    try {
+        insertMessageWithId(message, id);
+    } catch (...) {
+        withCollection(*pool_, dbName(), "cards", [&](auto coll) { coll.delete_one(idFilter(id).view()); });
+        throw;
+    }
+}
+
+namespace {
+    MessageDatabase::CardRecord cardFromDoc(const bsoncxx::document::view& doc) {
+        MessageDatabase::CardRecord c;
+        c.id = getU64(doc, "_id");
+        c.kind = getStr(doc, "kind");
+        c.channelId = getU64(doc, "channelId");
+        c.spec = getJsonObject(doc, "spec");
+        c.closesAt = getDate(doc, "closesAt");
+        c.closedAt = getDate(doc, "closedAt");
+        c.counts = getIntArray(doc, "counts");
+        c.voters = std::max(0, getInt(doc, "voters"));
+        c.responses = std::max(0, getInt(doc, "responses"));
+        return c;
+    }
+}
+
+std::optional<MessageDatabase::CardRecord> MessageDatabase::card(uint64_t id) {
+    return withCollection(*pool_, dbName(), "cards", [&](auto coll) -> std::optional<CardRecord> {
+        auto doc = coll.find_one(idFilter(id).view());
+        if (!doc) return std::nullopt;
+        return cardFromDoc(doc->view());
+    });
+}
+
+QHash<uint64_t, QJsonObject> MessageDatabase::cardStates(const std::vector<uint64_t>& ids, uint64_t viewer) {
+    QHash<uint64_t, QJsonObject> out;
+    if (ids.empty()) return out;
+    withDb(*pool_, dbName(), [&](auto db) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : ids) in.append(asB64(id));
+        const QDateTime at = QDateTime::currentDateTimeUtc();
+        QHash<uint64_t, CardRecord> cards;
+        for (const auto& doc : db["cards"].find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view())) {
+            const CardRecord c = cardFromDoc(doc);
+            cards.insert(c.id, c);
+        }
+        if (cards.isEmpty()) return;
+
+        // The viewer's own, on every card at once.
+        QHash<uint64_t, bsoncxx::document::value> mine;
+        if (viewer != 0) {
+            bsoncxx::builder::basic::array found;
+            for (uint64_t id : cards.keys()) found.append(asB64(id));
+            const auto own = make_document(kvp("card", make_document(kvp("$in", found.view()))), kvp("user", asB64(viewer)));
+            for (const auto& doc : db["card_answers"].find(own.view()))
+                mine.insert(getU64(doc, "card"), bsoncxx::document::value(doc));
+        }
+
+        for (const CardRecord& c : std::as_const(cards)) {
+            QJsonObject state;
+            if (c.closesAt.isValid()) state["closesAt"] = c.closesAt.toUTC().toString(Qt::ISODateWithMs);
+            state["closed"] = c.closed(at);
+            if (c.kind == model::cards::kPoll) {
+                const int options = std::clamp(c.spec["options"].toInt(), 0, model::cards::kMaxPollOptions);
+                state["options"] = options;
+                state["multiple"] = c.spec["multiple"].toBool();
+                state["showVoters"] = c.spec["showVoters"].toBool();
+                QJsonArray counts;
+                for (int i = 0; i < options; ++i) counts.append(i < c.counts.size() ? std::max(0, c.counts[i]) : 0);
+                state["counts"] = counts;
+                state["voters"] = c.voters;
+                if (c.spec["showVoters"].toBool()) {
+                    // Who chose each, as many as a card names, the latest first.
+                    QVector<QJsonArray> picks(options);
+                    mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+                    opts.sort(make_document(kvp("at", -1)));
+                    opts.limit(static_cast<int64_t>(model::cards::kMaxVotersShown) * options);
+SYNAPSYS_MONGO_OPTIONS_END
+                    for (const auto& doc : db["card_answers"].find(make_document(kvp("card", asB64(c.id))).view(), opts))
+                        for (int i : getIntArray(doc, "picks"))
+                            if (i >= 0 && i < options && picks[i].size() < model::cards::kMaxVotersShown)
+                                picks[i].append(QString::number(getU64(doc, "user")));
+                    QJsonArray all;
+                    for (const QJsonArray& p : picks) all.append(p);
+                    state["picks"] = all;
+                }
+                if (viewer != 0) {
+                    QJsonArray own;
+                    if (const auto it = mine.constFind(c.id); it != mine.constEnd())
+                        for (int i : getIntArray(it->view(), "picks")) own.append(i);
+                    state["mine"] = own;
+                }
+            } else {
+                state["questions"] = c.spec["questions"].toArray();
+                state["responses"] = c.responses;
+                if (viewer != 0) state["answered"] = mine.contains(c.id);
+            }
+            out.insert(c.id, state);
+        }
+    });
+    return out;
+}
+
+MessageDatabase::CardAnswer MessageDatabase::vote(uint64_t id, uint64_t userId, const QVector<int>& picks) {
+    const auto c = card(id);
+    if (!c || c->kind != model::cards::kPoll) return CardAnswer::NotFound;
+    if (c->closed(QDateTime::currentDateTimeUtc())) return CardAnswer::Closed;
+    return withDb(*pool_, dbName(), [&](auto db) {
+        const auto who = make_document(kvp("card", asB64(id)), kvp("user", asB64(userId)));
+        // What it was before, in the same step as what it is now: the counts move by the difference.
+        std::optional<bsoncxx::document::value> before;
+        if (picks.isEmpty()) {
+            before = db["card_answers"].find_one_and_delete(who.view());
+        } else {
+            bsoncxx::builder::basic::array chosen;
+            for (int i : picks) chosen.append(i);
+            mongocxx::options::find_one_and_update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.upsert(true);
+            opts.return_document(mongocxx::options::return_document::k_before);
+SYNAPSYS_MONGO_OPTIONS_END
+            before = db["card_answers"].find_one_and_update(who.view(), make_document(
+                kvp("$set", make_document(kvp("picks", chosen.view()), kvp("at", now()))),
+                kvp("$setOnInsert", make_document(kvp("first", now())))).view(), opts);
+        }
+        const QVector<int> was = before ? getIntArray(before->view(), "picks") : QVector<int>{};
+        const int options = c->counts.size();
+        QHash<int, int> delta;
+        for (int i : was) if (i >= 0 && i < options) delta[i] -= 1;
+        for (int i : picks) if (i >= 0 && i < options) delta[i] += 1;
+        const int voters = (picks.isEmpty() ? 0 : 1) - (was.isEmpty() ? 0 : 1);
+        bsoncxx::builder::basic::document inc;
+        bool any = false;
+        for (auto it = delta.constBegin(); it != delta.constEnd(); ++it) {
+            if (it.value() == 0) continue;
+            inc.append(kvp("counts." + std::to_string(it.key()), it.value()));
+            any = true;
+        }
+        if (voters != 0) { inc.append(kvp("voters", voters)); any = true; }
+        if (any) db["cards"].update_one(idFilter(id).view(), make_document(kvp("$inc", inc.view())).view());
+        return CardAnswer::Done;
+    });
+}
+
+MessageDatabase::CardAnswer MessageDatabase::submit(uint64_t id, uint64_t userId, const QJsonArray& answers) {
+    const auto c = card(id);
+    if (!c || c->kind != model::cards::kForm) return CardAnswer::NotFound;
+    if (c->closed(QDateTime::currentDateTimeUtc())) return CardAnswer::Closed;
+    return withDb(*pool_, dbName(), [&](auto db) {
+        mongocxx::options::find_one_and_update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+        opts.return_document(mongocxx::options::return_document::k_before);
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto before = db["card_answers"].find_one_and_update(
+            make_document(kvp("card", asB64(id)), kvp("user", asB64(userId))).view(),
+            make_document(
+                kvp("$set", make_document(kvp("answers", QJsonDocument(answers).toJson(QJsonDocument::Compact).toStdString()),
+                                          kvp("at", now()))),
+                kvp("$setOnInsert", make_document(kvp("first", now())))).view(), opts);
+        // A first response counts; a changed one was counted already.
+        if (!before) db["cards"].update_one(idFilter(id).view(), make_document(kvp("$inc", make_document(kvp("responses", 1)))).view());
+        return CardAnswer::Done;
+    });
+}
+
+bool MessageDatabase::closeCard(uint64_t id) {
+    return withCollection(*pool_, dbName(), "cards", [&](auto coll) {
+        auto result = coll.update_one(
+            make_document(kvp("_id", asB64(id)), kvp("closedAt", make_document(kvp("$exists", false)))).view(),
+            make_document(kvp("$set", make_document(kvp("closedAt", now())))).view());
+        return result && result->modified_count() > 0;
+    });
+}
+
+std::optional<QJsonArray> MessageDatabase::answersBy(uint64_t id, uint64_t userId) {
+    return withCollection(*pool_, dbName(), "card_answers", [&](auto coll) -> std::optional<QJsonArray> {
+        auto doc = coll.find_one(make_document(kvp("card", asB64(id)), kvp("user", asB64(userId))).view());
+        if (!doc) return std::nullopt;
+        return getJsonArray(doc->view(), "answers");
+    });
+}
+
+QJsonArray MessageDatabase::responsesTo(uint64_t id, int offset, int limit, bool* more) {
+    limit = std::clamp(limit, 1, 200);
+    return withCollection(*pool_, dbName(), "card_answers", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("first", 1), kvp("_id", 1)));
+        opts.skip(static_cast<int64_t>(std::max(0, offset)));
+        opts.limit(static_cast<int64_t>(limit + 1));
+SYNAPSYS_MONGO_OPTIONS_END
+        QJsonArray out;
+        for (const auto& doc : coll.find(make_document(kvp("card", asB64(id))).view(), opts)) {
+            if (out.size() == limit) { if (more) *more = true; return out; }
+            out.append(QJsonObject{
+                {"userId", QString::number(getU64(doc, "user"))},
+                {"at", getDate(doc, "at").toUTC().toString(Qt::ISODateWithMs)},
+                {"answers", getJsonArray(doc, "answers")},
+            });
+        }
+        if (more) *more = false;
+        return out;
+    });
+}
+
+void MessageDatabase::removeCards(const std::vector<uint64_t>& messageIds) {
+    if (messageIds.empty()) return;
+    withDb(*pool_, dbName(), [&](auto db) {
+        // In batches: a channel that goes takes every card in it at once.
+        constexpr size_t kBatch = 1000;
+        for (size_t start = 0; start < messageIds.size(); start += kBatch) {
+            bsoncxx::builder::basic::array ids;
+            for (size_t i = start; i < std::min(messageIds.size(), start + kBatch); ++i) ids.append(asB64(messageIds[i]));
+            db["cards"].delete_many(make_document(kvp("_id", make_document(kvp("$in", ids.view())))).view());
+            db["card_answers"].delete_many(make_document(kvp("card", make_document(kvp("$in", ids.view())))).view());
+        }
+    });
+}
+
+void MessageDatabase::removeCardAnswersBy(uint64_t userId) {
+    withDb(*pool_, dbName(), [&](auto db) {
+        // Each taken off its card's counts as it goes.
+        for (;;) {
+            auto doc = db["card_answers"].find_one_and_delete(make_document(kvp("user", asB64(userId))).view());
+            if (!doc) break;
+            const uint64_t id = getU64(doc->view(), "card");
+            const QVector<int> picks = getIntArray(doc->view(), "picks");
+            bsoncxx::builder::basic::document inc;
+            if (!picks.isEmpty()) {
+                for (int i : picks) if (i >= 0 && i < model::cards::kMaxPollOptions) inc.append(kvp("counts." + std::to_string(i), -1));
+                inc.append(kvp("voters", -1));
+            } else {
+                inc.append(kvp("responses", -1));
+            }
+            db["cards"].update_one(idFilter(id).view(), make_document(kvp("$inc", inc.view())).view());
+        }
     });
 }

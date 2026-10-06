@@ -67,6 +67,7 @@ void MessageController::purgeOrphanedMessages() {
 
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(orphans);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
+    msgDb.removeCards(messages);
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -463,6 +464,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     // reach a channel that no longer exists.
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(removedChannels);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
+    msgDb.removeCards(messages);
 
     if (roles_) {
         roles_->removeOverwritesFor(id, isCategory);
@@ -683,8 +685,9 @@ bool MessageController::editMessage(const QString& messageId, const QString& new
 bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
     const QString channelId = msgDb.getChannelIdForMessage(messageId);
     if (!msgDb.deleteMessage(messageId, authorUserId, hardDelete)) return false;
-    // A soft delete keeps the tombstone, not what it showed.
+    // A soft delete keeps the tombstone, not what it showed: no files, no card.
     attachmentDb.removeForMessages({ messageId.toULongLong() });
+    msgDb.removeCards({ messageId.toULongLong() });
     // A notice about a message that is gone points at nothing: it goes too.
     for (const QString& notice : msgDb.removeNoticesAbout(messageId))
         broadcastMessageDelete(QJsonObject{ {"messageId", notice}, {"channelId", channelId}, {"hard", true} });
@@ -717,6 +720,7 @@ std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
     // What was said in it goes with it, files included.
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels({ id });
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
+    msgDb.removeCards(messages);
     return gone;
 }
 
@@ -748,7 +752,31 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     QVector<uint64_t> removed(purge.removedIds.begin(), purge.removedIds.end());
     attachmentDb.removeForMessages(removed);
     attachmentDb.purgeOwner(userId, removeMetadata, anonymous);
+    msgDb.removeCards(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()));
+    // Nothing left that names them: their votes and answers go, the counts with them.
+    if (removeMetadata) msgDb.removeCardAnswersBy(userId);
     return purge.channels;
+}
+
+uint64_t MessageController::createCard(Message message, const QJsonObject& spec, const QDateTime& closesAt) {
+    const uint64_t id = generateSnowflake();
+    message.setId(QString::number(id));
+    msgDb.createCard(message, id, spec, closesAt);
+    message.setCard(cardStates({ id }, 0).value(id));
+
+    // As a message is: brings a thread back to the list, then reaches the channel.
+    const uint64_t channel = message.channelId().toULongLong();
+    if (parentOf(channel) != 0)
+        if (const auto thread = msgDb.noteThreadMessage(channel, message.userId())) broadcastThread(*thread, QStringLiteral("updated"));
+    broadcastToChannel(QJsonObject{ {"message", message.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channel);
+    return id;
+}
+
+void MessageController::broadcastCardUpdate(uint64_t messageId, uint64_t channelId) {
+    const QJsonObject state = cardStates({ messageId }, 0).value(messageId);
+    if (state.isEmpty()) return;
+    broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)}, {"messageId", QString::number(messageId)},
+                                    {"card", state} }, MAGIC_CARD_UPDATE, channelId);
 }
 
 void MessageController::broadcastMessageEdit(const QJsonObject& payload) {

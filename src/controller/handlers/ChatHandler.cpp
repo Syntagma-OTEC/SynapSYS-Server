@@ -1,4 +1,5 @@
 #include "ChatHandler.h"
+#include "../../model/Card.h"
 
 #include "AttachmentHandler.h"
 #include "../../utils/NCCrypt.h"
@@ -28,11 +29,20 @@ namespace synapsys::controller {
 namespace {
     // Author names are resolved at read time, from user_id, in one batched
     // lookup rather than one per message; the role shown is the top one they
-    // hold now, from memory.
-    QJsonArray messagesToJson(ServerContext& ctx, std::vector<Message>& messages) {
+    // hold now, from memory. Cards carry their state as it is now, with what
+    // the viewer answered on them, again in one lookup.
+    QJsonArray messagesToJson(ServerContext& ctx, std::vector<Message>& messages, uint64_t viewer) {
         QSet<uint64_t> authorIds;
-        for (const auto& msg : messages)
+        std::vector<uint64_t> cardIds;
+        for (const auto& msg : messages) {
             if (msg.userId() != 0) authorIds.insert(msg.userId());
+            if (model::cards::isCardKind(msg.kind()) && !msg.deleted()) cardIds.push_back(msg.id().toULongLong());
+        }
+        if (!cardIds.empty()) {
+            const QHash<uint64_t, QJsonObject> states = ctx.messageController.cardStates(cardIds, viewer);
+            for (auto& msg : messages)
+                if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
+        }
 
         QHash<uint64_t, User> authors = ctx.userDatabase.getUsersByIds(authorIds);
         QHash<uint64_t, QString> topRoles;
@@ -646,7 +656,7 @@ void ChatHandler::handleMessageHistoryRequest(const std::string& message, Socket
         payload["hasMore"] = (static_cast<int>(messages.size()) == std::min(limit, 100));
         payload["before"] = before;
     }
-    payload["messages"] = messagesToJson(ctx, messages);
+    payload["messages"] = messagesToJson(ctx, messages, userId);
 
     secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_HISTORY, 0, payload);
 }
@@ -701,7 +711,7 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
         if (isMessageId(after))
             messages = ctx.messageController.returnMessagesAfter(channelId, after, kMaxPerChannel, more);
 
-        out["messages"] = messagesToJson(ctx, messages);
+        out["messages"] = messagesToJson(ctx, messages, userId);
         out["more"]     = more;
         result.append(out);
     }
@@ -751,7 +761,7 @@ void ChatHandler::handleMessageLookup(const std::string& message, SocketType cli
     for (const QString& id : wanted) missing.append(id);
 
     QJsonObject payload;
-    payload["messages"] = messagesToJson(ctx, messages);
+    payload["messages"] = messagesToJson(ctx, messages, userId);
     payload["missing"]  = missing;
     secureLayer->sendSecure(clientSocket, MAGIC_MSG_LOOKUP_RESPONSE, 0, payload);
 }
@@ -1001,7 +1011,7 @@ void ChatHandler::handlePinList(const std::string& message, SocketType clientSoc
     QJsonObject answer{
         {"status", "success"},
         {"channelId", channelId},
-        {"messages", messagesToJson(ctx, messages)},
+        {"messages", messagesToJson(ctx, messages, userId)},
         {"more", more},
         {"first", !beforeAt.isValid()},
     };
@@ -1158,7 +1168,7 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
         {"status", "success"},
         {"total", static_cast<double>(found->total)},
         {"more", found->more},
-        {"messages", messagesToJson(ctx, messages)},
+        {"messages", messagesToJson(ctx, messages, userId)},
         {"threads", threads}
     });
 }

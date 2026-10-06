@@ -348,6 +348,47 @@ namespace synapsys::controller {
         /** @brief Tells whoever saw its channel that a thread is gone. */
         void broadcastThreadDeleted(uint64_t id, uint64_t channelId);
 
+        // --- Cards: polls and forms ---
+
+        /**
+         * @brief Makes a card and sends its message to whoever sees the channel.
+         * @param message Of the card's kind, its author, channel and sealed words set.
+         * @param spec Its shape, already checked.
+         * @param closesAt When it closes; invalid for never.
+         * @return The message's id.
+         */
+        uint64_t createCard(Message message, const QJsonObject& spec, const QDateTime& closesAt);
+
+        /** @return The card of a message. */
+        std::optional<services::MessageDatabase::CardRecord> card(uint64_t id) { return msgDb.card(id); }
+
+        /** @brief The state of each card; see MessageDatabase::cardStates(). */
+        QHash<uint64_t, QJsonObject> cardStates(const std::vector<uint64_t>& ids, uint64_t viewer) {
+            return msgDb.cardStates(ids, viewer);
+        }
+
+        /** @brief See MessageDatabase::vote(). */
+        services::MessageDatabase::CardAnswer vote(uint64_t id, uint64_t userId, const QVector<int>& picks) {
+            return msgDb.vote(id, userId, picks);
+        }
+
+        /** @brief See MessageDatabase::submit(). */
+        services::MessageDatabase::CardAnswer submit(uint64_t id, uint64_t userId, const QJsonArray& answers) {
+            return msgDb.submit(id, userId, answers);
+        }
+
+        /** @brief See MessageDatabase::closeCard(). */
+        bool closeCard(uint64_t id) { return msgDb.closeCard(id); }
+
+        /** @brief See MessageDatabase::answersBy(). */
+        std::optional<QJsonArray> answersBy(uint64_t id, uint64_t userId) { return msgDb.answersBy(id, userId); }
+
+        /** @brief See MessageDatabase::responsesTo(). */
+        QJsonArray responsesTo(uint64_t id, int offset, int limit, bool* more) { return msgDb.responsesTo(id, offset, limit, more); }
+
+        /** @brief Tells whoever sees the channel how a card stands now, without anybody's own vote. */
+        void broadcastCardUpdate(uint64_t messageId, uint64_t channelId);
+
         /** @brief Adds or takes back a reaction; see MessageDatabase::setReaction(). */
         services::MessageDatabase::ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId,
                                                               bool on, int maxKinds, QString* channelId) {
