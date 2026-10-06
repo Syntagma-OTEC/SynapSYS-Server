@@ -934,15 +934,10 @@ void ChatHandler::handlePinSet(const std::string& message, SocketType clientSock
         return;
     }
 
-    const int max = ctx.services.settings.value(services::ServerSettings::kMaxPinsPerChannel);
     QString channelId;
-    switch (ctx.messageController.setPinned(messageId, pin, actorId, max, &channelId)) {
+    switch (ctx.messageController.setPinned(messageId, pin, actorId, &channelId)) {
         case services::MessageDatabase::PinResult::NotFound:
             secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", "MESSAGE_NOT_FOUND"}});
-            return;
-        case services::MessageDatabase::PinResult::Full:
-            secureLayer->sendSecure(clientSocket, MAGIC_PIN_SET_RESPONSE, 1,
-                                    {{"messageId", messageId}, {"error", "PIN_LIMIT"}, {"max", max}});
             return;
         case services::MessageDatabase::PinResult::Unchanged:
             // Already as asked: nothing to tell anyone else.
@@ -986,16 +981,32 @@ void ChatHandler::handlePinList(const std::string& message, SocketType clientSoc
         return;
     }
 
-    // Every pin there is, up to the most the channel may hold now; one the
-    // limit was lowered under is still listed until somebody unpins it.
-    const int max = ctx.services.settings.value(services::ServerSettings::kMaxPinsPerChannel);
-    auto messages = ctx.messageController.pinnedMessages(channelId, 1000);
-    secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 0, {
+    // A page at a time, newest pin first: a channel may pin as many as it
+    // likes. The next page starts after the last one of the page before,
+    // named by when it was pinned and its id; a first page also says how
+    // many there are.
+    QDateTime beforeAt;
+    QString beforeId;
+    if (obj.contains("beforeAt") || obj.contains("beforeId")) {
+        beforeAt = QDateTime::fromString(obj.value("beforeAt").toString(), Qt::ISODateWithMs);
+        beforeId = obj.value("beforeId").toString();
+        if (!beforeAt.isValid() || !isMessageId(beforeId)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 1, {{"channelId", channelId}, {"error", "INVALID_FORMAT"}});
+            return;
+        }
+    }
+    static constexpr int kPinPage = 50;
+    bool more = false;
+    auto messages = ctx.messageController.pinnedMessages(channelId, kPinPage, beforeAt, beforeId, &more);
+    QJsonObject answer{
         {"status", "success"},
         {"channelId", channelId},
         {"messages", messagesToJson(ctx, messages)},
-        {"max", max}
-    });
+        {"more", more},
+        {"first", !beforeAt.isValid()},
+    };
+    if (!beforeAt.isValid()) answer["total"] = ctx.messageController.pinnedCount(channelId);
+    secureLayer->sendSecure(clientSocket, MAGIC_PIN_LIST_RESPONSE, 0, answer);
 }
 
 void ChatHandler::handleReactionSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -1133,12 +1144,22 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
         messages.push_back(m);
     }
 
+    // The threads among the places found, so a result in one opens it: each
+    // one's in a channel the asker reads, or it would not have been searched.
+    QJsonObject threads;
+    for (const Message& m : messages) {
+        const uint64_t channel = m.channelId().toULongLong();
+        if (threads.contains(m.channelId()) || ctx.messageController.parentOf(channel) == 0) continue;
+        if (const auto t = ctx.messageController.thread(channel)) threads[m.channelId()] = t->toJson();
+    }
+
     secureLayer->sendSecure(clientSocket, MAGIC_SEARCH_RESPONSE, 0, {
         {"requestId", requestId},
         {"status", "success"},
         {"total", static_cast<double>(found->total)},
         {"more", found->more},
-        {"messages", messagesToJson(ctx, messages)}
+        {"messages", messagesToJson(ctx, messages)},
+        {"threads", threads}
     });
 }
 

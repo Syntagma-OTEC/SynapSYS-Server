@@ -17,6 +17,8 @@
 #include <thread>
 #include "../model/ChannelType.h"
 #include "../model/Message.h"
+#include "../model/Thread.h"
+#include <optional>
 #include "SearchIndex.h"
 
 using synapsys::model::Message;
@@ -125,7 +127,6 @@ namespace synapsys::services {
             Done,      ///< Pinned, or unpinned.
             Unchanged, ///< It already was.
             NotFound,  ///< No such message, a withdrawn one, or a notice.
-            Full,      ///< Its channel has as many pins as it may.
         };
 
         /**
@@ -133,19 +134,24 @@ namespace synapsys::services {
          * @param messageId The message.
          * @param pin true to pin, false to unpin.
          * @param by Who pins it.
-         * @param maxPerChannel How many pins its channel may hold.
          * @param channelId Set to the channel it is in, when it exists.
          * @return What happened.
          */
-        PinResult setPinned(const QString& messageId, bool pin, uint64_t by, int maxPerChannel, QString* channelId);
+        PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId);
 
         /**
-         * @brief The pinned messages of a channel.
+         * @brief A page of the pinned messages of a channel, newest pin first.
          * @param channelIdStr The channel.
          * @param limit The most to return.
-         * @return Newest pin first.
+         * @param beforeAt With @p beforeId, the last one of the page before; invalid for the first page.
+         * @param beforeId See @p beforeAt.
+         * @param more Set to whether there are more after this page.
          */
-        std::vector<Message> pinnedMessages(const QString& channelIdStr, int limit);
+        std::vector<Message> pinnedMessages(const QString& channelIdStr, int limit, const QDateTime& beforeAt = {},
+                                            const QString& beforeId = {}, bool* more = nullptr);
+
+        /** @return How many messages of a channel are pinned. */
+        int pinnedCount(const QString& channelIdStr);
 
         /** @brief What adding or taking back a reaction came to. */
         enum class ReactionResult { Done, Unchanged, NotFound, Full };
@@ -370,6 +376,7 @@ namespace synapsys::services {
         struct ChannelPlace {
             uint64_t          category = 0;
             model::ChannelType type = model::ChannelType::Text;
+            uint64_t          parent = 0; ///< For a thread, its channel; 0 for a channel.
         };
 
         /**
@@ -378,7 +385,65 @@ namespace synapsys::services {
          */
         QHash<uint64_t, ChannelPlace> channelPlaces();
 
+        // --- Threads ---
+
+        /** @brief How starting a thread went. */
+        enum class ThreadStart {
+            Done,      ///< Started.
+            NoStarter, ///< The message to start from is not one of the channel's, or was withdrawn.
+            Taken,     ///< A thread already started from that message.
+            Full,      ///< The channel has as many threads as it may.
+        };
+
+        /**
+         * @brief Starts a thread in a channel, from one of its messages or from nothing.
+         * @param channelId The channel.
+         * @param name Its name, already checked.
+         * @param starterMessageId The message it starts from; 0 for none.
+         * @param by Who starts it, its first follower.
+         * @param made Set to the thread, when it was started.
+         */
+        ThreadStart createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId, uint64_t by,
+                                 model::Thread* made);
+
+        /** @return The thread with @p id, its messages counted. */
+        std::optional<model::Thread> thread(uint64_t id);
+
+        /**
+         * @brief A page of a channel's threads, the most recently active first.
+         * @param more Set to whether there are more after this page.
+         */
+        std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more);
+
+        /** @return Those of @p ids that are threads of @p channelId; at most model::kThreadPageSize are looked for. */
+        std::vector<model::Thread> threadsByIds(uint64_t channelId, const std::vector<uint64_t>& ids);
+
+        /**
+         * @return The threads the channel list shows to @p userId: active lately, or followed by them;
+         *         the model::kMaxShownThreads most recently active.
+         */
+        std::vector<model::Thread> threadsShownTo(uint64_t userId);
+
+        /** @return Whether a thread with @p id was there to rename. */
+        bool renameThread(uint64_t id, const QString& name);
+
+        /**
+         * @brief Deletes a thread, freeing the message it started from; its messages are the caller's to delete.
+         * @return The thread as it was, if there was one.
+         */
+        std::optional<model::Thread> deleteThread(uint64_t id);
+
+        /** @return The thread after @p userId follows it, or stops. */
+        std::optional<model::Thread> setFollowing(uint64_t id, uint64_t userId, bool on);
+
+        /** @return The thread after a message by @p authorId, who follows it from then on. */
+        std::optional<model::Thread> noteThreadMessage(uint64_t id, uint64_t authorId);
+
     private:
+        /** @brief How many messages a thread holds, withdrawn ones and notices left out. */
+        template <typename Db>
+        int countThreadMessages(Db& db, uint64_t id);
+
         /** @brief Creates the indexes the queries here rely on, if they are not there yet. */
         void ensureIndexes();
 

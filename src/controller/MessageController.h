@@ -289,20 +289,64 @@ namespace synapsys::controller {
          * @param messageId The message.
          * @param pin true to pin, false to unpin.
          * @param by Who pins it.
-         * @param maxPerChannel How many pins its channel may hold.
          * @param channelId Set to the channel it is in.
          * @return What happened.
          */
-        services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by,
-                                                       int maxPerChannel, QString* channelId);
+        services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId) {
+            return msgDb.setPinned(messageId, pin, by, channelId);
+        }
 
-        /**
-         * @brief A channel's pinned messages, newest pin first.
-         * @param channelId The channel.
-         * @param limit The most to return.
-         * @return The messages.
-         */
-        std::vector<Message> pinnedMessages(const QString& channelId, int limit);
+        /** @brief A page of a channel's pinned messages, newest pin first; see MessageDatabase::pinnedMessages(). */
+        std::vector<Message> pinnedMessages(const QString& channelId, int limit, const QDateTime& beforeAt,
+                                            const QString& beforeId, bool* more) {
+            return msgDb.pinnedMessages(channelId, limit, beforeAt, beforeId, more);
+        }
+
+        /** @return How many of a channel's messages are pinned. */
+        int pinnedCount(const QString& channelId) { return msgDb.pinnedCount(channelId); }
+
+        // --- Threads ---
+
+        /** @return The channel a thread belongs to; 0 for a channel, or for nothing known. */
+        uint64_t parentOf(uint64_t channelId);
+
+        /** @return The channel whose permissions hold in @p channelId: its own, or for a thread its channel's. */
+        uint64_t permissionsFrom(uint64_t channelId) {
+            const uint64_t parent = parentOf(channelId);
+            return parent != 0 ? parent : channelId;
+        }
+
+        /** @brief Starts a thread; see MessageDatabase::createThread(). Known to every check from then on. */
+        services::MessageDatabase::ThreadStart createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId,
+                                                            uint64_t by, model::Thread* made);
+
+        /** @return The thread with @p id. */
+        std::optional<model::Thread> thread(uint64_t id) { return msgDb.thread(id); }
+
+        /** @brief A page of a channel's threads; see MessageDatabase::threadsOf(). */
+        std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more) {
+            return msgDb.threadsOf(channelId, offset, limit, more);
+        }
+
+        /** @brief Some of a channel's threads by id; see MessageDatabase::threadsByIds(). */
+        std::vector<model::Thread> threadsByIds(uint64_t channelId, const std::vector<uint64_t>& ids) {
+            return msgDb.threadsByIds(channelId, ids);
+        }
+
+        /** @return Whether the thread was there to rename. */
+        bool renameThread(uint64_t id, const QString& name) { return msgDb.renameThread(id, name); }
+
+        /** @brief Deletes a thread with its messages and their files. @return The thread as it was. */
+        std::optional<model::Thread> deleteThread(uint64_t id);
+
+        /** @return The thread after @p userId follows it, or stops. */
+        std::optional<model::Thread> setFollowing(uint64_t id, uint64_t userId, bool on) { return msgDb.setFollowing(id, userId, on); }
+
+        /** @brief Tells whoever sees its channel how a thread now stands; @p op is "created", "updated" or "renamed". */
+        void broadcastThread(const model::Thread& thread, const QString& op);
+
+        /** @brief Tells whoever saw its channel that a thread is gone. */
+        void broadcastThreadDeleted(uint64_t id, uint64_t channelId);
 
         /** @brief Adds or takes back a reaction; see MessageDatabase::setReaction(). */
         services::MessageDatabase::ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId,

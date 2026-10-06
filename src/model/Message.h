@@ -134,6 +134,12 @@ namespace synapsys::model {
         /** @return Its reactions, in the order each was first chosen. */
         const QVector<Reaction>& reactions() const { return reactions_; }
 
+        /** @return The thread started from it; empty for none. */
+        QString threadId() const { return threadId_; }
+
+        /** @param id The thread started from it; empty for none. */
+        void setThreadId(const QString& id) { threadId_ = id; }
+
         /** @return Empty for a message; "pin" for the notice of a pin. */
         QString kind() const { return kind_; }
 
@@ -236,6 +242,7 @@ namespace synapsys::model {
                 obj["mentionRoles"] = roles;
             }
             if (!channelId_.isEmpty()) obj["channelId"] = channelId_;
+            if (!threadId_.isEmpty()) obj["threadId"] = threadId_;
             if (edited_ && editedAt_.isValid()) obj["editedAt"] = editedAt_.toUTC().toString(Qt::ISODateWithMs);
             if (pinnedAt_.isValid()) {
                 obj["pinnedAt"] = pinnedAt_.toUTC().toString(Qt::ISODateWithMs);
@@ -310,6 +317,8 @@ namespace synapsys::model {
             }
             msg.kind_ = obj["kind"].toString();
             msg.target_ = msg.kind_.isEmpty() ? QString() : obj["target"].toString();
+            if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
+                msg.threadId_ = QString::number(thread);
             for (const QJsonValue& v : obj["reactions"].toArray()) {
                 Reaction r;
                 r.key = v.toObject()["key"].toString();
@@ -386,5 +395,8 @@ namespace synapsys::model {
 
         /** @brief See reactions(). */
         QVector<Reaction> reactions_;
+
+        /** @brief See threadId(). */
+        QString threadId_;
     };
 }

@@ -62,9 +62,11 @@ namespace synapsys::controller {
         bool ok = false;
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
-        // Nobody sends, pins or moves messages where a channel holds none.
+        // Nobody sends, pins or moves messages where a channel holds none. A
+        // thread has no permissions of its own: its channel's hold there.
         return model::permissionsIn(ctx.messageController.channelType(id),
-                                    ctx.roles.channelPermissions(userId, id, ctx.messageController.categoryOf(id)));
+                                    ctx.roles.channelPermissions(userId, ctx.messageController.permissionsFrom(id),
+                                                                 ctx.messageController.categoryOf(id)));
     }
 
     bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {

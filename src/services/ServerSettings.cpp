@@ -10,7 +10,6 @@ namespace synapsys::services {
 
 const QVector<ServerSettings::Spec>& ServerSettings::specs() {
     static const QVector<Spec> all = {
-        { kMaxPinsPerChannel, 1, 1000, 50, "MAX_PINS_PER_CHANNEL" },
         // Slots for the server's own pictures; none at all is a choice too.
         { model::expressions::kMaxStillEmojiSetting,    0, 500, 50, "MAX_EMOJI" },
         { model::expressions::kMaxAnimatedEmojiSetting, 0, 500, 50, "MAX_ANIMATED_EMOJI" },

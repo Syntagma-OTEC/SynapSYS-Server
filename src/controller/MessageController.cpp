@@ -116,14 +116,16 @@ bool MessageController::showsCategory(uint64_t userId, uint64_t categoryId) {
 
 bool MessageController::canView(uint64_t userId, uint64_t channelId) {
     if (!roles_) return false;
-    uint64_t category = 0;
+    uint64_t category = 0, from = channelId;
     {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
         auto it = channels_.constFind(channelId);
         if (it == channels_.constEnd()) return false;
         category = it->category;
+        // A thread is seen by whoever sees its channel.
+        if (it->parent != 0) from = it->parent;
     }
-    return hasPermission(roles_->channelPermissions(userId, channelId, category), ViewChannel);
+    return hasPermission(roles_->channelPermissions(userId, from, category), ViewChannel);
 }
 
 // Broadcast a message to all connected clients (now encrypted)
@@ -154,9 +156,16 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
     }
     msgDb.insertMessageWithId(msg, msgId);
 
+    // A message in a thread brings it back to the channel list, its author
+    // following it: said first, so a thread gone quiet is known again, with
+    // its channel's key, by the time its message arrives.
+    const uint64_t channel = msg.channelId().toULongLong();
+    if (parentOf(channel) != 0)
+        if (const auto thread = msgDb.noteThreadMessage(channel, msg.userId())) broadcastThread(*thread, QStringLiteral("updated"));
+
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
-    broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, msg.channelId().toULongLong());
+    broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
     return true;
 }
 
@@ -520,6 +529,10 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
     const QJsonArray whole = msgDb.getChannelStructure();
     if (!roles_) return whole;
 
+    // The threads the channel list shows them, under their channels.
+    QHash<uint64_t, QJsonArray> threads;
+    for (const model::Thread& t : msgDb.threadsShownTo(userId)) threads[t.channelId].append(t.toJson());
+
     // The overwrite tables are for whoever may change them; to everyone
     // else they are a map of who is kept out of what.
     const quint64 serverPerms = roles_->serverPermissions(userId);
@@ -540,6 +553,7 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
             if (!hasPermission(perms, ViewChannel)) continue;
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
+            if (const auto it = threads.constFind(chId); it != threads.constEnd()) ch["threads"] = *it;
             visible.append(ch);
         }
         // An empty category is shown to whoever may fill it and could see
@@ -677,13 +691,42 @@ bool MessageController::deleteMessage(const QString& messageId, uint64_t authorU
     return true;
 }
 
-services::MessageDatabase::PinResult MessageController::setPinned(const QString& messageId, bool pin, uint64_t by,
-                                                                  int maxPerChannel, QString* channelId) {
-    return msgDb.setPinned(messageId, pin, by, maxPerChannel, channelId);
+uint64_t MessageController::parentOf(uint64_t channelId) {
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    return channels_.value(channelId).parent;
 }
 
-std::vector<Message> MessageController::pinnedMessages(const QString& channelId, int limit) {
-    return msgDb.pinnedMessages(channelId, limit);
+services::MessageDatabase::ThreadStart MessageController::createThread(uint64_t channelId, const QString& name,
+                                                                       uint64_t starterMessageId, uint64_t by, model::Thread* made) {
+    const auto started = msgDb.createThread(channelId, name, starterMessageId, by, made);
+    if (started == services::MessageDatabase::ThreadStart::Done) {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        const services::MessageDatabase::ChannelPlace parent = channels_.value(channelId);
+        channels_.insert(made->id, { parent.category, parent.type, channelId });
+    }
+    return started;
+}
+
+std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
+    const auto gone = msgDb.deleteThread(id);
+    if (!gone) return gone;
+    {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        channels_.remove(id);
+    }
+    // What was said in it goes with it, files included.
+    const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels({ id });
+    attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
+    return gone;
+}
+
+void MessageController::broadcastThread(const model::Thread& thread, const QString& op) {
+    broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE, thread.channelId);
+}
+
+void MessageController::broadcastThreadDeleted(uint64_t id, uint64_t channelId) {
+    broadcastToChannel(QJsonObject{ {"op", "deleted"}, {"threadId", QString::number(id)}, {"channelId", QString::number(channelId)} },
+                       MAGIC_THREAD_UPDATE, channelId);
 }
 
 void MessageController::postPinNotice(const QString& channelId, uint64_t pinner, const QString& pinnerName,

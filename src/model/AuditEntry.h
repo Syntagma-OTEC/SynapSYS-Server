@@ -102,6 +102,8 @@ namespace synapsys::model {
         inline const QString ChannelDefault  = QStringLiteral("channel.default");
         inline const QString ChannelMove     = QStringLiteral("channel.move");
         inline const QString ChannelReorder  = QStringLiteral("channel.reorder");
+        inline const QString ThreadRename    = QStringLiteral("thread.rename");
+        inline const QString ThreadDelete    = QStringLiteral("thread.delete");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
         inline const QString OverwriteClear  = QStringLiteral("overwrite.clear");
         // Invites
@@ -130,6 +132,7 @@ namespace synapsys::model {
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
+            ThreadRename, ThreadDelete,
             OverwriteSet, OverwriteClear,
             InviteCreate, InviteRevoke,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin,
@@ -158,7 +161,8 @@ namespace synapsys::model {
         static const QHash<QString, QStringList> prefixes = {
             { QStringLiteral("members"),  { QStringLiteral("member.") } },
             { QStringLiteral("roles"),    { QStringLiteral("role.") } },
-            { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("overwrite.") } },
+            { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("thread."),
+                                            QStringLiteral("overwrite.") } },
             { QStringLiteral("invites"),  { QStringLiteral("invite.") } },
             { QStringLiteral("messages"), { QStringLiteral("message.") } },
             { QStringLiteral("settings"), { QStringLiteral("settings.") } },

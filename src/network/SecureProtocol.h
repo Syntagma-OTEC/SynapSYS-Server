@@ -140,6 +140,23 @@
 #define MAGIC_EXPRESSION_DELETE_RESPONSE 0x100D0003  // server -> client, {status, id} or {error}
 #define MAGIC_EXPRESSIONS_CHANGED        0x200D0001  // server -> all clients, {expressions: [...]}
 
+// --- Threads (0x0E) ------------------------------------------------------------
+// A thread is a conversation branching off a text channel: seen and written
+// in by whoever may do so in the channel, its messages sent and read with the
+// channel frames under the thread's id. The channel tree carries, per channel,
+// the threads its list shows ("threads").
+#define MAGIC_THREAD_CREATE              0x000E0001  // client -> server, Send Messages: {channelId, name, messageId?}
+#define MAGIC_THREAD_CREATE_RESPONSE     0x100E0001  // server -> client, {status, thread} or {error}
+#define MAGIC_THREAD_LIST                0x000E0002  // client -> server, {channelId, offset?} or {channelId, ids: [threadId, ...] (1..50)}
+#define MAGIC_THREAD_LIST_RESPONSE       0x100E0002  // server -> client, {status, channelId, offset, threads, more}, {status, channelId, byId: true, threads} or {error}
+#define MAGIC_THREAD_RENAME              0x000E0003  // client -> server, its starter or Manage Messages: {threadId, name}
+#define MAGIC_THREAD_RENAME_RESPONSE     0x100E0003  // server -> client, {status, threadId} or {error}
+#define MAGIC_THREAD_DELETE              0x000E0004  // client -> server, Manage Messages: {threadId}
+#define MAGIC_THREAD_DELETE_RESPONSE     0x100E0004  // server -> client, {status, threadId} or {error}
+#define MAGIC_THREAD_FOLLOW              0x000E0005  // client -> server, {threadId, on}
+#define MAGIC_THREAD_FOLLOW_RESPONSE     0x100E0005  // server -> client, {status, thread} or {error}
+#define MAGIC_THREAD_UPDATE              0x200E0001  // server -> clients that see the channel, {op, thread} or {op: "deleted", threadId, channelId}
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
@@ -152,15 +169,15 @@
 #define MAGIC_MSG_LOOKUP                 0x00CC0005  // client -> server, messages by id, for reply previews
 #define MAGIC_MSG_LOOKUP_RESPONSE        0x10CC0005  // server -> client
 #define MAGIC_PIN_SET                    0x00CC0006  // client -> server, {messageId, pinned}
-#define MAGIC_PIN_SET_RESPONSE           0x10CC0006  // server -> client, {messageId, status} or {messageId, error, max?}
+#define MAGIC_PIN_SET_RESPONSE           0x10CC0006  // server -> client, {messageId, status} or {messageId, error}
 #define MAGIC_PIN_BROADCAST              0x20CC0006  // server -> clients that see the channel, {channelId, messageId, pinned, pinnedBy?, pinnedAt?}
-#define MAGIC_PIN_LIST                   0x00CC0007  // client -> server, {channelId}
-#define MAGIC_PIN_LIST_RESPONSE          0x10CC0007  // server -> client, {status, channelId, messages, max} or {error}
+#define MAGIC_PIN_LIST                   0x00CC0007  // client -> server, {channelId, beforeAt?, beforeId?}: a page, newest pin first
+#define MAGIC_PIN_LIST_RESPONSE          0x10CC0007  // server -> client, {status, channelId, messages, more, total, first} or {error}
 #define MAGIC_REACTION_SET               0x00CC0009  // client -> server, {messageId, key, on}
 #define MAGIC_REACTION_SET_RESPONSE      0x10CC0009  // server -> client, {messageId, status} or {messageId, error, max?}
 #define MAGIC_REACTION_BROADCAST         0x20CC0009  // server -> clients that see the channel, {channelId, messageId, key, userId, on}
 #define MAGIC_SEARCH                     0x00CC0008  // client -> server, {requestId, text?, channelIds?, authorIds?, mentionIds?, has?, pinned?, after?, before?, olderThan?}
-#define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more} or {requestId, error, progress?}
+#define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more, threads} or {requestId, error, progress?}
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID

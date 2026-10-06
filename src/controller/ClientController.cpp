@@ -71,6 +71,7 @@ ClientController::ClientController(
     moderation_(context),
     recovery_(context),
     roleHandler_(context),
+    threads_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -231,6 +232,11 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_EXPRESSION_ADD:          return MAGIC_EXPRESSION_ADD_RESPONSE;
         case MAGIC_EXPRESSION_RENAME:       return MAGIC_EXPRESSION_RENAME_RESPONSE;
         case MAGIC_EXPRESSION_DELETE:       return MAGIC_EXPRESSION_DELETE_RESPONSE;
+        case MAGIC_THREAD_CREATE:           return MAGIC_THREAD_CREATE_RESPONSE;
+        case MAGIC_THREAD_LIST:             return MAGIC_THREAD_LIST_RESPONSE;
+        case MAGIC_THREAD_RENAME:           return MAGIC_THREAD_RENAME_RESPONSE;
+        case MAGIC_THREAD_DELETE:           return MAGIC_THREAD_DELETE_RESPONSE;
+        case MAGIC_THREAD_FOLLOW:           return MAGIC_THREAD_FOLLOW_RESPONSE;
         default:                            return 0;
     }
 }
@@ -306,6 +312,14 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
 
         // A message id and an emoji.
         case MAGIC_REACTION_SET:
+            return 4 * KiB;
+
+        // Ids, an offset, a flag, and a thread's name of up to a hundred characters.
+        case MAGIC_THREAD_CREATE:
+        case MAGIC_THREAD_LIST:
+        case MAGIC_THREAD_RENAME:
+        case MAGIC_THREAD_DELETE:
+        case MAGIC_THREAD_FOLLOW:
             return 4 * KiB;
 
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
@@ -540,6 +554,11 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_PIN_LIST:               chat_.handlePinList(messageStr, socket, secureLayer.get());                           break;
         case MAGIC_SEARCH:                 chat_.handleSearch(messageStr, socket, secureLayer.get());                            break;
         case MAGIC_REACTION_SET:           chat_.handleReactionSet(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_THREAD_CREATE:          threads_.handleCreate(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_THREAD_LIST:            threads_.handleList(messageStr, socket, secureLayer.get());                           break;
+        case MAGIC_THREAD_RENAME:          threads_.handleRename(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_THREAD_DELETE:          threads_.handleDelete(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_THREAD_FOLLOW:          threads_.handleFollow(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;

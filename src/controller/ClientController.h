@@ -39,6 +39,7 @@
 #include "handlers/ModerationHandler.h"
 #include "handlers/RecoveryHandler.h"
 #include "handlers/RoleHandler.h"
+#include "handlers/ThreadHandler.h"
 
 #include <QByteArray>
 #include <QString>
@@ -300,6 +301,7 @@ private:
     ModerationHandler moderation_;
     RecoveryHandler recovery_;
     RoleHandler roleHandler_;
+    ThreadHandler threads_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;
