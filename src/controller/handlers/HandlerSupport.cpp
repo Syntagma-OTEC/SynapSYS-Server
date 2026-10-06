@@ -64,9 +64,11 @@ namespace synapsys::controller {
         if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
         // Nobody sends, pins or moves messages where a channel holds none. A
         // thread has no permissions of its own: its channel's hold there.
-        return model::permissionsIn(ctx.messageController.channelType(id),
-                                    ctx.roles.channelPermissions(userId, ctx.messageController.permissionsFrom(id),
-                                                                 ctx.messageController.categoryOf(id)));
+        // And nobody writes before agreeing to the rules.
+        return ctx.messageController.gatedByRules(userId,
+            model::permissionsIn(ctx.messageController.channelType(id),
+                                 ctx.roles.channelPermissions(userId, ctx.messageController.permissionsFrom(id),
+                                                              ctx.messageController.categoryOf(id))));
     }
 
     bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {
@@ -168,6 +170,7 @@ namespace synapsys::controller {
 
         QSet<QString> changedChannels;
         try {
+            ctx.messageController.forgetRuleAgreement(userId);
             changedChannels = ctx.messageController.purgeAuthor(userId, options.removeMessages,
                                                                 options.removeMetadata, ctx.state.hardDelete);
         } catch (const std::exception& e) {

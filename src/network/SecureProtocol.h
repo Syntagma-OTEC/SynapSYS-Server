@@ -35,7 +35,7 @@
 //   0x05 channels         0xFA avatars
 //   0x09 attachments      0x0A GIF search        0x0B roles and invites
 //   0x0C server settings  0x0D server emoji and stickers
-//   0x0E threads          0x0F polls and forms
+//   0x0E threads          0x0F polls and forms     0x10 rules and announcements
 // ============================================================================
 
 // --- Connection (0x00) --------------------------------------------------------
@@ -180,6 +180,24 @@
 #define MAGIC_CARD_ANSWERS               0x000F0006  // client -> server, its author or Manage Messages: {messageId, offset?}
 #define MAGIC_CARD_ANSWERS_RESPONSE      0x100F0006  // server -> client, {status, messageId, channelId, offset, responses: [{userId, at, answers}], more, total} or {messageId, error}
 #define MAGIC_CARD_UPDATE                0x200F0001  // server -> clients that see the channel, {channelId, messageId, card} (no "mine"/"answered")
+
+// --- Rules and announcements (0x10) ---------------------------------------------
+// The rules (model/Rules.h): their words sealed under the rules channel's key,
+// each save a version. Until a member agrees to the version that last asked
+// it, the channels they see carry no write permissions, and writing anywhere
+// is refused with RULES_NOT_AGREED; the login payload says where they stand
+// as "rules": {channelId, version, requiredVersion, agreedVersion, mustAgree}.
+// Posts (model/Post.h) are MAGIC_CHAT_SEND with kind "post", Create Posts
+// in an announcements channel; plain messages go only in its threads.
+#define MAGIC_RULES_GET                  0x00100001  // client -> server, View Channel on the rules channel: {}
+#define MAGIC_RULES_GET_RESPONSE         0x10100001  // server -> client, {status, channelId, version, requiredVersion, content, updatedBy, updatedAt, history: [{version, by, at, reagree}], agreedVersion, mustAgree, agreed} or {error}
+#define MAGIC_RULES_SAVE                 0x00100002  // client -> server, Manage Channels on it: {channelId, content, reagree}
+#define MAGIC_RULES_SAVE_RESPONSE        0x10100002  // server -> client, {status, version} or {error}
+#define MAGIC_RULES_AGREE                0x00100003  // client -> server, {version} (the current one)
+#define MAGIC_RULES_AGREE_RESPONSE       0x10100003  // server -> client, {status, version} or {error}
+#define MAGIC_POST_ARCHIVE               0x00100004  // client -> server, View Channel: {channelId}
+#define MAGIC_POST_ARCHIVE_RESPONSE      0x10100004  // server -> client, {status, channelId, months: [{month: "yyyy-MM", count, firstId}], posters: [roleId]} or {error}
+#define MAGIC_RULES_UPDATE               0x20100001  // server -> all clients, {channelId, version, requiredVersion} (channelId "0" once there are none)
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server

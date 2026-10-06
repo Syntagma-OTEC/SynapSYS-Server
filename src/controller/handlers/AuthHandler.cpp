@@ -304,6 +304,15 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     payload["expressions"] = expressions;
     // The message of the day, shown under the server's name.
     payload["motd"] = QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
+    // Where this account stands with the rules: whether it must agree before writing.
+    {
+        const auto rules = ctx.messageController.rulesState();
+        payload["rules"] = QJsonObject{
+            {"channelId", QString::number(rules.channel)}, {"version", rules.version}, {"requiredVersion", rules.required},
+            {"agreedVersion", ctx.messageController.agreedVersion(userId)},
+            {"mustAgree", ctx.messageController.mustAgreeToRules(userId)},
+        };
+    }
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 

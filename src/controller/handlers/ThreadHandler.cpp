@@ -51,8 +51,14 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
     // In a channel that holds messages, and not in a thread: threads do not branch.
     const quint64 perms = channelPermissions(ctx, actorId, QString::number(channel));
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (ctx.messageController.mustAgreeToRules(actorId)) { fail("RULES_NOT_AGREED"); return; }
     if (ctx.messageController.parentOf(channel) != 0 || !holdsMessages(ctx.messageController.channelType(channel))
         || !hasPermission(perms, SendMessages)) {
+        fail("FORBIDDEN");
+        return;
+    }
+    // In an announcements channel a thread is a post's comments: it starts from one.
+    if (ctx.messageController.channelType(channel) == ChannelType::Announcements && starter == 0) {
         fail("FORBIDDEN");
         return;
     }

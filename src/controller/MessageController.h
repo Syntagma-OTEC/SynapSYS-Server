@@ -389,6 +389,49 @@ namespace synapsys::controller {
         /** @brief Tells whoever sees the channel how a card stands now, without anybody's own vote. */
         void broadcastCardUpdate(uint64_t messageId, uint64_t channelId);
 
+        // --- Rules (model/Rules.h) ---
+
+        /** @brief Where the rules stand: their channel, version, and the version members must have agreed to. */
+        struct RulesState { uint64_t channel = 0; int version = 0; int required = 0; };
+        RulesState rulesState();
+
+        /**
+         * @return Whether @p userId may not write until they agree to the rules:
+         *         there is a version to agree to, they can read it, have not agreed
+         *         to it, and neither own the server nor manage its channels.
+         */
+        bool mustAgreeToRules(uint64_t userId);
+
+        /** @return @p permissions as they stand for @p userId: without what writes, while they must agree to the rules. */
+        quint64 gatedByRules(uint64_t userId, quint64 permissions);
+
+        /** @return The rules as kept; nothing until first saved. */
+        std::optional<services::MessageDatabase::RulesRecord> rules() { return msgDb.rules(); }
+
+        /** @brief Saves a new version; see MessageDatabase::saveRules(). */
+        services::MessageDatabase::RulesRecord saveRules(uint64_t channelId, const QString& content, uint64_t by, bool reagree);
+
+        /** @brief Notes that @p userId agreed to @p version. */
+        void agreeToRules(uint64_t userId, int version);
+
+        /** @return The version @p userId last agreed to; 0 for none. */
+        int agreedVersion(uint64_t userId);
+
+        /** @return How many have agreed to the version that last asked. */
+        int agreedCount();
+
+        /** @brief Forgets an account's agreement: the account is gone. */
+        void forgetRuleAgreement(uint64_t userId);
+
+        /** @brief Tells every logged-in client where the rules stand. */
+        void broadcastRulesUpdate();
+
+        /** @brief Sends the channel tree again to every session of one account, after what it may do changed. */
+        void sendChannelStructureToUser(uint64_t userId);
+
+        /** @brief See MessageDatabase::postArchive(). */
+        QJsonArray postArchive(uint64_t channelId) { return msgDb.postArchive(channelId); }
+
         /** @brief Adds or takes back a reaction; see MessageDatabase::setReaction(). */
         services::MessageDatabase::ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId,
                                                               bool on, int maxKinds, QString* channelId) {
@@ -529,6 +572,14 @@ namespace synapsys::controller {
          */
         QHash<uint64_t, services::MessageDatabase::ChannelPlace> channels_;
         std::mutex channelCacheMutex_;
+
+        /** @brief Where the rules stand, and who agreed to what; kept with the database. */
+        RulesState rules_;
+        QHash<uint64_t, int> agreed_;
+        std::mutex rulesMutex_;
+
+        /** @brief Reads the rules and the agreements, at start. */
+        void loadRules();
 
         /** @brief Reloads channels_ from the database. */
         void refreshChannelCache();

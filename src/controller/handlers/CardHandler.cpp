@@ -62,11 +62,13 @@ void CardHandler::handleCreate(const std::string& message, SocketType clientSock
     else                      spec = cards::FormSpec::fromJson(obj["spec"].toObject(), &ok).toJson();
     if (!ok) { fail("INVALID_FORMAT"); return; }
 
-    // Where the author may write, in a channel that holds messages or a thread of one.
+    // Where the author may write, in a text channel or a thread.
     if (!ctx.messageController.channelExists(channel)) { fail("CHANNEL_NOT_FOUND"); return; }
     const quint64 perms = channelPermissions(ctx, authorId, QString::number(channel));
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
-    if (!hasPermission(perms, SendMessages) || !holdsMessages(ctx.messageController.channelType(channel))) {
+    if (ctx.messageController.mustAgreeToRules(authorId)) { fail("RULES_NOT_AGREED"); return; }
+    if (!hasPermission(perms, SendMessages)
+        || (ctx.messageController.parentOf(channel) == 0 && !takesChat(ctx.messageController.channelType(channel)))) {
         fail("FORBIDDEN");
         return;
     }
@@ -96,6 +98,7 @@ void CardHandler::handleVote(const std::string& message, SocketType clientSocket
     // Where the voter may write: whoever may not see the channel is told nothing more about it.
     const quint64 perms = channelPermissions(ctx, userId, QString::number(card->channelId));
     if (!hasPermission(perms, ViewChannel)) { fail("MESSAGE_NOT_FOUND"); return; }
+    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!hasPermission(perms, SendMessages)) { fail("FORBIDDEN"); return; }
 
     bool fits = false;
@@ -160,6 +163,7 @@ void CardHandler::handleSubmit(const std::string& message, SocketType clientSock
     if (!card || card->kind != cards::kForm) { fail(QStringLiteral("MESSAGE_NOT_FOUND")); return; }
     const quint64 perms = channelPermissions(ctx, userId, QString::number(card->channelId));
     if (!hasPermission(perms, ViewChannel)) { fail(QStringLiteral("MESSAGE_NOT_FOUND")); return; }
+    if (ctx.messageController.mustAgreeToRules(userId)) { fail(QStringLiteral("RULES_NOT_AGREED")); return; }
     if (!hasPermission(perms, SendMessages)) { fail(QStringLiteral("FORBIDDEN")); return; }
 
     bool ok = false;

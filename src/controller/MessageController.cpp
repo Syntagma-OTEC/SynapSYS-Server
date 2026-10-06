@@ -52,6 +52,7 @@ namespace {
 MessageController::MessageController(ServerState& ctx) : context(ctx) {
     refreshChannelCache();
     purgeOrphanedMessages();
+    loadRules();
     // After the purge, so what it removed is never read.
     msgDb.startIndexing();
 }
@@ -363,8 +364,20 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
 
     // Checked before the batch; a text channel when none was named.
     const model::ChannelType type = model::storedChannelType(op["channel_type"].toString());
+    // One set of rules to a server.
+    if (type == model::ChannelType::Rules && msgDb.rulesChannel() != 0) {
+        error = QStringLiteral("RULES_EXISTS");
+        return false;
+    }
     uint64_t newId = msgDb.createChannel(catId, name.toStdString(), type);
     mappings[clientId] = newId;
+    // Announcements are posted by those let to: nobody, until someone is.
+    if (type == model::ChannelType::Announcements && roles_) {
+        model::Overwrite everyone;
+        everyone.roleId = model::kEveryoneRoleId;
+        everyone.deny = model::CreatePosts;
+        roles_->setOverwrite(newId, false, everyone);
+    }
     note(done, model::audit::ChannelCreate, model::AuditTarget::Channel, newId,
          { {"name", name}, {"type", model::channelTypeKey(type)},
            {"inCategory", itemRef(catId, msgDb.itemName(catId, true))} });
@@ -465,6 +478,20 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(removedChannels);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
+    // The rules go with their channel, and with them what nobody could do without agreeing.
+    bool rulesGone = false;
+    {
+        std::lock_guard<std::mutex> lock(rulesMutex_);
+        if (rules_.channel != 0 && std::find(removedChannels.begin(), removedChannels.end(), rules_.channel) != removedChannels.end()) {
+            rules_ = RulesState{};
+            agreed_.clear();
+            rulesGone = true;
+        }
+    }
+    if (rulesGone) {
+        msgDb.removeRules();
+        broadcastRulesUpdate();
+    }
 
     if (roles_) {
         roles_->removeOverwritesFor(id, isCategory);
@@ -550,8 +577,8 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
             QJsonObject ch = chVal.toObject();
             const uint64_t chId = ch["id"].toString().toULongLong();
             // Nothing to do with messages where there are none.
-            const quint64 perms = model::permissionsIn(model::storedChannelType(ch["type"].toString()),
-                                                       roles_->channelPermissions(userId, chId, catId));
+            const quint64 perms = gatedByRules(userId, model::permissionsIn(model::storedChannelType(ch["type"].toString()),
+                                                                            roles_->channelPermissions(userId, chId, catId)));
             if (!hasPermission(perms, ViewChannel)) continue;
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
@@ -784,7 +811,11 @@ void MessageController::broadcastMessageEdit(const QJsonObject& payload) {
 }
 
 void MessageController::broadcastMessageDelete(const QJsonObject& payload) {
-    broadcastToChannel(payload, MAGIC_MSG_DELETE_BROADCAST, payload["channelId"].toString().toULongLong());
+    const uint64_t channel = payload["channelId"].toString().toULongLong();
+    broadcastToChannel(payload, MAGIC_MSG_DELETE_BROADCAST, channel);
+    // A thread's count goes down with it, as it went up with each message.
+    if (channel != 0 && parentOf(channel) != 0)
+        if (const auto thread = this->thread(channel)) broadcastThread(*thread, QStringLiteral("updated"));
 }
 
 void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
@@ -819,4 +850,113 @@ bool MessageController::channelExists(uint64_t channelId) {
 
 std::vector<QString> MessageController::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
     return msgDb.bulkMoveMessages(items, targetChannelId);
+}
+// --- Rules ---
+
+void MessageController::loadRules() {
+    RulesState state;
+    if (const auto r = msgDb.rules()) {
+        state.channel = r->channelId;
+        state.version = r->version;
+        state.required = r->requiredVersion;
+    }
+    // Rules whose channel went while the server was down are gone too.
+    if (state.channel != 0 && msgDb.rulesChannel() != state.channel) {
+        msgDb.removeRules();
+        state = RulesState{};
+    }
+    // A rules channel made before any rules were saved.
+    if (state.channel == 0) state.channel = msgDb.rulesChannel();
+    const QHash<uint64_t, int> agreed = state.version > 0 ? msgDb.ruleAgreements() : QHash<uint64_t, int>{};
+    std::lock_guard<std::mutex> lock(rulesMutex_);
+    rules_ = state;
+    agreed_ = agreed;
+}
+
+MessageController::RulesState MessageController::rulesState() {
+    std::lock_guard<std::mutex> lock(rulesMutex_);
+    // A rules channel made since, with nothing saved yet, is where they will be.
+    if (rules_.channel == 0 || !channelExists(rules_.channel)) {
+        const uint64_t channel = msgDb.rulesChannel();
+        if (channel != rules_.channel) rules_ = RulesState{ channel, 0, 0 };
+    }
+    return rules_;
+}
+
+bool MessageController::mustAgreeToRules(uint64_t userId) {
+    RulesState state;
+    int agreed = 0;
+    {
+        std::lock_guard<std::mutex> lock(rulesMutex_);
+        state = rules_;
+        agreed = agreed_.value(userId, 0);
+    }
+    if (state.required <= 0 || state.channel == 0 || agreed >= state.required || !roles_) return false;
+    // Those who run the server are not held back by what they wrote.
+    if (roles_->isOwner(userId) || model::hasPermission(roles_->serverPermissions(userId), model::ManageChannels)) return false;
+    // Nobody is held to rules they cannot read.
+    return model::hasPermission(roles_->channelPermissions(userId, state.channel, categoryOf(state.channel)), model::ViewChannel);
+}
+
+quint64 MessageController::gatedByRules(uint64_t userId, quint64 permissions) {
+    constexpr quint64 writes = model::SendMessages | model::AttachFiles | model::MentionEveryone | model::CreatePosts;
+    if (!(permissions & writes) || !mustAgreeToRules(userId)) return permissions;
+    return permissions & ~(writes | model::Administrator);
+}
+
+services::MessageDatabase::RulesRecord MessageController::saveRules(uint64_t channelId, const QString& content, uint64_t by, bool reagree) {
+    std::lock_guard<std::mutex> lock(rulesMutex_);
+    const auto saved = msgDb.saveRules(channelId, content, by, reagree);
+    if (rules_.channel != channelId) agreed_.clear();
+    rules_ = RulesState{ channelId, saved.version, saved.requiredVersion };
+    // Whoever saves them has read them.
+    if (reagree) {
+        msgDb.agreeToRules(by, saved.version);
+        agreed_.insert(by, saved.version);
+    }
+    return saved;
+}
+
+void MessageController::agreeToRules(uint64_t userId, int version) {
+    msgDb.agreeToRules(userId, version);
+    std::lock_guard<std::mutex> lock(rulesMutex_);
+    agreed_.insert(userId, std::max(version, agreed_.value(userId, 0)));
+}
+
+int MessageController::agreedVersion(uint64_t userId) {
+    std::lock_guard<std::mutex> lock(rulesMutex_);
+    return agreed_.value(userId, 0);
+}
+
+int MessageController::agreedCount() {
+    std::lock_guard<std::mutex> lock(rulesMutex_);
+    int n = 0;
+    for (int v : std::as_const(agreed_)) n += v >= rules_.required && rules_.required > 0 ? 1 : 0;
+    return n;
+}
+
+void MessageController::forgetRuleAgreement(uint64_t userId) {
+    msgDb.removeRuleAgreement(userId);
+    std::lock_guard<std::mutex> lock(rulesMutex_);
+    agreed_.remove(userId);
+}
+
+void MessageController::broadcastRulesUpdate() {
+    const RulesState state = rulesState();
+    broadcastWhere(QJsonObject{ {"channelId", QString::number(state.channel)}, {"version", state.version},
+                                {"requiredVersion", state.required} }, MAGIC_RULES_UPDATE, nullptr);
+}
+
+void MessageController::sendChannelStructureToUser(uint64_t userId) {
+    std::vector<std::shared_ptr<model::ClientChannel>> targets;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        std::unordered_set<SocketType> seen;
+        for (const auto& client : context.clients) {
+            if (static_cast<uint64_t>(client.user.userId()) != userId || !seen.insert(client.socket).second) continue;
+            auto it = context.channels.find(client.socket);
+            if (it != context.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
+        }
+    }
+    for (const auto& channel : targets) sendChannelStructureTo(channel->socket(), channel->layer.get(), userId);
 }

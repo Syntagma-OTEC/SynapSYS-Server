@@ -73,6 +73,7 @@ ClientController::ClientController(
     roleHandler_(context),
     threads_(context),
     cards_(context),
+    rules_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -244,6 +245,10 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_CARD_SUBMIT:             return MAGIC_CARD_SUBMIT_RESPONSE;
         case MAGIC_CARD_MINE:               return MAGIC_CARD_MINE_RESPONSE;
         case MAGIC_CARD_ANSWERS:            return MAGIC_CARD_ANSWERS_RESPONSE;
+        case MAGIC_RULES_GET:               return MAGIC_RULES_GET_RESPONSE;
+        case MAGIC_RULES_SAVE:              return MAGIC_RULES_SAVE_RESPONSE;
+        case MAGIC_RULES_AGREE:             return MAGIC_RULES_AGREE_RESPONSE;
+        case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
         default:                            return 0;
     }
 }
@@ -344,6 +349,16 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // each, six bytes a character at worst once escaped.
         case MAGIC_CARD_SUBMIT:
             return 384 * KiB;
+
+        // The rules' sealed words, every rule at its longest.
+        case MAGIC_RULES_SAVE:
+            return 512 * KiB;
+
+        // Nothing, a version, or a channel id.
+        case MAGIC_RULES_GET:
+        case MAGIC_RULES_AGREE:
+        case MAGIC_POST_ARCHIVE:
+            return 4 * KiB;
 
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
         case MAGIC_ATTACH_CHUNK:
@@ -588,6 +603,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CARD_SUBMIT:            cards_.handleSubmit(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CARD_MINE:              cards_.handleMine(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_CARD_ANSWERS:           cards_.handleAnswers(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_RULES_GET:              rules_.handleGet(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_RULES_SAVE:             rules_.handleSave(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_RULES_AGREE:            rules_.handleAgree(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;

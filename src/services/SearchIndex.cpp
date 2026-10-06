@@ -1,5 +1,6 @@
 #include "SearchIndex.h"
 #include "../model/Card.h"
+#include "../model/Post.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -94,19 +95,24 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
         qWarning() << "Search: message" << entry.id << "could not be read:" << e.what();
         return p;
     }
-    // A card is found by what it asks and offers, not by the shape its words are kept in.
-    if (entry.card) {
+    // A card is found by what it asks and offers, a post by its title and
+    // body, not by the shape their words are kept in. An edit says nothing
+    // of its kind: words kept that way are known by their shape.
+    if (entry.card || plain.startsWith(QLatin1Char('{'))) {
         const QJsonObject words = QJsonDocument::fromJson(plain.toUtf8()).object();
         QStringList parts;
-        if (words.contains(QStringLiteral("question"))) {
+        if (words.contains(QStringLiteral("question")) && words.contains(QStringLiteral("options"))) {
             const model::cards::PollText t = model::cards::PollText::fromJson(words);
             parts << t.question << t.options;
-        } else {
+        } else if (words.contains(QStringLiteral("questions")) && words.contains(QStringLiteral("title"))) {
             const model::cards::FormText t = model::cards::FormText::fromJson(words);
             parts << t.title << t.description;
             for (const auto& q : t.questions) parts << q.label << q.choices;
+        } else if (words.contains(QStringLiteral("title")) && words.contains(QStringLiteral("body"))) {
+            const model::posts::PostText t = model::posts::PostText::fromJson(words);
+            parts << t.title << t.body;
         }
-        plain = parts.join(QLatin1Char('\n'));
+        if (!parts.isEmpty()) plain = parts.join(QLatin1Char('\n'));
     }
     const search::Searchable s = search::searchable(plain);
     const QSet<QString> words = search::words(s.text);

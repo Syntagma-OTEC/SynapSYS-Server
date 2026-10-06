@@ -8,6 +8,7 @@
 #include <mongocxx/options/find.hpp>
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/options/find_one_and_update.hpp>
+#include <mongocxx/options/update.hpp>
 #include <algorithm>
 #include <optional>
 #include <chrono>
@@ -18,6 +19,9 @@
 #include "../utils/CoreUtils.h"
 #include "src/model/Role.h"
 #include "../model/Card.h"
+#include "../model/Post.h"
+#include "../model/Rules.h"
+#include <QMap>
 #include <QElapsedTimer>
 #include <iostream>
 
@@ -154,6 +158,13 @@ namespace {
     /** @brief Only text people wrote: no notices, and no cards, whose words are not edited or moved. */
     bsoncxx::document::value plainText() {
         return make_document(kvp("$exists", false));
+    }
+
+    /** @brief What its author may edit: text, and posts; not notices, and not cards, whose words were answered on. */
+    bsoncxx::document::value editableKind() {
+        bsoncxx::builder::basic::array fixed;
+        for (const char* k : { "pin", "poll", "form" }) fixed.append(std::string(k));
+        return make_document(kvp("$nin", fixed));
     }
 
     /** @return A JSON object kept as text in @p field; empty when it is not there or not one. */
@@ -321,7 +332,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             e.timestampMs = getDate(doc, "timestamp").toMSecsSinceEpoch();
             e.pinned = getDate(doc, "pinnedAt").isValid();
             e.content = getStr(doc, "content");
-            e.card = model::cards::isCardKind(getStr(doc, "kind"));
+            e.card = model::cards::isCardKind(getStr(doc, "kind")) || getStr(doc, "kind") == model::posts::kPost;
             if (e.channelId != 0) search_->buildAdd(e);
         }
     });
@@ -461,7 +472,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
     if (!message.isNotice() && !message.channelId().isEmpty())
         search_->add(SearchIndex::Entry{ msgId, message.channelId().toULongLong(), message.userId(),
                                          message.timestamp().toMSecsSinceEpoch(), false, message.content(),
-                                         model::cards::isCardKind(message.kind()) });
+                                         model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost });
 }
 
 uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
@@ -486,7 +497,7 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
             kvp("_id", asB64(msgId)),
             kvp("user_id", asB64(authorUserId)),
             kvp("deleted", make_document(kvp("$ne", true))),
-            kvp("kind", plainText())
+            kvp("kind", editableKind())
         );
         if (!coll.find_one(filter.view())) return false;
 
@@ -1615,5 +1626,117 @@ void MessageDatabase::removeCardAnswersBy(uint64_t userId) {
             }
             db["cards"].update_one(idFilter(id).view(), make_document(kvp("$inc", inc.view())).view());
         }
+    });
+}
+
+// --- Rules ---
+
+std::optional<MessageDatabase::RulesRecord> MessageDatabase::rules() {
+    return withCollection(*pool_, dbName(), "rules", [&](auto coll) -> std::optional<RulesRecord> {
+        auto doc = coll.find_one(make_document(kvp("_id", std::string("rules"))).view());
+        if (!doc) return std::nullopt;
+        const auto v = doc->view();
+        RulesRecord r;
+        r.channelId = getU64(v, "channelId");
+        r.version = std::max(0, getInt(v, "version"));
+        r.requiredVersion = std::clamp(getInt(v, "requiredVersion"), 0, r.version);
+        r.content = getStr(v, "content");
+        r.updatedBy = getU64(v, "updatedBy");
+        r.updatedAt = getDate(v, "updatedAt");
+        r.history = getJsonArray(v, "history");
+        return r;
+    });
+}
+
+MessageDatabase::RulesRecord MessageDatabase::saveRules(uint64_t channelId, const QString& content, uint64_t by, bool reagree) {
+    // One writer at a time is the handler's to see to; the version follows from the one before.
+    RulesRecord r = rules().value_or(RulesRecord{});
+    if (r.channelId != channelId) r = RulesRecord{};   // a rules channel made anew starts over
+    r.channelId = channelId;
+    r.version += 1;
+    if (reagree) r.requiredVersion = r.version;
+    r.content = content;
+    r.updatedBy = by;
+    r.updatedAt = QDateTime::currentDateTimeUtc();
+    r.history.append(QJsonObject{ {"version", r.version}, {"by", QString::number(by)},
+                                  {"at", r.updatedAt.toString(Qt::ISODateWithMs)}, {"reagree", reagree} });
+    while (r.history.size() > model::rules::kMaxHistory) r.history.removeFirst();
+    withCollection(*pool_, dbName(), "rules", [&](auto coll) {
+        mongocxx::options::update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
+            kvp("channelId", asB64(r.channelId)), kvp("version", r.version), kvp("requiredVersion", r.requiredVersion),
+            kvp("content", r.content.toStdString()), kvp("updatedBy", asB64(by)), kvp("updatedAt", dateOf(r.updatedAt)),
+            kvp("history", QJsonDocument(r.history).toJson(QJsonDocument::Compact).toStdString())))).view(), opts);
+    });
+    return r;
+}
+
+void MessageDatabase::removeRules() {
+    withDb(*pool_, dbName(), [&](auto db) {
+        db["rules"].delete_many({});
+        db["rule_agreements"].delete_many({});
+    });
+}
+
+void MessageDatabase::agreeToRules(uint64_t userId, int version) {
+    withCollection(*pool_, dbName(), "rule_agreements", [&](auto coll) {
+        mongocxx::options::update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        coll.update_one(idFilter(userId).view(),
+                        make_document(kvp("$set", make_document(kvp("version", version), kvp("at", now())))).view(), opts);
+    });
+}
+
+QHash<uint64_t, int> MessageDatabase::ruleAgreements() {
+    return withCollection(*pool_, dbName(), "rule_agreements", [&](auto coll) {
+        QHash<uint64_t, int> out;
+        for (const auto& doc : coll.find({})) out.insert(getU64(doc, "_id"), getInt(doc, "version"));
+        return out;
+    });
+}
+
+void MessageDatabase::removeRuleAgreement(uint64_t userId) {
+    withCollection(*pool_, dbName(), "rule_agreements", [&](auto coll) { coll.delete_one(idFilter(userId).view()); });
+}
+
+uint64_t MessageDatabase::rulesChannel() {
+    return withCollection(*pool_, dbName(), "channels", [&](auto coll) -> uint64_t {
+        auto doc = coll.find_one(make_document(kvp("type", model::channelTypeKey(model::ChannelType::Rules).toStdString())).view());
+        return doc ? getU64(doc->view(), "_id") : 0;
+    });
+}
+
+// --- Announcements ---
+
+QJsonArray MessageDatabase::postArchive(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1), kvp("timestamp", 1)));
+        opts.sort(make_document(kvp("_id", 1)));
+        // Bounded however long the channel has been posting in.
+        opts.limit(50000);
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto filter = make_document(kvp("channelId", QString::number(channelId).toStdString()),
+                                          kvp("kind", model::posts::kPost.toStdString()),
+                                          kvp("deleted", make_document(kvp("$ne", true))));
+        QMap<QString, QPair<int, uint64_t>> months;   // month -> (count, first post)
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            const QString month = getDate(doc, "timestamp").toUTC().toString(QStringLiteral("yyyy-MM"));
+            auto it = months.find(month);
+            if (it == months.end()) months.insert(month, { 1, getU64(doc, "_id") });
+            else it->first += 1;
+        }
+        QJsonArray out;
+        for (auto it = months.constEnd(); it != months.constBegin();) {
+            --it;
+            out.append(QJsonObject{ {"month", it.key()}, {"count", it->first}, {"firstId", QString::number(it->second)} });
+        }
+        return out;
     });
 }

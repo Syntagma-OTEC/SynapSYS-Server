@@ -507,6 +507,52 @@ namespace synapsys::services {
         /** @brief Takes back every vote and answer @p userId gave, the counts with them. */
         void removeCardAnswersBy(uint64_t userId);
 
+        // --- Rules (model/Rules.h) ---
+
+        /** @brief The rules as kept: their channel, version, sealed words and history. */
+        struct RulesRecord {
+            uint64_t    channelId = 0;
+            int         version = 0;          ///< 0 while nothing has been saved.
+            int         requiredVersion = 0;  ///< The version members must have agreed to; 0 for none.
+            QString     content;              ///< Sealed under the channel's key.
+            uint64_t    updatedBy = 0;
+            QDateTime   updatedAt;
+            QJsonArray  history;              ///< [{version, by, at, reagree}], the newest last.
+        };
+
+        /** @return The rules; nothing until they are first saved. */
+        std::optional<RulesRecord> rules();
+
+        /**
+         * @brief Saves a new version of the rules.
+         * @param reagree Whether everyone must agree to it.
+         * @return The rules as they now stand.
+         */
+        RulesRecord saveRules(uint64_t channelId, const QString& content, uint64_t by, bool reagree);
+
+        /** @brief Forgets the rules and every agreement: their channel is gone. */
+        void removeRules();
+
+        /** @brief Notes that @p userId agreed to @p version. */
+        void agreeToRules(uint64_t userId, int version);
+
+        /** @return The version each member last agreed to. */
+        QHash<uint64_t, int> ruleAgreements();
+
+        /** @brief Forgets an account's agreement. */
+        void removeRuleAgreement(uint64_t userId);
+
+        /** @return The rules channel, or 0 when there is none. */
+        uint64_t rulesChannel();
+
+        // --- Announcements (model/Post.h) ---
+
+        /**
+         * @brief How many posts a channel has per month, and the first of each.
+         * @return [{month: "yyyy-MM", count, firstId}], the newest month first.
+         */
+        QJsonArray postArchive(uint64_t channelId);
+
     private:
         /** @brief How many messages a thread holds, withdrawn ones and notices left out. */
         template <typename Db>

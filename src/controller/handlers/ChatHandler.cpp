@@ -1,5 +1,6 @@
 #include "ChatHandler.h"
 #include "../../model/Card.h"
+#include "../../model/Post.h"
 
 #include "AttachmentHandler.h"
 #include "../../utils/NCCrypt.h"
@@ -391,7 +392,22 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     // ping or a word is recorded now rather than guessed at later.
     const uint64_t authorId = static_cast<uint64_t>(client.user.userId());
     const quint64 perms = channelPermissions(ctx, authorId, channelId);
-    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
+    if (hasPermission(perms, ViewChannel) && ctx.messageController.mustAgreeToRules(authorId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "RULES_NOT_AGREED"}});
+        return;
+    }
+    // A post goes in an announcements channel, by those who may post there;
+    // anything else into one goes in the thread of one of its posts.
+    // Read with value(): the operator would add the key to the request it looks in.
+    const bool post = obj.value("kind").toString() == model::posts::kPost;
+    const uint64_t channelNumber = channelId.toULongLong();
+    const bool announcements = ctx.messageController.channelType(channelNumber) == model::ChannelType::Announcements
+                            && ctx.messageController.parentOf(channelNumber) == 0;
+    const bool mayWrite = post ? announcements && hasPermission(perms, CreatePosts)
+                               : hasPermission(perms, SendMessages)
+                                 && (ctx.messageController.parentOf(channelNumber) != 0
+                                     || model::takesChat(ctx.messageController.channelType(channelNumber)));
+    if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORBIDDEN"}});
         return;
     }
@@ -436,6 +452,7 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     }
 
     Message msg(client.user.username(), content, channelId);
+    if (post) msg.setKind(model::posts::kPost, QString());
     msg.setUserId(authorId);
     msg.setAuthorRole(ctx.roles.topRole(authorId).name);
     msg.setMentionEveryone(mayPingAny);
@@ -1037,6 +1054,8 @@ void ChatHandler::handleReactionSet(const std::string& message, SocketType clien
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
+    // Reacting is writing: not before agreeing to the rules.
+    if (on && ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
 
     // One of the server's emoji, and only while it is there. Taking a
     // reaction back always works, whatever became of its emoji.
