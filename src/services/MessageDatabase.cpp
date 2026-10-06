@@ -327,8 +327,8 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
     if (stopping_) return;
     search_->finishBuild();
-    std::cout << "[INFO] Search index ready: " << search_->size() << " message(s) in "
-              << clock.elapsed() << " ms\n";
+    //std::cout << "[INFO] Search index ready: " << search_->size() << " message(s) in "
+    //          << clock.elapsed() << " ms\n";
 }
 
 void MessageDatabase::ensureIndexes() {
