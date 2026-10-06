@@ -60,7 +60,7 @@ void MessageController::purgeOrphanedMessages() {
     QSet<uint64_t> existing;
     {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
-        for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it) existing.insert(it.key());
+        for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it) existing.insert(it.key());
     }
     const std::vector<uint64_t> orphans = msgDb.orphanedChannels(existing);
     if (orphans.empty()) return;
@@ -72,29 +72,34 @@ void MessageController::purgeOrphanedMessages() {
 }
 
 void MessageController::refreshChannelCache() {
-    QHash<uint64_t, uint64_t> fresh = msgDb.channelCategories();
+    QHash<uint64_t, services::MessageDatabase::ChannelPlace> fresh = msgDb.channelPlaces();
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
-    channelCategory_ = std::move(fresh);
+    channels_ = std::move(fresh);
 }
 
 uint64_t MessageController::categoryOf(uint64_t channelId) {
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
-    return channelCategory_.value(channelId, 0);
+    return channels_.value(channelId).category;
+}
+
+model::ChannelType MessageController::channelType(uint64_t channelId) {
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    return channels_.value(channelId).type;
 }
 
 std::vector<uint64_t> MessageController::allChannels() {
     std::vector<uint64_t> channels;
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
-    channels.reserve(static_cast<size_t>(channelCategory_.size()));
-    for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it) channels.push_back(it.key());
+    channels.reserve(static_cast<size_t>(channels_.size()));
+    for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it) channels.push_back(it.key());
     return channels;
 }
 
 std::vector<uint64_t> MessageController::channelsIn(uint64_t categoryId) {
     std::vector<uint64_t> channels;
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
-    for (auto it = channelCategory_.constBegin(); it != channelCategory_.constEnd(); ++it)
-        if (*it == categoryId) channels.push_back(it.key());
+    for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
+        if (it->category == categoryId) channels.push_back(it.key());
     return channels;
 }
 
@@ -114,9 +119,9 @@ bool MessageController::canView(uint64_t userId, uint64_t channelId) {
     uint64_t category = 0;
     {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
-        auto it = channelCategory_.constFind(channelId);
-        if (it == channelCategory_.constEnd()) return false;
-        category = *it;
+        auto it = channels_.constFind(channelId);
+        if (it == channels_.constEnd()) return false;
+        category = it->category;
     }
     return hasPermission(roles_->channelPermissions(userId, channelId, category), ViewChannel);
 }
@@ -346,10 +351,13 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
         }
     }
 
-    uint64_t newId = msgDb.createChannel(catId, name.toStdString());
+    // Checked before the batch; a text channel when none was named.
+    const model::ChannelType type = model::storedChannelType(op["channel_type"].toString());
+    uint64_t newId = msgDb.createChannel(catId, name.toStdString(), type);
     mappings[clientId] = newId;
     note(done, model::audit::ChannelCreate, model::AuditTarget::Channel, newId,
-         { {"name", name}, {"inCategory", itemRef(catId, msgDb.itemName(catId, true))} });
+         { {"name", name}, {"type", model::channelTypeKey(type)},
+           {"inCategory", itemRef(catId, msgDb.itemName(catId, true))} });
     return true;
 }
 
@@ -526,7 +534,9 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
         for (const QJsonValue& chVal : cat["channels"].toArray()) {
             QJsonObject ch = chVal.toObject();
             const uint64_t chId = ch["id"].toString().toULongLong();
-            const quint64 perms = roles_->channelPermissions(userId, chId, catId);
+            // Nothing to do with messages where there are none.
+            const quint64 perms = model::permissionsIn(model::storedChannelType(ch["type"].toString()),
+                                                       roles_->channelPermissions(userId, chId, catId));
             if (!hasPermission(perms, ViewChannel)) continue;
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
@@ -733,7 +743,7 @@ QString MessageController::getChannelIdForMessage(const QString& messageId) {
 
 bool MessageController::channelExists(uint64_t channelId) {
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
-    return channelCategory_.contains(channelId);
+    return channels_.contains(channelId);
 }
 
 std::vector<QString> MessageController::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {

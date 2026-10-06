@@ -290,11 +290,23 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                19,
+                "starting posts, events, list items and pages",
+                {
+                    // Bit 22, CreatePosts in Role.h: @everyone has it from the
+                    // start, as on a new server. Setting a bit is safe to repeat.
+                    R"SQL(
+                        UPDATE roles SET permissions = permissions | 4194304 WHERE role_id = 1
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     19,
+            //     20,
             //     "short description",
             //     {
             //         R"SQL(

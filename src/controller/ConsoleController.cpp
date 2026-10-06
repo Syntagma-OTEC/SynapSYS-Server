@@ -609,7 +609,7 @@ void ConsoleController::broadcastMsg(const QStringList& args) {
     QString msg = args.join(' ');
 
     QJsonObject payload;
-    payload["message"] = "[SERVER]: " + msg;
+    payload["message"] = msg;
     sendToAll(MAGIC_SERVER_BROADCAST, payload);
 
     log("[INFO] Broadcast sent: " + msg.toStdString());
@@ -641,7 +641,7 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
     const QString reason = rest.join(' ');
 
     const auto announce = [&](int left) {
-        QString text = "[SERVER]: Shutting down in " + QString::number(left) + " seconds.";
+        QString text = "Shutting down in " + QString::number(left) + " seconds.";
         if (!reason.isEmpty()) text += " " + reason;
         QJsonObject payload;
         payload["message"] = text;
@@ -957,7 +957,9 @@ void ConsoleController::listChannels() {
         for (const auto& chVal : cat["channels"].toArray()) {
             const QJsonObject ch = chVal.toObject();
             const QString id = ch["id"].toString();
-            log("    #" + ch["name"].toString().toStdString() + "  (" + id.toStdString() + ")");
+            const QString type = ch["type"].toString();
+            log("    #" + ch["name"].toString().toStdString() + "  (" + id.toStdString() + ")"
+                + (type == QLatin1String("text") ? std::string() : "  " + type.toStdString()));
         }
     }
 }

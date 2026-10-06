@@ -50,7 +50,7 @@ namespace synapsys::model {
     enum Permission : quint64 {
         Administrator     = 1ull << 0,   ///< Everything, everywhere, overwrites aside.
         ManageRoles       = 1ull << 1,   ///< Create, edit, delete, reorder and assign roles below one's own.
-        ManageChannels    = 1ull << 2,   ///< Create, rename and delete channels and categories; set the default.
+        ManageChannels    = 1ull << 2,   ///< Create, rename, move and delete channels and categories.
         ManagePermissions = 1ull << 3,   ///< Set a channel's or category's overwrites.
         CreateInvites     = 1ull << 4,   ///< Mint registration codes.
         KickMembers       = 1ull << 5,   ///< End someone's sessions.
@@ -66,20 +66,21 @@ namespace synapsys::model {
         MentionEveryone   = 1ull << 19,  ///< Ping @everyone and @here in it.
         ManageMessages    = 1ull << 20,  ///< Delete and move other people's messages in it.
         PinMessages       = 1ull << 21,  ///< Pin and unpin messages in it.
+        CreatePosts       = 1ull << 22,  ///< Start what a channel holds besides messages: posts, events, list items, pages.
     };
 
     /** @brief Every permission there is. */
     inline constexpr quint64 kAllPermissions =
         Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
         | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions
-        | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
+        | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages | CreatePosts;
 
     /** @brief The permissions an overwrite may allow or deny. */
     inline constexpr quint64 kChannelPermissions =
-        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
+        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages | CreatePosts;
 
     /** @brief What the @everyone role starts out with. */
-    inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles;
+    inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles | CreatePosts;
 
     /**
      * @brief Permissions the @everyone role may never be given.
@@ -448,7 +449,7 @@ namespace synapsys::model {
     inline QVector<Permission> allPermissions() {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
                  KickMembers, BanMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
-                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages };
+                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages, CreatePosts };
     }
 
     /**
@@ -475,6 +476,7 @@ namespace synapsys::model {
             case MentionEveryone:   return "mention_everyone";
             case ManageMessages:    return "manage_messages";
             case PinMessages:       return "pin_messages";
+            case CreatePosts:       return "create_posts";
         }
         return "unknown";
     }

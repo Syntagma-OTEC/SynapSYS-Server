@@ -3,6 +3,7 @@
 #include "AttachmentHandler.h"
 #include "../../utils/NCCrypt.h"
 #include "HandlerSupport.h"
+#include "../../model/ChannelType.h"
 #include "../../model/Role.h"
 #include "../../model/SearchText.h"
 #include "../../model/Expressions.h"
@@ -153,6 +154,12 @@ namespace {
         if (type == QLatin1String("create_category")) {
             if (!name() || !fresh(made.categories)) return invalid;
         } else if (type == QLatin1String("create_channel")) {
+            // A kind both sides can show and keep; text when none is named.
+            if (op.contains("channel_type")) {
+                const auto kind = model::channelTypeFromKey(op["channel_type"].toString());
+                if (!op["channel_type"].isString() || !kind || !model::canCreateChannelType(*kind)) return invalid;
+                out["channel_type"] = model::channelTypeKey(*kind);
+            }
             const QJsonValue cat = op["category_id"];
             uint64_t catId = 0;
             if (isClientId(cat) && made.categories.contains(cat.toString())) out["category_id"] = cat.toString();

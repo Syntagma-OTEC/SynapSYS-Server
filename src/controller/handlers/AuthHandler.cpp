@@ -302,13 +302,10 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     QJsonArray expressions;
     for (const auto& e : ctx.userDatabase.expressions()) expressions.append(e.toJson());
     payload["expressions"] = expressions;
+    // The message of the day, shown under the server's name.
+    payload["motd"] = QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
-
-    // The message alone: it used to go out with the whole login answer
-    // around it, the account, every role and the channel tree a second time.
-    secureLayer->sendSecure(clientSocket, MAGIC_SERVER_BROADCAST, 0, {{"message",
-        QString("[SERVER]: ") + QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"))}});
 
     // The connection becomes the account only now, with everything above
     // done: a failure part way must not leave it half logged in, refusing a

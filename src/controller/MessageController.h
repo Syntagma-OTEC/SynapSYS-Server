@@ -163,6 +163,13 @@ namespace synapsys::controller {
         uint64_t categoryOf(uint64_t channelId);
 
         /**
+         * @brief What kind a channel is.
+         * @param channelId The channel.
+         * @return Its kind; text for an unknown channel, which no check lets through anyway.
+         */
+        model::ChannelType channelType(uint64_t channelId);
+
+        /**
          * @brief Whether a user's channel tree shows a category.
          *
          * As structureFor() decides it: a channel in it they may view, or,
@@ -430,15 +437,15 @@ namespace synapsys::controller {
         services::RoleService* roles_ = nullptr;
 
         /**
-         * @brief Every channel with its category, so permission checks never read Mongo.
+         * @brief Every channel with its category and kind, so permission checks never read Mongo.
          *
          * Rebuilt from the database whenever the structure changes, which
          * only ever happens through this class.
          */
-        QHash<uint64_t, uint64_t> channelCategory_;
+        QHash<uint64_t, services::MessageDatabase::ChannelPlace> channels_;
         std::mutex channelCacheMutex_;
 
-        /** @brief Reloads channelCategory_ from the database. */
+        /** @brief Reloads channels_ from the database. */
         void refreshChannelCache();
 
         /**

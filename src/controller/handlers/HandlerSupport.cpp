@@ -1,5 +1,6 @@
 #include "HandlerSupport.h"
 
+#include "../../model/ChannelType.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/dotenv.h"
@@ -61,7 +62,9 @@ namespace synapsys::controller {
         bool ok = false;
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
-        return ctx.roles.channelPermissions(userId, id, ctx.messageController.categoryOf(id));
+        // Nobody sends, pins or moves messages where a channel holds none.
+        return model::permissionsIn(ctx.messageController.channelType(id),
+                                    ctx.roles.channelPermissions(userId, id, ctx.messageController.categoryOf(id)));
     }
 
     bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {

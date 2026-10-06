@@ -107,7 +107,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames, bios and statuses at rest. Secret, and needed to read any backup. |
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
-| `MOTD` | `Welcome!` | Broadcast on login |
+| `MOTD` | `Welcome!` | Shown under the server's name after login |
 | `KLIPY_API_KEY` | empty | GIF search via KLIPY; empty turns it off. Get one at klipy.com/developers |
 | `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
 | `KLIPY_LOCALE` | empty | Regional results, e.g. `de_DE`; empty for KLIPY's default |

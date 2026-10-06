@@ -327,6 +327,7 @@ void MessageDatabase::initializeDefaultStructure() {
             kvp("_id",        asB64(channelId)),
             kvp("categoryId", asB64(catId)),
             kvp("name",       std::string("General")),
+            kvp("type",       model::channelTypeKey(model::ChannelType::Text).toStdString()),
             kvp("key",        asB64(channelKey)),
             kvp("created_at", now())
         );
@@ -795,7 +796,7 @@ uint64_t MessageDatabase::createCategory(const std::string& name) {
     });
 }
 
-uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& name) {
+uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& name, model::ChannelType type) {
     return withDb(*pool_, dbName(), [&](auto db) -> uint64_t {
         if (!db["categories"].find_one(idFilter(categoryId).view()))
             throw std::runtime_error("Parent category not found.");
@@ -810,6 +811,7 @@ uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& 
             kvp("_id",        asB64(newId)),
             kvp("categoryId", asB64(categoryId)),
             kvp("name",       name),
+            kvp("type",       model::channelTypeKey(type).toStdString()),
             kvp("key",        asB64(channelKey)),
             kvp("position",   bsoncxx::types::b_int64{position}),
             kvp("created_at", now())
@@ -925,6 +927,8 @@ QJsonArray MessageDatabase::getChannelStructure() {
                 QJsonObject chObj;
                 chObj["id"]   = getIdStr(chDoc);
                 chObj["name"] = getStr(chDoc, "name");
+                // One stored before there were types is a text channel.
+                chObj["type"] = model::channelTypeKey(model::storedChannelType(getStr(chDoc, "type")));
                 if (auto key = chDoc["key"]; key && key.type() == bsoncxx::type::k_int64)
                     chObj["key"] = QString::number(static_cast<qint64>(key.get_int64().value));
                 chArray.append(chObj);
@@ -1037,11 +1041,11 @@ std::string MessageDatabase::collName() const {
 }
 
 
-QHash<uint64_t, uint64_t> MessageDatabase::channelCategories() {
+QHash<uint64_t, MessageDatabase::ChannelPlace> MessageDatabase::channelPlaces() {
     return withCollection(*pool_, dbName(), "channels", [&](auto coll) {
-        QHash<uint64_t, uint64_t> out;
+        QHash<uint64_t, ChannelPlace> out;
         for (const auto& doc : coll.find({}))
-            out.insert(getU64(doc, "_id"), getU64(doc, "categoryId"));
+            out.insert(getU64(doc, "_id"), { getU64(doc, "categoryId"), model::storedChannelType(getStr(doc, "type")) });
         return out;
     });
 }
