@@ -116,6 +116,16 @@ namespace synapsys::controller {
          */
         void handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
 
+        /**
+         * @brief Adds or takes back a reaction to a channel message, for those who see the channel.
+         *
+         * An emoji written as text, or one of the server's emoji that is
+         * still there; at most expressions::kMaxReactionsPerMessage kinds a
+         * message. Answers on MAGIC_REACTION_SET_RESPONSE; a change goes to
+         * everyone who sees the channel.
+         */
+        void handleReactionSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;

@@ -28,6 +28,7 @@
 #include <condition_variable>
 #include <memory>
 #include "../model/AuditEntry.h"
+#include "../model/Expressions.h"
 #include "../model/User.h"
 #include "../utils/dotenv.h"
 #include "FieldCipher.h"
@@ -614,6 +615,34 @@ namespace synapsys::services {
          * @return false on a write error.
          */
         bool storeServerSetting(const QString& name, const QString& value);
+
+        /** @brief What writing an emoji or sticker came to. */
+        enum class ExpressionWrite { Done, NameTaken, NotFound, Failed };
+
+        /** @return The server's emoji and stickers, oldest first, without their pictures. */
+        std::vector<model::expressions::Expression> expressions();
+
+        /**
+         * @brief Keeps a new emoji or sticker.
+         * @param e What it is; its hash must be of @p image.
+         * @param image Its picture, as base64.
+         */
+        ExpressionWrite addExpression(const model::expressions::Expression& e, const QString& image);
+
+        /**
+         * @brief Renames an emoji or sticker.
+         * @param out What it is now, when it was found.
+         */
+        ExpressionWrite renameExpression(quint64 id, const QString& name, model::expressions::Expression* out);
+
+        /**
+         * @brief Removes an emoji or sticker.
+         * @param out What it was, when it was found.
+         */
+        ExpressionWrite removeExpression(quint64 id, model::expressions::Expression* out);
+
+        /** @return What kind of picture @p id is, or nothing if there is none. */
+        std::optional<model::expressions::Kind> expressionKind(quint64 id);
 
         /**
          * @brief The presence an account chose.

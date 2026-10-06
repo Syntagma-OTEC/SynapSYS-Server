@@ -146,6 +146,25 @@ namespace synapsys::services {
          */
         std::vector<Message> pinnedMessages(const QString& channelIdStr, int limit);
 
+        /** @brief What adding or taking back a reaction came to. */
+        enum class ReactionResult { Done, Unchanged, NotFound, Full };
+
+        /**
+         * @brief Adds or takes back one person's reaction to a channel message.
+         * @param key What they react with, already checked.
+         * @param maxKinds How many different reactions a message may have.
+         * @param channelId Receives the message's channel when it is found.
+         * @return Full when it would be one kind too many.
+         */
+        ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId, bool on,
+                                   int maxKinds, QString* channelId);
+
+        /** @brief Takes every reaction with @p key off every message: its emoji is gone. */
+        void removeReactionKey(const QString& key);
+
+        /** @brief Takes back everything @p userId reacted with. */
+        void removeReactionsBy(uint64_t userId);
+
         /**
          * @brief Removes the notices about a message, such as that it was pinned.
          * @param messageId The message they are about.

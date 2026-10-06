@@ -260,11 +260,41 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                18,
+                "server emoji and stickers",
+                {
+                    // Pictures everyone on the server may use, not anybody's
+                    // personal data: kept as they are, fetched by hash like avatars.
+                    // Names are unique per kind without regard to case, as
+                    // :name: is typed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS expressions (
+                            expression_id BIGINT UNSIGNED  NOT NULL,
+                            kind          TINYINT UNSIGNED NOT NULL,
+                            animated      TINYINT(1)       NOT NULL DEFAULT 0,
+                            name          VARCHAR(32)      NOT NULL,
+                            image         MEDIUMTEXT       NOT NULL,
+                            image_hash    CHAR(64)         NOT NULL,
+                            created_by    BIGINT UNSIGNED  NULL,
+                            created_at    DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            PRIMARY KEY (expression_id),
+                            UNIQUE KEY uq_expressions_name (kind, name),
+                            KEY idx_expressions_hash (image_hash),
+                            CONSTRAINT fk_expressions_creator FOREIGN KEY (created_by)
+                                REFERENCES users (user_id) ON DELETE SET NULL
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     18,
+            //     19,
             //     "short description",
             //     {
             //         R"SQL(

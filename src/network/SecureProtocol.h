@@ -34,6 +34,7 @@
 //   0x04 chat/messaging   0xAA recovery (seed)   0xEE DM / E2E crypto
 //   0x05 channels         0xFA avatars
 //   0x09 attachments      0x0A GIF search        0x0B roles and invites
+//   0x0C server settings  0x0D server emoji and stickers
 // ============================================================================
 
 // --- Connection (0x00) --------------------------------------------------------
@@ -128,6 +129,17 @@
 #define MAGIC_SETTINGS_UPDATE_RESPONSE   0x100C0002  // server -> client, {status, settings} or {error}
 #define MAGIC_SETTINGS_CHANGED           0x200C0002  // server -> all clients, {limits: {name: value}}
 
+// --- Server emoji and stickers (0x0D) ----------------------------------------
+// Everyone gets the list at login and again on every change; the pictures
+// are fetched by hash with MAGIC_AVATAR_REQUEST, like avatars.
+#define MAGIC_EXPRESSION_ADD             0x000D0001  // client -> server, Manage Expressions: {kind, name, image}
+#define MAGIC_EXPRESSION_ADD_RESPONSE    0x100D0001  // server -> client, {status, expression} or {error, max?}
+#define MAGIC_EXPRESSION_RENAME          0x000D0002  // client -> server, Manage Expressions: {id, name}
+#define MAGIC_EXPRESSION_RENAME_RESPONSE 0x100D0002  // server -> client, {status, expression} or {error}
+#define MAGIC_EXPRESSION_DELETE          0x000D0003  // client -> server, Manage Expressions: {id}
+#define MAGIC_EXPRESSION_DELETE_RESPONSE 0x100D0003  // server -> client, {status, id} or {error}
+#define MAGIC_EXPRESSIONS_CHANGED        0x200D0001  // server -> all clients, {expressions: [...]}
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
@@ -144,6 +156,9 @@
 #define MAGIC_PIN_BROADCAST              0x20CC0006  // server -> clients that see the channel, {channelId, messageId, pinned, pinnedBy?, pinnedAt?}
 #define MAGIC_PIN_LIST                   0x00CC0007  // client -> server, {channelId}
 #define MAGIC_PIN_LIST_RESPONSE          0x10CC0007  // server -> client, {status, channelId, messages, max} or {error}
+#define MAGIC_REACTION_SET               0x00CC0009  // client -> server, {messageId, key, on}
+#define MAGIC_REACTION_SET_RESPONSE      0x10CC0009  // server -> client, {messageId, status} or {messageId, error, max?}
+#define MAGIC_REACTION_BROADCAST         0x20CC0009  // server -> clients that see the channel, {channelId, messageId, key, userId, on}
 #define MAGIC_SEARCH                     0x00CC0008  // client -> server, {requestId, text?, channelIds?, authorIds?, mentionIds?, has?, pinned?, after?, before?, olderThan?}
 #define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more} or {requestId, error, progress?}
 

@@ -204,6 +204,11 @@ namespace synapsys::controller {
             broadcastPayload(QJsonObject{ {"limits", limits} }, MAGIC_SETTINGS_CHANGED);
         }
 
+        /** @brief Tells everyone logged in what the server's emoji and stickers are now. */
+        void broadcastExpressions(const QJsonArray& expressions) {
+            broadcastPayload(QJsonObject{ {"expressions", expressions} }, MAGIC_EXPRESSIONS_CHANGED);
+        }
+
         /**
          * @brief The key a channel's messages are encoded under.
          * @param channelId The channel.
@@ -297,6 +302,15 @@ namespace synapsys::controller {
          * @return The messages.
          */
         std::vector<Message> pinnedMessages(const QString& channelId, int limit);
+
+        /** @brief Adds or takes back a reaction; see MessageDatabase::setReaction(). */
+        services::MessageDatabase::ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId,
+                                                              bool on, int maxKinds, QString* channelId) {
+            return msgDb.setReaction(messageId, key, userId, on, maxKinds, channelId);
+        }
+
+        /** @brief Takes every reaction with @p key off every message. */
+        void removeReactionKey(const QString& key) { msgDb.removeReactionKey(key); }
 
         /**
          * @brief Writes the notice that a message was pinned into its channel, and sends it to everyone there.

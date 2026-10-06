@@ -192,6 +192,45 @@ inline QString defaultAvatarBase64(const QString& path) {
     return normalizeAvatarBase64(QString::fromLatin1(png), normalized) ? normalized : QString();
 }
 
+/**
+ * @brief Decodes an uploaded emoji or sticker under the avatar's limits and re-encodes it.
+ *
+ * PNG only, with sniffing off and an allocation ceiling, as for an avatar;
+ * what is stored is a PNG this server made, no larger than @p edge either way.
+ *
+ * @param base64In The upload, base64.
+ * @param edge The largest it may be, in pixels, either way.
+ * @param base64Out Receives the PNG, base64, on success.
+ * @return false if the bytes are not a PNG within limits.
+ */
+inline bool normalizeExpressionBase64(const QString& base64In, int edge, QString& base64Out) {
+    QByteArray bytes = QByteArray::fromBase64(base64In.toLatin1());
+    if (bytes.isEmpty()) return false;
+
+    QImageReader::setAllocationLimit(64);
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    reader.setAutoDetectImageFormat(false);
+    reader.setFormat("png");
+    reader.setAutoTransform(false);
+
+    const QSize size = reader.size();
+    if (!size.isValid() || size.width() <= 0 || size.height() <= 0) return false;
+    if (size.width() > kMaxAvatarSourceEdge || size.height() > kMaxAvatarSourceEdge) return false;
+
+    QImage image = reader.read();
+    if (image.isNull()) return false;
+    if (image.width() > edge || image.height() > edge)
+        image = image.scaled(edge, edge, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    image = image.convertToFormat(QImage::Format_ARGB32);
+
+    const QByteArray encoded = imageToBase64(image, "PNG");
+    if (encoded.isEmpty()) return false;
+    base64Out = QString::fromLatin1(encoded);
+    return true;
+}
+
 inline bool normalizeBannerBase64(const QString& base64In, QString& base64Out) {
     QByteArray bytes = QByteArray::fromBase64(base64In.toLatin1());
     if (bytes.isEmpty()) return false;

@@ -114,6 +114,10 @@ namespace synapsys::model {
         inline const QString MessageUnpin      = QStringLiteral("message.unpin");
         // Settings
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
+        // Server emoji and stickers
+        inline const QString ExpressionAdd     = QStringLiteral("expression.add");
+        inline const QString ExpressionRename  = QStringLiteral("expression.rename");
+        inline const QString ExpressionDelete  = QStringLiteral("expression.delete");
     }
 
     /** @return Every action there is. */
@@ -129,6 +133,7 @@ namespace synapsys::model {
             InviteCreate, InviteRevoke,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin,
             SettingsUpdate,
+            ExpressionAdd, ExpressionRename, ExpressionDelete,
         };
         return all;
     }
@@ -138,6 +143,7 @@ namespace synapsys::model {
         static const QStringList groups = {
             QStringLiteral("members"), QStringLiteral("roles"), QStringLiteral("channels"),
             QStringLiteral("invites"), QStringLiteral("messages"), QStringLiteral("settings"),
+            QStringLiteral("expressions"),
         };
         return groups;
     }
@@ -155,6 +161,7 @@ namespace synapsys::model {
             { QStringLiteral("invites"),  { QStringLiteral("invite.") } },
             { QStringLiteral("messages"), { QStringLiteral("message.") } },
             { QStringLiteral("settings"), { QStringLiteral("settings.") } },
+            { QStringLiteral("expressions"), { QStringLiteral("expression.") } },
         };
         QStringList out;
         const QStringList wanted = prefixes.value(group);

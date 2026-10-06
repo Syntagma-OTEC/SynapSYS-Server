@@ -14,8 +14,9 @@
  * be there, in any order.
  *
  * The markup a message carries is not its text. Images, files and videos
- * count by their file names; a link preview by its site and title; mentions
- * and channel links by nothing. The tokens also carry the keys the blobs are
+ * count by their file names; a link preview by its site and title; the
+ * server's emoji and stickers by their names; mentions and channel links by
+ * nothing. The tokens also carry the keys the blobs are
  * encrypted under, which is why they are taken apart here and never searched
  * as text. The patterns follow the client's MessageMarkup and change with it.
  *
@@ -198,6 +199,10 @@ namespace synapsys::model::search {
             static const QRegularExpression re(QStringLiteral("<@([0-9]{1,20}|everyone|here)>|<#([0-9]{1,20})>|<@&([0-9]{1,20})>"));
             return re;
         }
+        inline const QRegularExpression& expressionToken() {
+            static const QRegularExpression re(QStringLiteral("<(?:emoji|sticker):[0-9]{1,20}:([A-Za-z0-9_]{2,32})>"));
+            return re;
+        }
         inline const QRegularExpression& webAddress() {
             static const QRegularExpression re(QStringLiteral("https?://\\S"), QRegularExpression::CaseInsensitiveOption);
             return re;
@@ -243,6 +248,8 @@ namespace synapsys::model::search {
 
         QString body = content.mid(pos);
         if (webAddress().match(body).hasMatch()) out.has |= HasLink;
+        // The server's emoji and stickers are found by their names.
+        body.replace(expressionToken(), QStringLiteral(" \\1 "));
         // Mentions name accounts by number; the number is nobody's word.
         QString text;
         int last = 0;

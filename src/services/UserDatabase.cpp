@@ -685,10 +685,13 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
     avatar.prepare(QStringLiteral("SELECT profile_picture FROM users WHERE profile_picture_hash = :h LIMIT 1"));
     QSqlQuery banner(guard.db());
     banner.prepare(QStringLiteral("SELECT banner FROM users WHERE banner_hash = :h LIMIT 1"));
+    // And the server's emoji and stickers: pictures fetched by hash, like these.
+    QSqlQuery expression(guard.db());
+    expression.prepare(QStringLiteral("SELECT image FROM expressions WHERE image_hash = :h LIMIT 1"));
 
     for (const QString &hash : hashes) {
         QString image;
-        for (QSqlQuery* query : { &avatar, &banner }) {
+        for (QSqlQuery* query : { &avatar, &banner, &expression }) {
             query->bindValue(":h", hash);
             if (!query->exec()) {
                 qWarning() << "getAvatarsByHash failed:" << query->lastError().text();
@@ -1990,6 +1993,105 @@ bool UserDatabase::storeServerSetting(const QString& name, const QString& value)
         return false;
     }
     return true;
+}
+
+namespace {
+    using synapsys::model::expressions::Expression;
+    using synapsys::model::expressions::Kind;
+
+    Expression expressionFrom(const QSqlQuery& q) {
+        Expression e;
+        e.id = q.value(0).toULongLong();
+        e.kind = q.value(1).toInt() == 1 ? Kind::Sticker : Kind::Emoji;
+        e.animated = q.value(2).toBool();
+        e.name = q.value(3).toString();
+        e.hash = q.value(4).toString();
+        e.createdBy = q.value(5).isNull() ? 0 : q.value(5).toULongLong();
+        return e;
+    }
+
+    constexpr auto kExpressionColumns = "expression_id, kind, animated, name, image_hash, created_by";
+
+    /** @brief A write refused by a unique key: here, a name already taken. */
+    bool duplicate(const QSqlQuery& q) { return q.lastError().nativeErrorCode() == QLatin1String("1062"); }
+}
+
+std::vector<Expression> UserDatabase::expressions() {
+    std::vector<Expression> out;
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    if (!query.exec(QStringLiteral("SELECT %1 FROM expressions ORDER BY expression_id").arg(QLatin1String(kExpressionColumns)))) {
+        qWarning() << "expressions failed:" << query.lastError().text();
+        return out;
+    }
+    while (query.next()) out.push_back(expressionFrom(query));
+    return out;
+}
+
+UserDatabase::ExpressionWrite UserDatabase::addExpression(const Expression& e, const QString& image) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        INSERT INTO expressions (expression_id, kind, animated, name, image, image_hash, created_by)
+        VALUES (:id, :kind, :animated, :name, :image, :hash, :by)
+    )SQL");
+    query.bindValue(":id", QVariant::fromValue<quint64>(e.id));
+    query.bindValue(":kind", static_cast<int>(e.kind));
+    query.bindValue(":animated", e.animated ? 1 : 0);
+    query.bindValue(":name", e.name);
+    query.bindValue(":image", image);
+    query.bindValue(":hash", e.hash);
+    query.bindValue(":by", e.createdBy ? QVariant::fromValue<quint64>(e.createdBy) : QVariant(QMetaType(QMetaType::ULongLong)));
+    if (query.exec()) return ExpressionWrite::Done;
+    if (duplicate(query)) return ExpressionWrite::NameTaken;
+    qWarning() << "addExpression failed:" << query.lastError().text();
+    return ExpressionWrite::Failed;
+}
+
+UserDatabase::ExpressionWrite UserDatabase::renameExpression(quint64 id, const QString& name, Expression* out) {
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(QStringLiteral("UPDATE expressions SET name = :name WHERE expression_id = :id"));
+    update.bindValue(":name", name);
+    update.bindValue(":id", QVariant::fromValue<quint64>(id));
+    if (!update.exec()) {
+        if (duplicate(update)) return ExpressionWrite::NameTaken;
+        qWarning() << "renameExpression failed:" << update.lastError().text();
+        return ExpressionWrite::Failed;
+    }
+    QSqlQuery read(guard.db());
+    read.prepare(QStringLiteral("SELECT %1 FROM expressions WHERE expression_id = :id").arg(QLatin1String(kExpressionColumns)));
+    read.bindValue(":id", QVariant::fromValue<quint64>(id));
+    if (!read.exec() || !read.next()) return ExpressionWrite::NotFound;
+    if (out) *out = expressionFrom(read);
+    return ExpressionWrite::Done;
+}
+
+UserDatabase::ExpressionWrite UserDatabase::removeExpression(quint64 id, Expression* out) {
+    auto guard = acquire();
+    QSqlQuery read(guard.db());
+    read.prepare(QStringLiteral("SELECT %1 FROM expressions WHERE expression_id = :id").arg(QLatin1String(kExpressionColumns)));
+    read.bindValue(":id", QVariant::fromValue<quint64>(id));
+    if (!read.exec()) return ExpressionWrite::Failed;
+    if (!read.next()) return ExpressionWrite::NotFound;
+    if (out) *out = expressionFrom(read);
+    QSqlQuery remove(guard.db());
+    remove.prepare(QStringLiteral("DELETE FROM expressions WHERE expression_id = :id"));
+    remove.bindValue(":id", QVariant::fromValue<quint64>(id));
+    if (!remove.exec()) {
+        qWarning() << "removeExpression failed:" << remove.lastError().text();
+        return ExpressionWrite::Failed;
+    }
+    return remove.numRowsAffected() > 0 ? ExpressionWrite::Done : ExpressionWrite::NotFound;
+}
+
+std::optional<Kind> UserDatabase::expressionKind(quint64 id) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(QStringLiteral("SELECT kind FROM expressions WHERE expression_id = :id"));
+    query.bindValue(":id", QVariant::fromValue<quint64>(id));
+    if (!query.exec() || !query.next()) return std::nullopt;
+    return query.value(0).toInt() == 1 ? Kind::Sticker : Kind::Emoji;
 }
 
 synapsys::model::Presence UserDatabase::presenceOf(uint64_t userId) {

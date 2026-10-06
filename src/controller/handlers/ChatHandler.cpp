@@ -5,6 +5,7 @@
 #include "HandlerSupport.h"
 #include "../../model/Role.h"
 #include "../../model/SearchText.h"
+#include "../../model/Expressions.h"
 #include "../../network/SecureProtocol.h"
 
 #include <algorithm>
@@ -992,6 +993,51 @@ void ChatHandler::handlePinList(const std::string& message, SocketType clientSoc
         {"messages", messagesToJson(ctx, messages)},
         {"max", max}
     });
+}
+
+void ChatHandler::handleReactionSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
+    namespace ex = model::expressions;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QString messageId = obj.value("messageId").toString();
+    const QString key = obj.value("key").toString();
+    auto fail = [&](const char* error, QJsonObject extra = {}) {
+        extra["messageId"] = messageId;
+        extra["error"] = error;
+        secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 1, extra);
+    };
+    if (!isMessageId(messageId) || !obj.value("on").isBool()) { fail("MISSING_FIELDS"); return; }
+    const bool on = obj.value("on").toBool();
+    if (!ex::isReactionKey(key)) { fail("BAD_KEY"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
+
+    // One of the server's emoji, and only while it is there. Taking a
+    // reaction back always works, whatever became of its emoji.
+    if (on) {
+        if (const quint64 custom = ex::customReactionId(key)) {
+            const auto kind = ctx.userDatabase.expressionKind(custom);
+            if (!kind || *kind != ex::Kind::Emoji) { fail("BAD_KEY"); return; }
+        }
+    }
+
+    // A message in a channel one cannot see is one that is not there.
+    const QString channelId = ctx.messageController.getChannelIdForMessage(messageId);
+    if (channelId.isEmpty() || !hasChannelPermission(ctx, userId, channelId, ViewChannel)) { fail("MESSAGE_NOT_FOUND"); return; }
+
+    QString where;
+    using Result = services::MessageDatabase::ReactionResult;
+    const Result result = ctx.messageController.setReaction(messageId, key, userId, on, ex::kMaxReactionsPerMessage, &where);
+    if (result == Result::NotFound) { fail("MESSAGE_NOT_FOUND"); return; }
+    if (result == Result::Full) { fail("REACTION_LIMIT", QJsonObject{ {"max", ex::kMaxReactionsPerMessage} }); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 0, { {"messageId", messageId}, {"status", "success"} });
+    if (result == Result::Unchanged) return;
+    ctx.messageController.broadcastToChannel(QJsonObject{
+        {"channelId", where}, {"messageId", messageId}, {"key", key},
+        {"userId", QString::number(userId)}, {"on", on} }, MAGIC_REACTION_BROADCAST, where.toULongLong());
 }
 
 void ChatHandler::handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {

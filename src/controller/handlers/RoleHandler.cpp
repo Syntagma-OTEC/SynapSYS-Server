@@ -3,6 +3,10 @@
 #include "HandlerSupport.h"
 #include "../PresenceController.h"
 #include "../../network/SecureProtocol.h"
+#include "../../model/Expressions.h"
+#include "../../utils/CoreUtils.h"
+#include "../../utils/GifSanitizer.h"
+#include "../../utils/ImageUtils.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -27,6 +31,52 @@ namespace {
         if (obj.contains("hoist"))       base.hoist       = obj["hoist"].toBool();
         if (obj.contains("mentionable")) base.mentionable = obj["mentionable"].toBool();
         return base;
+    }
+}
+
+namespace {
+    namespace ex = synapsys::model::expressions;
+
+    /** @brief Everyone's list of the server's emoji and stickers, as it is now. */
+    QJsonArray expressionList(ServerContext& ctx) {
+        QJsonArray out;
+        for (const auto& e : ctx.userDatabase.expressions()) out.append(e.toJson());
+        return out;
+    }
+
+    enum class Picture { Ok, TooLarge, Invalid };
+
+    /**
+     * @brief Replaces an uploaded picture with what may be stored in its place.
+     * @param animated Set to whether it is a GIF.
+     */
+    Picture normalizeExpression(QString& base64, ex::Kind kind, bool& animated) {
+        const qint64 maxBytes = ex::maxBytesOf(kind);
+        const int edge = ex::edgeOf(kind);
+        if (base64.size() > base64Size(maxBytes)) return Picture::TooLarge;
+        const auto result = QByteArray::fromBase64Encoding(base64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        if (!result || result.decoded.isEmpty()) return Picture::Invalid;
+
+        if (synapsys::gif::looksLikeGif(result.decoded)) {
+            QByteArray rebuilt;
+            if (!synapsys::gif::sanitize(result.decoded, edge, edge, rebuilt)) return Picture::Invalid;
+            if (rebuilt.size() > maxBytes) return Picture::TooLarge;
+            animated = true;
+            base64 = QString::fromLatin1(rebuilt.toBase64());
+            return Picture::Ok;
+        }
+        QString normalized;
+        if (!normalizeExpressionBase64(base64, edge, normalized)) return Picture::Invalid;
+        if (normalized.size() > base64Size(maxBytes)) return Picture::TooLarge;
+        animated = false;
+        base64 = normalized;
+        return Picture::Ok;
+    }
+
+    /** @brief The setting that bounds how many of one kind there may be. */
+    QString slotSetting(ex::Kind kind, bool animated) {
+        if (kind == ex::Kind::Sticker) return ex::kMaxStickersSetting;
+        return animated ? ex::kMaxAnimatedEmojiSetting : ex::kMaxStillEmojiSetting;
     }
 }
 
@@ -205,6 +255,116 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
         {"code", code},
         {"expiresAt", QDateTime::currentDateTimeUtc().addSecs(qint64(hours) * 3600).toString(Qt::ISODate)}
     });
+}
+
+
+void RoleHandler::handleExpressionAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    auto fail = [&](const char* error, QJsonObject extra = {}) {
+        extra["error"] = error;
+        secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_ADD_RESPONSE, 1, extra);
+    };
+    if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
+    if (!requestBudget(ctx.services.uploadLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_ADD_RESPONSE)) return;
+
+    const QJsonObject obj = parse(message);
+    const auto kind = ex::kindFromName(obj.value("kind").toString());
+    const QString name = obj.value("name").toString();
+    QString image = obj.value("image").toString();
+    if (!kind || image.isEmpty()) { fail("MISSING_FIELDS"); return; }
+    if (!ex::isValidName(name)) { fail("INVALID_NAME"); return; }
+
+    bool animated = false;
+    switch (normalizeExpression(image, *kind, animated)) {
+    case Picture::TooLarge: fail("IMAGE_TOO_LARGE"); return;
+    case Picture::Invalid:  fail("IMAGE_INVALID"); return;
+    case Picture::Ok:       break;
+    }
+
+    // Counted first: two uploads at the same moment can overshoot by one,
+    // which is one too many, not a way past the limit.
+    const QString setting = slotSetting(*kind, animated);
+    const int max = ctx.services.settings.value(setting);
+    int held = 0;
+    for (const auto& e : ctx.userDatabase.expressions())
+        if (e.kind == *kind && (e.kind == ex::Kind::Sticker || e.animated == animated)) ++held;
+    if (held >= max) { fail("SLOTS_FULL", QJsonObject{ {"max", max}, {"animated", animated} }); return; }
+
+    ex::Expression e;
+    e.id = generateSnowflake();
+    e.kind = *kind;
+    e.animated = animated;
+    e.name = name;
+    e.hash = User::avatarHashOf(image);
+    e.createdBy = actorId;
+    switch (ctx.userDatabase.addExpression(e, image)) {
+    case services::UserDatabase::ExpressionWrite::NameTaken: fail("NAME_TAKEN"); return;
+    case services::UserDatabase::ExpressionWrite::Done:      break;
+    default:                                                 fail("SERVER_ERROR"); return;
+    }
+
+    recordAudit(ctx, actorId, audit::ExpressionAdd, AuditTarget::None, 0,
+                { {"name", e.name}, {"kind", ex::kindName(e.kind)}, {"animated", e.animated} });
+    secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_ADD_RESPONSE, 0, {{"status", "success"}, {"expression", e.toJson()}});
+    ctx.messageController.broadcastExpressions(expressionList(ctx));
+}
+
+void RoleHandler::handleExpressionRename(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_RENAME_RESPONSE, 1, {{"error", error}});
+    };
+    if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_RENAME_RESPONSE)) return;
+
+    const QJsonObject obj = parse(message);
+    const quint64 id = obj.value("id").toString().toULongLong();
+    const QString name = obj.value("name").toString();
+    if (id == 0) { fail("MISSING_FIELDS"); return; }
+    if (!ex::isValidName(name)) { fail("INVALID_NAME"); return; }
+
+    QString before;
+    for (const auto& e : ctx.userDatabase.expressions())
+        if (e.id == id) before = e.name;
+    ex::Expression renamed;
+    switch (ctx.userDatabase.renameExpression(id, name, &renamed)) {
+    case services::UserDatabase::ExpressionWrite::Done:      break;
+    case services::UserDatabase::ExpressionWrite::NameTaken: fail("NAME_TAKEN"); return;
+    case services::UserDatabase::ExpressionWrite::NotFound:  fail("EXPRESSION_NOT_FOUND"); return;
+    default:                                                 fail("SERVER_ERROR"); return;
+    }
+
+    if (before != renamed.name) {
+        recordAudit(ctx, actorId, audit::ExpressionRename, AuditTarget::None, 0,
+                    { {"from", before}, {"to", renamed.name}, {"kind", ex::kindName(renamed.kind)} });
+        ctx.messageController.broadcastExpressions(expressionList(ctx));
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_RENAME_RESPONSE, 0, {{"status", "success"}, {"expression", renamed.toJson()}});
+}
+
+void RoleHandler::handleExpressionDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_DELETE_RESPONSE, 1, {{"error", error}});
+    };
+    if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_DELETE_RESPONSE)) return;
+
+    const quint64 id = parse(message).value("id").toString().toULongLong();
+    if (id == 0) { fail("MISSING_FIELDS"); return; }
+    ex::Expression removed;
+    switch (ctx.userDatabase.removeExpression(id, &removed)) {
+    case services::UserDatabase::ExpressionWrite::Done:     break;
+    case services::UserDatabase::ExpressionWrite::NotFound: fail("EXPRESSION_NOT_FOUND"); return;
+    default:                                                fail("SERVER_ERROR"); return;
+    }
+    // Reactions with it go with it; the messages that name it keep its name in its place.
+    if (removed.kind == ex::Kind::Emoji) ctx.messageController.removeReactionKey(ex::customReactionKey(removed.id));
+
+    recordAudit(ctx, actorId, audit::ExpressionDelete, AuditTarget::None, 0,
+                { {"name", removed.name}, {"kind", ex::kindName(removed.kind)}, {"animated", removed.animated} });
+    secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_DELETE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
+    ctx.messageController.broadcastExpressions(expressionList(ctx));
 }
 
 }

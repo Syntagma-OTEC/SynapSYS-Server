@@ -226,6 +226,11 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_SETTINGS_UPDATE:         return MAGIC_SETTINGS_UPDATE_RESPONSE;
         case MAGIC_PIN_SET:                 return MAGIC_PIN_SET_RESPONSE;
         case MAGIC_PIN_LIST:                return MAGIC_PIN_LIST_RESPONSE;
+        case MAGIC_SEARCH:                  return MAGIC_SEARCH_RESPONSE;
+        case MAGIC_REACTION_SET:            return MAGIC_REACTION_SET_RESPONSE;
+        case MAGIC_EXPRESSION_ADD:          return MAGIC_EXPRESSION_ADD_RESPONSE;
+        case MAGIC_EXPRESSION_RENAME:       return MAGIC_EXPRESSION_RENAME_RESPONSE;
+        case MAGIC_EXPRESSION_DELETE:       return MAGIC_EXPRESSION_DELETE_RESPONSE;
         default:                            return 0;
     }
 }
@@ -294,6 +299,14 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // A query: a few hundred characters and up to 200 channel ids.
         case MAGIC_SEARCH:
             return 16 * KiB;
+
+        // A sticker of up to 512 KiB, in base64, and its name.
+        case MAGIC_EXPRESSION_ADD:
+            return 1024 * KiB;
+
+        // A message id and an emoji.
+        case MAGIC_REACTION_SET:
+            return 4 * KiB;
 
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
         case MAGIC_ATTACH_CHUNK:
@@ -526,6 +539,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_PIN_LIST:               chat_.handlePinList(messageStr, socket, secureLayer.get());                           break;
         case MAGIC_SEARCH:                 chat_.handleSearch(messageStr, socket, secureLayer.get());                            break;
+        case MAGIC_REACTION_SET:           chat_.handleReactionSet(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
+        case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
+        case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_AUDIT_LOG_REQUEST:      audit_.handleRequest(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
 

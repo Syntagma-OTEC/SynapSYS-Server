@@ -1,6 +1,7 @@
 #include "ServerSettings.h"
 
 #include "UserDatabase.h"
+#include "../model/Expressions.h"
 #include "../utils/dotenv.h"
 
 #include <algorithm>
@@ -10,6 +11,10 @@ namespace synapsys::services {
 const QVector<ServerSettings::Spec>& ServerSettings::specs() {
     static const QVector<Spec> all = {
         { kMaxPinsPerChannel, 1, 1000, 50, "MAX_PINS_PER_CHANNEL" },
+        // Slots for the server's own pictures; none at all is a choice too.
+        { model::expressions::kMaxStillEmojiSetting,    0, 500, 50, "MAX_EMOJI" },
+        { model::expressions::kMaxAnimatedEmojiSetting, 0, 500, 50, "MAX_ANIMATED_EMOJI" },
+        { model::expressions::kMaxStickersSetting,      0, 500, 30, "MAX_STICKERS" },
     };
     return all;
 }

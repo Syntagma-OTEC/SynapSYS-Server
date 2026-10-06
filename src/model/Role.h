@@ -58,6 +58,7 @@ namespace synapsys::model {
         DeleteAccounts    = 1ull << 7,   ///< Remove accounts outright.
         ViewAccountIds    = 1ull << 8,   ///< See account ids in the member list.
         ViewAuditLog      = 1ull << 9,   ///< Read what was done to the server, and by whom.
+        ManageExpressions = 1ull << 10,  ///< Add, rename and remove the server's emoji and stickers.
 
         ViewChannel       = 1ull << 16,  ///< See the channel, its history and its messages.
         SendMessages      = 1ull << 17,  ///< Write in it.
@@ -70,7 +71,7 @@ namespace synapsys::model {
     /** @brief Every permission there is. */
     inline constexpr quint64 kAllPermissions =
         Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
-        | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog
+        | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions
         | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
 
     /** @brief The permissions an overwrite may allow or deny. */
@@ -446,7 +447,7 @@ namespace synapsys::model {
      */
     inline QVector<Permission> allPermissions() {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
-                 KickMembers, BanMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog,
+                 KickMembers, BanMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
                  ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages };
     }
 
@@ -467,6 +468,7 @@ namespace synapsys::model {
             case DeleteAccounts:    return "delete_accounts";
             case ViewAccountIds:    return "view_account_ids";
             case ViewAuditLog:      return "view_audit_log";
+            case ManageExpressions: return "manage_expressions";
             case ViewChannel:       return "view_channel";
             case SendMessages:      return "send_messages";
             case AttachFiles:       return "attach_files";

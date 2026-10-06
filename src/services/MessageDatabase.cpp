@@ -8,6 +8,7 @@
 #include <mongocxx/options/find.hpp>
 #include <mongocxx/options/index.hpp>
 #include <algorithm>
+#include <optional>
 #include <chrono>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -128,6 +129,16 @@ namespace {
             msg.setPinned(pinnedAt, getU64(doc, "pinnedBy"));
         if (const QString kind = getStr(doc, "kind"); !kind.isEmpty())
             msg.setKind(kind, getStr(doc, "target"));
+        if (auto e = doc["reactions"]; e && e.type() == bsoncxx::type::k_array) {
+            QVector<synapsys::model::Reaction> reactions;
+            for (const auto& v : e.get_array().value) {
+                if (v.type() != bsoncxx::type::k_document) continue;
+                const auto r = v.get_document().view();
+                synapsys::model::Reaction reaction{ getStr(r, "k"), getU64Array(r, "u") };
+                if (!reaction.key.isEmpty() && !reaction.users.isEmpty()) reactions.append(reaction);
+            }
+            msg.setReactions(reactions);
+        }
         return msg;
     }
 
@@ -410,13 +421,13 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
             return deleted;
         }
 
-        // soft delete - wipe content, mark deleted, and no longer pinned
+        // soft delete - wipe content, mark deleted, and no longer pinned or reacted to
         auto update = make_document(
             kvp("$set", make_document(
                 kvp("deleted", true),
                 kvp("content", std::string{})
             )),
-            kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", "")))
+            kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", "")))
         );
         auto result = coll.update_one(filter.view(), update.view());
         const bool deleted = result && result->modified_count() > 0;
@@ -452,7 +463,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             coll.update_many(
                 make_document(kvp("user_id", asB64(userId)), kvp("deleted", false)).view(),
                 make_document(kvp("$set", make_document(kvp("deleted", true), kvp("content", std::string{}))),
-                              kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""))))
+                              kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", ""))))
                     .view());
         } else {
             // Kept, but no longer anybody's. Earlier tombstones say nothing
@@ -464,6 +475,8 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
     if (removeMessages) search_->remove(purge.removedIds);
     else search_->reassignAuthor(userId, anonymousId);
+    // Who reacted to what is metadata too.
+    if (removeMetadata) removeReactionsBy(userId);
     return purge;
 }
 
@@ -631,6 +644,85 @@ MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, 
         if (!result || result->modified_count() == 0) return PinResult::Unchanged;
         search_->setPinned(static_cast<uint64_t>(msgId), true);
         return PinResult::Done;
+    });
+}
+
+MessageDatabase::ReactionResult MessageDatabase::setReaction(const QString& messageId, const QString& key, uint64_t userId,
+                                                             bool on, int maxKinds, QString* channelId) {
+    int64_t msgId = 0;
+    if (!parseId(messageId, msgId) || key.isEmpty() || userId == 0) return ReactionResult::NotFound;
+    const std::string k = key.toStdString();
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> ReactionResult {
+        // A channel message somebody wrote and nobody withdrew; never a notice.
+        auto base = [&] {
+            bsoncxx::builder::basic::document d;
+            d.append(kvp("_id", asB64(static_cast<uint64_t>(msgId))));
+            d.append(kvp("channelId", make_document(kvp("$exists", true))));
+            d.append(kvp("deleted", make_document(kvp("$ne", true))));
+            d.append(kvp("kind", notANotice()));
+            return d;
+        };
+        const auto found = coll.find_one(base().view());
+        if (!found) return ReactionResult::NotFound;
+        if (channelId) *channelId = getStr(found->view(), "channelId");
+
+        if (!on) {
+            auto withMine = base();
+            withMine.append(kvp("reactions", make_document(kvp("$elemMatch",
+                make_document(kvp("k", k), kvp("u", asB64(userId)))))));
+            auto result = coll.update_one(withMine.view(),
+                make_document(kvp("$pull", make_document(kvp("reactions.$.u", asB64(userId))))).view());
+            if (!result || result->modified_count() == 0) return ReactionResult::Unchanged;
+            // A reaction nobody holds any more goes.
+            coll.update_one(make_document(kvp("_id", asB64(static_cast<uint64_t>(msgId)))).view(),
+                make_document(kvp("$pull", make_document(kvp("reactions",
+                    make_document(kvp("u", make_document(kvp("$size", 0)))))))).view());
+            return ReactionResult::Done;
+        }
+
+        // Joining a reaction that is there; each update is atomic, and a race
+        // to start the same one is settled by trying to join it again.
+        auto join = [&]() -> std::optional<ReactionResult> {
+            auto withKey = base();
+            withKey.append(kvp("reactions", make_document(kvp("$elemMatch", make_document(kvp("k", k))))));
+            auto result = coll.update_one(withKey.view(),
+                make_document(kvp("$addToSet", make_document(kvp("reactions.$.u", asB64(userId))))).view());
+            if (!result || result->matched_count() == 0) return std::nullopt;
+            return result->modified_count() > 0 ? ReactionResult::Done : ReactionResult::Unchanged;
+        };
+        if (auto joined = join()) return *joined;
+
+        // A new one, only while there are fewer than maxKinds.
+        auto fresh = base();
+        fresh.append(kvp("reactions.k", make_document(kvp("$ne", k))));
+        fresh.append(kvp("reactions." + std::to_string(std::max(0, maxKinds - 1)), make_document(kvp("$exists", false))));
+        bsoncxx::builder::basic::array users;
+        users.append(asB64(userId));
+        auto result = coll.update_one(fresh.view(), make_document(kvp("$push", make_document(kvp("reactions",
+            make_document(kvp("k", k), kvp("u", users)))))).view());
+        if (result && result->modified_count() > 0) return ReactionResult::Done;
+        if (auto joined = join()) return *joined;
+        return ReactionResult::Full;
+    });
+}
+
+void MessageDatabase::removeReactionKey(const QString& key) {
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        const std::string k = key.toStdString();
+        coll.update_many(make_document(kvp("reactions.k", k)).view(),
+            make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("k", k)))))).view());
+    });
+}
+
+void MessageDatabase::removeReactionsBy(uint64_t userId) {
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        coll.update_many(make_document(kvp("reactions.u", asB64(userId))).view(),
+            make_document(kvp("$pull", make_document(kvp("reactions.$[].u", asB64(userId))))).view());
+        const auto emptied = make_document(kvp("reactions", make_document(kvp("$elemMatch",
+            make_document(kvp("u", make_document(kvp("$size", 0))))))));
+        coll.update_many(emptied.view(), make_document(kvp("$pull", make_document(kvp("reactions",
+            make_document(kvp("u", make_document(kvp("$size", 0)))))))).view());
     });
 }
 

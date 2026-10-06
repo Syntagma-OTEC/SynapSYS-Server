@@ -60,6 +60,21 @@ namespace synapsys::controller {
         void handleSettingsUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
+         * @brief Adds an emoji or a sticker, for those who may manage them.
+         *
+         * Its picture is replaced by one the server makes: a PNG re-encoded
+         * from a strict decode, or a GIF rebuilt without decoding a frame.
+         * Held to the kind's size and to the slots the settings allow.
+         */
+        void handleExpressionAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Renames an emoji or a sticker, for those who may manage them. */
+        void handleExpressionRename(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Removes an emoji or a sticker, and every reaction with it, for those who may manage them. */
+        void handleExpressionDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Sends everyone the role list, their channel tree and the roster.
          *
          * Called after any change to roles or assignments, from here, from

@@ -14,12 +14,25 @@
 
 namespace synapsys::model {
     /**
+     * @struct Reaction
+     * @brief One kind of reaction to a message, and everyone who chose it.
+     *
+     * The key is an emoji as text, or "c:" and a server emoji's id; see
+     * expressions::isReactionKey().
+     */
+    struct Reaction {
+        QString          key;   ///< What was reacted with.
+        QVector<quint64> users; ///< Who, in the order they did.
+        bool operator==(const Reaction& o) const { return key == o.key && users == o.users; }
+    };
+
+    /**
      * @class Message
      * @brief A chat message: who sent it, what it says, when, and where.
      *
      * Carries its own edited and deleted flags, so a client can render a
      * message that has been changed or withdrawn without a second lookup,
-     * and whether and by whom it is pinned.
+     * whether and by whom it is pinned, and who reacted to it with what.
      *
      * A message of a kind other than the default is a notice the server
      * wrote, not anybody's text: "pin" says its author pinned target().
@@ -118,6 +131,9 @@ namespace synapsys::model {
         /** @return Whether it is pinned. */
         bool pinned() const { return pinnedAt_.isValid(); }
 
+        /** @return Its reactions, in the order each was first chosen. */
+        const QVector<Reaction>& reactions() const { return reactions_; }
+
         /** @return Empty for a message; "pin" for the notice of a pin. */
         QString kind() const { return kind_; }
 
@@ -167,6 +183,28 @@ namespace synapsys::model {
          */
         void setPinned(const QDateTime& at, quint64 by) { pinnedAt_ = at; pinnedBy_ = at.isValid() ? by : 0; }
 
+        /** @param reactions Its reactions; see reactions(). */
+        void setReactions(const QVector<Reaction>& reactions) { reactions_ = reactions; }
+
+        /**
+         * @brief Adds or takes back one person's reaction.
+         * @return Whether anything changed.
+         */
+        bool setReaction(const QString& key, quint64 user, bool on) {
+            for (int i = 0; i < reactions_.size(); ++i) {
+                Reaction& r = reactions_[i];
+                if (r.key != key) continue;
+                if (on == r.users.contains(user)) return false;
+                if (on) r.users.append(user);
+                else r.users.removeAll(user);
+                if (r.users.isEmpty()) reactions_.removeAt(i);
+                return true;
+            }
+            if (!on) return false;
+            reactions_.append(Reaction{ key, { user } });
+            return true;
+        }
+
         /**
          * @brief Makes it a notice; see kind().
          * @param kind "pin", or empty for a message.
@@ -206,6 +244,15 @@ namespace synapsys::model {
             if (!kind_.isEmpty()) {
                 obj["kind"] = kind_;
                 obj["target"] = target_;
+            }
+            if (!reactions_.isEmpty()) {
+                QJsonArray reactions;
+                for (const Reaction& r : reactions_) {
+                    QJsonArray users;
+                    for (quint64 id : r.users) users.append(QString::number(id));
+                    reactions.append(QJsonObject{ {"key", r.key}, {"users", users} });
+                }
+                obj["reactions"] = reactions;
             }
             return obj;
         }
@@ -263,6 +310,15 @@ namespace synapsys::model {
             }
             msg.kind_ = obj["kind"].toString();
             msg.target_ = msg.kind_.isEmpty() ? QString() : obj["target"].toString();
+            for (const QJsonValue& v : obj["reactions"].toArray()) {
+                Reaction r;
+                r.key = v.toObject()["key"].toString();
+                for (const QJsonValue& u : v.toObject()["users"].toArray()) {
+                    const quint64 id = u.toString().toULongLong();
+                    if (id != 0 && !r.users.contains(id)) r.users.append(id);
+                }
+                if (!r.key.isEmpty() && !r.users.isEmpty()) msg.reactions_.append(r);
+            }
             return msg;
         }
 
@@ -327,5 +383,8 @@ namespace synapsys::model {
 
         /** @brief See target(). */
         QString target_;
+
+        /** @brief See reactions(). */
+        QVector<Reaction> reactions_;
     };
 }

@@ -298,6 +298,10 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     payload["attachmentMaxBytes"] = maxAttachmentFileBytes();
     // The limits the owner can change, such as how many pins a channel holds.
     payload["limits"] = ctx.services.settings.values();
+    // The server's emoji and stickers; their pictures are fetched by hash, as avatars are.
+    QJsonArray expressions;
+    for (const auto& e : ctx.userDatabase.expressions()) expressions.append(e.toJson());
+    payload["expressions"] = expressions;
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
