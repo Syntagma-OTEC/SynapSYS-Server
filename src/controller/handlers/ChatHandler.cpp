@@ -165,9 +165,6 @@ namespace {
         } else if (type == QLatin1String("delete_category") || type == QLatin1String("delete_channel")) {
             const bool category = type == QLatin1String("delete_category");
             if (!target(category ? made.categories : made.channels, true)) return invalid;
-        } else if (type == QLatin1String("set_default_channel")) {
-            // Only a channel that exists already can be the one everyone lands in.
-            if (!target(made.channels, false)) return invalid;
         } else if (type == QLatin1String("set_permissions") || type == QLatin1String("clear_permissions")) {
             const QString kind = op["kind"].toString();
             if (kind != QLatin1String("channel") && kind != QLatin1String("category")) return invalid;
@@ -217,8 +214,7 @@ namespace {
             return {};
         }
         if (id == 0) return {}; // made in this batch, or not about an item
-        if (type == QLatin1String("update_channel") || type == QLatin1String("delete_channel")
-            || type == QLatin1String("set_default_channel")) {
+        if (type == QLatin1String("update_channel") || type == QLatin1String("delete_channel")) {
             if (!ctx.messageController.canView(actorId, id)) return forbidden;
         } else if (type == QLatin1String("update_category") || type == QLatin1String("delete_category")) {
             if (!ctx.messageController.showsCategory(actorId, id)) return forbidden;

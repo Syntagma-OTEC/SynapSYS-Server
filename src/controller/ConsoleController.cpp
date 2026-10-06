@@ -948,7 +948,6 @@ void ConsoleController::unlockKey(const QStringList& args) {
 }
 
 void ConsoleController::listChannels() {
-    const QString defaultId = QString::number(ctx_.messageController.getDefaultChannelId());
     const QJsonArray categories = ctx_.messageController.returnChannelStructure();
 
     log("[INFO] Channels:");
@@ -958,8 +957,7 @@ void ConsoleController::listChannels() {
         for (const auto& chVal : cat["channels"].toArray()) {
             const QJsonObject ch = chVal.toObject();
             const QString id = ch["id"].toString();
-            log("    #" + ch["name"].toString().toStdString() + "  (" + id.toStdString() + ")"
-                + (id == defaultId ? "  default" : ""));
+            log("    #" + ch["name"].toString().toStdString() + "  (" + id.toStdString() + ")");
         }
     }
 }

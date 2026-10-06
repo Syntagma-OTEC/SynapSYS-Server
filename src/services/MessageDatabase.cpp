@@ -293,7 +293,22 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 void MessageDatabase::initializeDefaultStructure() {
     withDb(*pool_, dbName(), [&](auto db) {
-        if (db["channels"].count_documents({}) > 0) return;
+        // Once, on the server's first run: a server whose channels were all
+        // deleted since stays without any until someone makes one.
+        auto meta = db["meta"];
+        const auto marker = make_document(kvp("_id", std::string("structure")));
+        if (meta.find_one(marker.view())) return;
+        const auto markDone = [&] {
+            meta.insert_one(make_document(kvp("_id", std::string("structure")), kvp("created_at", now())).view());
+        };
+        if (db["channels"].count_documents({}) > 0 || db["categories"].count_documents({}) > 0) {
+            // From before the marker: what a channel once carried to be the
+            // one that could not be deleted means nothing now.
+            db["channels"].update_many(make_document(kvp("isDefault", make_document(kvp("$exists", true)))).view(),
+                                       make_document(kvp("$unset", make_document(kvp("isDefault", "")))).view());
+            markDone();
+            return;
+        }
 
         uint64_t catId = generateSnowflake();
         auto catDoc = make_document(
@@ -302,26 +317,26 @@ void MessageDatabase::initializeDefaultStructure() {
             kvp("created_at", now())
         );
         if (!db["categories"].insert_one(catDoc.view())) {
-            qWarning() << "Failed to create default category"; return;
+            qWarning() << "Failed to create the first category"; return;
         }
 
-        uint32_t defaultKey = generateChannelKey();
+        uint32_t channelKey = generateChannelKey();
         uint64_t channelId = generateSnowflake();
 
         auto chDoc = make_document(
             kvp("_id",        asB64(channelId)),
             kvp("categoryId", asB64(catId)),
             kvp("name",       std::string("General")),
-            kvp("isDefault",  true),
-            kvp("key",        asB64(defaultKey)),
+            kvp("key",        asB64(channelKey)),
             kvp("created_at", now())
         );
         if (!db["channels"].insert_one(chDoc.view())) {
-            qWarning() << "Failed to create default channel"; return;
+            qWarning() << "Failed to create the first channel"; return;
         }
+        markDone();
 
-        qDebug() << "Initialized default structure, category:" << catId
-             << "channel:" << channelId;
+        qDebug() << "Initialized the first category:" << catId
+             << "and channel:" << channelId;
     });
 }
 
@@ -835,12 +850,6 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint6
     return withDb(*pool_, dbName(), [&](auto db) {
         auto coll = db[isCategory ? "categories" : "channels"];
 
-        if (holdsDefaultChannel(id, isCategory)) {
-            qWarning() << (isCategory ? "Cannot delete the category holding the default channel"
-                                      : "Cannot delete the default channel");
-            return false;
-        }
-
         // Which channels go, read before they do.
         std::vector<uint64_t> channels;
         if (isCategory) {
@@ -858,17 +867,6 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint6
             db["channels"].delete_many(make_document(kvp("categoryId", asB64(id))).view());
         if (deleted && removedChannels) *removedChannels = std::move(channels);
         return deleted;
-    });
-}
-
-bool MessageDatabase::holdsDefaultChannel(uint64_t id, bool isCategory) {
-    return withCollection(*pool_, dbName(), "channels", [&](auto coll) {
-        // categoryId, matching what createChannel writes; category_id
-        // matched nothing and left every channel of a deleted category behind.
-        auto filter = isCategory
-            ? make_document(kvp("categoryId", asB64(id)), kvp("isDefault", true))
-            : make_document(kvp("_id", asB64(id)), kvp("isDefault", true));
-        return static_cast<bool>(coll.find_one(filter.view()));
     });
 }
 
@@ -911,42 +909,6 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
     search_->remove(removed);
     return removed;
-}
-
-bool MessageDatabase::setDefaultChannel(uint64_t id) {
-    return withCollection(*pool_, dbName(), "channels", [&](auto coll) {
-        // The channel first: clearing the old default for one that does not
-        // exist would leave none, and the real one deletable.
-        if (!coll.find_one(idFilter(id).view())) {
-            qWarning() << "setDefaultChannel: no such channel";
-            return false;
-        }
-        coll.update_many(
-            make_document(kvp("isDefault", true)),
-            make_document(kvp("$set", make_document(kvp("isDefault", false))))
-        );
-
-        auto update = make_document(kvp("$set", make_document(kvp("isDefault", true))));
-        auto result = coll.update_one(idFilter(id).view(), update.view());
-        if (!result || result->modified_count() == 0) {
-            qWarning() << "setDefaultChannel: channel not found or not updated";
-            return false;
-        }
-        return true;
-    });
-}
-
-uint64_t MessageDatabase::getDefaultChannelId() {
-    return withCollection(*pool_, dbName(), "channels", [&](auto coll) -> uint64_t {
-        auto filter = make_document(kvp("isDefault", true));
-        if (auto maybeDoc = coll.find_one(filter.view()))
-            return getU64(maybeDoc->view(), "_id");
-
-        auto cursor = coll.find({}, mongocxx::options::find{}.limit(1));
-        if (cursor.begin() != cursor.end())
-            return getU64((*cursor.begin()), "_id");
-        return 0;
-    });
 }
 
 QJsonArray MessageDatabase::getChannelStructure() {

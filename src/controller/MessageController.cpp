@@ -205,12 +205,6 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
                 }
                 break;
 
-            case ChannelOpType::SetDefaultChannel:
-                if (!applySetDefaultChannel(op, outError, done)) {
-                    return false;
-                }
-                break;
-
             case ChannelOpType::SetPermissions:
             case ChannelOpType::ClearPermissions:
                 if (!applyPermissionOp(op, outTempToReal, opType == ChannelOpType::ClearPermissions, outError, done)) {
@@ -439,12 +433,6 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     bool isCategory = (op["type"].toString() == "delete_category");
 
-    // A code the client translates: this is a refusal someone can act on.
-    if (msgDb.holdsDefaultChannel(id, isCategory)) {
-        error = QStringLiteral("DEFAULT_CHANNEL");
-        return false;
-    }
-
     // The channels that went, a category's included, straight from the
     // database: one created earlier in this same batch is not in the cache yet.
     const QString name = msgDb.itemName(id, isCategory);
@@ -471,25 +459,6 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
          isCategory ? model::AuditTarget::Category : model::AuditTarget::Channel, id, details);
     return true;
 }
-
-bool MessageController::applySetDefaultChannel(const QJsonObject& op, QString& error, std::vector<model::AuditEntry>& done) {
-    QString idStr = op["id"].toString();
-    if (idStr.isEmpty()) {
-        error = "Missing id in set_default_channel";
-        return false;
-    }
-
-    uint64_t newDefaultId = idStr.toULongLong();
-
-    if (!msgDb.setDefaultChannel(newDefaultId)) {
-        error = QString("Setting default channel failed for id %1 (item not found?)").arg(newDefaultId);
-        return false;
-    }
-
-    note(done, model::audit::ChannelDefault, model::AuditTarget::Channel, newDefaultId,
-         { {"name", msgDb.itemName(newDefaultId, false)} });
-    return true;
-};
 
 bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error,
                                        std::vector<model::AuditEntry>& done) {
@@ -534,9 +503,6 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
     return true;
 }
 
-uint64_t MessageController::getDefaultChannelId() {
-    return msgDb.getDefaultChannelId();
-}
 
 QJsonArray MessageController::returnChannelStructure() {
     return msgDb.getChannelStructure();

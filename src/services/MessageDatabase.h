@@ -48,7 +48,7 @@ namespace synapsys::services {
         SearchIndex& searchIndex() { return *search_; }
 
         /**
-         * @brief Initializes default database structure, collections, and indexes.
+         * @brief Makes the first category and channel, on the server's first run only.
          */
         void initializeDefaultStructure();
 
@@ -257,9 +257,6 @@ namespace synapsys::services {
         /**
          * @brief Deletes a channel, or a category with every channel in it.
          *
-         * Refused for the default channel, and for a category that holds it:
-         * a server always has a channel to open on.
-         *
          * @param id ID of the item to delete.
          * @param isCategory True if deleting a category, false if deleting a channel.
          * @param removedChannels Set to the channels that went, for their messages to follow.
@@ -267,13 +264,6 @@ namespace synapsys::services {
          * @retval false Failure;
          */
         bool deleteItem(uint64_t id, bool isCategory, std::vector<uint64_t>* removedChannels = nullptr);
-
-        /**
-         * @brief Whether a channel is the default one, or a category holds it.
-         * @param id The channel or category.
-         * @param isCategory Which of the two @p id is.
-         */
-        bool holdsDefaultChannel(uint64_t id, bool isCategory);
 
         /**
          * @brief Deletes every message in these channels, tombstones included.
@@ -296,14 +286,6 @@ namespace synapsys::services {
          * @return The missing channels messages still point at.
          */
         std::vector<uint64_t> orphanedChannels(const QSet<uint64_t>& existing);
-
-        /**
-         * @brief Sets a default channel for the server.
-         * @param id Channel ID to set as default.
-         * @retval true Success.
-         * @retval false Failure.
-         */
-        bool setDefaultChannel(uint64_t id);
 
         /**
          * @brief The categories with their channels, both in the order they are shown.
@@ -359,11 +341,6 @@ namespace synapsys::services {
          * @return Its name, empty if there is no such item.
          */
         QString itemName(uint64_t id, bool isCategory);
-
-        /**
-         * @return Default channel ID.
-         */
-        uint64_t getDefaultChannelId();
 
         /**
          * @brief Looks up who wrote a message, for authorisation checks.

@@ -38,7 +38,6 @@ namespace synapsys::controller {
         CreateChannel,
         UpdateItem,
         DeleteItem,
-        SetDefaultChannel,
         SetPermissions,
         ClearPermissions,
         SetLayout,
@@ -130,11 +129,6 @@ namespace synapsys::controller {
          */
         bool applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError,
                                std::vector<model::AuditEntry>* applied = nullptr);
-
-        /**
-         * @return Default channel ID.
-         */
-        uint64_t getDefaultChannelId();
 
         /**
          * @brief Returns the channel and category structure, unfiltered.
@@ -479,7 +473,6 @@ namespace synapsys::controller {
                 { "update_channel",         ChannelOpType::UpdateItem       },
                 { "delete_category",        ChannelOpType::DeleteItem       },
                 { "delete_channel",         ChannelOpType::DeleteItem       },
-                { "set_default_channel",    ChannelOpType::SetDefaultChannel},
                 { "set_permissions",        ChannelOpType::SetPermissions   },
                 { "clear_permissions",      ChannelOpType::ClearPermissions },
                 { "set_layout",             ChannelOpType::SetLayout        },
@@ -549,16 +542,6 @@ namespace synapsys::controller {
          * @retval false Failure.
          */
         bool applyDeleteItem(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
-
-        /**
-         * @brief Sets the default channel.
-         * @param op Operation JSON object.
-         * @param error Output error message if operation fails.
-         * @param done Where an audit entry goes once it has taken effect.
-         * @retval true Success.
-         * @retval false Failure.
-         */
-        bool applySetDefaultChannel(const QJsonObject& op, QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Puts categories and channels in the order a layout gives, moving channels between categories.

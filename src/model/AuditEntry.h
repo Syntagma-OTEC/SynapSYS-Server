@@ -98,6 +98,7 @@ namespace synapsys::model {
         inline const QString ChannelCreate   = QStringLiteral("channel.create");
         inline const QString ChannelRename   = QStringLiteral("channel.rename");
         inline const QString ChannelDelete   = QStringLiteral("channel.delete");
+        /// Written by servers that had a default channel; kept so their entries still read and filter.
         inline const QString ChannelDefault  = QStringLiteral("channel.default");
         inline const QString ChannelMove     = QStringLiteral("channel.move");
         inline const QString ChannelReorder  = QStringLiteral("channel.reorder");
