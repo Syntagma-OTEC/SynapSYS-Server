@@ -87,6 +87,7 @@ namespace synapsys::model {
     inline bool canCreateChannelType(ChannelType t) {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
             || t == ChannelType::List || t == ChannelType::Docs || t == ChannelType::Media || t == ChannelType::Calendar
+            || t == ChannelType::Scheduling
             || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 

@@ -232,6 +232,9 @@ namespace synapsys::controller {
          */
         bool canView(uint64_t userId, uint64_t channelId);
 
+        /** @return Whether @p userId sees @p channelId and may write in it: View Channel and Send Messages there. */
+        bool canSendIn(uint64_t userId, uint64_t channelId);
+
         /**
          * @brief Sends a payload to every logged-in client that may view a channel.
          * @param payload Body to send.
@@ -588,6 +591,45 @@ namespace synapsys::controller {
         /** @brief Tells those who see a calendar what changed in it (MAGIC_EVENT_UPDATE). */
         void broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload);
 
+        // --- Scheduling (model/Scheduling.h) ---
+
+        /** @brief See MessageDatabase::currentPoll(). */
+        std::optional<model::scheduling::PollInfo> currentPoll(uint64_t channelId);
+
+        /** @brief See MessageDatabase::poll(). */
+        std::optional<model::scheduling::PollInfo> poll(uint64_t id);
+
+        /**
+         * @brief Makes a new poll its channel's current one, under a new id, if what it replaces is what was expected.
+         * @param poll The poll, its id unset.
+         * @param mayReplace Whether the current poll, if there is one, may be replaced: asked with it in hand.
+         * @param replaced Set to the poll it replaced; nothing for none.
+         * @return Its id; 0 when the current poll may not be replaced.
+         */
+        uint64_t startPoll(model::scheduling::PollInfo poll, const std::function<bool(const model::scheduling::PollInfo&)>& mayReplace,
+                           std::optional<model::scheduling::PollInfo>* replaced);
+
+        /** @brief See MessageDatabase::closePoll(). */
+        bool closePoll(uint64_t id);
+
+        /** @brief See MessageDatabase::markPollReminded(). */
+        bool markPollReminded(uint64_t id, qint64 nowMs, qint64 everyMs);
+
+        /** @brief See MessageDatabase::pastPolls(). */
+        std::vector<model::scheduling::PastPoll> pastPolls(uint64_t channelId);
+
+        /** @brief See MessageDatabase::pollAnswers(). */
+        std::vector<services::MessageDatabase::PollAnswer> pollAnswers(uint64_t pollId);
+
+        /** @brief See MessageDatabase::setPollAnswer(). */
+        void setPollAnswer(uint64_t pollId, uint64_t channelId, uint64_t userId, const QByteArray& free);
+
+        /** @brief Tells those who see a scheduling channel what changed in it (MAGIC_SCHED_UPDATE). */
+        void broadcastScheduling(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        /** @brief Tells those who may answer in a scheduling channel and are not in @p answered that its poll waits for them (MAGIC_SCHED_REMINDED). */
+        void remindAboutPoll(uint64_t channelId, const QJsonObject& payload, const QSet<uint64_t>& answered);
+
         // --- Media (model/Media.h) ---
 
         /** @brief A page of a media channel's gallery; see MessageDatabase::mediaItems(). */
@@ -872,6 +914,9 @@ namespace synapsys::controller {
 
         /** @brief Held while a calendar is counted and added to, so two at once cannot pass its limit. */
         std::mutex eventsMutex_;
+
+        /** @brief Held while a channel's current poll is replaced, so two at once cannot both be current. */
+        std::mutex pollsMutex_;
 
         /** @brief Held only around docLocks_, never around the database: a connection ending takes it on the reactor. */
         mutable std::mutex docLocksMutex_;

@@ -77,6 +77,7 @@ void MessageController::purgeOrphanedMessages() {
     attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
     msgDb.removeLists(orphans);
     msgDb.removeEvents(orphans);
+    msgDb.removeScheduling(orphans);
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -136,6 +137,20 @@ bool MessageController::canView(uint64_t userId, uint64_t channelId) {
         if (it->parent != 0) from = it->parent;
     }
     return hasPermission(roles_->channelPermissions(userId, from, category), ViewChannel);
+}
+
+bool MessageController::canSendIn(uint64_t userId, uint64_t channelId) {
+    if (!roles_) return false;
+    uint64_t category = 0, from = channelId;
+    {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        auto it = channels_.constFind(channelId);
+        if (it == channels_.constEnd()) return false;
+        category = it->category;
+        if (it->parent != 0) from = it->parent;
+    }
+    const quint64 perms = roles_->channelPermissions(userId, from, category);
+    return hasPermission(perms, ViewChannel) && hasPermission(perms, SendMessages);
 }
 
 // Broadcast a message to all connected clients (now encrypted)
@@ -483,6 +498,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
     msgDb.removeLists(removedChannels);
     msgDb.removeEvents(removedChannels);
+    msgDb.removeScheduling(removedChannels);
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
     {
@@ -807,6 +823,9 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
 
     // Nothing they said about going stands; with their metadata, nothing they organised names them.
     msgDb.anonymizeEvents(userId, anonymous, removeMetadata);
+
+    // Nothing they said about when they are free stands; with their metadata, nothing they asked names them.
+    msgDb.anonymizeScheduling(userId, anonymous, removeMetadata);
     return purge.channels;
 }
 
@@ -1728,6 +1747,79 @@ void MessageController::broadcastEvents(uint64_t channelId, const QString& chang
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;
     broadcastToChannel(payload, MAGIC_EVENT_UPDATE, channelId);
+}
+
+std::optional<model::scheduling::PollInfo> MessageController::currentPoll(uint64_t channelId) {
+    return msgDb.currentPoll(channelId);
+}
+
+std::optional<model::scheduling::PollInfo> MessageController::poll(uint64_t id) {
+    return msgDb.poll(id);
+}
+
+uint64_t MessageController::startPoll(model::scheduling::PollInfo poll,
+                                      const std::function<bool(const model::scheduling::PollInfo&)>& mayReplace,
+                                      std::optional<model::scheduling::PollInfo>* replaced) {
+    namespace sc = model::scheduling;
+    std::lock_guard<std::mutex> lock(pollsMutex_);
+
+    // The one it replaces, as it is now, and what it found.
+    const std::optional<sc::PollInfo> current = msgDb.currentPoll(poll.channelId);
+    if (current && !mayReplace(*current)) return 0;
+
+    QVector<sc::Best> best;
+    int answered = 0;
+    if (current) {
+        QVector<int> counts(sc::slotCount(current->runs), 0);
+        for (const auto& a : msgDb.pollAnswers(current->id)) {
+            ++answered;
+            for (int i = 0; i < counts.size(); ++i)
+                if (sc::isSet(a.free, i)) ++counts[i];
+        }
+        best = sc::bestTimes(current->runs, counts);
+    }
+
+    poll.id = generateSnowflake();
+    msgDb.startPoll(poll, current ? current->id : 0, best, answered);
+    if (replaced) *replaced = current;
+    return poll.id;
+}
+
+bool MessageController::closePoll(uint64_t id) {
+    return msgDb.closePoll(id);
+}
+
+bool MessageController::markPollReminded(uint64_t id, qint64 nowMs, qint64 everyMs) {
+    return msgDb.markPollReminded(id, nowMs, everyMs);
+}
+
+std::vector<model::scheduling::PastPoll> MessageController::pastPolls(uint64_t channelId) {
+    return msgDb.pastPolls(channelId);
+}
+
+std::vector<services::MessageDatabase::PollAnswer> MessageController::pollAnswers(uint64_t pollId) {
+    return msgDb.pollAnswers(pollId);
+}
+
+void MessageController::setPollAnswer(uint64_t pollId, uint64_t channelId, uint64_t userId, const QByteArray& free) {
+    msgDb.setPollAnswer(pollId, channelId, userId, free);
+}
+
+void MessageController::broadcastScheduling(uint64_t channelId, const QString& change, QJsonObject payload) {
+    payload["channelId"] = QString::number(channelId);
+    payload["change"] = change;
+    broadcastToChannel(payload, MAGIC_SCHED_UPDATE, channelId);
+}
+
+void MessageController::remindAboutPoll(uint64_t channelId, const QJsonObject& payload, const QSet<uint64_t>& answered) {
+    QHash<uint64_t, bool> decided;
+    broadcastWhere(payload, MAGIC_SCHED_REMINDED, [this, channelId, &answered, &decided](uint64_t userId) {
+        auto it = decided.constFind(userId);
+        if (it != decided.constEnd()) return *it;
+        const bool wanted = !answered.contains(userId) && canSendIn(userId, channelId);
+        decided.insert(userId, wanted);
+        return wanted;
+    });
 }
 
 std::vector<Message> MessageController::mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more) {

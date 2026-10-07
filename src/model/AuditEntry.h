@@ -124,6 +124,9 @@ namespace synapsys::model {
         // Events: somebody else's, changed or cancelled by whoever manages events
         inline const QString EventEdit         = QStringLiteral("event.edit");
         inline const QString EventDelete       = QStringLiteral("event.delete");
+        // Availability polls: somebody else's, closed or replaced by whoever manages events
+        inline const QString EventPollClose    = QStringLiteral("event.poll_close");
+        inline const QString EventPollReplace  = QStringLiteral("event.poll_replace");
         // Settings
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
         // Server emoji and stickers
@@ -145,7 +148,7 @@ namespace synapsys::model {
             OverwriteSet, OverwriteClear,
             InviteCreate, InviteRevoke,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
-            EventEdit, EventDelete,
+            EventEdit, EventDelete, EventPollClose, EventPollReplace,
             SettingsUpdate,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
         };

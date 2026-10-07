@@ -419,6 +419,25 @@ SYNAPSYS_MONGO_OPTIONS_END
     } catch (const std::exception& e) {
         qWarning() << "Could not create the indexes of events:" << e.what();
     }
+    // A channel's current poll and its earlier ones; one answer per account and poll.
+    try {
+        withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) {
+            coll.create_index(make_document(kvp("channelId", 1), kvp("current", 1), kvp("createdAt", -1)).view());
+            coll.create_index(make_document(kvp("createdBy", 1)).view());
+        });
+        withCollection(*pool_, dbName(), "sched_answers", [&](auto coll) {
+            mongocxx::options::index unique{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            unique.unique(true);
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("pollId", 1), kvp("userId", 1)).view(), unique);
+            coll.create_index(make_document(kvp("pollId", 1), kvp("at", 1)).view());
+            coll.create_index(make_document(kvp("userId", 1)).view());
+            coll.create_index(make_document(kvp("channelId", 1)).view());
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the indexes of scheduling polls:" << e.what();
+    }
     // A forum's list, in each order, pinned first; a post by its thread.
     try {
         withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
@@ -2936,5 +2955,182 @@ void MessageDatabase::anonymizeEvents(uint64_t userId, uint64_t anonymousId, boo
 
         db["events"].update_many(make_document(kvp("organizerId", asB64(userId))).view(),
                                  make_document(kvp("$set", make_document(kvp("organizerId", asB64(anonymousId))))).view());
+    });
+}
+
+// --- Scheduling ---
+
+namespace {
+    synapsys::model::scheduling::PollInfo pollFromDoc(const bsoncxx::document::view& doc) {
+        namespace sc = synapsys::model::scheduling;
+        sc::PollInfo p;
+        p.id = getU64(doc, "_id");
+        p.channelId = getU64(doc, "channelId");
+        p.title = getStr(doc, "title");
+        p.zone = getStr(doc, "zone");
+        p.runs = sc::runsFromJson(getJsonArray(doc, "runs"));
+        p.closesAtMs = getI64(doc, "closesAt");
+        p.closed = getBool(doc, "closed");
+        p.createdBy = getU64(doc, "createdBy");
+        p.createdAtMs = getI64(doc, "createdAt");
+        p.remindedAtMs = getI64(doc, "remindedAt");
+        return p;
+    }
+}
+
+std::optional<synapsys::model::scheduling::PollInfo> MessageDatabase::currentPoll(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) -> std::optional<model::scheduling::PollInfo> {
+        const auto doc = coll.find_one(make_document(kvp("channelId", asB64(channelId)), kvp("current", true)).view());
+        if (!doc) return std::nullopt;
+        return pollFromDoc(doc->view());
+    });
+}
+
+std::optional<synapsys::model::scheduling::PollInfo> MessageDatabase::poll(uint64_t id) {
+    return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) -> std::optional<model::scheduling::PollInfo> {
+        const auto doc = coll.find_one(idFilter(id).view());
+        if (!doc) return std::nullopt;
+        return pollFromDoc(doc->view());
+    });
+}
+
+void MessageDatabase::startPoll(const model::scheduling::PollInfo& poll, uint64_t replacedId,
+                                const QVector<model::scheduling::Best>& replacedBest, int replacedAnswered) {
+    namespace sc = model::scheduling;
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        auto polls = db["sched_polls"];
+        auto answers = db["sched_answers"];
+
+        // The one before, if any: what it found stays, who said what goes.
+        if (replacedId != 0) {
+            QJsonArray best;
+            for (const sc::Best& b : replacedBest) best.append(b.toJson());
+            polls.update_one(idFilter(replacedId).view(), make_document(kvp("$set", make_document(
+                kvp("current", false), kvp("closed", true), kvp("answered", bsoncxx::types::b_int32{ replacedAnswered }),
+                kvp("best", QString::fromUtf8(QJsonDocument(best).toJson(QJsonDocument::Compact)).toStdString())))).view());
+            answers.delete_many(make_document(kvp("pollId", asB64(replacedId))).view());
+        }
+
+        polls.insert_one(make_document(
+            kvp("_id", asB64(poll.id)), kvp("channelId", asB64(poll.channelId)), kvp("current", true),
+            kvp("title", poll.title.toStdString()), kvp("zone", poll.zone.toStdString()),
+            kvp("runs", QString::fromUtf8(QJsonDocument(sc::runsToJson(poll.runs)).toJson(QJsonDocument::Compact)).toStdString()),
+            kvp("closesAt", asI64(poll.closesAtMs)), kvp("closed", false), kvp("createdBy", asB64(poll.createdBy)),
+            kvp("createdAt", asI64(poll.createdAtMs)), kvp("remindedAt", asI64(0))).view());
+
+        // Only the few latest earlier ones are remembered.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+        opts.sort(make_document(kvp("createdAt", -1)));
+        opts.skip(sc::kMaxHistory);
+SYNAPSYS_MONGO_OPTIONS_END
+        std::vector<uint64_t> old;
+        for (const auto& doc : polls.find(make_document(kvp("channelId", asB64(poll.channelId)), kvp("current", false)).view(), opts))
+            old.push_back(getU64(doc, "_id"));
+        if (old.empty()) return;
+
+        polls.delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(old))))).view());
+        answers.delete_many(make_document(kvp("pollId", make_document(kvp("$in", pageIdArray(old))))).view());
+    });
+}
+
+bool MessageDatabase::closePoll(uint64_t id) {
+    return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) {
+        const auto result = coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("closed", true)))).view());
+        return result && result->matched_count() > 0;
+    });
+}
+
+bool MessageDatabase::markPollReminded(uint64_t id, qint64 nowMs, qint64 everyMs) {
+    return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) {
+        // One update that only matches when it is time: two at once cannot both pass.
+        const auto filter = make_document(kvp("_id", asB64(id)), kvp("remindedAt", make_document(kvp("$lte", asI64(nowMs - everyMs)))));
+        const auto result = coll.update_one(filter.view(), make_document(kvp("$set", make_document(kvp("remindedAt", asI64(nowMs))))).view());
+        return result && result->modified_count() > 0;
+    });
+}
+
+std::vector<synapsys::model::scheduling::PastPoll> MessageDatabase::pastPolls(uint64_t channelId) {
+    namespace sc = model::scheduling;
+
+    return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("createdAt", -1)));
+        opts.limit(sc::kMaxHistory);
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<sc::PastPoll> out;
+        for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId)), kvp("current", false)).view(), opts)) {
+            sc::PastPoll p;
+            p.id = getU64(doc, "_id");
+            p.title = getStr(doc, "title");
+            p.createdAtMs = getI64(doc, "createdAt");
+            p.answered = std::max(0, getInt(doc, "answered"));
+            for (const QJsonValue& v : getJsonArray(doc, "best")) {
+                if (p.best.size() == sc::kBestShown) break;
+                p.best.append(sc::Best::fromJson(v.toObject()));
+            }
+            out.push_back(p);
+        }
+        return out;
+    });
+}
+
+std::vector<MessageDatabase::PollAnswer> MessageDatabase::pollAnswers(uint64_t pollId) {
+    return withCollection(*pool_, dbName(), "sched_answers", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("at", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<PollAnswer> out;
+        for (const auto& doc : coll.find(make_document(kvp("pollId", asB64(pollId))).view(), opts)) {
+            PollAnswer a;
+            a.userId = getU64(doc, "userId");
+            a.free = QByteArray::fromBase64(getStr(doc, "free").toLatin1());
+            a.atMs = getI64(doc, "at");
+            out.push_back(a);
+        }
+        return out;
+    });
+}
+
+void MessageDatabase::setPollAnswer(uint64_t pollId, uint64_t channelId, uint64_t userId, const QByteArray& free) {
+    withCollection(*pool_, dbName(), "sched_answers", [&](auto coll) {
+        const auto who = make_document(kvp("pollId", asB64(pollId)), kvp("userId", asB64(userId)));
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        mongocxx::options::update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        coll.update_one(who.view(), make_document(
+            kvp("$set", make_document(kvp("free", free.toBase64().toStdString()), kvp("channelId", asB64(channelId)))),
+            kvp("$setOnInsert", make_document(kvp("at", asI64(now))))).view(), opts);
+    });
+}
+
+void MessageDatabase::removeScheduling(const std::vector<uint64_t>& channelIds) {
+    if (channelIds.empty()) return;
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        const auto inChannels = make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds)))));
+        db["sched_polls"].delete_many(inChannels.view());
+        db["sched_answers"].delete_many(inChannels.view());
+    });
+}
+
+void MessageDatabase::anonymizeScheduling(uint64_t userId, uint64_t anonymousId, bool removeMetadata) {
+    if (userId == 0) return;
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        // An account that is gone is free at no time.
+        db["sched_answers"].delete_many(make_document(kvp("userId", asB64(userId))).view());
+        if (!removeMetadata) return;
+
+        db["sched_polls"].update_many(make_document(kvp("createdBy", asB64(userId))).view(),
+                                      make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
     });
 }

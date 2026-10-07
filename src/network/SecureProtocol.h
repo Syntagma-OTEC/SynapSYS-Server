@@ -314,6 +314,28 @@
                                                      //   "event": event: EventInfo; "deleted": eventId;
                                                      //   "rsvp": eventId, occurrence, going, maybe, cant, userId, status
 
+// --- Scheduling (0x16) --------------------------------------------------------
+// A scheduling channel's availability poll (model/Scheduling.h): one open at a
+// time, its slots worked out by the server when it is made. Its title is
+// sealed; its slots and who is free in them are not. A poll is started with
+// Create Events, closed or replaced by whoever started it or Manage Events, and
+// answered with Send Messages. "Remind them" tells those who may answer and have
+// not, at most once every 12 hours per poll.
+#define MAGIC_SCHED_GET                  0x00160001  // client -> server, View Channel: {channelId}
+#define MAGIC_SCHED_GET_RESPONSE         0x10160001  // server -> client, {status, channelId, poll?: PollInfo, counts: [n per slot], answers: [{userId, free}], answersComplete, mine?: free, answered, notYet: [userId], notYetCount, history: [PastPoll], mayChange} or {channelId, error}
+#define MAGIC_SCHED_CREATE               0x00160002  // client -> server, Create Events: {channelId, title, zone, firstDay: yyyy-MM-dd, days, from, to (minutes of the day), closesAt?}; replaces the open poll
+#define MAGIC_SCHED_CREATE_RESPONSE      0x10160002  // server -> client, {status, channelId, pollId} or {channelId, error}
+#define MAGIC_SCHED_ANSWER               0x00160003  // client -> server, Send Messages: {pollId, free: base64 bitmap}
+#define MAGIC_SCHED_ANSWER_RESPONSE      0x10160003  // server -> client, {status, pollId} or {pollId, error}
+#define MAGIC_SCHED_CLOSE                0x00160004  // client -> server, its asker or Manage Events: {pollId}
+#define MAGIC_SCHED_CLOSE_RESPONSE       0x10160004  // server -> client, {status, pollId} or {pollId, error}
+#define MAGIC_SCHED_REMIND               0x00160005  // client -> server, its asker or Manage Events: {pollId}
+#define MAGIC_SCHED_REMIND_RESPONSE      0x10160005  // server -> client, {status, pollId, remindedAt} or {pollId, error, retryAt?}
+#define MAGIC_SCHED_UPDATE               0x20160001  // server -> those who see the channel, {channelId, change, ...}:
+                                                     //   "poll": poll: PollInfo (new, closed or replaced: ask again);
+                                                     //   "answer": pollId, userId, free
+#define MAGIC_SCHED_REMINDED             0x20160002  // server -> those who may answer in the channel and have not, {channelId, pollId, title, askedBy}
+
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create

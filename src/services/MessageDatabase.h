@@ -22,6 +22,7 @@
 #include "../model/Lists.h"
 #include "../model/Forum.h"
 #include "../model/Message.h"
+#include "../model/Scheduling.h"
 #include "../model/Thread.h"
 #include <optional>
 #include "SearchIndex.h"
@@ -628,6 +629,52 @@ namespace synapsys::services {
 
         /** @brief An account gone: its answers go; with its metadata, nothing it organised names it. */
         void anonymizeEvents(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
+
+        // --- Scheduling (model/Scheduling.h) ---
+
+        /** @return A channel's current poll, open or closed; nothing for none. */
+        std::optional<model::scheduling::PollInfo> currentPoll(uint64_t channelId);
+
+        /** @return One poll, current or earlier; nothing for none. */
+        std::optional<model::scheduling::PollInfo> poll(uint64_t id);
+
+        /**
+         * @brief Makes @p poll its channel's current one.
+         *
+         * The one it replaces, if any, is kept as an earlier poll with how many
+         * answered and its best times, and its answers go. Earlier polls past
+         * the few kept go entirely.
+         */
+        void startPoll(const model::scheduling::PollInfo& poll, uint64_t replacedId, const QVector<model::scheduling::Best>& replacedBest,
+                       int replacedAnswered);
+
+        /** @brief Closes a poll. @return false if it is gone. */
+        bool closePoll(uint64_t id);
+
+        /** @brief Marks a poll reminded at @p nowMs, unless it was within @p everyMs of it. @return Whether it was marked. */
+        bool markPollReminded(uint64_t id, qint64 nowMs, qint64 everyMs);
+
+        /** @return A channel's earlier polls, newest first. */
+        std::vector<model::scheduling::PastPoll> pastPolls(uint64_t channelId);
+
+        /** @brief One account's answer to a poll: when it is free. */
+        struct PollAnswer {
+            uint64_t   userId = 0;
+            QByteArray free;      ///< The bitmap, decoded.
+            qint64     atMs = 0;
+        };
+
+        /** @return A poll's answers, first answered first. */
+        std::vector<PollAnswer> pollAnswers(uint64_t pollId);
+
+        /** @brief Keeps one account's answer to a poll, replacing any it gave. */
+        void setPollAnswer(uint64_t pollId, uint64_t channelId, uint64_t userId, const QByteArray& free);
+
+        /** @brief Deletes these channels' polls and their answers. */
+        void removeScheduling(const std::vector<uint64_t>& channelIds);
+
+        /** @brief An account gone: its answers go; with its metadata, nothing it asked names it. */
+        void anonymizeScheduling(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
         // --- Media (model/Media.h) ---
 

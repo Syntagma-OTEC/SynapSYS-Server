@@ -79,6 +79,7 @@ ClientController::ClientController(
     lists_(context),
     media_(context),
     events_(context),
+    scheduling_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -263,6 +264,11 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_EVENT_DELETE:            return MAGIC_EVENT_DELETE_RESPONSE;
         case MAGIC_EVENT_RSVP:              return MAGIC_EVENT_RSVP_RESPONSE;
         case MAGIC_EVENT_ANSWERS:           return MAGIC_EVENT_ANSWERS_RESPONSE;
+        case MAGIC_SCHED_GET:               return MAGIC_SCHED_GET_RESPONSE;
+        case MAGIC_SCHED_CREATE:            return MAGIC_SCHED_CREATE_RESPONSE;
+        case MAGIC_SCHED_ANSWER:            return MAGIC_SCHED_ANSWER_RESPONSE;
+        case MAGIC_SCHED_CLOSE:             return MAGIC_SCHED_CLOSE_RESPONSE;
+        case MAGIC_SCHED_REMIND:            return MAGIC_SCHED_REMIND_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
         case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
@@ -430,6 +436,15 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // An answer and what was said to an event's questions, written ones sealed.
         case MAGIC_EVENT_RSVP:
             return 160 * KiB;
+
+        // A channel or a poll; a poll's sealed title and its days; an answer's bitmap.
+        case MAGIC_SCHED_GET:
+        case MAGIC_SCHED_CLOSE:
+        case MAGIC_SCHED_REMIND:
+        case MAGIC_SCHED_ANSWER:
+            return 4 * KiB;
+        case MAGIC_SCHED_CREATE:
+            return 8 * KiB;
 
         // Ids, a version, an index, a flag.
         case MAGIC_DOCS_LIST:
@@ -723,6 +738,11 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_EVENT_DELETE:           events_.handleDelete(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_EVENT_RSVP:             events_.handleRsvp(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_ANSWERS:          events_.handleAnswers(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_SCHED_GET:              scheduling_.handleGet(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_SCHED_CREATE:           scheduling_.handleCreate(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_SCHED_ANSWER:           scheduling_.handleAnswer(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_SCHED_CLOSE:            scheduling_.handleClose(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_SCHED_REMIND:           scheduling_.handleRemind(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;
