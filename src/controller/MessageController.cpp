@@ -69,6 +69,7 @@ void MessageController::purgeOrphanedMessages() {
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(orphans);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
+    msgDb.removeForums(orphans);
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -162,8 +163,7 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
     // following it: said first, so a thread gone quiet is known again, with
     // its channel's key, by the time its message arrives.
     const uint64_t channel = msg.channelId().toULongLong();
-    if (parentOf(channel) != 0)
-        if (const auto thread = msgDb.noteThreadMessage(channel, msg.userId())) broadcastThread(*thread, QStringLiteral("updated"));
+    noteThreadActivity(channel, msg.userId());
 
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
@@ -478,6 +478,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels(removedChannels);
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
+    msgDb.removeForums(removedChannels);
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
     {
@@ -558,9 +559,9 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
     const QJsonArray whole = msgDb.getChannelStructure();
     if (!roles_) return whole;
 
-    // The threads the channel list shows them, under their channels.
+    // The threads the channel list shows them, under their channels; a forum's posts are in the forum.
     QHash<uint64_t, QJsonArray> threads;
-    for (const model::Thread& t : msgDb.threadsShownTo(userId)) threads[t.channelId].append(t.toJson());
+    for (const model::Thread& t : msgDb.threadsShownTo(userId, forumChannels())) threads[t.channelId].append(t.toJson());
 
     // The overwrite tables are for whoever may change them; to everyone
     // else they are a map of who is kept out of what.
@@ -718,6 +719,7 @@ bool MessageController::deleteMessage(const QString& messageId, uint64_t authorU
     // A notice about a message that is gone points at nothing: it goes too.
     for (const QString& notice : msgDb.removeNoticesAbout(messageId))
         broadcastMessageDelete(QJsonObject{ {"messageId", notice}, {"channelId", channelId}, {"hard", true} });
+    forgetForumMessage(messageId.toULongLong(), channelId.toULongLong());
     return true;
 }
 
@@ -780,6 +782,8 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     attachmentDb.removeForMessages(removed);
     attachmentDb.purgeOwner(userId, removeMetadata, anonymous);
     msgDb.removeCards(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()));
+    // Their forum posts go with their replies.
+    for (const auto id : purge.removedIds) forgetForumMessage(static_cast<uint64_t>(id), 0);
     // Nothing left that names them: their votes and answers go, the counts with them.
     if (removeMetadata) msgDb.removeCardAnswersBy(userId);
     return purge.channels;
@@ -793,8 +797,7 @@ uint64_t MessageController::createCard(Message message, const QJsonObject& spec,
 
     // As a message is: brings a thread back to the list, then reaches the channel.
     const uint64_t channel = message.channelId().toULongLong();
-    if (parentOf(channel) != 0)
-        if (const auto thread = msgDb.noteThreadMessage(channel, message.userId())) broadcastThread(*thread, QStringLiteral("updated"));
+    noteThreadActivity(channel, message.userId());
     broadcastToChannel(QJsonObject{ {"message", message.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channel);
     return id;
 }
@@ -959,4 +962,109 @@ void MessageController::sendChannelStructureToUser(uint64_t userId) {
         }
     }
     for (const auto& channel : targets) sendChannelStructureTo(channel->socket(), channel->layer.get(), userId);
+}
+
+services::MessageDatabase::PinResult MessageController::setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId) {
+    QString where;
+    const auto result = msgDb.setPinned(messageId, pin, by, &where);
+    if (channelId) *channelId = where;
+    // A forum's pinned posts head its list.
+    if (result == services::MessageDatabase::PinResult::Done && channelType(where.toULongLong()) == model::ChannelType::Forum
+        && parentOf(where.toULongLong()) == 0) {
+        msgDb.setForumPinned(messageId.toULongLong(), pin);
+        broadcastForumUpdate(messageId.toULongLong());
+    }
+    return result;
+}
+
+// --- Forums ---
+
+void MessageController::noteThreadActivity(uint64_t channel, uint64_t authorId) {
+    if (parentOf(channel) == 0) return;
+    const auto thread = msgDb.noteThreadMessage(channel, authorId);
+    if (!thread) return;
+    broadcastThread(*thread, QStringLiteral("updated"));
+    // A reply to a forum post: the forum's list sorts by how many there are, and by the latest.
+    if (channelType(channel) == model::ChannelType::Forum)
+        if (const auto post = msgDb.noteForumReplies(channel, thread->messageCount, true, 0)) broadcastForumState(*post);
+}
+
+void MessageController::forgetForumMessage(uint64_t id, uint64_t channel) {
+    // Without a channel, as when an author's messages are purged: whichever it was.
+    if (channel != 0 && channelType(channel) != model::ChannelType::Forum) return;
+    if (channel == 0 || parentOf(channel) == 0) {
+        // A post: its replies go with it.
+        const auto post = msgDb.forumPost(id);
+        if (!post) return;
+        msgDb.removeForumPosts({ id });
+        if (post->state.threadId != 0 && deleteThread(post->state.threadId))
+            broadcastThreadDeleted(post->state.threadId, post->channelId);
+        return;
+    }
+    // A reply: one fewer, and no longer what solved its post, if it was.
+    const auto thread = msgDb.thread(channel);
+    if (const auto post = msgDb.noteForumReplies(channel, thread ? thread->messageCount : 0, false, id)) broadcastForumState(*post);
+}
+
+MessageController::ForumPostResult MessageController::createForumPost(Message message, const QVector<QString>& attachmentIds,
+                                                                      const QStringList& tags, const QString& threadName,
+                                                                      uint64_t* id) {
+    const uint64_t msgId = generateSnowflake();
+    message.setId(QString::number(msgId));
+    const uint64_t channel = message.channelId().toULongLong();
+    // The files first, each claimed for this post alone, as a message's are.
+    if (!attachmentDb.bindToMessage(attachmentIds, message.userId(), msgId)) {
+        attachmentDb.removeForMessages({ msgId });
+        return ForumPostResult::AttachmentInvalid;
+    }
+    msgDb.insertMessageWithId(message, msgId);
+    model::Thread made;
+    if (createThread(channel, threadName, msgId, message.userId(), &made) != services::MessageDatabase::ThreadStart::Done) {
+        // No post without somewhere for its replies: taken back, files and all.
+        msgDb.deleteMessage(message.id(), message.userId(), true);
+        attachmentDb.removeForMessages({ msgId });
+        return ForumPostResult::ThreadLimit;
+    }
+    msgDb.createForumPost(msgId, channel, made.id, message.userId(), tags);
+    if (id) *id = msgId;
+    // Its thread first, so the post arrives knowing where its replies go.
+    broadcastThread(made, QStringLiteral("created"));
+    message.setThreadId(QString::number(made.id));
+    message.setCard(msgDb.forumStates({ msgId }).value(msgId));
+    broadcastToChannel(QJsonObject{ {"message", message.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channel);
+    return ForumPostResult::Done;
+}
+
+bool MessageController::setForumSolution(uint64_t postId, uint64_t solutionId, uint64_t solvedBy) {
+    if (!msgDb.setForumSolution(postId, solutionId, solvedBy)) return false;
+    broadcastForumUpdate(postId);
+    return true;
+}
+
+bool MessageController::setForumTags(uint64_t postId, const QStringList& tags) {
+    if (!msgDb.setForumTags(postId, tags)) return false;
+    broadcastForumUpdate(postId);
+    return true;
+}
+
+void MessageController::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by) {
+    msgDb.saveForumSettings(channelId, content, tagIds, by);
+    broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)} }, MAGIC_FORUM_SETTINGS_UPDATE, channelId);
+}
+
+void MessageController::broadcastForumUpdate(uint64_t postId) {
+    if (const auto post = msgDb.forumPost(postId)) broadcastForumState(*post);
+}
+
+void MessageController::broadcastForumState(const services::MessageDatabase::ForumPostRecord& post) {
+    broadcastToChannel(QJsonObject{ {"channelId", QString::number(post.channelId)}, {"postId", QString::number(post.id)},
+                                    {"card", post.state.toJson()} }, MAGIC_FORUM_UPDATE, post.channelId);
+}
+
+std::vector<uint64_t> MessageController::forumChannels() {
+    std::vector<uint64_t> out;
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
+        if (it->type == model::ChannelType::Forum && it->parent == 0) out.push_back(it.key());
+    return out;
 }

@@ -74,6 +74,7 @@ ClientController::ClientController(
     threads_(context),
     cards_(context),
     rules_(context),
+    forum_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -249,6 +250,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_RULES_SAVE:              return MAGIC_RULES_SAVE_RESPONSE;
         case MAGIC_RULES_AGREE:             return MAGIC_RULES_AGREE_RESPONSE;
         case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
+        case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
+        case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
+        case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
+        case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
+        case MAGIC_FORUM_SETTINGS_GET:      return MAGIC_FORUM_SETTINGS_GET_RESPONSE;
+        case MAGIC_FORUM_SETTINGS_SAVE:     return MAGIC_FORUM_SETTINGS_SAVE_RESPONSE;
         default:                            return 0;
     }
 }
@@ -359,6 +366,18 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_RULES_AGREE:
         case MAGIC_POST_ARCHIVE:
             return 4 * KiB;
+
+        // A forum, an order, a tag and a few words; a post and a reply; a post and five tags.
+        case MAGIC_FORUM_LIST:
+        case MAGIC_FORUM_POST:
+        case MAGIC_FORUM_SOLVE:
+        case MAGIC_FORUM_TAGS:
+        case MAGIC_FORUM_SETTINGS_GET:
+            return 4 * KiB;
+
+        // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
+        case MAGIC_FORUM_SETTINGS_SAVE:
+            return 128 * KiB;
 
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
         case MAGIC_ATTACH_CHUNK:
@@ -607,6 +626,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_RULES_SAVE:             rules_.handleSave(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_RULES_AGREE:            rules_.handleAgree(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_FORUM_SETTINGS_GET:     forum_.handleSettingsGet(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_FORUM_SETTINGS_SAVE:    forum_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;

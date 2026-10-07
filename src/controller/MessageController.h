@@ -292,9 +292,7 @@ namespace synapsys::controller {
          * @param channelId Set to the channel it is in.
          * @return What happened.
          */
-        services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId) {
-            return msgDb.setPinned(messageId, pin, by, channelId);
-        }
+        services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId);
 
         /** @brief A page of a channel's pinned messages, newest pin first; see MessageDatabase::pinnedMessages(). */
         std::vector<Message> pinnedMessages(const QString& channelId, int limit, const QDateTime& beforeAt,
@@ -347,6 +345,63 @@ namespace synapsys::controller {
 
         /** @brief Tells whoever saw its channel that a thread is gone. */
         void broadcastThreadDeleted(uint64_t id, uint64_t channelId);
+
+        // --- Forums (model/Forum.h) ---
+
+        /** @brief How making a forum post went. */
+        enum class ForumPostResult {
+            Done,
+            AttachmentInvalid, ///< A file it names is not the author's to send, or is sent already.
+            ThreadLimit,       ///< The forum has as many posts as it may.
+        };
+
+        /**
+         * @brief Makes a forum post: its message, the thread its replies go in, and what the list knows of it.
+         * @param message Its message, kind "forum", without an id.
+         * @param id Set to its id.
+         */
+        ForumPostResult createForumPost(Message message, const QVector<QString>& attachmentIds, const QStringList& tags,
+                                        const QString& threadName, uint64_t* id);
+
+        /** @return The forum post with @p id; nothing for a message that is not one. */
+        std::optional<services::MessageDatabase::ForumPostRecord> forumPost(uint64_t id) { return msgDb.forumPost(id); }
+
+        /** @return Each of @p ids that is a forum post, with its state; see MessageDatabase::forumStates(). */
+        QHash<uint64_t, QJsonObject> forumStates(const std::vector<uint64_t>& ids) { return msgDb.forumStates(ids); }
+
+        /** @brief A page of a forum's posts; see MessageDatabase::forumList(). */
+        std::vector<uint64_t> forumList(uint64_t channelId, model::forum::Sort sort, const QString& tag,
+                                        const std::optional<std::vector<uint64_t>>& among, int offset, int limit, bool* more) {
+            return msgDb.forumList(channelId, sort, tag, among, offset, limit, more);
+        }
+
+        /** @return How many posts a forum has, and how many are solved. */
+        std::pair<int64_t, int64_t> forumCounts(uint64_t channelId) { return msgDb.forumCounts(channelId); }
+
+        /** @brief Marks what solved a post, or reopens it, and tells whoever sees the forum. */
+        bool setForumSolution(uint64_t postId, uint64_t solutionId, uint64_t solvedBy);
+
+        /** @brief Gives a post tags, and tells whoever sees the forum. */
+        bool setForumTags(uint64_t postId, const QStringList& tags);
+
+        /** @return A forum's guidelines and tags; nothing for one never set. */
+        std::optional<services::MessageDatabase::ForumSettingsRecord> forumSettings(uint64_t channelId) {
+            return msgDb.forumSettings(channelId);
+        }
+
+        /** @brief Keeps a forum's guidelines and tags, and tells whoever sees it to ask again. */
+        void saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by);
+
+        /** @return Who wrote in a post; see MessageDatabase::forumParticipants(). */
+        std::vector<uint64_t> forumParticipants(uint64_t threadId, uint64_t authorId, int max) {
+            return msgDb.forumParticipants(threadId, authorId, max);
+        }
+
+        /** @brief Tells whoever sees its forum how a post now stands. */
+        void broadcastForumUpdate(uint64_t postId);
+
+        /** @return The forums: channels, not threads, of that kind. */
+        std::vector<uint64_t> forumChannels();
 
         // --- Cards: polls and forms ---
 
@@ -552,6 +607,15 @@ namespace synapsys::controller {
         std::vector<QString> bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId);
 
     private:
+        /** @brief A message just written in @p channel: a thread it is in comes back to the list, a forum post's counts. */
+        void noteThreadActivity(uint64_t channel, uint64_t authorId);
+
+        /** @brief A message just deleted: a forum post takes its replies with it, a reply comes off its post's count. */
+        void forgetForumMessage(uint64_t id, uint64_t channel);
+
+        /** @brief Tells whoever sees its forum how a post now stands. */
+        void broadcastForumState(const services::MessageDatabase::ForumPostRecord& post);
+
         /** @brief Reference to the global server state. */
         ServerState& context;
 

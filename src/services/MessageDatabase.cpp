@@ -9,6 +9,7 @@
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/options/find_one_and_update.hpp>
 #include <mongocxx/options/update.hpp>
+#include <mongocxx/pipeline.hpp>
 #include <algorithm>
 #include <optional>
 #include <chrono>
@@ -20,6 +21,7 @@
 #include "src/model/Role.h"
 #include "../model/Card.h"
 #include "../model/Post.h"
+#include "../model/Forum.h"
 #include "../model/Rules.h"
 #include <QMap>
 #include <QElapsedTimer>
@@ -332,7 +334,8 @@ SYNAPSYS_MONGO_OPTIONS_END
             e.timestampMs = getDate(doc, "timestamp").toMSecsSinceEpoch();
             e.pinned = getDate(doc, "pinnedAt").isValid();
             e.content = getStr(doc, "content");
-            e.card = model::cards::isCardKind(getStr(doc, "kind")) || getStr(doc, "kind") == model::posts::kPost;
+            e.card = model::cards::isCardKind(getStr(doc, "kind")) || getStr(doc, "kind") == model::posts::kPost
+                  || getStr(doc, "kind") == model::forum::kForum;
             if (e.channelId != 0) search_->buildAdd(e);
         }
     });
@@ -369,6 +372,16 @@ SYNAPSYS_MONGO_OPTIONS_END
         });
     } catch (const std::exception& e) {
         qWarning() << "Could not create the indexes of threads:" << e.what();
+    }
+    // A forum's list, in each order, pinned first; a post by its thread.
+    try {
+        withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+            coll.create_index(make_document(kvp("channelId", 1), kvp("pinned", -1), kvp("lastActivity", -1), kvp("_id", -1)).view());
+            coll.create_index(make_document(kvp("channelId", 1), kvp("pinned", -1), kvp("_id", -1)).view());
+            coll.create_index(make_document(kvp("threadId", 1)).view());
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the indexes of forum posts:" << e.what();
     }
     // One vote or response per person and card; a card's, and a person's, found quickly.
     try {
@@ -472,7 +485,8 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
     if (!message.isNotice() && !message.channelId().isEmpty())
         search_->add(SearchIndex::Entry{ msgId, message.channelId().toULongLong(), message.userId(),
                                          message.timestamp().toMSecsSinceEpoch(), false, message.content(),
-                                         model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost });
+                                         model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost
+                                             || message.kind() == model::forum::kForum });
 }
 
 uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
@@ -1294,12 +1308,14 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsByIds(uint64_t chan
     });
 }
 
-std::vector<synapsys::model::Thread> MessageDatabase::threadsShownTo(uint64_t userId) {
+std::vector<synapsys::model::Thread> MessageDatabase::threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom) {
     return withDb(*pool_, dbName(), [&](auto db) {
         const QDateTime since = QDateTime::currentDateTimeUtc().addSecs(-model::kThreadActiveSeconds);
         bsoncxx::builder::basic::array either;
         either.append(make_document(kvp("lastActivity", make_document(kvp("$gte", dateOf(since))))));
         either.append(make_document(kvp("followers", asB64(userId))));
+        bsoncxx::builder::basic::array apart;
+        for (uint64_t channel : apartFrom) apart.append(asB64(channel));
         // Sent with every tree, to everyone, each counted: bounded however many there are.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -1307,7 +1323,8 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(static_cast<int64_t>(model::kMaxShownThreads));
 SYNAPSYS_MONGO_OPTIONS_END
         std::vector<model::Thread> out;
-        for (const auto& doc : db["threads"].find(make_document(kvp("$or", either)).view(), opts)) {
+        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart))));
+        for (const auto& doc : db["threads"].find(filter.view(), opts)) {
             out.push_back(threadFromDoc(doc));
             out.back().messageCount = countThreadMessages(db, out.back().id);
         }
@@ -1739,4 +1756,224 @@ SYNAPSYS_MONGO_OPTIONS_END
         }
         return out;
     });
+}
+
+// --- Forums ---
+
+namespace {
+    synapsys::services::MessageDatabase::ForumPostRecord forumPostFromDoc(const bsoncxx::document::view& doc) {
+        synapsys::services::MessageDatabase::ForumPostRecord r;
+        r.id = getU64(doc, "_id");
+        r.channelId = getU64(doc, "channelId");
+        r.authorId = getU64(doc, "authorId");
+        r.state.threadId = getU64(doc, "threadId");
+        r.state.solutionId = getU64(doc, "solutionId");
+        r.state.solvedBy = r.state.solutionId != 0 ? getU64(doc, "solvedBy") : 0;
+        if (auto e = doc["replies"]; e && e.type() == bsoncxx::type::k_int32) r.state.replies = std::max(0, e.get_int32().value);
+        r.state.lastActivityMs = getDate(doc, "lastActivity").toMSecsSinceEpoch();
+        r.state.pinned = getBool(doc, "pinned");
+        if (auto e = doc["tags"]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& v : e.get_array().value)
+                if (v.type() == bsoncxx::type::k_string && r.state.tags.size() < synapsys::model::forum::kMaxTagsPerPost)
+                    r.state.tags << QString::fromStdString(std::string(v.get_string().value));
+        return r;
+    }
+
+    bsoncxx::builder::basic::array stringArray(const QStringList& list) {
+        bsoncxx::builder::basic::array a;
+        for (const QString& s : list) a.append(s.toStdString());
+        return a;
+    }
+}
+
+void MessageDatabase::createForumPost(uint64_t id, uint64_t channelId, uint64_t threadId, uint64_t authorId, const QStringList& tags) {
+    withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        coll.insert_one(make_document(kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("threadId", asB64(threadId)),
+                                      kvp("authorId", asB64(authorId)), kvp("tags", stringArray(tags)),
+                                      kvp("replies", bsoncxx::types::b_int32{0}), kvp("pinned", false),
+                                      kvp("createdAt", now()), kvp("lastActivity", now())).view());
+    });
+}
+
+std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::forumPost(uint64_t id) {
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) -> std::optional<ForumPostRecord> {
+        const auto doc = coll.find_one(idFilter(id).view());
+        if (!doc) return std::nullopt;
+        return forumPostFromDoc(doc->view());
+    });
+}
+
+std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::forumPostByThread(uint64_t threadId) {
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) -> std::optional<ForumPostRecord> {
+        const auto doc = coll.find_one(make_document(kvp("threadId", asB64(threadId))).view());
+        if (!doc) return std::nullopt;
+        return forumPostFromDoc(doc->view());
+    });
+}
+
+QHash<uint64_t, QJsonObject> MessageDatabase::forumStates(const std::vector<uint64_t>& ids) {
+    QHash<uint64_t, QJsonObject> out;
+    if (ids.empty()) return out;
+    withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : ids) in.append(asB64(id));
+        for (const auto& doc : coll.find(make_document(kvp("_id", make_document(kvp("$in", in)))).view())) {
+            const ForumPostRecord r = forumPostFromDoc(doc);
+            out.insert(r.id, r.state.toJson());
+        }
+    });
+    return out;
+}
+
+std::vector<uint64_t> MessageDatabase::forumList(uint64_t channelId, model::forum::Sort sort, const QString& tag,
+                                                 const std::optional<std::vector<uint64_t>>& among, int offset, int limit,
+                                                 bool* more) {
+    using model::forum::Sort;
+    limit = std::clamp(limit, 1, model::forum::kPageSize);
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("channelId", asB64(channelId)));
+        if (!tag.isEmpty()) filter.append(kvp("tags", tag.toStdString()));
+        if (sort == Sort::Unanswered) filter.append(kvp("replies", bsoncxx::types::b_int32{0}));
+        if (among) {
+            bsoncxx::builder::basic::array in;
+            for (uint64_t id : *among) in.append(asB64(id));
+            filter.append(kvp("_id", make_document(kvp("$in", in))));
+        }
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        // Pinned first; then the most recently active, or the newest. Ids break ties: they grow with time.
+        if (sort == Sort::Activity) opts.sort(make_document(kvp("pinned", -1), kvp("lastActivity", -1), kvp("_id", -1)));
+        else                        opts.sort(make_document(kvp("pinned", -1), kvp("_id", -1)));
+        opts.skip(static_cast<int64_t>(std::max(0, offset)));
+        opts.limit(static_cast<int64_t>(limit + 1));
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        std::vector<uint64_t> ids;
+        for (const auto& doc : coll.find(filter.view(), opts)) ids.push_back(getU64(doc, "_id"));
+        if (more) *more = static_cast<int>(ids.size()) > limit;
+        if (static_cast<int>(ids.size()) > limit) ids.pop_back();
+        return ids;
+    });
+}
+
+std::pair<int64_t, int64_t> MessageDatabase::forumCounts(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        const int64_t posts = coll.count_documents(make_document(kvp("channelId", asB64(channelId))).view());
+        const int64_t solved = coll.count_documents(make_document(kvp("channelId", asB64(channelId)),
+                                                                  kvp("solutionId", make_document(kvp("$exists", true)))).view());
+        return std::make_pair(posts, solved);
+    });
+}
+
+bool MessageDatabase::setForumSolution(uint64_t postId, uint64_t solutionId, uint64_t solvedBy) {
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        const auto change = solutionId != 0
+            ? make_document(kvp("$set", make_document(kvp("solutionId", asB64(solutionId)), kvp("solvedBy", asB64(solvedBy)))))
+            : make_document(kvp("$unset", make_document(kvp("solutionId", ""), kvp("solvedBy", ""))));
+        auto result = coll.update_one(idFilter(postId).view(), change.view());
+        return result && result->matched_count() > 0;
+    });
+}
+
+bool MessageDatabase::setForumTags(uint64_t postId, const QStringList& tags) {
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        auto result = coll.update_one(idFilter(postId).view(),
+                                      make_document(kvp("$set", make_document(kvp("tags", stringArray(tags))))).view());
+        return result && result->matched_count() > 0;
+    });
+}
+
+void MessageDatabase::setForumPinned(uint64_t postId, bool pinned) {
+    withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        coll.update_one(idFilter(postId).view(), make_document(kvp("$set", make_document(kvp("pinned", pinned)))).view());
+    });
+}
+
+std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::noteForumReplies(uint64_t threadId, int replies, bool replied,
+                                                                                  uint64_t gone) {
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) -> std::optional<ForumPostRecord> {
+        const auto byThread = make_document(kvp("threadId", asB64(threadId)));
+        bsoncxx::builder::basic::document set;
+        set.append(kvp("replies", bsoncxx::types::b_int32{ std::max(0, replies) }));
+        if (replied) set.append(kvp("lastActivity", now()));
+        coll.update_one(byThread.view(), make_document(kvp("$set", set.extract())).view());
+        // The reply that solved it, deleted: it is open again.
+        if (gone != 0)
+            coll.update_one(make_document(kvp("threadId", asB64(threadId)), kvp("solutionId", asB64(gone))).view(),
+                            make_document(kvp("$unset", make_document(kvp("solutionId", ""), kvp("solvedBy", "")))).view());
+        const auto doc = coll.find_one(byThread.view());
+        if (!doc) return std::nullopt;
+        return forumPostFromDoc(doc->view());
+    });
+}
+
+void MessageDatabase::removeForumPosts(const std::vector<uint64_t>& ids) {
+    if (ids.empty()) return;
+    withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : ids) in.append(asB64(id));
+        coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", in)))).view());
+    });
+}
+
+void MessageDatabase::removeForums(const std::vector<uint64_t>& channelIds) {
+    if (channelIds.empty()) return;
+    withDb(*pool_, dbName(), [&](auto db) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : channelIds) in.append(asB64(id));
+        db["forum_posts"].delete_many(make_document(kvp("channelId", make_document(kvp("$in", in)))).view());
+        db["forum_settings"].delete_many(make_document(kvp("_id", make_document(kvp("$in", in)))).view());
+    });
+}
+
+std::optional<MessageDatabase::ForumSettingsRecord> MessageDatabase::forumSettings(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), "forum_settings", [&](auto coll) -> std::optional<ForumSettingsRecord> {
+        const auto doc = coll.find_one(idFilter(channelId).view());
+        if (!doc) return std::nullopt;
+        ForumSettingsRecord r;
+        r.content = getStr(doc->view(), "content");
+        if (auto e = doc->view()["tagIds"]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& v : e.get_array().value)
+                if (v.type() == bsoncxx::type::k_string) r.tagIds << QString::fromStdString(std::string(v.get_string().value));
+        return r;
+    });
+}
+
+void MessageDatabase::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by) {
+    withDb(*pool_, dbName(), [&](auto db) {
+        mongocxx::options::update upsert{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        upsert.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        db["forum_settings"].update_one(idFilter(channelId).view(),
+            make_document(kvp("$set", make_document(kvp("content", content.toStdString()), kvp("tagIds", stringArray(tagIds)),
+                                                    kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
+            upsert);
+        // A tag the forum no longer has comes off every post that had it.
+        db["forum_posts"].update_many(make_document(kvp("channelId", asB64(channelId))).view(),
+            make_document(kvp("$pull", make_document(kvp("tags", make_document(kvp("$nin", stringArray(tagIds))))))).view());
+    });
+}
+
+std::vector<uint64_t> MessageDatabase::forumParticipants(uint64_t threadId, uint64_t authorId, int max) {
+    std::vector<uint64_t> out;
+    if (authorId != 0) out.push_back(authorId);
+    if (max <= 1) return out;
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        // In the order they first replied: grouped by author, the earliest of each, a few.
+        mongocxx::pipeline pipeline;
+        pipeline.match(make_document(kvp("channelId", std::to_string(threadId)), kvp("deleted", make_document(kvp("$ne", true))),
+                                     kvp("kind", notANotice())));
+        pipeline.group(make_document(kvp("_id", "$user_id"), kvp("first", make_document(kvp("$min", "$_id")))));
+        pipeline.sort(make_document(kvp("first", 1)));
+        pipeline.limit(max + 1);
+        for (const auto& doc : coll.aggregate(pipeline)) {
+            const uint64_t user = getU64(doc, "_id");
+            if (user == 0 || std::find(out.begin(), out.end(), user) != out.end()) continue;
+            if (static_cast<int>(out.size()) >= max) break;
+            out.push_back(user);
+        }
+    });
+    return out;
 }

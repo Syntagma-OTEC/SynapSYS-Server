@@ -10,12 +10,14 @@
 #include <mongocxx/uri.hpp>
 #include <QHash>
 #include <QSet>
+#include <QStringList>
 #include <vector>
 #include <string>
 #include <memory>
 #include <atomic>
 #include <thread>
 #include "../model/ChannelType.h"
+#include "../model/Forum.h"
 #include "../model/Message.h"
 #include "../model/Thread.h"
 #include <optional>
@@ -420,9 +422,10 @@ namespace synapsys::services {
 
         /**
          * @return The threads the channel list shows to @p userId: active lately, or followed by them;
-         *         the model::kMaxShownThreads most recently active.
+         *         the model::kMaxShownThreads most recently active. Those of the channels in @p apartFrom,
+         *         forums whose posts are their threads, are found there instead.
          */
-        std::vector<model::Thread> threadsShownTo(uint64_t userId);
+        std::vector<model::Thread> threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom);
 
         /** @return Whether a thread with @p id was there to rename. */
         bool renameThread(uint64_t id, const QString& name);
@@ -552,6 +555,79 @@ namespace synapsys::services {
          * @return [{month: "yyyy-MM", count, firstId}], the newest month first.
          */
         QJsonArray postArchive(uint64_t channelId);
+
+        // --- Forums (model/Forum.h) ---
+
+        /** @brief A forum post as kept beside its message. */
+        struct ForumPostRecord {
+            uint64_t id = 0;          ///< Its message.
+            uint64_t channelId = 0;   ///< Its forum.
+            uint64_t authorId = 0;
+            model::forum::PostState state;
+        };
+
+        /** @brief Notes a post just made, its thread started from it. */
+        void createForumPost(uint64_t id, uint64_t channelId, uint64_t threadId, uint64_t authorId, const QStringList& tags);
+
+        /** @return The post with @p id; nothing for a message that is not one. */
+        std::optional<ForumPostRecord> forumPost(uint64_t id);
+
+        /** @return The post whose replies are in thread @p threadId; nothing for a thread that is no post's. */
+        std::optional<ForumPostRecord> forumPostByThread(uint64_t threadId);
+
+        /** @return Each of @p ids that is a forum post, with its state as clients get it. */
+        QHash<uint64_t, QJsonObject> forumStates(const std::vector<uint64_t>& ids);
+
+        /**
+         * @brief A page of a forum's posts, pinned ones first, then in @p sort's order.
+         * @param tag Only posts with this tag; empty for all.
+         * @param among Only these posts, as a search found them; nothing for any.
+         * @param more Set to whether there are more after this page.
+         * @return Their ids, in order.
+         */
+        std::vector<uint64_t> forumList(uint64_t channelId, model::forum::Sort sort, const QString& tag,
+                                        const std::optional<std::vector<uint64_t>>& among, int offset, int limit, bool* more);
+
+        /** @return How many posts a forum has, and how many of them are solved. */
+        std::pair<int64_t, int64_t> forumCounts(uint64_t channelId);
+
+        /** @brief Marks @p solutionId, by @p solvedBy, as what solved a post; 0 reopens it. */
+        bool setForumSolution(uint64_t postId, uint64_t solutionId, uint64_t solvedBy);
+
+        /** @brief Gives a post these tags. */
+        bool setForumTags(uint64_t postId, const QStringList& tags);
+
+        /** @brief Notes a post pinned or unpinned; nothing for a message that is not one. */
+        void setForumPinned(uint64_t postId, bool pinned);
+
+        /**
+         * @brief Notes how many replies the post of thread @p threadId has now.
+         * @param replied Whether one was just written, which makes it active now.
+         * @param gone A reply just deleted: no longer what solved it, if it was.
+         * @return The post, after.
+         */
+        std::optional<ForumPostRecord> noteForumReplies(uint64_t threadId, int replies, bool replied, uint64_t gone);
+
+        /** @brief Forgets these posts; ids that are no posts are passed over. */
+        void removeForumPosts(const std::vector<uint64_t>& ids);
+
+        /** @brief Forgets everything about these forums: their posts and settings. */
+        void removeForums(const std::vector<uint64_t>& channelIds);
+
+        /** @brief A forum's guidelines and tags as kept. */
+        struct ForumSettingsRecord {
+            QString content;      ///< Sealed under the forum's key; see model::forum::SettingsText.
+            QStringList tagIds;
+        };
+
+        /** @return A forum's settings; nothing for one never set. */
+        std::optional<ForumSettingsRecord> forumSettings(uint64_t channelId);
+
+        /** @brief Keeps a forum's settings, and takes the tags it no longer has off its posts. */
+        void saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by);
+
+        /** @return Who wrote in a post: its author first, then whoever replied, at most @p max of them. */
+        std::vector<uint64_t> forumParticipants(uint64_t threadId, uint64_t authorId, int max);
 
     private:
         /** @brief How many messages a thread holds, withdrawn ones and notices left out. */

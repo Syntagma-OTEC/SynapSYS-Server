@@ -1,6 +1,8 @@
 #include "HandlerSupport.h"
 
+#include "../../model/Card.h"
 #include "../../model/ChannelType.h"
+#include "../../model/Forum.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/dotenv.h"
@@ -228,4 +230,44 @@ namespace synapsys::controller {
         if (pruned > 0) qInfo() << "Audit log: removed" << pruned << "entries older than" << days << "days";
     }
 
-} // namespace synapsys::controller
+
+    // Author names are resolved at read time, from user_id, in one batched
+    // lookup rather than one per message; the role shown is the top one they
+    // hold now, from memory. Cards carry their state as it is now, with what
+    // the viewer answered on them, again in one lookup; forum posts theirs.
+    QJsonArray messagesToJson(ServerContext& ctx, std::vector<model::Message>& messages, uint64_t viewer) {
+        QSet<uint64_t> authorIds;
+        std::vector<uint64_t> cardIds, forumIds;
+        for (const auto& msg : messages) {
+            if (msg.userId() != 0) authorIds.insert(msg.userId());
+            if (model::cards::isCardKind(msg.kind()) && !msg.deleted()) cardIds.push_back(msg.id().toULongLong());
+            if (msg.kind() == model::forum::kForum && !msg.deleted()) forumIds.push_back(msg.id().toULongLong());
+        }
+        if (!cardIds.empty()) {
+            const QHash<uint64_t, QJsonObject> states = ctx.messageController.cardStates(cardIds, viewer);
+            for (auto& msg : messages)
+                if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
+        }
+        if (!forumIds.empty()) {
+            const QHash<uint64_t, QJsonObject> states = ctx.messageController.forumStates(forumIds);
+            for (auto& msg : messages)
+                if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
+        }
+
+        QHash<uint64_t, model::User> authors = ctx.userDatabase.getUsersByIds(authorIds);
+        QHash<uint64_t, QString> topRoles;
+
+        QJsonArray msgArray;
+        for (auto& msg : messages) {
+            auto it = authors.find(msg.userId());
+            if (it != authors.end()) {
+                msg.setUsername(it->username());
+                auto top = topRoles.constFind(msg.userId());
+                if (top == topRoles.constEnd()) top = topRoles.insert(msg.userId(), ctx.roles.topRole(msg.userId()).name);
+                msg.setAuthorRole(*top);
+            }
+            msgArray.append(msg.toJsonObject());
+        }
+        return msgArray;
+    }
+}

@@ -330,7 +330,9 @@ namespace synapsys::model {
             }
             msg.kind_ = obj["kind"].toString();
             msg.target_ = msg.kind_.isEmpty() ? QString() : obj["target"].toString();
-            if (obj["card"].isObject() && (msg.kind_ == QLatin1String("poll") || msg.kind_ == QLatin1String("form")))
+            // A poll's or a form's state; a forum post's (model/Forum.h).
+            if (obj["card"].isObject() && (msg.kind_ == QLatin1String("poll") || msg.kind_ == QLatin1String("form")
+                                           || msg.kind_ == QLatin1String("forum")))
                 msg.card_ = obj["card"].toObject();
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);

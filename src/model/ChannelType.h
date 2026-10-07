@@ -85,23 +85,24 @@ namespace synapsys::model {
 
     /** @return Whether channels of kind @p t can be made now. */
     inline bool canCreateChannelType(ChannelType t) {
-        return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Rules
-            || t == ChannelType::Voice || t == ChannelType::Streaming;
+        return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
+            || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 
     /**
      * @return Whether a channel of kind @p t holds messages: read, reacted to, pinned, searched.
      *
      * An announcements channel's messages are its posts, each with a thread
-     * for its comments.
+     * for its comments; a forum's likewise, each with a thread for its replies.
      */
     inline bool holdsMessages(ChannelType t) {
-        return t == ChannelType::Text || t == ChannelType::Announcements;
+        return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum;
     }
 
     /**
      * @return Whether anyone may write a message straight into a channel of kind @p t:
-     *         text, and cards. An announcements channel takes posts; its threads take comments.
+     *         text, and cards. An announcements channel or a forum takes posts; their threads take
+     *         comments and replies.
      */
     inline bool takesChat(ChannelType t) {
         return t == ChannelType::Text;

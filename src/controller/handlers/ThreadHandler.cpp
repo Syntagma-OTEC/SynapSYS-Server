@@ -58,7 +58,9 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
         return;
     }
     // In an announcements channel a thread is a post's comments: it starts from one.
-    if (ctx.messageController.channelType(channel) == ChannelType::Announcements && starter == 0) {
+    // In a forum each post's replies come with it, and nothing else starts one.
+    const ChannelType type = ctx.messageController.channelType(channel);
+    if ((type == ChannelType::Announcements && starter == 0) || type == ChannelType::Forum) {
         fail("FORBIDDEN");
         return;
     }
@@ -163,6 +165,8 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->channelId)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
     if (!hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
+    // A forum post's replies go with the post, not on their own.
+    if (ctx.messageController.channelType(thread->channelId) == ChannelType::Forum) { fail("FORBIDDEN"); return; }
 
     const auto gone = ctx.messageController.deleteThread(id);
     if (!gone) { fail("THREAD_NOT_FOUND"); return; }

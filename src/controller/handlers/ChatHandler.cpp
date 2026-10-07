@@ -1,5 +1,6 @@
 #include "ChatHandler.h"
 #include "../../model/Card.h"
+#include "../../model/Forum.h"
 #include "../../model/Post.h"
 
 #include "AttachmentHandler.h"
@@ -28,39 +29,6 @@ using namespace synapsys::model;
 namespace synapsys::controller {
 
 namespace {
-    // Author names are resolved at read time, from user_id, in one batched
-    // lookup rather than one per message; the role shown is the top one they
-    // hold now, from memory. Cards carry their state as it is now, with what
-    // the viewer answered on them, again in one lookup.
-    QJsonArray messagesToJson(ServerContext& ctx, std::vector<Message>& messages, uint64_t viewer) {
-        QSet<uint64_t> authorIds;
-        std::vector<uint64_t> cardIds;
-        for (const auto& msg : messages) {
-            if (msg.userId() != 0) authorIds.insert(msg.userId());
-            if (model::cards::isCardKind(msg.kind()) && !msg.deleted()) cardIds.push_back(msg.id().toULongLong());
-        }
-        if (!cardIds.empty()) {
-            const QHash<uint64_t, QJsonObject> states = ctx.messageController.cardStates(cardIds, viewer);
-            for (auto& msg : messages)
-                if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
-        }
-
-        QHash<uint64_t, User> authors = ctx.userDatabase.getUsersByIds(authorIds);
-        QHash<uint64_t, QString> topRoles;
-
-        QJsonArray msgArray;
-        for (auto& msg : messages) {
-            auto it = authors.find(msg.userId());
-            if (it != authors.end()) {
-                msg.setUsername(it->username());
-                auto top = topRoles.constFind(msg.userId());
-                if (top == topRoles.constEnd()) top = topRoles.insert(msg.userId(), ctx.roles.topRole(msg.userId()).name);
-                msg.setAuthorRole(*top);
-            }
-            msgArray.append(msg.toJsonObject());
-        }
-        return msgArray;
-    }
 
     /**
      * @brief Whether a moderator may act on a message by its author.
@@ -396,20 +364,47 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "RULES_NOT_AGREED"}});
         return;
     }
-    // A post goes in an announcements channel, by those who may post there;
-    // anything else into one goes in the thread of one of its posts.
+    // A post goes in an announcements channel or a forum, by those who may
+    // post there; anything else into one goes in the thread of one of its posts.
     // Read with value(): the operator would add the key to the request it looks in.
-    const bool post = obj.value("kind").toString() == model::posts::kPost;
+    const QString kind = obj.value("kind").toString();
+    const bool post = kind == model::posts::kPost;
+    const bool forumPost = kind == model::forum::kForum;
     const uint64_t channelNumber = channelId.toULongLong();
-    const bool announcements = ctx.messageController.channelType(channelNumber) == model::ChannelType::Announcements
-                            && ctx.messageController.parentOf(channelNumber) == 0;
-    const bool mayWrite = post ? announcements && hasPermission(perms, CreatePosts)
-                               : hasPermission(perms, SendMessages)
-                                 && (ctx.messageController.parentOf(channelNumber) != 0
-                                     || model::takesChat(ctx.messageController.channelType(channelNumber)));
-    if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post)) {
+    const bool topLevel = ctx.messageController.parentOf(channelNumber) == 0;
+    const model::ChannelType type = ctx.messageController.channelType(channelNumber);
+    const bool mayWrite = post      ? topLevel && type == model::ChannelType::Announcements && hasPermission(perms, CreatePosts)
+                        : forumPost ? topLevel && type == model::ChannelType::Forum && hasPermission(perms, CreatePosts)
+                                    : hasPermission(perms, SendMessages) && (!topLevel || model::takesChat(type));
+    if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post && !forumPost)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORBIDDEN"}});
         return;
+    }
+
+    // A forum post: tags the forum has, at least one when it has any, and a
+    // name for the thread its replies go in.
+    QStringList forumTags;
+    QString forumThreadName;
+    if (forumPost) {
+        const auto tags = model::forum::tagIdsFrom(obj.value("tags"), model::forum::kMaxTagsPerPost);
+        forumThreadName = cleanName(obj.value("threadName").toString());
+        if (!tags || !obj.value("threadName").isString() || forumThreadName.isEmpty()
+            || forumThreadName.size() > model::kThreadNameMax) {
+            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "INVALID_FORMAT"}});
+            return;
+        }
+        const auto settings = ctx.messageController.forumSettings(channelNumber);
+        const QStringList offered = settings ? settings->tagIds : QStringList();
+        for (const QString& tag : *tags)
+            if (!offered.contains(tag)) {
+                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "TAG_UNKNOWN"}});
+                return;
+            }
+        if (!offered.isEmpty() && tags->isEmpty()) {
+            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "TAGS_REQUIRED"}});
+            return;
+        }
+        forumTags = *tags;
     }
 
     // The files the message shows, by id only: their keys are inside the
@@ -453,10 +448,24 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
 
     Message msg(client.user.username(), content, channelId);
     if (post) msg.setKind(model::posts::kPost, QString());
+    if (forumPost) msg.setKind(model::forum::kForum, QString());
     msg.setUserId(authorId);
     msg.setAuthorRole(ctx.roles.topRole(authorId).name);
     msg.setMentionEveryone(mayPingAny);
     msg.setMentionRoles(mentionRoles);
+    if (forumPost) {
+        switch (ctx.messageController.createForumPost(msg, attachmentIds, forumTags, forumThreadName, nullptr)) {
+            case MessageController::ForumPostResult::Done:
+                break;
+            case MessageController::ForumPostResult::AttachmentInvalid:
+                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
+                break;
+            case MessageController::ForumPostResult::ThreadLimit:
+                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "THREAD_LIMIT"}});
+                break;
+        }
+        return;
+    }
     // Two sends can race for one upload; the loser is told, not stored.
     if (!ctx.messageController.handleClientMessage(msg, attachmentIds))
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
@@ -1285,6 +1294,13 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_MOVE)) return;
     if (!hasChannelPermission(ctx, requesterUserId, targetChannelId, ManageMessages)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    // Into a channel that takes plain messages, or a thread: never in among an
+    // announcements channel's posts or a forum's, where nothing shows them.
+    const uint64_t target = targetChannelId.toULongLong();
+    if (ctx.messageController.parentOf(target) == 0 && !model::takesChat(ctx.messageController.channelType(target))) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
         return;
     }

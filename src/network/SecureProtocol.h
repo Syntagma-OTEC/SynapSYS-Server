@@ -199,6 +199,30 @@
 #define MAGIC_POST_ARCHIVE_RESPONSE      0x10100004  // server -> client, {status, channelId, months: [{month: "yyyy-MM", count, firstId}], posters: [roleId]} or {error}
 #define MAGIC_RULES_UPDATE               0x20100001  // server -> all clients, {channelId, version, requiredVersion} (channelId "0" once there are none)
 
+// --- Forums (0x11) ---------------------------------------------------------------
+// A forum post is MAGIC_CHAT_SEND with kind "forum" at the top of a forum
+// channel, by those with Create Posts there: {content (sealed {title, body}),
+// channelId, kind, tags: [tagId] (at least one when the forum has tags, at
+// most 5), threadName (its title, for the thread its replies go in),
+// attachments?, mentionRoles?}. The thread starts with it, its author
+// following. A forum post's message carries "card": its state (model/Forum.h
+// PostState). Replies are messages in its thread. The forum's guidelines and
+// tag names are sealed under its key; tags are known to the server by id.
+#define MAGIC_FORUM_LIST                 0x00110001  // client -> server, View Channel: {channelId, sort: activity|newest|unanswered, tag?, query?, offset?}
+#define MAGIC_FORUM_LIST_RESPONSE        0x10110001  // server -> client, {status, channelId, sort, tag, query, offset, posts: [message], more, total, solved} or {channelId, error}
+#define MAGIC_FORUM_POST                 0x00110002  // client -> server, View Channel: {postId}
+#define MAGIC_FORUM_POST_RESPONSE        0x10110002  // server -> client, {status, post: message, thread: Thread, participants: [userId]} or {postId, error}
+#define MAGIC_FORUM_SOLVE                0x00110003  // client -> server, its author or Manage Messages: {postId, solutionId} ("0" reopens)
+#define MAGIC_FORUM_SOLVE_RESPONSE       0x10110003  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_TAGS                 0x00110004  // client -> server, its author or Manage Messages: {postId, tags: [tagId]}
+#define MAGIC_FORUM_TAGS_RESPONSE        0x10110004  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_SETTINGS_GET         0x00110005  // client -> server, View Channel: {channelId}
+#define MAGIC_FORUM_SETTINGS_GET_RESPONSE 0x10110005 // server -> client, {status, channelId, content ("" for none), tagIds, posts, solved} or {channelId, error}
+#define MAGIC_FORUM_SETTINGS_SAVE        0x00110006  // client -> server, Manage Channels: {channelId, content, tagIds}
+#define MAGIC_FORUM_SETTINGS_SAVE_RESPONSE 0x10110006 // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_FORUM_UPDATE               0x20110001  // server -> those who see the forum, {channelId, postId, card: PostState}
+#define MAGIC_FORUM_SETTINGS_UPDATE      0x20110002  // server -> those who see the forum, {channelId}: ask again
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server

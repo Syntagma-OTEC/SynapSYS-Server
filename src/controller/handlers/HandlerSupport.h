@@ -18,8 +18,11 @@
 #include "../../model/ServerContext.h"
 #include "src/model/Role.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+
+#include <vector>
 
 using synapsys::model::ServerContext;
 
@@ -323,4 +326,11 @@ namespace synapsys::controller {
      * @return true if it is within bounds.
      */
     bool isAcceptableChatContent(const QString& content);
+
+    /**
+     * @brief Messages as clients get them: each named by its author's name and top role as they are
+     *        now, and a card or a forum post with its state.
+     * @param viewer Who reads them, for what they answered on a card.
+     */
+    QJsonArray messagesToJson(ServerContext& ctx, std::vector<model::Message>& messages, uint64_t viewer);
 }

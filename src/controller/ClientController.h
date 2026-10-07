@@ -41,6 +41,7 @@
 #include "handlers/RoleHandler.h"
 #include "handlers/ThreadHandler.h"
 #include "handlers/CardHandler.h"
+#include "handlers/ForumHandler.h"
 #include "handlers/RulesHandler.h"
 
 #include <QByteArray>
@@ -306,6 +307,7 @@ private:
     ThreadHandler threads_;
     CardHandler cards_;
     RulesHandler rules_;
+    ForumHandler forum_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;
