@@ -480,6 +480,79 @@ namespace synapsys::controller {
          */
         DocsResult deleteDocPage(uint64_t pageId, int* removed);
 
+        // --- Lists (model/Lists.h) ---
+
+        /** @brief How a change to a list went. */
+        enum class ListResult {
+            Done,
+            NotFound,          ///< No such item, or not in a list.
+            ColumnInvalid,     ///< A column the list does not have.
+            LabelInvalid,      ///< A label the list does not have.
+            AssigneeInvalid,   ///< Somebody who cannot see the list, or nobody at all.
+            IndexInvalid,      ///< A checklist entry the item does not have.
+            TooMany            ///< The list has as many items as it may.
+        };
+
+        /** @return A list's columns, in order: its own, or the ones every list starts with. */
+        QStringList listColumns(uint64_t channelId);
+
+        /** @return A list's labels. */
+        QStringList listLabels(uint64_t channelId);
+
+        /** @return A list's items, each with whether @p viewer voted for it and how many comments it has. */
+        std::vector<model::lists::ItemInfo> listItems(uint64_t channelId, uint64_t viewer);
+
+        /** @return One item, its words and activity too if @p full, with whether @p viewer voted and its comments. */
+        std::optional<services::MessageDatabase::ListItemRecord> listItem(uint64_t id, bool full, uint64_t viewer);
+
+        /** @return A list's settings; see MessageDatabase::listSettings(). */
+        std::optional<services::MessageDatabase::ListSettingsRecord> listSettings(uint64_t channelId) {
+            return msgDb.listSettings(channelId);
+        }
+
+        /** @brief Adds an item at the end of its column, and tells whoever sees the list. */
+        ListResult createListItem(uint64_t channelId, const model::lists::ItemInfo& item, const QString& content, uint64_t by,
+                                  uint64_t* id);
+
+        /**
+         * @brief Changes an item, noting each change in its activity, and tells whoever sees the list.
+         * @param threadName A new name for its comments' thread, if it has one; empty to leave it.
+         */
+        ListResult editListItem(uint64_t id, const services::MessageDatabase::ListEdit& edit, const QString& threadName, uint64_t by);
+
+        /** @brief Moves an item to @p index in @p column, among what is there without it. */
+        ListResult moveListItem(uint64_t id, const QString& column, int index, uint64_t by);
+
+        /** @brief Marks one of an item's checklist entries done or not. */
+        ListResult checkListItem(uint64_t id, int index, bool done, uint64_t by);
+
+        /** @brief Gives or takes back @p userId's vote for an item. */
+        ListResult voteListItem(uint64_t id, uint64_t userId, bool on);
+
+        /** @brief Deletes an item with its comments. */
+        ListResult deleteListItem(uint64_t id);
+
+        /** @brief An item's comments' thread, made named @p name if it has none yet. */
+        ListResult listItemThread(uint64_t id, const QString& name, uint64_t by, uint64_t* threadId);
+
+        /**
+         * @brief Thread @p threadId is going: the item it held the comments of keeps on without it.
+         *
+         * Called before the thread is deleted, so nobody asking for the comments
+         * meanwhile is handed a thread that is about to go; the next to ask makes
+         * a new one.
+         */
+        void detachListThread(uint64_t threadId);
+
+        /**
+         * @brief Keeps a list's columns and labels. Items in a column it no longer has go to the end of its first;
+         *        a label it no longer has comes off its items.
+         */
+        void saveListSettings(uint64_t channelId, const services::MessageDatabase::ListSettingsRecord& settings, uint64_t by);
+
+        /** @return The lists: channels, not threads, of that kind. */
+        std::vector<uint64_t> listChannels();
+
         // --- Cards: polls and forms ---
 
         /**
@@ -693,6 +766,12 @@ namespace synapsys::controller {
         /** @brief Tells whoever sees its forum how a post now stands. */
         void broadcastForumState(const services::MessageDatabase::ForumPostRecord& post);
 
+        /** @brief Tells whoever sees a list what changed in it. */
+        void broadcastList(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        /** @brief Tells whoever sees a list how one of its items stands now. */
+        void broadcastListItem(uint64_t itemId);
+
         /** @brief Tells whoever sees a docs channel what changed in it. */
         void broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload);
 
@@ -739,6 +818,9 @@ namespace synapsys::controller {
             qint64 untilMs = 0;
         };
         QHash<uint64_t, DocLock> docLocks_;
+        /** @brief Held around every change to a list's columns and the order of its items. */
+        std::mutex listsMutex_;
+
         /** @brief Held only around docLocks_, never around the database: a connection ending takes it on the reactor. */
         mutable std::mutex docLocksMutex_;
         /** @brief Held around every change to a docs channel's tree and every save, so each sees the last. */

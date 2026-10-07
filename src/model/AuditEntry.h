@@ -104,6 +104,7 @@ namespace synapsys::model {
         inline const QString ChannelReorder  = QStringLiteral("channel.reorder");
         inline const QString ChannelRules    = QStringLiteral("channel.rules");
         inline const QString ChannelForum    = QStringLiteral("channel.forum");
+        inline const QString ChannelList     = QStringLiteral("channel.list");
         inline const QString ThreadRename    = QStringLiteral("thread.rename");
         inline const QString ThreadDelete    = QStringLiteral("thread.delete");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
@@ -119,6 +120,7 @@ namespace synapsys::model {
         inline const QString MessageUnpin      = QStringLiteral("message.unpin");
         inline const QString MessageCardClose  = QStringLiteral("message.card_close");
         inline const QString MessagePageDelete = QStringLiteral("message.page_delete");
+        inline const QString MessageItemDelete = QStringLiteral("message.item_delete");
         // Settings
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
         // Server emoji and stickers
@@ -136,10 +138,10 @@ namespace synapsys::model {
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
-            ChannelRules, ChannelForum, ThreadRename, ThreadDelete,
+            ChannelRules, ChannelForum, ChannelList, ThreadRename, ThreadDelete,
             OverwriteSet, OverwriteClear,
             InviteCreate, InviteRevoke,
-            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete,
+            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
             SettingsUpdate,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
         };

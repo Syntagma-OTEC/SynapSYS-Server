@@ -166,7 +166,11 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
     if (!hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
     // A forum post's replies go with the post, not on their own.
-    if (ctx.messageController.channelType(thread->channelId) == ChannelType::Forum) { fail("FORBIDDEN"); return; }
+    const ChannelType type = ctx.messageController.channelType(thread->channelId);
+    if (type == ChannelType::Forum) { fail("FORBIDDEN"); return; }
+
+    // A list item's comments may go; the item stays, and its next comment starts a new thread.
+    if (type == ChannelType::List) ctx.messageController.detachListThread(id);
 
     const auto gone = ctx.messageController.deleteThread(id);
     if (!gone) { fail("THREAD_NOT_FOUND"); return; }

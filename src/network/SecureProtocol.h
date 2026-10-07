@@ -254,6 +254,40 @@
                                                      //   "created"/"saved": page: PageInfo; "moved": places: [{id, parentId, position}];
                                                      //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy
 
+// --- Lists (0x13) ------------------------------------------------------------------
+// A list channel's items in its columns (model/Lists.h). An item's title is
+// sealed apart from its words (description and checklist); its column, label,
+// assignee, due date, done checklist entries and votes are not. Columns and
+// labels are the list's, sealed, known to the server by id; a list never set
+// up has the default columns. Items are added with Create Posts; changed,
+// moved, checked off and deleted by their creator or assignee, or Manage
+// Messages; voted for with Send Messages. An item's comments are a thread of
+// the list's, made with the first.
+#define MAGIC_LIST_GET                   0x00130001  // client -> server, View Channel: {channelId}
+#define MAGIC_LIST_GET_RESPONSE          0x10130001  // server -> client, {status, channelId, settings ("" for none), columnIds, labelIds, items: [ItemInfo]} or {channelId, error}
+#define MAGIC_LIST_ITEM                  0x00130002  // client -> server, View Channel: {itemId}
+#define MAGIC_LIST_ITEM_RESPONSE         0x10130002  // server -> client, {status, channelId, item: ItemInfo, content, activity: [Activity]} or {itemId, error}
+#define MAGIC_LIST_CREATE                0x00130003  // client -> server, Create Posts: {channelId, column, title, content, checks: [bool], label?, assignee?, due?}
+#define MAGIC_LIST_CREATE_RESPONSE       0x10130003  // server -> client, {status, channelId, itemId} or {channelId, error}
+#define MAGIC_LIST_EDIT                  0x00130004  // client -> server: {itemId, title?, content? and checks?, label? ("" none), assignee? ("0" none), due? ("" none), threadName?}
+#define MAGIC_LIST_EDIT_RESPONSE         0x10130004  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_MOVE                  0x00130005  // client -> server: {itemId, column, index}
+#define MAGIC_LIST_MOVE_RESPONSE         0x10130005  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_CHECK                 0x00130006  // client -> server: {itemId, index, done}
+#define MAGIC_LIST_CHECK_RESPONSE        0x10130006  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_VOTE                  0x00130007  // client -> server, Send Messages: {itemId, on}
+#define MAGIC_LIST_VOTE_RESPONSE         0x10130007  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_DELETE                0x00130008  // client -> server: {itemId}
+#define MAGIC_LIST_DELETE_RESPONSE       0x10130008  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_THREAD                0x00130009  // client -> server, Send Messages: {itemId, name}: its comments' thread, made if need be
+#define MAGIC_LIST_THREAD_RESPONSE       0x10130009  // server -> client, {status, itemId, threadId} or {itemId, error}
+#define MAGIC_LIST_SETTINGS_SAVE         0x0013000A  // client -> server, Manage Channels: {channelId, content, columnIds, labelIds}
+#define MAGIC_LIST_SETTINGS_SAVE_RESPONSE 0x1013000A // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_LIST_UPDATE                0x20130001  // server -> those who see the list, {channelId, change, ...}:
+                                                     //   "item": item: ItemInfo without "voted"; "deleted": itemId;
+                                                     //   "moved": places: [{id, column, position}]; "vote": itemId, votes, userId, on;
+                                                     //   "settings": ask again
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server

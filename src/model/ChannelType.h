@@ -86,7 +86,8 @@ namespace synapsys::model {
     /** @return Whether channels of kind @p t can be made now. */
     inline bool canCreateChannelType(ChannelType t) {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
-            || t == ChannelType::Docs || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
+            || t == ChannelType::List || t == ChannelType::Docs || t == ChannelType::Rules || t == ChannelType::Voice
+            || t == ChannelType::Streaming;
     }
 
     /**
@@ -118,13 +119,16 @@ namespace synapsys::model {
      * permissions are worked out to, and the rest of that stays.
      *
      * A docs channel keeps two of them: its pages carry files, and whoever
-     * manages messages there deletes pages that are not theirs.
+     * manages messages there deletes pages that are not theirs. A list keeps
+     * all but pinning: its items' comments are threads of its, which take
+     * what any thread takes, and voting is sending.
      */
     inline quint64 permissionsIn(ChannelType t, quint64 held) {
         if (holdsMessages(t)) return held;
 
         quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
         if (t == ChannelType::Docs) messaging &= ~(AttachFiles | ManageMessages);
+        if (t == ChannelType::List) messaging = PinMessages;
 
         return held & ~(messaging | Administrator);
     }

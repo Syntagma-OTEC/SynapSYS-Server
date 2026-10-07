@@ -76,6 +76,7 @@ ClientController::ClientController(
     rules_(context),
     forum_(context),
     docs_(context),
+    lists_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -267,6 +268,16 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DOCS_VERSION:            return MAGIC_DOCS_VERSION_RESPONSE;
         case MAGIC_DOCS_RESTORE:            return MAGIC_DOCS_RESTORE_RESPONSE;
         case MAGIC_DOCS_DELETE:             return MAGIC_DOCS_DELETE_RESPONSE;
+        case MAGIC_LIST_GET:                return MAGIC_LIST_GET_RESPONSE;
+        case MAGIC_LIST_ITEM:               return MAGIC_LIST_ITEM_RESPONSE;
+        case MAGIC_LIST_CREATE:             return MAGIC_LIST_CREATE_RESPONSE;
+        case MAGIC_LIST_EDIT:               return MAGIC_LIST_EDIT_RESPONSE;
+        case MAGIC_LIST_MOVE:               return MAGIC_LIST_MOVE_RESPONSE;
+        case MAGIC_LIST_CHECK:              return MAGIC_LIST_CHECK_RESPONSE;
+        case MAGIC_LIST_VOTE:               return MAGIC_LIST_VOTE_RESPONSE;
+        case MAGIC_LIST_DELETE:             return MAGIC_LIST_DELETE_RESPONSE;
+        case MAGIC_LIST_THREAD:             return MAGIC_LIST_THREAD_RESPONSE;
+        case MAGIC_LIST_SETTINGS_SAVE:      return MAGIC_LIST_SETTINGS_SAVE_RESPONSE;
         default:                            return 0;
     }
 }
@@ -406,6 +417,25 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_DOCS_CREATE:
         case MAGIC_DOCS_SAVE:
             return 1536 * KiB;
+
+        // Ids, a column, an index, a flag, a thread's name.
+        case MAGIC_LIST_GET:
+        case MAGIC_LIST_ITEM:
+        case MAGIC_LIST_MOVE:
+        case MAGIC_LIST_CHECK:
+        case MAGIC_LIST_VOTE:
+        case MAGIC_LIST_DELETE:
+        case MAGIC_LIST_THREAD:
+            return 4 * KiB;
+
+        // An item's sealed title and words at their longest, four bytes a character at worst, and its fields.
+        case MAGIC_LIST_CREATE:
+        case MAGIC_LIST_EDIT:
+            return 320 * KiB;
+
+        // A list's sealed columns and labels, and their ids.
+        case MAGIC_LIST_SETTINGS_SAVE:
+            return 96 * KiB;
 
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
         case MAGIC_ATTACH_CHUNK:
@@ -670,6 +700,16 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DOCS_VERSION:           docs_.handleVersion(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DOCS_RESTORE:           docs_.handleRestore(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DOCS_DELETE:            docs_.handleDelete(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_LIST_GET:               lists_.handleGet(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_LIST_ITEM:              lists_.handleItem(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_LIST_CREATE:            lists_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_LIST_EDIT:              lists_.handleEdit(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_LIST_MOVE:              lists_.handleMove(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_LIST_CHECK:             lists_.handleCheck(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_LIST_VOTE:              lists_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_LIST_DELETE:            lists_.handleDelete(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_LIST_THREAD:            lists_.handleThread(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_LIST_SETTINGS_SAVE:     lists_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;

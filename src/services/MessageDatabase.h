@@ -18,6 +18,7 @@
 #include <thread>
 #include "../model/ChannelType.h"
 #include "../model/Docs.h"
+#include "../model/Lists.h"
 #include "../model/Forum.h"
 #include "../model/Message.h"
 #include "../model/Thread.h"
@@ -698,6 +699,92 @@ namespace synapsys::services {
 
         /** @brief Pages and versions written by @p userId no longer name them. */
         void anonymizeDocs(uint64_t userId, uint64_t anonymousId);
+
+        // --- Lists (model/Lists.h) ---
+
+        /** @brief An item as kept: what the board knows of it, its channel, who voted, and when asked, its words and activity. */
+        struct ListItemRecord {
+            model::lists::ItemInfo info;
+            uint64_t channelId = 0;
+            QVector<quint64> voters;
+            QString content;
+            QVector<model::lists::Activity> activity;
+        };
+
+        /** @brief Where an item sits: its column, and its place in it. */
+        struct ListPlace {
+            uint64_t id = 0;
+            QString column;
+            int position = 0;
+        };
+
+        /** @return A list's items without their words or activity, in no particular order. */
+        std::vector<ListItemRecord> listItems(uint64_t channelId);
+
+        /** @return The item with @p id, its words and activity too if @p full; nothing for none. */
+        std::optional<ListItemRecord> listItem(uint64_t id, bool full);
+
+        /** @return The item whose comments are thread @p threadId; nothing for none. */
+        std::optional<ListItemRecord> listItemByThread(uint64_t threadId);
+
+        /** @brief Keeps a new item, its first activity saying it was made. */
+        void createListItem(const ListItemRecord& item);
+
+        /** @brief What an edit changes; what it leaves out stays as it is. */
+        struct ListEdit {
+            std::optional<QString> title;
+            std::optional<QString> content;
+            std::optional<QVector<bool>> checks;
+            std::optional<QString> label;
+            std::optional<uint64_t> assignee;
+            std::optional<QString> due;
+        };
+
+        /** @brief Changes an item and adds to its activity, newest first. @return false if it is gone. */
+        bool editListItem(uint64_t id, const ListEdit& edit, const QVector<model::lists::Activity>& activity);
+
+        /** @brief Moves items to these places; adds @p activity to @p logged's. */
+        void setListPlaces(const std::vector<ListPlace>& places, uint64_t logged, const QVector<model::lists::Activity>& activity);
+
+        /** @brief Marks one checklist entry done or not. @return false if the item or the entry is gone. */
+        bool setListCheck(uint64_t id, int index, bool done, const model::lists::Activity& activity);
+
+        /** @brief Adds or takes back one account's vote. @return The item's votes after; nothing if it is gone. */
+        std::optional<int> setListVote(uint64_t id, uint64_t userId, bool on);
+
+        /** @brief Gives an item its comments' thread, unless it has one. @return The thread it has after; 0 if it is gone. */
+        uint64_t setListThread(uint64_t id, uint64_t threadId);
+
+        /** @brief Lets go of thread @p threadId as an item's comments. @return The item it was; 0 for none. */
+        uint64_t clearListThread(uint64_t threadId);
+
+        /** @brief Deletes these items. */
+        void removeListItems(const std::vector<uint64_t>& ids);
+
+        /**
+         * @brief Deletes every item and the settings of these lists.
+         * @return Their items' comment threads.
+         */
+        std::vector<uint64_t> removeLists(const std::vector<uint64_t>& channelIds);
+
+        /** @brief A list's columns and labels as kept. */
+        struct ListSettingsRecord {
+            QString content;          ///< Sealed under the list's key; see model::lists::SettingsText.
+            QStringList columnIds;
+            QStringList labelIds;
+        };
+
+        /** @return A list's settings; nothing for one never set up. */
+        std::optional<ListSettingsRecord> listSettings(uint64_t channelId);
+
+        /** @brief Keeps a list's settings, and takes the labels it no longer has off its items. */
+        void saveListSettings(uint64_t channelId, const ListSettingsRecord& settings, uint64_t by);
+
+        /**
+         * @brief A deleted account in lists: nothing is assigned to it any more. With @p removeMetadata,
+         *        items and activity no longer name it, and its votes go, the counts with them.
+         */
+        void anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
     private:
         /** @brief How many messages a thread holds, withdrawn ones and notices left out. */

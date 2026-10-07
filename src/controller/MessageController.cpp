@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <sys/socket.h>
+#include <QDateTime>
 #include <QJsonArray>
 
 #include "src/utils/CoreUtils.h"
@@ -74,6 +75,7 @@ void MessageController::purgeOrphanedMessages() {
     msgDb.removeForums(orphans);
     const std::vector<uint64_t> pages = msgDb.removeDocs(orphans);
     attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
+    msgDb.removeLists(orphans);
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -485,6 +487,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     msgDb.removeForums(removedChannels);
     const std::vector<uint64_t> pages = msgDb.removeDocs(removedChannels);
     attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
+    msgDb.removeLists(removedChannels);
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
     {
@@ -567,7 +570,11 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
 
     // The threads the channel list shows them, under their channels; a forum's posts are in the forum.
     QHash<uint64_t, QJsonArray> threads;
-    for (const model::Thread& t : msgDb.threadsShownTo(userId, forumChannels())) threads[t.channelId].append(t.toJson());
+    // A forum's posts and a list's items keep their threads in their own place, not in the tree.
+    std::vector<uint64_t> apart = forumChannels();
+    const std::vector<uint64_t> listsApart = listChannels();
+    apart.insert(apart.end(), listsApart.begin(), listsApart.end());
+    for (const model::Thread& t : msgDb.threadsShownTo(userId, apart)) threads[t.channelId].append(t.toJson());
 
     // The overwrite tables are for whoever may change them; to everyone
     // else they are a map of who is kept out of what.
@@ -795,6 +802,9 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
 
     // Pages are everyone's work and stay; they no longer say who wrote them.
     if (removeMetadata) msgDb.anonymizeDocs(userId, anonymous);
+
+    // Nothing in a list is theirs to do any more; with their metadata, nothing names them or counts their votes.
+    msgDb.anonymizeLists(userId, anonymous, removeMetadata);
     return purge.channels;
 }
 
@@ -1389,4 +1399,281 @@ void MessageController::broadcastDocs(uint64_t channelId, const QString& change,
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;
     broadcastToChannel(payload, MAGIC_DOCS_UPDATE, channelId);
+}
+
+// --- Lists ---
+
+namespace {
+    namespace lists = synapsys::model::lists;
+
+    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+
+    lists::Activity activity(uint64_t by, const QString& kind, const QString& from = {}, const QString& to = {}) {
+        lists::Activity a;
+        a.atMs = nowMs();
+        a.by = by;
+        a.kind = kind;
+        a.from = from;
+        a.to = to;
+        return a;
+    }
+}
+
+QStringList MessageController::listColumns(uint64_t channelId) {
+    const auto settings = msgDb.listSettings(channelId);
+    return settings && !settings->columnIds.isEmpty() ? settings->columnIds : lists::defaultColumnIds();
+}
+
+QStringList MessageController::listLabels(uint64_t channelId) {
+    const auto settings = msgDb.listSettings(channelId);
+    return settings ? settings->labelIds : QStringList();
+}
+
+std::vector<lists::ItemInfo> MessageController::listItems(uint64_t channelId, uint64_t viewer) {
+    std::vector<services::MessageDatabase::ListItemRecord> records = msgDb.listItems(channelId);
+
+    // How many comments each has, in one look at their threads.
+    std::vector<uint64_t> threads;
+    for (const auto& r : records)
+        if (r.info.threadId != 0) threads.push_back(r.info.threadId);
+    QHash<uint64_t, int> comments;
+    for (const model::Thread& t : msgDb.threadsByIds(channelId, threads)) comments.insert(t.id, t.messageCount);
+
+    std::vector<lists::ItemInfo> items;
+    items.reserve(records.size());
+    for (auto& r : records) {
+        r.info.voted = r.voters.contains(viewer);
+        r.info.comments = comments.value(r.info.threadId);
+        items.push_back(std::move(r.info));
+    }
+    return items;
+}
+
+std::optional<services::MessageDatabase::ListItemRecord> MessageController::listItem(uint64_t id, bool full, uint64_t viewer) {
+    auto item = msgDb.listItem(id, full);
+    if (!item) return item;
+
+    item->info.voted = item->voters.contains(viewer);
+    if (item->info.threadId != 0)
+        if (const auto t = msgDb.thread(item->info.threadId)) item->info.comments = t->messageCount;
+    return item;
+}
+
+MessageController::ListResult MessageController::createListItem(uint64_t channelId, const lists::ItemInfo& item,
+                                                                 const QString& content, uint64_t by, uint64_t* id) {
+    if (!item.label.isEmpty() && !listLabels(channelId).contains(item.label)) return ListResult::LabelInvalid;
+    if (item.assignee != 0 && !canView(item.assignee, channelId)) return ListResult::AssigneeInvalid;
+
+    std::unique_lock<std::mutex> lock(listsMutex_);
+    if (!listColumns(channelId).contains(item.column)) return ListResult::ColumnInvalid;
+
+    const std::vector<services::MessageDatabase::ListItemRecord> existing = msgDb.listItems(channelId);
+    if (static_cast<int>(existing.size()) >= lists::kMaxItems) return ListResult::TooMany;
+
+    // At the end of its column.
+    int position = 0;
+    for (const auto& r : existing)
+        if (r.info.column == item.column) position = std::max(position, r.info.position + 1);
+
+    services::MessageDatabase::ListItemRecord record;
+    record.info = item;
+    record.info.id = generateSnowflake();
+    record.info.position = position;
+    record.info.createdBy = by;
+    record.channelId = channelId;
+    record.content = content;
+    record.activity = { activity(by, QStringLiteral("created"), QString(), item.column) };
+    msgDb.createListItem(record);
+    lock.unlock();
+
+    if (id) *id = record.info.id;
+    broadcastListItem(record.info.id);
+    return ListResult::Done;
+}
+
+MessageController::ListResult MessageController::editListItem(uint64_t id, const services::MessageDatabase::ListEdit& edit,
+                                                               const QString& threadName, uint64_t by) {
+    const auto before = msgDb.listItem(id, false);
+    if (!before) return ListResult::NotFound;
+    const uint64_t channelId = before->channelId;
+
+    if (edit.label && !edit.label->isEmpty() && !listLabels(channelId).contains(*edit.label)) return ListResult::LabelInvalid;
+    if (edit.assignee && *edit.assignee != 0 && !canView(*edit.assignee, channelId)) return ListResult::AssigneeInvalid;
+    if (edit.checks && edit.checks->size() > lists::kMaxChecklist) return ListResult::IndexInvalid;
+
+    // Each change that means something to its readers, in its activity.
+    QVector<lists::Activity> logged;
+    if (edit.title || edit.content) logged << activity(by, QStringLiteral("edited"));
+    if (edit.assignee && *edit.assignee != before->info.assignee)
+        logged << activity(by, QStringLiteral("assigned"), QString(), QString::number(*edit.assignee));
+    if (edit.due && *edit.due != before->info.due) logged << activity(by, QStringLiteral("due"), QString(), *edit.due);
+    if (edit.label && *edit.label != before->info.label) logged << activity(by, QStringLiteral("label"), QString(), *edit.label);
+
+    if (!msgDb.editListItem(id, edit, logged)) return ListResult::NotFound;
+
+    // Its comments are named for it.
+    if (!threadName.isEmpty() && before->info.threadId != 0 && renameThread(before->info.threadId, threadName))
+        if (const auto t = msgDb.thread(before->info.threadId)) broadcastThread(*t, QStringLiteral("updated"));
+
+    broadcastListItem(id);
+    return ListResult::Done;
+}
+
+MessageController::ListResult MessageController::moveListItem(uint64_t id, const QString& column, int index, uint64_t by) {
+    std::unique_lock<std::mutex> lock(listsMutex_);
+
+    const auto item = msgDb.listItem(id, false);
+    if (!item) return ListResult::NotFound;
+    const uint64_t channelId = item->channelId;
+    if (!listColumns(channelId).contains(column)) return ListResult::ColumnInvalid;
+
+    // Each column in order, without the item; then the item where it goes; both numbered again from 0.
+    QHash<QString, QVector<services::MessageDatabase::ListItemRecord>> byColumn;
+    for (auto& r : msgDb.listItems(channelId))
+        if (r.info.id != id) byColumn[r.info.column].append(std::move(r));
+    for (auto it = byColumn.begin(); it != byColumn.end(); ++it)
+        std::sort(it->begin(), it->end(), [](const auto& a, const auto& b) {
+            return a.info.position != b.info.position ? a.info.position < b.info.position : a.info.id < b.info.id;
+        });
+
+    QVector<services::MessageDatabase::ListItemRecord>& into = byColumn[column];
+    into.insert(std::clamp(index, 0, static_cast<int>(into.size())), *item);
+
+    std::vector<services::MessageDatabase::ListPlace> changed;
+    QJsonArray places;
+    const QString from = item->info.column;
+    for (const QString& row : { from, column }) {
+        const auto& entries = byColumn.value(row);
+        for (int i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
+            if (e.info.column == row && e.info.position == i && e.info.id != id) continue;
+
+            changed.push_back({ e.info.id, row, i });
+            places.append(QJsonObject{ {"id", QString::number(e.info.id)}, {"column", row}, {"position", i} });
+        }
+        if (from == column) break;
+    }
+
+    QVector<lists::Activity> logged;
+    if (from != column) logged << activity(by, QStringLiteral("moved"), from, column);
+    msgDb.setListPlaces(changed, id, logged);
+    lock.unlock();
+
+    broadcastList(channelId, QStringLiteral("moved"), QJsonObject{ {"places", places} });
+    return ListResult::Done;
+}
+
+MessageController::ListResult MessageController::checkListItem(uint64_t id, int index, bool done, uint64_t by) {
+    if (!msgDb.setListCheck(id, index, done, activity(by, done ? QStringLiteral("checked") : QStringLiteral("unchecked"),
+                                                      QString(), QString::number(index))))
+        return msgDb.listItem(id, false) ? ListResult::IndexInvalid : ListResult::NotFound;
+
+    broadcastListItem(id);
+    return ListResult::Done;
+}
+
+MessageController::ListResult MessageController::voteListItem(uint64_t id, uint64_t userId, bool on) {
+    const auto item = msgDb.listItem(id, false);
+    if (!item) return ListResult::NotFound;
+
+    const auto votes = msgDb.setListVote(id, userId, on);
+    if (!votes) return ListResult::NotFound;
+    const uint64_t channelId = item->channelId;
+
+    broadcastList(channelId, QStringLiteral("vote"), QJsonObject{ {"itemId", QString::number(id)}, {"votes", *votes},
+                                                                  {"userId", QString::number(userId)}, {"on", on} });
+    return ListResult::Done;
+}
+
+MessageController::ListResult MessageController::deleteListItem(uint64_t id) {
+    const auto item = msgDb.listItem(id, false);
+    if (!item) return ListResult::NotFound;
+
+    msgDb.removeListItems({ id });
+
+    // Its comments go with it.
+    if (item->info.threadId != 0 && deleteThread(item->info.threadId))
+        broadcastThreadDeleted(item->info.threadId, item->channelId);
+
+    broadcastList(item->channelId, QStringLiteral("deleted"), QJsonObject{ {"itemId", QString::number(id)} });
+    return ListResult::Done;
+}
+
+MessageController::ListResult MessageController::listItemThread(uint64_t id, const QString& name, uint64_t by, uint64_t* threadId) {
+    const auto item = msgDb.listItem(id, false);
+    if (!item) return ListResult::NotFound;
+
+    if (item->info.threadId != 0) {
+        if (threadId) *threadId = item->info.threadId;
+        return ListResult::Done;
+    }
+
+    model::Thread made;
+    if (createThread(item->channelId, name, 0, by, &made) != services::MessageDatabase::ThreadStart::Done) return ListResult::TooMany;
+
+    // Two asking at once: the first to give the item its thread wins, and the other's goes again.
+    const uint64_t kept = msgDb.setListThread(id, made.id);
+    if (kept != made.id) {
+        deleteThread(made.id);
+        if (kept == 0) return ListResult::NotFound;
+    } else {
+        broadcastThread(made, QStringLiteral("created"));
+        broadcastListItem(id);
+    }
+
+    if (threadId) *threadId = kept;
+    return ListResult::Done;
+}
+
+void MessageController::detachListThread(uint64_t threadId) {
+    const uint64_t item = msgDb.clearListThread(threadId);
+    if (item != 0) broadcastListItem(item);
+}
+
+void MessageController::saveListSettings(uint64_t channelId, const services::MessageDatabase::ListSettingsRecord& settings, uint64_t by) {
+    std::unique_lock<std::mutex> lock(listsMutex_);
+    msgDb.saveListSettings(channelId, settings, by);
+
+    // What sat in a column that is gone, at the end of the first, in the order it was in.
+    const QString first = settings.columnIds.value(0);
+    std::vector<services::MessageDatabase::ListItemRecord> items = msgDb.listItems(channelId);
+    int end = 0;
+    for (const auto& r : items)
+        if (r.info.column == first) end = std::max(end, r.info.position + 1);
+
+    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+        return a.info.column != b.info.column ? a.info.column < b.info.column
+             : a.info.position != b.info.position ? a.info.position < b.info.position : a.info.id < b.info.id;
+    });
+    std::vector<services::MessageDatabase::ListPlace> moved;
+    for (const auto& r : items)
+        if (!settings.columnIds.contains(r.info.column)) moved.push_back({ r.info.id, first, end++ });
+    msgDb.setListPlaces(moved, 0, {});
+    lock.unlock();
+
+    broadcastList(channelId, QStringLiteral("settings"), QJsonObject{});
+}
+
+std::vector<uint64_t> MessageController::listChannels() {
+    std::vector<uint64_t> out;
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
+        if (it->type == model::ChannelType::List && it->parent == 0) out.push_back(it.key());
+    return out;
+}
+
+void MessageController::broadcastList(uint64_t channelId, const QString& change, QJsonObject payload) {
+    payload["channelId"] = QString::number(channelId);
+    payload["change"] = change;
+    broadcastToChannel(payload, MAGIC_LIST_UPDATE, channelId);
+}
+
+void MessageController::broadcastListItem(uint64_t itemId) {
+    const auto item = listItem(itemId, false, 0);
+    if (!item) return;
+
+    // Whether each reader voted is theirs to know: it is left out, and kept from what they had.
+    QJsonObject info = item->info.toJson();
+    info.remove(QStringLiteral("voted"));
+    broadcastList(item->channelId, QStringLiteral("item"), QJsonObject{ {"item", info} });
 }
