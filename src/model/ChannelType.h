@@ -121,18 +121,48 @@ namespace synapsys::model {
      * what it allows is already spelled out bit by bit in what a channel's
      * permissions are worked out to, and the rest of that stays.
      *
-     * A docs channel keeps two of them: its pages carry files, and whoever
-     * manages messages there deletes pages that are not theirs. A list keeps
+     * A docs channel keeps attaching: its pages carry files. A list keeps
      * all but pinning: its items' comments are threads of its, which take
-     * what any thread takes, and voting is sending.
+     * what any thread takes, and voting is sending. A calendar and a
+     * scheduling channel keep sending: answering an event, and saying when
+     * one is free, are what it is there.
      */
     inline quint64 permissionsIn(ChannelType t, quint64 held) {
         if (holdsMessages(t)) return held;
 
         quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
-        if (t == ChannelType::Docs) messaging &= ~(AttachFiles | ManageMessages);
+        if (t == ChannelType::Docs) messaging &= ~AttachFiles;
         if (t == ChannelType::List) messaging = PinMessages;
+        if (t == ChannelType::Calendar || t == ChannelType::Scheduling) messaging &= ~SendMessages;
 
         return held & ~(messaging | Administrator);
+    }
+
+    /** @return What starting an item takes in a channel of kind @p t; 0 for a kind that holds none. */
+    inline quint64 createPermission(ChannelType t) {
+        switch (t) {
+            case ChannelType::Announcements: return CreateAnnouncements;
+            case ChannelType::Forum:         return CreateForumPosts;
+            case ChannelType::List:          return CreateListItems;
+            case ChannelType::Docs:          return CreatePages;
+            case ChannelType::Media:         return CreateMedia;
+            case ChannelType::Calendar:
+            case ChannelType::Scheduling:    return CreateEvents;
+            default:                         return 0;
+        }
+    }
+
+    /** @return What changing, deleting or settling other people's items takes in a channel of kind @p t; 0 for none. */
+    inline quint64 managePermission(ChannelType t) {
+        switch (t) {
+            case ChannelType::Announcements: return ManageAnnouncements;
+            case ChannelType::Forum:         return ManageForumPosts;
+            case ChannelType::List:          return ManageListItems;
+            case ChannelType::Docs:          return ManagePages;
+            case ChannelType::Media:         return ManageMedia;
+            case ChannelType::Calendar:
+            case ChannelType::Scheduling:    return ManageEvents;
+            default:                         return 0;
+        }
     }
 }

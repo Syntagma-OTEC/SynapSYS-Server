@@ -713,6 +713,9 @@ namespace synapsys::controller {
          */
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
+        /** @return What a message is; see MessageDatabase::getMessageKind(). */
+        QString getMessageKind(const QString& messageId);
+
         /**
          * @brief Tells every client a batch of messages was deleted.
          * @param payload Body to send, naming the channel.

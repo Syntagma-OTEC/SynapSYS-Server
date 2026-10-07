@@ -302,11 +302,34 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                20,
+                "each kind of content its own permissions",
+                {
+                    // Bit 22, Create posts, gave way to a Create and a Manage
+                    // permission per kind of content (Role.h), which nobody
+                    // holds until given. Clearing a bit is safe to repeat.
+                    R"SQL(
+                        UPDATE roles SET permissions = permissions & ~CAST(4194304 AS UNSIGNED)
+                    )SQL",
+                    R"SQL(
+                        UPDATE permission_overwrites
+                        SET allow_bits = allow_bits & ~CAST(4194304 AS UNSIGNED),
+                            deny_bits  = deny_bits  & ~CAST(4194304 AS UNSIGNED)
+                    )SQL",
+                    // The seeded Moderator, who managed everyone's messages, manages
+                    // each kind of content too (bits 24, 26, 28, 30, 32, 34).
+                    R"SQL(
+                        UPDATE roles SET permissions = permissions | 22900899840 WHERE role_id = 4
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     20,
+            //     21,
             //     "short description",
             //     {
             //         R"SQL(

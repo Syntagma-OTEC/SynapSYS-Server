@@ -344,4 +344,15 @@ namespace synapsys::controller {
      * @return Their ids.
      */
     QJsonArray rolesAllowedIn(ServerContext& ctx, uint64_t channel, model::Permission wanted);
+
+    /**
+     * @return What deleting someone else's message of @p kind takes: an announcement's,
+     *         a forum post's or a media item's kind's Manage permission; Manage Messages for any other.
+     */
+    inline model::Permission moderationFor(const QString& kind) {
+        if (kind == QLatin1String("post"))  return model::ManageAnnouncements;
+        if (kind == QLatin1String("forum")) return model::ManageForumPosts;
+        if (kind == QLatin1String("media")) return model::ManageMedia;
+        return model::ManageMessages;
+    }
 }

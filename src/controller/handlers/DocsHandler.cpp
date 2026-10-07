@@ -121,7 +121,7 @@ void DocsHandler::handleList(const std::string& message, SocketType clientSocket
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_LIST_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"pages", pages},
-        {"editors", rolesAllowedIn(ctx, channel, CreatePosts)}
+        {"editors", rolesAllowedIn(ctx, channel, CreatePages)}
     });
 }
 
@@ -180,7 +180,7 @@ void DocsHandler::handleCreate(const std::string& message, SocketType clientSock
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(perms, CreatePosts)) { fail("FORBIDDEN"); return; }
+    if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
 
     uint64_t pageId = 0;
@@ -216,7 +216,7 @@ void DocsHandler::handleSave(const std::string& message, SocketType clientSocket
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(perms, CreatePosts)) { fail("FORBIDDEN"); return; }
+    if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
 
     int version = 0;
@@ -253,7 +253,7 @@ void DocsHandler::handleLock(const std::string& message, SocketType clientSocket
     // Letting go needs no right: whoever lost theirs since still gives the page back.
     if (on) {
         if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-        if (!hasPermission(perms, CreatePosts)) { fail("FORBIDDEN"); return; }
+        if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     }
 
     uint64_t lockedBy = 0;
@@ -286,7 +286,7 @@ void DocsHandler::handleMove(const std::string& message, SocketType clientSocket
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(perms, CreatePosts)) { fail("FORBIDDEN"); return; }
+    if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
 
     const DocsResult result = ctx.messageController.moveDocPage(pageId, *parent, index);
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
@@ -377,7 +377,7 @@ void DocsHandler::handleRestore(const std::string& message, SocketType clientSoc
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(perms, CreatePosts)) { fail("FORBIDDEN"); return; }
+    if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
 
     int newVersion = 0;
     const DocsResult result = ctx.messageController.restoreDocPage(pageId, version, baseVersion, userId, clientSocket, &newVersion);
@@ -406,9 +406,9 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
     const quint64 perms = page && isDocs(ctx, page->channelId) ? channelPermissions(ctx, userId, QString::number(page->channelId)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
 
-    // Its creator, while they still write here; or whoever manages messages here.
-    const bool creator = page->info.createdBy == userId && hasPermission(perms, CreatePosts);
-    const bool moderator = hasPermission(perms, ManageMessages);
+    // Its creator, while they still write here; or whoever manages pages here.
+    const bool creator = page->info.createdBy == userId && hasPermission(perms, CreatePages);
+    const bool moderator = hasPermission(perms, ManagePages);
     if (!creator && !moderator) { fail("FORBIDDEN"); return; }
 
     int removed = 0;

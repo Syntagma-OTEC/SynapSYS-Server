@@ -128,7 +128,7 @@ void RulesHandler::handleArchive(const std::string& message, SocketType clientSo
         return;
     }
     // Who may post here.
-    const QJsonArray posters = rolesAllowedIn(ctx, channel, CreatePosts);
+    const QJsonArray posters = rolesAllowedIn(ctx, channel, CreateAnnouncements);
     secureLayer->sendSecure(clientSocket, MAGIC_POST_ARCHIVE_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"months", ctx.messageController.postArchive(channel)},
         {"posters", posters}

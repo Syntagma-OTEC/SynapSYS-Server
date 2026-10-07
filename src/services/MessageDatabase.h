@@ -362,6 +362,9 @@ namespace synapsys::services {
          */
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
+        /** @return What a message is: empty for one written, or its kind ("post", "forum", "media", a card's, a notice's). */
+        QString getMessageKind(const QString& messageId);
+
         /**
          * @brief Finds which channel a message belongs to.
          * @param messageId The message to look up.

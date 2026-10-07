@@ -553,6 +553,20 @@ uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
     });
 }
 
+QString MessageDatabase::getMessageKind(const QString& messageId) {
+    int64_t msgId = 0;
+    if (!parseId(messageId, msgId)) return {};
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("kind", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto doc = coll.find_one(make_document(kvp("_id", asB64(msgId))).view(), opts);
+        return doc ? getStr(doc->view(), "kind") : QString();
+    });
+}
+
 bool MessageDatabase::editMessage(const QString& messageId, const QString& newContent, uint64_t authorUserId) {
     int64_t msgId = 0;
     if (!parseId(messageId, msgId)) return false;

@@ -167,7 +167,7 @@ void ForumHandler::handleSolve(const std::string& message, SocketType clientSock
     if (!post || !hasPermission(perms, ViewChannel)) { fail("POST_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(actorId)) { fail("RULES_NOT_AGREED"); return; }
     // Its author, who knows what solved it; or whoever manages messages there.
-    if (post->authorId != actorId && !hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
+    if (post->authorId != actorId && !hasPermission(perms, ManageForumPosts)) { fail("FORBIDDEN"); return; }
 
     uint64_t solvedBy = 0;
     if (!reopen) {
@@ -199,7 +199,7 @@ void ForumHandler::handleTags(const std::string& message, SocketType clientSocke
     const quint64 perms = post ? channelPermissions(ctx, actorId, QString::number(post->channelId)) : 0;
     if (!post || !hasPermission(perms, ViewChannel)) { fail("POST_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(actorId)) { fail("RULES_NOT_AGREED"); return; }
-    if (post->authorId != actorId && !hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
+    if (post->authorId != actorId && !hasPermission(perms, ManageForumPosts)) { fail("FORBIDDEN"); return; }
 
     // Tags the forum has, at least one of them when it has any.
     const QStringList offered = offeredTags(ctx, post->channelId);

@@ -102,10 +102,10 @@ namespace {
         }
         a.perms = channelPermissions(ctx, userId, QString::number(a.item->channelId));
 
-        // Its maker or the one it is assigned to, while they write here; or whoever manages messages here.
+        // Its maker or the one it is assigned to, while they write here; or whoever manages list items here.
         const bool own = a.item->info.createdBy == userId || a.item->info.assignee == userId;
-        const bool writes = hasPermission(a.perms, CreatePosts) || hasPermission(a.perms, SendMessages);
-        a.mayChange = hasPermission(a.perms, ManageMessages) || (own && writes);
+        const bool writes = hasPermission(a.perms, CreateListItems) || hasPermission(a.perms, SendMessages);
+        a.mayChange = hasPermission(a.perms, ManageListItems) || (own && writes);
         return a;
     }
 }
@@ -200,7 +200,7 @@ void ListsHandler::handleCreate(const std::string& message, SocketType clientSoc
     const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
-    if (!hasPermission(perms, CreatePosts)) { fail("FORBIDDEN"); return; }
+    if (!hasPermission(perms, CreateListItems)) { fail("FORBIDDEN"); return; }
 
     lists::ItemInfo item;
     item.column = column;

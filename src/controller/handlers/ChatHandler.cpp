@@ -377,9 +377,9 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     const uint64_t channelNumber = channelId.toULongLong();
     const bool topLevel = ctx.messageController.parentOf(channelNumber) == 0;
     const model::ChannelType type = ctx.messageController.channelType(channelNumber);
-    const bool mayWrite = post      ? topLevel && type == model::ChannelType::Announcements && hasPermission(perms, CreatePosts)
-                        : forumPost ? topLevel && type == model::ChannelType::Forum && hasPermission(perms, CreatePosts)
-                        : mediaItem ? topLevel && type == model::ChannelType::Media && hasPermission(perms, CreatePosts)
+    const bool mayWrite = post      ? topLevel && type == model::ChannelType::Announcements && hasPermission(perms, CreateAnnouncements)
+                        : forumPost ? topLevel && type == model::ChannelType::Forum && hasPermission(perms, CreateForumPosts)
+                        : mediaItem ? topLevel && type == model::ChannelType::Media && hasPermission(perms, CreateMedia)
                                     : hasPermission(perms, SendMessages) && (!topLevel || model::takesChat(type));
     if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post && !forumPost && !mediaItem)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORBIDDEN"}});
@@ -910,11 +910,12 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     const QString actualChannel = ctx.messageController.getChannelIdForMessage(messageId);
 
     // Your own, anywhere you can still see; anyone else's, only where you
-    // may manage messages. Identity comes from the connection, authority
-    // from the role service.
+    // may manage messages, or the kind of item it is. Identity comes from
+    // the connection, authority from the role service.
     const bool isOwnMessage = (authorUserId == requesterUserId);
     const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
-    if (!hasPermission(perms, ViewChannel) || (!isOwnMessage && !hasPermission(perms, ManageMessages))
+    const model::Permission moderates = isOwnMessage ? ManageMessages : moderationFor(ctx.messageController.getMessageKind(messageId));
+    if (!hasPermission(perms, ViewChannel) || (!isOwnMessage && !hasPermission(perms, moderates))
         || !mayModerateAuthor(ctx, requesterUserId, authorUserId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
         return;
@@ -1270,7 +1271,8 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
         if (channel.isEmpty()) continue;
         const quint64 perms = permsIn(channel);
         if (!hasPermission(perms, ViewChannel)) continue;
-        if (authorUserId != requesterUserId && !hasPermission(perms, ManageMessages)) continue;
+        if (authorUserId != requesterUserId
+            && !hasPermission(perms, moderationFor(ctx.messageController.getMessageKind(messageId)))) continue;
         if (!mayModerateAuthor(ctx, requesterUserId, authorUserId)) continue;
 
         if (ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {

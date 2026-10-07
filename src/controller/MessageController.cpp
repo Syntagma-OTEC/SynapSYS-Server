@@ -377,13 +377,6 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
     }
     uint64_t newId = msgDb.createChannel(catId, name.toStdString(), type);
     mappings[clientId] = newId;
-    // Announcements are posted, and pages written, by those let to: nobody, until someone is.
-    if ((type == model::ChannelType::Announcements || type == model::ChannelType::Docs) && roles_) {
-        model::Overwrite everyone;
-        everyone.roleId = model::kEveryoneRoleId;
-        everyone.deny = model::CreatePosts;
-        roles_->setOverwrite(newId, false, everyone);
-    }
     note(done, model::audit::ChannelCreate, model::AuditTarget::Channel, newId,
          { {"name", name}, {"type", model::channelTypeKey(type)},
            {"inCategory", itemRef(catId, msgDb.itemName(catId, true))} });
@@ -852,6 +845,10 @@ uint64_t MessageController::getMessageAuthorUserId(const QString& messageId) {
     return msgDb.getMessageAuthorUserId(messageId);
 }
 
+QString MessageController::getMessageKind(const QString& messageId) {
+    return msgDb.getMessageKind(messageId);
+}
+
 void MessageController::broadcastBulkDelete(const QJsonObject& payload) {
     broadcastToChannel(payload, MAGIC_MSG_BULK_DELETE_BROADCAST, payload["channelId"].toString().toULongLong());
 }
@@ -925,7 +922,7 @@ bool MessageController::mustAgreeToRules(uint64_t userId) {
 }
 
 quint64 MessageController::gatedByRules(uint64_t userId, quint64 permissions) {
-    constexpr quint64 writes = model::SendMessages | model::AttachFiles | model::MentionEveryone | model::CreatePosts;
+    constexpr quint64 writes = model::SendMessages | model::AttachFiles | model::MentionEveryone | model::kContentPermissions;
     if (!(permissions & writes) || !mustAgreeToRules(userId)) return permissions;
     return permissions & ~(writes | model::Administrator);
 }
