@@ -158,7 +158,6 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
                              [this] { return !available_.empty(); }))
                 break;
 
-
             if (steady_clock::now() - started >= seconds(kAcquireTimeoutSeconds)) {
                 --waiting_;
                 throw PoolTimeout(
@@ -275,6 +274,7 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
                   << " or later). Create a new database for it.\n";
         return false;
     }
+
     int applied = 0;
 
     for (const Migration &migration: schemaMigrations()) {
@@ -388,10 +388,12 @@ bool UserDatabase::insertUser(const User &user) {
     query.bindValue(":profile_picture", user.profilePicture());
     query.bindValue(":profile_picture_hash", user.profilePictureHash());
     query.bindValue(":password", user.hashedPassword());
+
     if (!synapsys::auth::isLoginSalt(user.loginSalt())) {
         qWarning() << "insertUser: refusing an account without a login salt";
         return false;
     }
+
     query.bindValue(":login_salt", user.loginSalt().toLower());
     query.bindValue(
         ":created_at",
@@ -653,10 +655,8 @@ std::vector<User> UserDatabase::getUsers() {
             query.value("profile_picture_hash").toString()
         );
 
-
         user.setBio(openColumn(query, "bio"));
         user.setCustomStatus(openColumn(query, "custom_status"));
-
 
         user.setBannerHash(query.value("banner_hash").toString());
 
@@ -753,6 +753,7 @@ bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
         db.rollback();
         return false;
     }
+
     return commitTransaction(db, "deleteUser");
 }
 
@@ -771,11 +772,13 @@ bool UserDatabase::usernameLooksTaken(const QString& username, uint64_t exceptUs
     )SQL");
     query.bindValue(":skeleton", skeletonIndex(username));
     query.bindValue(":except", QVariant::fromValue<quint64>(exceptUserId));
+
     if (!query.exec()) {
         qWarning() << "usernameLooksTaken failed:" << query.lastError().text();
         // Refused rather than let through: a name that cannot be checked is not free.
         return true;
     }
+
     return query.next();
 }
 
@@ -972,10 +975,12 @@ QString UserDatabase::loginSaltFor(const QString& username) {
         LIMIT 1
     )SQL");
     query.bindValue(":idx", index);
+
     if (!query.exec()) {
         qWarning() << "loginSaltFor failed:" << query.lastError().text();
         return answer;
     }
+
     if (!query.next()) return answer;
     const QString stored = query.value("login_salt").toString();
     return synapsys::auth::isLoginSalt(stored) ? stored.toLower() : answer;
@@ -985,6 +990,7 @@ QString UserDatabase::backupCodeDigest(const QString& verifierHex) {
     if (verifierHex.size() != 2 * synapsys::auth::kCredentialBytes) return {};
     for (const QChar c : verifierHex)
         if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return {};
+
     const QByteArray raw = QByteArray::fromHex(verifierHex.toLatin1());
     unsigned char digest[32];
     crypto_generichash(digest, sizeof(digest), reinterpret_cast<const unsigned char*>(raw.constData()),
@@ -1021,6 +1027,7 @@ namespace {
 
 bool UserDatabase::consumeBackupEntry(const QString& accountId, const QString& entry) {
     if (entry.isEmpty()) return false;
+
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
@@ -1106,6 +1113,7 @@ bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifi
         qWarning() << "replaceBackupCodes: update failed:" << update.lastError().text();
         return false;
     }
+
     // 0 means the user id matched nothing active: fresh codes are never the
     // same JSON as the stored ones.
     if (update.numRowsAffected() != 1) {
@@ -1144,11 +1152,13 @@ bool UserDatabase::provisionRecovery(uint64_t userId, const QString &publicKeyHe
         db.rollback();
         return false;
     }
+
     return commitTransaction(db, "provisionRecovery");
 }
 
 bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, const QString &saltHex) {
     if (!synapsys::auth::isLoginSalt(saltHex) || newHash.isEmpty()) return false;
+
     auto guard = acquire();
     QSqlQuery update(guard.db());
     update.prepare(R"SQL(
@@ -1159,13 +1169,16 @@ bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, cons
         WHERE user_id = :user_id
           AND is_active = 1
     )SQL");
+
     update.bindValue(":new_hash", newHash);
     update.bindValue(":salt", saltHex.toLower());
     update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
     if (!update.exec()) {
         qWarning() << "resetCredential failed:" << update.lastError().text();
         return false;
     }
+
     return update.numRowsAffected() == 1;
 }
 
@@ -1312,6 +1325,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
         query.value("is_active").toBool(),
         backupCodes
     );
+
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
     user.setBannerHash(query.value("banner_hash").toString());
@@ -1390,10 +1404,8 @@ QHash<uint64_t, User> UserDatabase::getUsersByIds(
             query.value("profile_picture_hash").toString()
         );
 
-
         user.setBio(openColumn(query, "bio"));
         user.setCustomStatus(openColumn(query, "custom_status"));
-
 
         user.setBannerHash(query.value("banner_hash").toString());
 
@@ -1795,7 +1807,9 @@ bool UserDatabase::queueDmControl(
         FROM dm_control_mailbox
         WHERE to_user_id = :to
     )SQL");
+
     count.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+
     if (!count.exec() || !count.next() || count.value(0).toInt() >= kMaxDmControlPerUser) {
         db.rollback();
         return false;
@@ -1975,6 +1989,7 @@ QHash<QString, QString> UserDatabase::serverSettings() {
         qWarning() << "serverSettings failed:" << query.lastError().text();
         return out;
     }
+
     while (query.next()) out.insert(query.value(0).toString(), query.value(1).toString());
     return out;
 }
@@ -1986,12 +2001,15 @@ bool UserDatabase::storeServerSetting(const QString& name, const QString& value)
         INSERT INTO server_settings (name, value) VALUES (:name, :value)
         ON DUPLICATE KEY UPDATE value = VALUES(value)
     )SQL");
+
     query.bindValue(":name", name);
     query.bindValue(":value", value);
+
     if (!query.exec()) {
         qWarning() << "storeServerSetting failed:" << query.lastError().text();
         return false;
     }
+
     return true;
 }
 
@@ -2024,6 +2042,7 @@ std::vector<Expression> UserDatabase::expressions() {
         qWarning() << "expressions failed:" << query.lastError().text();
         return out;
     }
+
     while (query.next()) out.push_back(expressionFrom(query));
     return out;
 }
@@ -2035,6 +2054,7 @@ UserDatabase::ExpressionWrite UserDatabase::addExpression(const Expression& e, c
         INSERT INTO expressions (expression_id, kind, animated, name, image, image_hash, created_by)
         VALUES (:id, :kind, :animated, :name, :image, :hash, :by)
     )SQL");
+
     query.bindValue(":id", QVariant::fromValue<quint64>(e.id));
     query.bindValue(":kind", static_cast<int>(e.kind));
     query.bindValue(":animated", e.animated ? 1 : 0);
@@ -2042,6 +2062,7 @@ UserDatabase::ExpressionWrite UserDatabase::addExpression(const Expression& e, c
     query.bindValue(":image", image);
     query.bindValue(":hash", e.hash);
     query.bindValue(":by", e.createdBy ? QVariant::fromValue<quint64>(e.createdBy) : QVariant(QMetaType(QMetaType::ULongLong)));
+
     if (query.exec()) return ExpressionWrite::Done;
     if (duplicate(query)) return ExpressionWrite::NameTaken;
     qWarning() << "addExpression failed:" << query.lastError().text();
@@ -2054,11 +2075,13 @@ UserDatabase::ExpressionWrite UserDatabase::renameExpression(quint64 id, const Q
     update.prepare(QStringLiteral("UPDATE expressions SET name = :name WHERE expression_id = :id"));
     update.bindValue(":name", name);
     update.bindValue(":id", QVariant::fromValue<quint64>(id));
+
     if (!update.exec()) {
         if (duplicate(update)) return ExpressionWrite::NameTaken;
         qWarning() << "renameExpression failed:" << update.lastError().text();
         return ExpressionWrite::Failed;
     }
+
     QSqlQuery read(guard.db());
     read.prepare(QStringLiteral("SELECT %1 FROM expressions WHERE expression_id = :id").arg(QLatin1String(kExpressionColumns)));
     read.bindValue(":id", QVariant::fromValue<quint64>(id));
@@ -2075,13 +2098,16 @@ UserDatabase::ExpressionWrite UserDatabase::removeExpression(quint64 id, Express
     if (!read.exec()) return ExpressionWrite::Failed;
     if (!read.next()) return ExpressionWrite::NotFound;
     if (out) *out = expressionFrom(read);
+
     QSqlQuery remove(guard.db());
     remove.prepare(QStringLiteral("DELETE FROM expressions WHERE expression_id = :id"));
     remove.bindValue(":id", QVariant::fromValue<quint64>(id));
+
     if (!remove.exec()) {
         qWarning() << "removeExpression failed:" << remove.lastError().text();
         return ExpressionWrite::Failed;
     }
+
     return remove.numRowsAffected() > 0 ? ExpressionWrite::Done : ExpressionWrite::NotFound;
 }
 
@@ -2103,7 +2129,9 @@ synapsys::model::Presence UserDatabase::presenceOf(uint64_t userId) {
         WHERE user_id = :user_id
         LIMIT 1
     )SQL");
+
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
     if (!query.exec() || !query.next()) return model::Presence::Online;
     return model::presenceFromStored(query.value(0).toInt());
 }
@@ -2116,12 +2144,15 @@ bool UserDatabase::setPresence(uint64_t userId, model::Presence presence) {
         SET presence = :val
         WHERE user_id = :user_id
     )SQL");
+
     query.bindValue(":val", static_cast<int>(presence));
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
     if (!query.exec()) {
         qWarning() << "setPresence failed:" << query.lastError().text();
         return false;
     }
+
     return true;
 }
 
@@ -2207,12 +2238,15 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
         WHERE to_user_id = :to
         FOR UPDATE
     )SQL");
+
     count.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
     count.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+
     if (!count.exec() || !count.next()) {
         db.rollback();
         return MailboxResult::Failed;
     }
+
     if (count.value(0).toInt() >= maxTotal || count.value(1).toInt() >= maxPerSender) {
         db.rollback();
         return MailboxResult::Full;
@@ -2589,6 +2623,7 @@ namespace {
 
 bool UserDatabase::appendAuditEntry(const synapsys::model::AuditEntry& entry) {
     if (entry.id == 0 || entry.action.isEmpty()) return false;
+
     QByteArray details = QJsonDocument(entry.details).toJson(QJsonDocument::Compact);
     if (details.size() > kMaxAuditDetailsBytes) details = QByteArrayLiteral("{\"truncated\":true}");
 
@@ -2598,12 +2633,14 @@ bool UserDatabase::appendAuditEntry(const synapsys::model::AuditEntry& entry) {
         INSERT INTO audit_log (entry_id, created_at, actor_id, action, target_kind, target_id, details)
         VALUES (:entry_id, UTC_TIMESTAMP(), :actor_id, :action, :target_kind, :target_id, :details)
     )SQL");
+
     query.bindValue(":entry_id", QVariant::fromValue<quint64>(entry.id));
     query.bindValue(":actor_id", QVariant::fromValue<quint64>(entry.actorId));
     query.bindValue(":action", entry.action);
     query.bindValue(":target_kind", static_cast<int>(entry.targetKind));
     query.bindValue(":target_id", QVariant::fromValue<quint64>(entry.targetId));
     query.bindValue(":details", QString::fromUtf8(details));
+
     if (!query.exec()) {
         qWarning() << "appendAuditEntry failed:" << query.lastError().text();
         return false;
@@ -2623,6 +2660,7 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
         "SELECT entry_id, actor_id, action, target_kind, target_id, details, actor_alias FROM audit_log WHERE 1 = 1");
     if (q.before != 0) sql += QStringLiteral(" AND entry_id < :before");
     if (q.actorId != 0) sql += QStringLiteral(" AND actor_id = :actor_id");
+
     QStringList placeholders;
     for (int i = 0; i < q.actions.size(); ++i) placeholders << QStringLiteral(":action%1").arg(i);
     if (!placeholders.isEmpty()) sql += QStringLiteral(" AND action IN (%1)").arg(placeholders.join(QStringLiteral(", ")));
@@ -2631,9 +2669,11 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
     auto guard = acquire();
     QSqlQuery query(guard.db());
     query.prepare(sql);
+
     if (q.before != 0) query.bindValue(":before", QVariant::fromValue<quint64>(q.before));
     if (q.actorId != 0) query.bindValue(":actor_id", QVariant::fromValue<quint64>(q.actorId));
     for (int i = 0; i < q.actions.size(); ++i) query.bindValue(placeholders[i], q.actions[i]);
+
     if (!query.exec()) {
         qWarning() << "auditEntries failed:" << query.lastError().text();
         return out;
@@ -2644,6 +2684,7 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
             if (more) *more = true;
             break;
         }
+
         synapsys::model::AuditEntry e;
         e.id = query.value(0).toULongLong();
         e.at = snowflakeTime(e.id);
@@ -2665,7 +2706,9 @@ int UserDatabase::pruneAuditLog(uint64_t beforeId) {
     query.prepare(R"SQL(
         DELETE FROM audit_log WHERE entry_id < :before
     )SQL");
+
     query.bindValue(":before", QVariant::fromValue<quint64>(beforeId));
+
     if (!query.exec()) {
         qWarning() << "pruneAuditLog failed:" << query.lastError().text();
         return 0;
@@ -2675,23 +2718,27 @@ int UserDatabase::pruneAuditLog(uint64_t beforeId) {
 
 bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
     if (userId == 0) return true;
+
     // One random alias for all of this account's entries: they still read
     // as one actor, a moderator's record stays one record, and nothing in
     // them leads back to who it was.
     quint64 alias = 0;
     while (alias == 0) randombytes_buf(&alias, sizeof(alias));
+
     QSqlQuery actor(db);
     actor.prepare(R"SQL(
         UPDATE audit_log SET actor_id = 0, actor_alias = :alias WHERE actor_id = :user_id
     )SQL");
     actor.bindValue(":alias", QVariant::fromValue<quint64>(alias));
     actor.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
     QSqlQuery target(db);
     target.prepare(R"SQL(
         UPDATE audit_log SET target_id = 0 WHERE target_kind = :kind AND target_id = :user_id
     )SQL");
     target.bindValue(":kind", static_cast<int>(synapsys::model::AuditTarget::User));
     target.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
     if (!actor.exec() || !target.exec()) {
         qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text();
         return false;

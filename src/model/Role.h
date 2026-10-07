@@ -50,7 +50,7 @@ namespace synapsys::model {
     enum Permission : quint64 {
         Administrator     = 1ull << 0,   ///< Everything, everywhere, overwrites aside.
         ManageRoles       = 1ull << 1,   ///< Create, edit, delete, reorder and assign roles below one's own.
-        ManageChannels    = 1ull << 2,   ///< Create, rename and delete channels and categories; set the default.
+        ManageChannels    = 1ull << 2,   ///< Create, rename, move and delete channels and categories.
         ManagePermissions = 1ull << 3,   ///< Set a channel's or category's overwrites.
         CreateInvites     = 1ull << 4,   ///< Mint registration codes.
         KickMembers       = 1ull << 5,   ///< End someone's sessions.
@@ -66,19 +66,48 @@ namespace synapsys::model {
         MentionEveryone   = 1ull << 19,  ///< Ping @everyone and @here in it.
         ManageMessages    = 1ull << 20,  ///< Delete and move other people's messages in it.
         PinMessages       = 1ull << 21,  ///< Pin and unpin messages in it.
+        // Bit 22 was "Create posts", for every kind of item at once, before
+        // each kind had a pair of its own. It is never used again.
+
+        // What a channel holds besides messages: one pair per kind. Create starts one;
+        // Manage changes, deletes or settles other people's. Replies and comments in
+        // their threads are messages, and Manage Messages' as any are.
+        CreateEvents        = 1ull << 23,  ///< Add events to a calendar, and start an availability poll.
+        ManageEvents        = 1ull << 24,  ///< Change and cancel other people's events and polls.
+        CreateAnnouncements = 1ull << 25,  ///< Post in an announcements channel.
+        ManageAnnouncements = 1ull << 26,  ///< Delete other people's announcements.
+        CreateForumPosts    = 1ull << 27,  ///< Start a post in a forum.
+        ManageForumPosts    = 1ull << 28,  ///< Mark solutions, retag and delete other people's forum posts.
+        CreateListItems     = 1ull << 29,  ///< Add items to a list.
+        ManageListItems     = 1ull << 30,  ///< Change, move and delete other people's list items.
+        CreatePages         = 1ull << 31,  ///< Write and change a docs channel's pages.
+        ManagePages         = 1ull << 32,  ///< Delete other people's pages.
+        CreateMedia         = 1ull << 33,  ///< Upload pictures and videos, and add links, to a media channel.
+        ManageMedia         = 1ull << 34,  ///< Delete other people's media.
     };
+
+    /** @brief The content pairs: everything a channel holds besides messages. */
+    inline constexpr quint64 kContentPermissions =
+        CreateEvents | ManageEvents | CreateAnnouncements | ManageAnnouncements | CreateForumPosts | ManageForumPosts
+        | CreateListItems | ManageListItems | CreatePages | ManagePages | CreateMedia | ManageMedia;
 
     /** @brief Every permission there is. */
     inline constexpr quint64 kAllPermissions =
         Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
         | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions
-        | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
+        | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages
+        | kContentPermissions;
 
     /** @brief The permissions an overwrite may allow or deny. */
     inline constexpr quint64 kChannelPermissions =
-        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
+        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages | kContentPermissions;
 
-    /** @brief What the @everyone role starts out with. */
+    /**
+     * @brief What the @everyone role starts out with: reading and writing messages.
+     *
+     * No content: what each kind of channel holds besides messages is for the
+     * roles the server's administration gives it to.
+     */
     inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles;
 
     /**
@@ -244,16 +273,19 @@ namespace synapsys::model {
         quint64 out = base;
         for (const QVector<Overwrite>* layer : { &category, &channel }) {
             quint64 allow = 0, deny = 0;
+
             for (const Overwrite& w : *layer) {
                 if (w.roleId != kEveryoneRoleId) continue;
                 out &= ~(w.deny & kChannelPermissions);
                 out |= (w.allow & kChannelPermissions);
             }
+
             for (const Overwrite& w : *layer) {
                 if (w.roleId == kEveryoneRoleId || !held.contains(w.roleId)) continue;
                 deny  |= w.deny;
                 allow |= w.allow;
             }
+
             out &= ~(deny & kChannelPermissions);
             out |= (allow & kChannelPermissions);
         }
@@ -448,7 +480,9 @@ namespace synapsys::model {
     inline QVector<Permission> allPermissions() {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
                  KickMembers, BanMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
-                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages };
+                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages,
+                 CreateAnnouncements, ManageAnnouncements, CreateForumPosts, ManageForumPosts, CreateListItems,
+                 ManageListItems, CreatePages, ManagePages, CreateMedia, ManageMedia, CreateEvents, ManageEvents };
     }
 
     /**
@@ -475,6 +509,18 @@ namespace synapsys::model {
             case MentionEveryone:   return "mention_everyone";
             case ManageMessages:    return "manage_messages";
             case PinMessages:       return "pin_messages";
+            case CreateEvents:        return "create_events";
+            case ManageEvents:        return "manage_events";
+            case CreateAnnouncements: return "create_announcements";
+            case ManageAnnouncements: return "manage_announcements";
+            case CreateForumPosts:    return "create_forum_posts";
+            case ManageForumPosts:    return "manage_forum_posts";
+            case CreateListItems:     return "create_list_items";
+            case ManageListItems:     return "manage_list_items";
+            case CreatePages:         return "create_pages";
+            case ManagePages:         return "manage_pages";
+            case CreateMedia:         return "create_media";
+            case ManageMedia:         return "manage_media";
         }
         return "unknown";
     }

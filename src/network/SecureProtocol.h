@@ -35,6 +35,7 @@
 //   0x05 channels         0xFA avatars
 //   0x09 attachments      0x0A GIF search        0x0B roles and invites
 //   0x0C server settings  0x0D server emoji and stickers
+//   0x0E threads          0x0F polls and forms     0x10 rules and announcements
 // ============================================================================
 
 // --- Connection (0x00) --------------------------------------------------------
@@ -140,6 +141,211 @@
 #define MAGIC_EXPRESSION_DELETE_RESPONSE 0x100D0003  // server -> client, {status, id} or {error}
 #define MAGIC_EXPRESSIONS_CHANGED        0x200D0001  // server -> all clients, {expressions: [...]}
 
+// --- Threads (0x0E) ------------------------------------------------------------
+// A thread is a conversation branching off a text channel: seen and written
+// in by whoever may do so in the channel, its messages sent and read with the
+// channel frames under the thread's id. The channel tree carries, per channel,
+// the threads its list shows ("threads").
+#define MAGIC_THREAD_CREATE              0x000E0001  // client -> server, Send Messages: {channelId, name, messageId?}
+#define MAGIC_THREAD_CREATE_RESPONSE     0x100E0001  // server -> client, {status, thread} or {error}
+#define MAGIC_THREAD_LIST                0x000E0002  // client -> server, {channelId, offset?} or {channelId, ids: [threadId, ...] (1..50)}
+#define MAGIC_THREAD_LIST_RESPONSE       0x100E0002  // server -> client, {status, channelId, offset, threads, more}, {status, channelId, byId: true, threads} or {error}
+#define MAGIC_THREAD_RENAME              0x000E0003  // client -> server, its starter or Manage Messages: {threadId, name}
+#define MAGIC_THREAD_RENAME_RESPONSE     0x100E0003  // server -> client, {status, threadId} or {error}
+#define MAGIC_THREAD_DELETE              0x000E0004  // client -> server, Manage Messages: {threadId}
+#define MAGIC_THREAD_DELETE_RESPONSE     0x100E0004  // server -> client, {status, threadId} or {error}
+#define MAGIC_THREAD_FOLLOW              0x000E0005  // client -> server, {threadId, on}
+#define MAGIC_THREAD_FOLLOW_RESPONSE     0x100E0005  // server -> client, {status, thread} or {error}
+#define MAGIC_THREAD_UPDATE              0x200E0001  // server -> clients that see the channel, {op, thread} or {op: "deleted", threadId, channelId}
+
+// --- Polls and forms (0x0F) -----------------------------------------------------
+// A card is a message of kind "poll" or "form" (see model/Card.h): its words
+// sealed in the content under the channel's key, its shape (the spec) beside
+// them. Messages carry their card's state as "card", for whoever asked:
+//   poll: {options, multiple, showVoters, closesAt?, closed, counts: [n], voters: n,
+//          picks?: [[userId]] (when showVoters), mine?: [i]}
+//   form: {questions: [{type, required, choices?}], closesAt?, closed, responses: n, answered?}
+// Voting and answering count as Send Messages; a card is closed by its author
+// or by Manage Messages; a form's answers are read by the same.
+#define MAGIC_CARD_CREATE                0x000F0001  // client -> server, Send Messages: {channelId, kind, content, spec, closesIn}
+#define MAGIC_CARD_CREATE_RESPONSE       0x100F0001  // server -> client, {status, messageId} or {error}
+#define MAGIC_CARD_VOTE                  0x000F0002  // client -> server, {messageId, picks: [i]} ([] takes the vote back)
+#define MAGIC_CARD_VOTE_RESPONSE         0x100F0002  // server -> client, {status, messageId, channelId, card} or {messageId, error}
+#define MAGIC_CARD_CLOSE                 0x000F0003  // client -> server, its author or Manage Messages: {messageId}
+#define MAGIC_CARD_CLOSE_RESPONSE        0x100F0003  // server -> client, {status, messageId} or {messageId, error}
+#define MAGIC_CARD_SUBMIT                0x000F0004  // client -> server, {messageId, answers: [{q, text|picks|number|date|scale}]}
+#define MAGIC_CARD_SUBMIT_RESPONSE       0x100F0004  // server -> client, {status, messageId, channelId, card} or {messageId, error}
+#define MAGIC_CARD_MINE                  0x000F0005  // client -> server, {messageId}
+#define MAGIC_CARD_MINE_RESPONSE         0x100F0005  // server -> client, {status, messageId, answers | null} or {messageId, error}
+#define MAGIC_CARD_ANSWERS               0x000F0006  // client -> server, its author or Manage Messages: {messageId, offset?}
+#define MAGIC_CARD_ANSWERS_RESPONSE      0x100F0006  // server -> client, {status, messageId, channelId, offset, responses: [{userId, at, answers}], more, total} or {messageId, error}
+#define MAGIC_CARD_UPDATE                0x200F0001  // server -> clients that see the channel, {channelId, messageId, card} (no "mine"/"answered")
+
+// --- Rules and announcements (0x10) ---------------------------------------------
+// The rules (model/Rules.h): their words sealed under the rules channel's key,
+// each save a version. Until a member agrees to the version that last asked
+// it, the channels they see carry no write permissions, and writing anywhere
+// is refused with RULES_NOT_AGREED; the login payload says where they stand
+// as "rules": {channelId, version, requiredVersion, agreedVersion, mustAgree}.
+// Posts (model/Post.h) are MAGIC_CHAT_SEND with kind "post", Create Posts
+// in an announcements channel; plain messages go only in its threads.
+#define MAGIC_RULES_GET                  0x00100001  // client -> server, View Channel on the rules channel: {}
+#define MAGIC_RULES_GET_RESPONSE         0x10100001  // server -> client, {status, channelId, version, requiredVersion, content, updatedBy, updatedAt, history: [{version, by, at, reagree}], agreedVersion, mustAgree, agreed} or {error}
+#define MAGIC_RULES_SAVE                 0x00100002  // client -> server, Manage Channels on it: {channelId, content, reagree}
+#define MAGIC_RULES_SAVE_RESPONSE        0x10100002  // server -> client, {status, version} or {error}
+#define MAGIC_RULES_AGREE                0x00100003  // client -> server, {version} (the current one)
+#define MAGIC_RULES_AGREE_RESPONSE       0x10100003  // server -> client, {status, version} or {error}
+#define MAGIC_POST_ARCHIVE               0x00100004  // client -> server, View Channel: {channelId}
+#define MAGIC_POST_ARCHIVE_RESPONSE      0x10100004  // server -> client, {status, channelId, months: [{month: "yyyy-MM", count, firstId}], posters: [roleId]} or {error}
+#define MAGIC_RULES_UPDATE               0x20100001  // server -> all clients, {channelId, version, requiredVersion} (channelId "0" once there are none)
+
+// --- Forums (0x11) ---------------------------------------------------------------
+// A forum post is MAGIC_CHAT_SEND with kind "forum" at the top of a forum
+// channel, by those with Create Posts there: {content (sealed {title, body}),
+// channelId, kind, tags: [tagId] (at least one when the forum has tags, at
+// most 5), threadName (its title, for the thread its replies go in),
+// attachments?, mentionRoles?}. The thread starts with it, its author
+// following. A forum post's message carries "card": its state (model/Forum.h
+// PostState). Replies are messages in its thread. The forum's guidelines and
+// tag names are sealed under its key; tags are known to the server by id.
+#define MAGIC_FORUM_LIST                 0x00110001  // client -> server, View Channel: {channelId, sort: activity|newest|unanswered, tag?, query?, offset?}
+#define MAGIC_FORUM_LIST_RESPONSE        0x10110001  // server -> client, {status, channelId, sort, tag, query, offset, posts: [message], more, total, solved} or {channelId, error}
+#define MAGIC_FORUM_POST                 0x00110002  // client -> server, View Channel: {postId}
+#define MAGIC_FORUM_POST_RESPONSE        0x10110002  // server -> client, {status, post: message, thread: Thread, participants: [userId]} or {postId, error}
+#define MAGIC_FORUM_SOLVE                0x00110003  // client -> server, its author or Manage Messages: {postId, solutionId} ("0" reopens)
+#define MAGIC_FORUM_SOLVE_RESPONSE       0x10110003  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_TAGS                 0x00110004  // client -> server, its author or Manage Messages: {postId, tags: [tagId]}
+#define MAGIC_FORUM_TAGS_RESPONSE        0x10110004  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_SETTINGS_GET         0x00110005  // client -> server, View Channel: {channelId}
+#define MAGIC_FORUM_SETTINGS_GET_RESPONSE 0x10110005 // server -> client, {status, channelId, content ("" for none), tagIds, posts, solved} or {channelId, error}
+#define MAGIC_FORUM_SETTINGS_SAVE        0x00110006  // client -> server, Manage Channels: {channelId, content, tagIds}
+#define MAGIC_FORUM_SETTINGS_SAVE_RESPONSE 0x10110006 // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_FORUM_UPDATE               0x20110001  // server -> those who see the forum, {channelId, postId, card: PostState}
+#define MAGIC_FORUM_SETTINGS_UPDATE      0x20110002  // server -> those who see the forum, {channelId}: ask again
+
+// --- Docs (0x12) -------------------------------------------------------------------
+// A docs channel's pages, in a tree (model/Docs.h). Titles and words are
+// sealed under the channel's key, apart; a page's words are {body, media}.
+// Writing takes Create Posts there, new files Attach Files as well; deleting
+// a page, with the pages inside it, takes being its creator or Manage
+// Messages. A page is saved only by whoever holds it (MAGIC_DOCS_LOCK) and
+// only over the version they started from. Files are bound to their page.
+#define MAGIC_DOCS_LIST                  0x00120001  // client -> server, View Channel: {channelId}
+#define MAGIC_DOCS_LIST_RESPONSE         0x10120001  // server -> client, {status, channelId, pages: [PageInfo], editors: [roleId]} or {channelId, error}
+#define MAGIC_DOCS_PAGE                  0x00120002  // client -> server, View Channel: {pageId}
+#define MAGIC_DOCS_PAGE_RESPONSE         0x10120002  // server -> client, {status, page: PageInfo, content, versions: [VersionInfo] (newest few), versionCount} or {pageId, error}
+#define MAGIC_DOCS_CREATE                0x00120003  // client -> server, Create Posts: {channelId, parentId ("0" for the top), title, content, attachments?: [id]}
+#define MAGIC_DOCS_CREATE_RESPONSE       0x10120003  // server -> client, {status, channelId, pageId} or {channelId, error}
+#define MAGIC_DOCS_SAVE                  0x00120004  // client -> server, Create Posts and holding it: {pageId, baseVersion, title, content, attachments?: [id]}
+#define MAGIC_DOCS_SAVE_RESPONSE         0x10120004  // server -> client, {status, pageId, version} or {pageId, error}
+#define MAGIC_DOCS_LOCK                  0x00120005  // client -> server, Create Posts: {pageId, on}: take or renew the hold on a page, or let it go
+#define MAGIC_DOCS_LOCK_RESPONSE         0x10120005  // server -> client, {status, pageId, on, seconds} or {pageId, error, lockedBy?}
+#define MAGIC_DOCS_MOVE                  0x00120006  // client -> server, Create Posts: {pageId, parentId, index}
+#define MAGIC_DOCS_MOVE_RESPONSE         0x10120006  // server -> client, {status, pageId} or {pageId, error}
+#define MAGIC_DOCS_HISTORY               0x00120007  // client -> server, View Channel: {pageId, offset?}: newest first
+#define MAGIC_DOCS_HISTORY_RESPONSE      0x10120007  // server -> client, {status, pageId, offset, versions: [VersionInfo], more, total} or {pageId, error}
+#define MAGIC_DOCS_VERSION               0x00120008  // client -> server, View Channel: {pageId, version}
+#define MAGIC_DOCS_VERSION_RESPONSE      0x10120008  // server -> client, {status, pageId, version: VersionInfo, title, content} or {pageId, version, error}
+#define MAGIC_DOCS_RESTORE               0x00120009  // client -> server, Create Posts, nobody else holding it: {pageId, version, baseVersion}
+#define MAGIC_DOCS_RESTORE_RESPONSE      0x10120009  // server -> client, {status, pageId, version} or {pageId, error}
+#define MAGIC_DOCS_DELETE                0x0012000A  // client -> server, its creator or Manage Messages: {pageId}
+#define MAGIC_DOCS_DELETE_RESPONSE       0x1012000A  // server -> client, {status, pageId, removed} or {pageId, error}
+#define MAGIC_DOCS_UPDATE                0x20120001  // server -> those who see the channel, {channelId, change, ...}:
+                                                     //   "created"/"saved": page: PageInfo; "moved": places: [{id, parentId, position}];
+                                                     //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy
+
+// --- Lists (0x13) ------------------------------------------------------------------
+// A list channel's items in its columns (model/Lists.h). An item's title is
+// sealed apart from its words (description and checklist); its column, label,
+// assignee, due date, done checklist entries and votes are not. Columns and
+// labels are the list's, sealed, known to the server by id; a list never set
+// up has the default columns. Items are added with Create Posts; changed,
+// moved, checked off and deleted by their creator or assignee, or Manage
+// Messages; voted for with Send Messages. An item's comments are a thread of
+// the list's, made with the first.
+#define MAGIC_LIST_GET                   0x00130001  // client -> server, View Channel: {channelId}
+#define MAGIC_LIST_GET_RESPONSE          0x10130001  // server -> client, {status, channelId, settings ("" for none), columnIds, labelIds, items: [ItemInfo]} or {channelId, error}
+#define MAGIC_LIST_ITEM                  0x00130002  // client -> server, View Channel: {itemId}
+#define MAGIC_LIST_ITEM_RESPONSE         0x10130002  // server -> client, {status, channelId, item: ItemInfo, content, activity: [Activity]} or {itemId, error}
+#define MAGIC_LIST_CREATE                0x00130003  // client -> server, Create Posts: {channelId, column, title, content, checks: [bool], label?, assignee?, due?}
+#define MAGIC_LIST_CREATE_RESPONSE       0x10130003  // server -> client, {status, channelId, itemId} or {channelId, error}
+#define MAGIC_LIST_EDIT                  0x00130004  // client -> server: {itemId, title?, content? and checks?, label? ("" none), assignee? ("0" none), due? ("" none), threadName?}
+#define MAGIC_LIST_EDIT_RESPONSE         0x10130004  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_MOVE                  0x00130005  // client -> server: {itemId, column, index}
+#define MAGIC_LIST_MOVE_RESPONSE         0x10130005  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_CHECK                 0x00130006  // client -> server: {itemId, index, done}
+#define MAGIC_LIST_CHECK_RESPONSE        0x10130006  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_VOTE                  0x00130007  // client -> server, Send Messages: {itemId, on}
+#define MAGIC_LIST_VOTE_RESPONSE         0x10130007  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_DELETE                0x00130008  // client -> server: {itemId}
+#define MAGIC_LIST_DELETE_RESPONSE       0x10130008  // server -> client, {status, itemId} or {itemId, error}
+#define MAGIC_LIST_THREAD                0x00130009  // client -> server, Send Messages: {itemId, name}: its comments' thread, made if need be
+#define MAGIC_LIST_THREAD_RESPONSE       0x10130009  // server -> client, {status, itemId, threadId} or {itemId, error}
+#define MAGIC_LIST_SETTINGS_SAVE         0x0013000A  // client -> server, Manage Channels: {channelId, content, columnIds, labelIds}
+#define MAGIC_LIST_SETTINGS_SAVE_RESPONSE 0x1013000A // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_LIST_UPDATE                0x20130001  // server -> those who see the list, {channelId, change, ...}:
+                                                     //   "item": item: ItemInfo without "voted"; "deleted": itemId;
+                                                     //   "moved": places: [{id, column, position}]; "vote": itemId, votes, userId, on;
+                                                     //   "settings": ask again
+
+// --- Calendars (0x15) ---------------------------------------------------------
+// A calendar channel's events (model/Events.h). An event's title and words are
+// sealed; when it happens, how it repeats, its colour, the channel it is in and
+// the shape of its questions are not. Times are UTC milliseconds. Events are
+// added with Create Events, changed and cancelled by their organiser or Manage
+// Events. Answers ("going", "maybe", "cant") are per occurrence, with Send
+// Messages; what one said to the event's questions is read by its organiser and
+// Manage Events.
+#define MAGIC_EVENT_LIST                 0x00150001  // client -> server, View Channel: {channelId, from, to} (at most 62 days)
+#define MAGIC_EVENT_LIST_RESPONSE        0x10150001  // server -> client, {status, channelId, from, to, events: [EventInfo], rsvps: [{eventId, occurrence, going, maybe, cant}], mine: [{eventId, occurrence, status}]} or {channelId, error}
+#define MAGIC_EVENT_GET                  0x00150002  // client -> server, View Channel: {eventId, occurrence}
+#define MAGIC_EVENT_GET_RESPONSE         0x10150002  // server -> client, {status, event: EventInfo, content, occurrence, going: [userId], maybe: [userId], cant: [userId], counts: {going, maybe, cant}, mine?: {status, answers}, mayReadAnswers} or {eventId, error}
+#define MAGIC_EVENT_CREATE               0x00150003  // client -> server, Create Events: {channelId, title, content, start, end, allDay, repeat, until?, zone, colour, placeChannelId?, spec?}
+#define MAGIC_EVENT_CREATE_RESPONSE      0x10150003  // server -> client, {status, channelId, eventId} or {channelId, error}
+#define MAGIC_EVENT_EDIT                 0x00150004  // client -> server, its organiser or Manage Events: {eventId, and what CREATE takes but channelId}
+#define MAGIC_EVENT_EDIT_RESPONSE        0x10150004  // server -> client, {status, eventId} or {eventId, error}
+#define MAGIC_EVENT_DELETE               0x00150005  // client -> server, its organiser or Manage Events: {eventId}
+#define MAGIC_EVENT_DELETE_RESPONSE      0x10150005  // server -> client, {status, eventId} or {eventId, error}
+#define MAGIC_EVENT_RSVP                 0x00150006  // client -> server, Send Messages: {eventId, occurrence, status: going|maybe|cant|"" (taken back), answers?}
+#define MAGIC_EVENT_RSVP_RESPONSE        0x10150006  // server -> client, {status, eventId, occurrence} or {eventId, error}
+#define MAGIC_EVENT_ANSWERS              0x00150007  // client -> server, its organiser or Manage Events: {eventId, occurrence, offset?}
+#define MAGIC_EVENT_ANSWERS_RESPONSE     0x10150007  // server -> client, {status, eventId, occurrence, offset, responses: [{userId, status, answers, at}], total} or {eventId, error}
+#define MAGIC_EVENT_UPDATE               0x20150001  // server -> those who see the calendar, {channelId, change, ...}:
+                                                     //   "event": event: EventInfo; "deleted": eventId;
+                                                     //   "rsvp": eventId, occurrence, going, maybe, cant, userId, status
+
+// --- Scheduling (0x16) --------------------------------------------------------
+// A scheduling channel's availability poll (model/Scheduling.h): one open at a
+// time, its slots worked out by the server when it is made. Its title is
+// sealed; its slots and who is free in them are not. A poll is started with
+// Create Events, closed or replaced by whoever started it or Manage Events, and
+// answered with Send Messages. "Remind them" tells those who may answer and have
+// not, at most once every 12 hours per poll.
+#define MAGIC_SCHED_GET                  0x00160001  // client -> server, View Channel: {channelId}
+#define MAGIC_SCHED_GET_RESPONSE         0x10160001  // server -> client, {status, channelId, poll?: PollInfo, counts: [n per slot], answers: [{userId, free}], answersComplete, mine?: free, answered, notYet: [userId], notYetCount, history: [PastPoll], mayChange} or {channelId, error}
+#define MAGIC_SCHED_CREATE               0x00160002  // client -> server, Create Events: {channelId, title, zone, firstDay: yyyy-MM-dd, days, from, to (minutes of the day), closesAt?}; replaces the open poll
+#define MAGIC_SCHED_CREATE_RESPONSE      0x10160002  // server -> client, {status, channelId, pollId} or {channelId, error}
+#define MAGIC_SCHED_ANSWER               0x00160003  // client -> server, Send Messages: {pollId, free: base64 bitmap}
+#define MAGIC_SCHED_ANSWER_RESPONSE      0x10160003  // server -> client, {status, pollId} or {pollId, error}
+#define MAGIC_SCHED_CLOSE                0x00160004  // client -> server, its asker or Manage Events: {pollId}
+#define MAGIC_SCHED_CLOSE_RESPONSE       0x10160004  // server -> client, {status, pollId} or {pollId, error}
+#define MAGIC_SCHED_REMIND               0x00160005  // client -> server, its asker or Manage Events: {pollId}
+#define MAGIC_SCHED_REMIND_RESPONSE      0x10160005  // server -> client, {status, pollId, remindedAt} or {pollId, error, retryAt?}
+#define MAGIC_SCHED_UPDATE               0x20160001  // server -> those who see the channel, {channelId, change, ...}:
+                                                     //   "poll": poll: PollInfo (new, closed or replaced: ask again);
+                                                     //   "answer": pollId, userId, free
+#define MAGIC_SCHED_REMINDED             0x20160002  // server -> those who may answer in the channel and have not, {channelId, pollId, title, askedBy}
+
+// --- Media (0x14) ------------------------------------------------------------
+// A media channel's pictures, videos and links (model/Media.h). An item is
+// MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create
+// Posts: {content, channelId, kind, media: picture|video|link, attachments}.
+// Its content is sealed; what it is, the message's target, is not. New,
+// edited, deleted and reacted-to items reach those who see the channel as any
+// message does; an item's comments are a thread started from it.
+#define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|link, before?}
+#define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more} or {channelId, error}
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
@@ -152,15 +358,15 @@
 #define MAGIC_MSG_LOOKUP                 0x00CC0005  // client -> server, messages by id, for reply previews
 #define MAGIC_MSG_LOOKUP_RESPONSE        0x10CC0005  // server -> client
 #define MAGIC_PIN_SET                    0x00CC0006  // client -> server, {messageId, pinned}
-#define MAGIC_PIN_SET_RESPONSE           0x10CC0006  // server -> client, {messageId, status} or {messageId, error, max?}
+#define MAGIC_PIN_SET_RESPONSE           0x10CC0006  // server -> client, {messageId, status} or {messageId, error}
 #define MAGIC_PIN_BROADCAST              0x20CC0006  // server -> clients that see the channel, {channelId, messageId, pinned, pinnedBy?, pinnedAt?}
-#define MAGIC_PIN_LIST                   0x00CC0007  // client -> server, {channelId}
-#define MAGIC_PIN_LIST_RESPONSE          0x10CC0007  // server -> client, {status, channelId, messages, max} or {error}
+#define MAGIC_PIN_LIST                   0x00CC0007  // client -> server, {channelId, beforeAt?, beforeId?}: a page, newest pin first
+#define MAGIC_PIN_LIST_RESPONSE          0x10CC0007  // server -> client, {status, channelId, messages, more, total, first} or {error}
 #define MAGIC_REACTION_SET               0x00CC0009  // client -> server, {messageId, key, on}
 #define MAGIC_REACTION_SET_RESPONSE      0x10CC0009  // server -> client, {messageId, status} or {messageId, error, max?}
 #define MAGIC_REACTION_BROADCAST         0x20CC0009  // server -> clients that see the channel, {channelId, messageId, key, userId, on}
 #define MAGIC_SEARCH                     0x00CC0008  // client -> server, {requestId, text?, channelIds?, authorIds?, mentionIds?, has?, pinned?, after?, before?, olderThan?}
-#define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more} or {requestId, error, progress?}
+#define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more, threads} or {requestId, error, progress?}
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID

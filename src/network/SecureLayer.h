@@ -232,6 +232,7 @@ namespace synapsys::network {
         QByteArray sealFrameUnlocked(quint32 magic, quint8 status, const QByteArray& plaintext) {
             if (!ready())
                 throw std::runtime_error("No session key: cannot seal a frame");
+
             const quint64 padded = frame::paddedLength(static_cast<quint64>(plaintext.size()) + frame::kInnerHeaderSize);
             if (padded + crypto_aead_xchacha20poly1305_ietf_ABYTES > kMaxFrameBody)
                 throw std::runtime_error("Frame body too large to send");
@@ -311,6 +312,7 @@ namespace synapsys::network {
                 wipe(plain);
                 throw std::runtime_error("Frame out of sequence - replayed, dropped or reordered");
             }
+
             const quint32 magic  = qFromBigEndian<quint32>(p + 8);
             const quint8  status = p[12];
             const quint32 length = qFromBigEndian<quint32>(p + 13);
@@ -319,6 +321,7 @@ namespace synapsys::network {
                 wipe(plain);
                 throw std::runtime_error("Frame declares a body longer than it holds");
             }
+
             // Padding is zeros and nothing else: a sender that puts anything
             // there is not one of ours.
             const qint64 padStart = frame::kInnerHeaderSize + static_cast<qint64>(length);
@@ -415,6 +418,7 @@ namespace synapsys::network {
                         << " of " << packet.size() << " bytes: peer is not reading.";
                     return drop(sock);
                 }
+
                 // A wait that ends early is re-checked against both budgets
                 // above rather than treated as a failure.
                 if (!waitWritable(sock, static_cast<int>(std::min(left, stall)))) continue;
@@ -426,6 +430,7 @@ namespace synapsys::network {
                     lastProgress = steady_clock::now();
                     continue;
                 }
+
                 // Neither of these is an error: the socket filled up again
                 // between the wait and the write. The budgets above are what
                 // end this loop, not a single write failing to make progress.

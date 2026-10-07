@@ -47,6 +47,7 @@ bool ModerationHandler::handleUserManagementAction(
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     const quint64 actorPerms = serverPermissions(ctx, actorId);
     if (!hasPermission(actorPerms, static_cast<Permission>(permissionFor(action)))) return refuse("FORBIDDEN");
+
     // Each of these ends in a roster rebuild for everyone.
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_USER_MGMT_ACTION_RESPONSE)) return false;
 
@@ -80,9 +81,11 @@ bool ModerationHandler::handleUserManagementAction(
             if (!role) return refuse("ROLE_NOT_FOUND");
             if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return refuse("FORBIDDEN");
             if (role->isEveryone()) return refuse("BUILTIN");
+
             // Handing a role on is handing its permissions on: only ones the
             // actor holds, however low the role sits.
             if (action == UserAction::AddRole && !canGrant(actorPerms, role->permissions)) return refuse("CANNOT_GRANT");
+
             // And what its overwrites allow in channels and categories: each
             // bounded by what the actor holds where it lands, as an overwrite
             // set by hand would be.
@@ -94,9 +97,11 @@ bool ModerationHandler::handleUserManagementAction(
                     if (!canGrant(held, placed.overwrite.allow)) return refuse("CANNOT_GRANT");
                 }
             }
+
             const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId)
                                                                   : ctx.roles.unassign(targetUserId, roleId);
             if (!result.isEmpty()) return refuse(result.toLatin1().constData());
+
             success = rolesChanged = true;
             audited = action == UserAction::AddRole ? audit::MemberRoleAdd : audit::MemberRoleRemove;
             auditDetails["role"] = QJsonObject{ {"id", QString::number(roleId)}, {"name", role->name} };

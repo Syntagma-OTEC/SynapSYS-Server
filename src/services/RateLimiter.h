@@ -68,6 +68,7 @@ namespace synapsys::services {
             }
             it->seq = nextSeq_++;
             order_.emplace(it->seq, key);
+
             Entry& entry = *it;
 
             // Reset the window if it's expired since the first failure

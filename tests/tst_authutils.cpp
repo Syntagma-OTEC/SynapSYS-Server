@@ -47,6 +47,7 @@ void TestAuthUtils::hashThenValidateSucceeds() {
 
 void TestAuthUtils::wrongPasswordFails() {
     const std::string stored = hashPassword("correct-horse");
+
     QVERIFY(!validateUser("correct-hors",  stored));
     QVERIFY(!validateUser("correct-horsee", stored));
     QVERIFY(!validateUser("",              stored));

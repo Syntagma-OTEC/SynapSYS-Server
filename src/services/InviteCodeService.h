@@ -56,10 +56,12 @@ namespace synapsys::services {
         QString generate(int validForHours = 72) {
             std::lock_guard<std::mutex> lock(mutex_);
             pruneStale();
+
             InviteCode ic;
             ic.code = randomCode();
             ic.createdAt = QDateTime::currentDateTimeUtc();
             ic.expiresAt = ic.createdAt.addSecs(validForHours * 3600);
+
             codes_.push_back(ic);
             save();
             return ic.code;
@@ -79,6 +81,7 @@ namespace synapsys::services {
                 if (ic.code == code) {
                     if (ic.used) return InviteResult::AlreadyUsed;
                     if (QDateTime::currentDateTimeUtc() > ic.expiresAt) return InviteResult::Expired;
+
                     ic.used = true;
                     ic.usedBy = usedById;
                     save();
@@ -150,6 +153,7 @@ namespace synapsys::services {
             const auto it = std::find_if(codes_.begin(), codes_.end(),
                 [&](const InviteCode& ic) { return ic.code == code && !ic.used; });
             if (it == codes_.end()) return false;
+
             codes_.erase(it);
             save();
             return true;
@@ -190,6 +194,7 @@ namespace synapsys::services {
         void load() {
             QFile f(path);
             if (!f.open(QIODevice::ReadOnly)) return;
+
             QJsonArray arr = QJsonDocument::fromJson(f.readAll()).array();
             for (const auto& v : arr) {
                 QJsonObject o = v.toObject();
@@ -215,6 +220,7 @@ namespace synapsys::services {
                 o["usedBy"]    = ic.usedBy;
                 arr.append(o);
             }
+
             QFile f(path);
             if (f.open(QIODevice::WriteOnly)) {
                 f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));

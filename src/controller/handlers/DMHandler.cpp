@@ -134,6 +134,7 @@ void DMHandler::handlePrekeyUpload(const std::string& message, SocketType client
             if (isKeyId(keyIdStr) && isBase64Of(pubKey, crypto_scalarmult_BYTES))
                 keys.push_back({keyIdStr.toLongLong(), pubKey});
         }
+
         // Bounded per user: the table is not a place to park data.
         const int room = kMaxOpksPerUser - ctx.userDatabase.countOneTimePrekeys(userId);
         if (room < keys.size()) keys.resize(std::max(0, room));
@@ -153,7 +154,6 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
         return;
     }
     ctx.services.prekeyLimiter.recordFailure(requesterKey);   // count this request toward the window
-
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
@@ -309,6 +309,7 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
             {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", wait}, {"toUserId", toUserIdStr}});
         return;
     }
+
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
 
     // Only between two people who agreed to talk. Without this any account
@@ -476,6 +477,7 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
     if (fromUserId == toUserId) return;
     if (!dmControlBudget(ctx, client)) return;
+
     // Someone who is there to answer: not a banned account, not an id nobody has.
     if (ctx.userDatabase.getUser(toUserId).userId() == 0) return;
 

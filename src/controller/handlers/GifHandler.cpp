@@ -53,6 +53,7 @@ void GifHandler::handleSearch(const std::string& message, SocketType clientSocke
             {"previewHeight", item.previewSize.height()}
         });
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_GIF_SEARCH_RESPONSE, 0, {
         {"ref", ref}, {"q", query}, {"page", pageNumber}, {"hasNext", page.hasNext}, {"results", results}
     });
@@ -69,6 +70,7 @@ void GifHandler::handleMedia(const std::string& message, SocketType clientSocket
         if (!id.isEmpty() && !ids.contains(id)) ids << id.left(128);
     }
     if (ids.isEmpty()) return;
+
     // The file to send is one at a time; previews come a page at a time.
     if (ids.size() > (full ? 1 : kMaxPreviewsPerRequest)) ids = ids.mid(0, full ? 1 : kMaxPreviewsPerRequest);
 

@@ -96,12 +96,14 @@ namespace SocketUtils {
     inline void tuneAcceptedSocket(SocketType sock, int sendBufferBytes) {
         int on = 1;
         setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+
 #ifdef TCP_KEEPIDLE
         int idle = 60, interval = 15, count = 4;
         setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
         setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
         setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 #endif
+
         if (sendBufferBytes > 0)
             setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sendBufferBytes, sizeof(sendBufferBytes));
     }

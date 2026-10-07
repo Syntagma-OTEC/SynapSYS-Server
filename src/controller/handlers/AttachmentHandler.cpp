@@ -179,6 +179,7 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
         bool ok = false;
         const uint64_t to = obj["toUserId"].toString().toULongLong(&ok);
         if (!ok || to == 0 || to == userId) return refuse("INVALID_USER_ID");
+
         // The same conditions a DM's text meets: a file nobody could ever
         // collect should not be taken in the first place.
         if (!ctx.userDatabase.dmSessionAccepted(userId, to)) return refuse("NO_DM_SESSION");
@@ -186,6 +187,7 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
             return refuse("RECIPIENT_OFFLINE_NO_MAILBOX");
         if (ctx.messageController.attachments().parkedCountForRecipient(to) >= kMaxParkedPerRecipient)
             return refuse("MAILBOX_FULL");
+
         upload.dm = true;
         upload.recipient = to;
     }
@@ -237,6 +239,7 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
         abandon(id);
         return refuse("BAD_CHUNK");
     }
+
     // Straight to the database: memory holds this one chunk, whatever the file's size.
     const QDateTime orphanedAt = QDateTime::currentDateTimeUtc().addSecs(kIncompleteLifetimeSecs);
     if (!ctx.messageController.attachments().putChunk(id, index, data, orphanedAt)) {
@@ -280,6 +283,7 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     auto refuse = [&]() {
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1, {{"attachmentId", id}, {"error", "NOT_FOUND"}});
     };
+
     // Per account, and answered with the chunk it was for.
     const QString budgetKey = QString::number(client.user.userId());
     if (!ctx.services.transferLimiter.isAllowed(budgetKey)) {
@@ -289,6 +293,7 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
         return;
     }
     ctx.services.transferLimiter.recordFailure(budgetKey);
+
     if (!isAttachmentId(id)) return refuse();
 
     const auto record = ctx.messageController.attachments().find(id);
@@ -301,9 +306,11 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     } else if (record->owner == userId) {
         allowed = true;
     } else if (record->messageId != 0) {
-        // A channel file goes only where the channel goes.
-        const QString channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId));
-        allowed = !channel.isEmpty() && ctx.messageController.canView(userId, channel.toULongLong());
+        // A channel file goes only where the channel goes: its message's, or its page's.
+        uint64_t channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
+        if (channel == 0) channel = ctx.messageController.docPageChannel(record->messageId);
+
+        allowed = channel != 0 && ctx.messageController.canView(userId, channel);
     }
     if (!allowed) return refuse();
 

@@ -82,6 +82,7 @@ void FileLogger::rotate() {
         enabled_ = false;
         return;
     }
+
     file_.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
 }
 

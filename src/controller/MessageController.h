@@ -163,6 +163,13 @@ namespace synapsys::controller {
         uint64_t categoryOf(uint64_t channelId);
 
         /**
+         * @brief What kind a channel is.
+         * @param channelId The channel.
+         * @return Its kind; text for an unknown channel, which no check lets through anyway.
+         */
+        model::ChannelType channelType(uint64_t channelId);
+
+        /**
          * @brief Whether a user's channel tree shows a category.
          *
          * As structureFor() decides it: a channel in it they may view, or,
@@ -225,6 +232,9 @@ namespace synapsys::controller {
          */
         bool canView(uint64_t userId, uint64_t channelId);
 
+        /** @return Whether @p userId sees @p channelId and may write in it: View Channel and Send Messages there. */
+        bool canSendIn(uint64_t userId, uint64_t channelId);
+
         /**
          * @brief Sends a payload to every logged-in client that may view a channel.
          * @param payload Body to send.
@@ -282,20 +292,435 @@ namespace synapsys::controller {
          * @param messageId The message.
          * @param pin true to pin, false to unpin.
          * @param by Who pins it.
-         * @param maxPerChannel How many pins its channel may hold.
          * @param channelId Set to the channel it is in.
          * @return What happened.
          */
-        services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by,
-                                                       int maxPerChannel, QString* channelId);
+        services::MessageDatabase::PinResult setPinned(const QString& messageId, bool pin, uint64_t by, QString* channelId);
+
+        /** @brief A page of a channel's pinned messages, newest pin first; see MessageDatabase::pinnedMessages(). */
+        std::vector<Message> pinnedMessages(const QString& channelId, int limit, const QDateTime& beforeAt,
+                                            const QString& beforeId, bool* more) {
+            return msgDb.pinnedMessages(channelId, limit, beforeAt, beforeId, more);
+        }
+
+        /** @return How many of a channel's messages are pinned. */
+        int pinnedCount(const QString& channelId) { return msgDb.pinnedCount(channelId); }
+
+        // --- Threads ---
+
+        /** @return The channel a thread belongs to; 0 for a channel, or for nothing known. */
+        uint64_t parentOf(uint64_t channelId);
+
+        /** @return The channel whose permissions hold in @p channelId: its own, or for a thread its channel's. */
+        uint64_t permissionsFrom(uint64_t channelId) {
+            const uint64_t parent = parentOf(channelId);
+            return parent != 0 ? parent : channelId;
+        }
+
+        /** @brief Starts a thread; see MessageDatabase::createThread(). Known to every check from then on. */
+        services::MessageDatabase::ThreadStart createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId,
+                                                            uint64_t by, model::Thread* made);
+
+        /** @return The thread with @p id. */
+        std::optional<model::Thread> thread(uint64_t id) { return msgDb.thread(id); }
+
+        /** @brief A page of a channel's threads; see MessageDatabase::threadsOf(). */
+        std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more) {
+            return msgDb.threadsOf(channelId, offset, limit, more);
+        }
+
+        /** @brief Some of a channel's threads by id; see MessageDatabase::threadsByIds(). */
+        std::vector<model::Thread> threadsByIds(uint64_t channelId, const std::vector<uint64_t>& ids) {
+            return msgDb.threadsByIds(channelId, ids);
+        }
+
+        /** @return Whether the thread was there to rename. */
+        bool renameThread(uint64_t id, const QString& name) { return msgDb.renameThread(id, name); }
+
+        /** @brief Deletes a thread with its messages and their files. @return The thread as it was. */
+        std::optional<model::Thread> deleteThread(uint64_t id);
+
+        /** @return The thread after @p userId follows it, or stops. */
+        std::optional<model::Thread> setFollowing(uint64_t id, uint64_t userId, bool on) { return msgDb.setFollowing(id, userId, on); }
+
+        /** @brief Tells whoever sees its channel how a thread now stands; @p op is "created", "updated" or "renamed". */
+        void broadcastThread(const model::Thread& thread, const QString& op);
+
+        /** @brief Tells whoever saw its channel that a thread is gone. */
+        void broadcastThreadDeleted(uint64_t id, uint64_t channelId);
+
+        // --- Forums (model/Forum.h) ---
+
+        /** @brief How making a forum post went. */
+        enum class ForumPostResult {
+            Done,
+            AttachmentInvalid, ///< A file it names is not the author's to send, or is sent already.
+            ThreadLimit,       ///< The forum has as many posts as it may.
+        };
 
         /**
-         * @brief A channel's pinned messages, newest pin first.
-         * @param channelId The channel.
-         * @param limit The most to return.
-         * @return The messages.
+         * @brief Makes a forum post: its message, the thread its replies go in, and what the list knows of it.
+         * @param message Its message, kind "forum", without an id.
+         * @param id Set to its id.
          */
-        std::vector<Message> pinnedMessages(const QString& channelId, int limit);
+        ForumPostResult createForumPost(Message message, const QVector<QString>& attachmentIds, const QStringList& tags,
+                                        const QString& threadName, uint64_t* id);
+
+        /** @return The forum post with @p id; nothing for a message that is not one. */
+        std::optional<services::MessageDatabase::ForumPostRecord> forumPost(uint64_t id) { return msgDb.forumPost(id); }
+
+        /** @return Each of @p ids that is a forum post, with its state; see MessageDatabase::forumStates(). */
+        QHash<uint64_t, QJsonObject> forumStates(const std::vector<uint64_t>& ids) { return msgDb.forumStates(ids); }
+
+        /** @brief A page of a forum's posts; see MessageDatabase::forumList(). */
+        std::vector<uint64_t> forumList(uint64_t channelId, model::forum::Sort sort, const QString& tag,
+                                        const std::optional<std::vector<uint64_t>>& among, int offset, int limit, bool* more) {
+            return msgDb.forumList(channelId, sort, tag, among, offset, limit, more);
+        }
+
+        /** @return How many posts a forum has, and how many are solved. */
+        std::pair<int64_t, int64_t> forumCounts(uint64_t channelId) { return msgDb.forumCounts(channelId); }
+
+        /** @brief Marks what solved a post, or reopens it, and tells whoever sees the forum. */
+        bool setForumSolution(uint64_t postId, uint64_t solutionId, uint64_t solvedBy);
+
+        /** @brief Gives a post tags, and tells whoever sees the forum. */
+        bool setForumTags(uint64_t postId, const QStringList& tags);
+
+        /** @return A forum's guidelines and tags; nothing for one never set. */
+        std::optional<services::MessageDatabase::ForumSettingsRecord> forumSettings(uint64_t channelId) {
+            return msgDb.forumSettings(channelId);
+        }
+
+        /** @brief Keeps a forum's guidelines and tags, and tells whoever sees it to ask again. */
+        void saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by);
+
+        /** @return Who wrote in a post; see MessageDatabase::forumParticipants(). */
+        std::vector<uint64_t> forumParticipants(uint64_t threadId, uint64_t authorId, int max) {
+            return msgDb.forumParticipants(threadId, authorId, max);
+        }
+
+        /** @brief Tells whoever sees its forum how a post now stands. */
+        void broadcastForumUpdate(uint64_t postId);
+
+        /** @return The forums: channels, not threads, of that kind. */
+        std::vector<uint64_t> forumChannels();
+
+        // --- Docs (model/Docs.h) ---
+
+        /** @brief How a change to a docs channel went. */
+        enum class DocsResult {
+            Done,
+            NotFound,          ///< No such page, or not in that channel.
+            ParentInvalid,     ///< The page it was to go under is not there, or is itself or inside it.
+            TooDeep,           ///< It would nest deeper than model::docs::kMaxDepth.
+            TooMany,           ///< The channel has as many pages as it may.
+            AttachmentInvalid, ///< A file named was not the writer's to give.
+            NotHeld,           ///< Saved without holding the page.
+            Locked,            ///< Somebody else is editing it.
+            HoldLimit,         ///< This connection holds as many pages as it may.
+            VersionChanged     ///< It changed since the writer started from it.
+        };
+
+        /** @return A docs channel's pages, each with who is editing it. */
+        std::vector<model::docs::PageInfo> docPages(uint64_t channelId);
+
+        /** @return The page with @p id, with who is editing it, its words too if @p withContent. */
+        std::optional<services::MessageDatabase::DocPageRecord> docPage(uint64_t id, bool withContent);
+
+        /** @return The channel page @p id is in; 0 for no page. */
+        uint64_t docPageChannel(uint64_t id) { return msgDb.docPageChannel(id); }
+
+        /** @brief A page of a page's history; see MessageDatabase::docVersions(). */
+        std::vector<model::docs::VersionInfo> docVersions(uint64_t pageId, int offset, int limit, bool* more, int64_t* total) {
+            return msgDb.docVersions(pageId, offset, limit, more, total);
+        }
+
+        /** @return One version of a page; see MessageDatabase::docVersion(). */
+        std::optional<services::MessageDatabase::DocVersionRecord> docVersion(uint64_t pageId, int version) {
+            return msgDb.docVersion(pageId, version);
+        }
+
+        /**
+         * @brief Makes a page, last under @p parentId, and tells whoever sees the channel.
+         * @param attachmentIds New files it names, its writer's unsent uploads.
+         * @param id Set to the new page's id.
+         */
+        DocsResult createDocPage(uint64_t channelId, uint64_t parentId, const QString& title, const QString& content,
+                                 const QVector<QString>& attachmentIds, uint64_t by, uint64_t* id);
+
+        /**
+         * @brief Takes, renews or lets go of the hold on a page, for one connection of one account.
+         * @param lockedBy Set to who holds it, when that is somebody else.
+         */
+        DocsResult lockDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool on, uint64_t* lockedBy);
+
+        /**
+         * @brief Lets go of every page a connection held, at once, before its socket can be reused.
+         * @return Those pages, each as {channel, page}, for announceDocUnlocks().
+         */
+        std::vector<std::pair<uint64_t, uint64_t>> releaseDocLocks(SocketType socket);
+
+        /** @brief Tells whoever sees them that these pages, each {channel, page}, are free. */
+        void announceDocUnlocks(const std::vector<std::pair<uint64_t, uint64_t>>& pages);
+
+        /**
+         * @brief Keeps a page's new version, from the connection holding it, and tells whoever sees the channel.
+         * @param version Set to the new version.
+         */
+        DocsResult saveDocPage(uint64_t pageId, int baseVersion, const QString& title, const QString& content,
+                               const QVector<QString>& attachmentIds, uint64_t by, SocketType socket, int* version);
+
+        /** @brief Brings back an old version as a new one, unless somebody else is editing the page. */
+        DocsResult restoreDocPage(uint64_t pageId, int version, int baseVersion, uint64_t by, SocketType socket, int* newVersion);
+
+        /** @brief Moves a page, with what is inside it, to @p index under @p parentId. */
+        DocsResult moveDocPage(uint64_t pageId, uint64_t parentId, int index);
+
+        /**
+         * @brief Deletes a page, the pages inside it and their files, and tells whoever sees the channel.
+         * @param removed Set to how many pages went.
+         */
+        DocsResult deleteDocPage(uint64_t pageId, int* removed);
+
+        // --- Lists (model/Lists.h) ---
+
+        /** @brief How a change to a list went. */
+        enum class ListResult {
+            Done,
+            NotFound,          ///< No such item, or not in a list.
+            ColumnInvalid,     ///< A column the list does not have.
+            LabelInvalid,      ///< A label the list does not have.
+            AssigneeInvalid,   ///< Somebody who cannot see the list, or nobody at all.
+            IndexInvalid,      ///< A checklist entry the item does not have.
+            TooMany            ///< The list has as many items as it may.
+        };
+
+        /** @return A list's columns, in order: its own, or the ones every list starts with. */
+        QStringList listColumns(uint64_t channelId);
+
+        /** @return A list's labels. */
+        QStringList listLabels(uint64_t channelId);
+
+        /** @return A list's items, each with whether @p viewer voted for it and how many comments it has. */
+        std::vector<model::lists::ItemInfo> listItems(uint64_t channelId, uint64_t viewer);
+
+        /** @return One item, its words and activity too if @p full, with whether @p viewer voted and its comments. */
+        std::optional<services::MessageDatabase::ListItemRecord> listItem(uint64_t id, bool full, uint64_t viewer);
+
+        /** @return A list's settings; see MessageDatabase::listSettings(). */
+        std::optional<services::MessageDatabase::ListSettingsRecord> listSettings(uint64_t channelId) {
+            return msgDb.listSettings(channelId);
+        }
+
+        /** @brief Adds an item at the end of its column, and tells whoever sees the list. */
+        ListResult createListItem(uint64_t channelId, const model::lists::ItemInfo& item, const QString& content, uint64_t by,
+                                  uint64_t* id);
+
+        /**
+         * @brief Changes an item, noting each change in its activity, and tells whoever sees the list.
+         * @param threadName A new name for its comments' thread, if it has one; empty to leave it.
+         */
+        ListResult editListItem(uint64_t id, const services::MessageDatabase::ListEdit& edit, const QString& threadName, uint64_t by);
+
+        /** @brief Moves an item to @p index in @p column, among what is there without it. */
+        ListResult moveListItem(uint64_t id, const QString& column, int index, uint64_t by);
+
+        /** @brief Marks one of an item's checklist entries done or not. */
+        ListResult checkListItem(uint64_t id, int index, bool done, uint64_t by);
+
+        /** @brief Gives or takes back @p userId's vote for an item. */
+        ListResult voteListItem(uint64_t id, uint64_t userId, bool on);
+
+        /** @brief Deletes an item with its comments. */
+        ListResult deleteListItem(uint64_t id);
+
+        /** @brief An item's comments' thread, made named @p name if it has none yet. */
+        ListResult listItemThread(uint64_t id, const QString& name, uint64_t by, uint64_t* threadId);
+
+        /**
+         * @brief Thread @p threadId is going: the item it held the comments of keeps on without it.
+         *
+         * Called before the thread is deleted, so nobody asking for the comments
+         * meanwhile is handed a thread that is about to go; the next to ask makes
+         * a new one.
+         */
+        void detachListThread(uint64_t threadId);
+
+        /**
+         * @brief Keeps a list's columns and labels. Items in a column it no longer has go to the end of its first;
+         *        a label it no longer has comes off its items.
+         */
+        void saveListSettings(uint64_t channelId, const services::MessageDatabase::ListSettingsRecord& settings, uint64_t by);
+
+        /** @return The lists: channels, not threads, of that kind. */
+        std::vector<uint64_t> listChannels();
+
+        // --- Calendars (model/Events.h) ---
+
+        /** @brief See MessageDatabase::eventsBetween(). */
+        std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs);
+
+        /** @brief See MessageDatabase::event(). */
+        std::optional<services::MessageDatabase::EventRecord> event(uint64_t id);
+
+        /** @brief Keeps a new event under a new id. @return Its id; 0 when its calendar holds as many as it may. */
+        uint64_t createEvent(services::MessageDatabase::EventRecord record);
+
+        /** @brief See MessageDatabase::editEvent(). */
+        bool editEvent(const services::MessageDatabase::EventRecord& record);
+
+        /** @brief See MessageDatabase::removeEvent(). */
+        bool removeEvent(uint64_t id);
+
+        /** @brief See MessageDatabase::rsvpCounts(). */
+        std::vector<services::MessageDatabase::RsvpCount> rsvpCounts(const std::vector<uint64_t>& eventIds, qint64 fromMs, qint64 toMs);
+
+        /** @brief See MessageDatabase::rsvpsBy(). */
+        std::vector<services::MessageDatabase::RsvpRecord> rsvpsBy(uint64_t userId, const std::vector<uint64_t>& eventIds,
+                                                                    qint64 fromMs, qint64 toMs);
+
+        /** @brief See MessageDatabase::rsvpsOf(). */
+        std::vector<services::MessageDatabase::RsvpRecord> rsvpsOf(uint64_t eventId, qint64 occurrence, int offset, int limit,
+                                                                    bool withAnswers, int* total);
+
+        /** @brief See MessageDatabase::setRsvp(). */
+        void setRsvp(uint64_t eventId, uint64_t channelId, qint64 occurrence, uint64_t userId, const QString& status,
+                     const QJsonArray& answers);
+
+        /** @brief Tells those who see a calendar what changed in it (MAGIC_EVENT_UPDATE). */
+        void broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        // --- Scheduling (model/Scheduling.h) ---
+
+        /** @brief See MessageDatabase::currentPoll(). */
+        std::optional<model::scheduling::PollInfo> currentPoll(uint64_t channelId);
+
+        /** @brief See MessageDatabase::poll(). */
+        std::optional<model::scheduling::PollInfo> poll(uint64_t id);
+
+        /**
+         * @brief Makes a new poll its channel's current one, under a new id, if what it replaces is what was expected.
+         * @param poll The poll, its id unset.
+         * @param mayReplace Whether the current poll, if there is one, may be replaced: asked with it in hand.
+         * @param replaced Set to the poll it replaced; nothing for none.
+         * @return Its id; 0 when the current poll may not be replaced.
+         */
+        uint64_t startPoll(model::scheduling::PollInfo poll, const std::function<bool(const model::scheduling::PollInfo&)>& mayReplace,
+                           std::optional<model::scheduling::PollInfo>* replaced);
+
+        /** @brief See MessageDatabase::closePoll(). */
+        bool closePoll(uint64_t id);
+
+        /** @brief See MessageDatabase::markPollReminded(). */
+        bool markPollReminded(uint64_t id, qint64 nowMs, qint64 everyMs);
+
+        /** @brief See MessageDatabase::pastPolls(). */
+        std::vector<model::scheduling::PastPoll> pastPolls(uint64_t channelId);
+
+        /** @brief See MessageDatabase::pollAnswers(). */
+        std::vector<services::MessageDatabase::PollAnswer> pollAnswers(uint64_t pollId);
+
+        /** @brief See MessageDatabase::setPollAnswer(). */
+        void setPollAnswer(uint64_t pollId, uint64_t channelId, uint64_t userId, const QByteArray& free);
+
+        /** @brief Tells those who see a scheduling channel what changed in it (MAGIC_SCHED_UPDATE). */
+        void broadcastScheduling(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        /** @brief Tells those who may answer in a scheduling channel and are not in @p answered that its poll waits for them (MAGIC_SCHED_REMINDED). */
+        void remindAboutPoll(uint64_t channelId, const QJsonObject& payload, const QSet<uint64_t>& answered);
+
+        // --- Media (model/Media.h) ---
+
+        /** @brief A page of a media channel's gallery; see MessageDatabase::mediaItems(). */
+        std::vector<Message> mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more);
+
+        /** @return The media channels: channels, not threads, of that kind. */
+        std::vector<uint64_t> mediaChannels();
+
+        // --- Cards: polls and forms ---
+
+        /**
+         * @brief Makes a card and sends its message to whoever sees the channel.
+         * @param message Of the card's kind, its author, channel and sealed words set.
+         * @param spec Its shape, already checked.
+         * @param closesAt When it closes; invalid for never.
+         * @return The message's id.
+         */
+        uint64_t createCard(Message message, const QJsonObject& spec, const QDateTime& closesAt);
+
+        /** @return The card of a message. */
+        std::optional<services::MessageDatabase::CardRecord> card(uint64_t id) { return msgDb.card(id); }
+
+        /** @brief The state of each card; see MessageDatabase::cardStates(). */
+        QHash<uint64_t, QJsonObject> cardStates(const std::vector<uint64_t>& ids, uint64_t viewer) {
+            return msgDb.cardStates(ids, viewer);
+        }
+
+        /** @brief See MessageDatabase::vote(). */
+        services::MessageDatabase::CardAnswer vote(uint64_t id, uint64_t userId, const QVector<int>& picks) {
+            return msgDb.vote(id, userId, picks);
+        }
+
+        /** @brief See MessageDatabase::submit(). */
+        services::MessageDatabase::CardAnswer submit(uint64_t id, uint64_t userId, const QJsonArray& answers) {
+            return msgDb.submit(id, userId, answers);
+        }
+
+        /** @brief See MessageDatabase::closeCard(). */
+        bool closeCard(uint64_t id) { return msgDb.closeCard(id); }
+
+        /** @brief See MessageDatabase::answersBy(). */
+        std::optional<QJsonArray> answersBy(uint64_t id, uint64_t userId) { return msgDb.answersBy(id, userId); }
+
+        /** @brief See MessageDatabase::responsesTo(). */
+        QJsonArray responsesTo(uint64_t id, int offset, int limit, bool* more) { return msgDb.responsesTo(id, offset, limit, more); }
+
+        /** @brief Tells whoever sees the channel how a card stands now, without anybody's own vote. */
+        void broadcastCardUpdate(uint64_t messageId, uint64_t channelId);
+
+        // --- Rules (model/Rules.h) ---
+
+        /** @brief Where the rules stand: their channel, version, and the version members must have agreed to. */
+        struct RulesState { uint64_t channel = 0; int version = 0; int required = 0; };
+        RulesState rulesState();
+
+        /**
+         * @return Whether @p userId may not write until they agree to the rules:
+         *         there is a version to agree to, they can read it, have not agreed
+         *         to it, and neither own the server nor manage its channels.
+         */
+        bool mustAgreeToRules(uint64_t userId);
+
+        /** @return @p permissions as they stand for @p userId: without what writes, while they must agree to the rules. */
+        quint64 gatedByRules(uint64_t userId, quint64 permissions);
+
+        /** @return The rules as kept; nothing until first saved. */
+        std::optional<services::MessageDatabase::RulesRecord> rules() { return msgDb.rules(); }
+
+        /** @brief Saves a new version; see MessageDatabase::saveRules(). */
+        services::MessageDatabase::RulesRecord saveRules(uint64_t channelId, const QString& content, uint64_t by, bool reagree);
+
+        /** @brief Notes that @p userId agreed to @p version. */
+        void agreeToRules(uint64_t userId, int version);
+
+        /** @return The version @p userId last agreed to; 0 for none. */
+        int agreedVersion(uint64_t userId);
+
+        /** @return How many have agreed to the version that last asked. */
+        int agreedCount();
+
+        /** @brief Forgets an account's agreement: the account is gone. */
+        void forgetRuleAgreement(uint64_t userId);
+
+        /** @brief Tells every logged-in client where the rules stand. */
+        void broadcastRulesUpdate();
+
+        /** @brief Sends the channel tree again to every session of one account, after what it may do changed. */
+        void sendChannelStructureToUser(uint64_t userId);
+
+        /** @brief See MessageDatabase::postArchive(). */
+        QJsonArray postArchive(uint64_t channelId) { return msgDb.postArchive(channelId); }
 
         /** @brief Adds or takes back a reaction; see MessageDatabase::setReaction(). */
         services::MessageDatabase::ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId,
@@ -365,6 +790,9 @@ namespace synapsys::controller {
          */
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
+        /** @return What a message is; see MessageDatabase::getMessageKind(). */
+        QString getMessageKind(const QString& messageId);
+
         /**
          * @brief Tells every client a batch of messages was deleted.
          * @param payload Body to send, naming the channel.
@@ -417,6 +845,36 @@ namespace synapsys::controller {
         std::vector<QString> bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId);
 
     private:
+        /** @brief A message just written in @p channel: a thread it is in comes back to the list, a forum post's counts. */
+        void noteThreadActivity(uint64_t channel, uint64_t authorId);
+
+        /** @brief A message just deleted: a forum post takes its replies with it, a reply comes off its post's count. */
+        void forgetForumMessage(uint64_t id, uint64_t channel);
+
+        /** @brief Messages just deleted: media items take their comments with them. @p channel 0 for any. */
+        void forgetMediaItems(const std::vector<uint64_t>& ids, uint64_t channel);
+
+        /** @brief Tells whoever sees its forum how a post now stands. */
+        void broadcastForumState(const services::MessageDatabase::ForumPostRecord& post);
+
+        /** @brief Tells whoever sees a list what changed in it. */
+        void broadcastList(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        /** @brief Tells whoever sees a list how one of its items stands now. */
+        void broadcastListItem(uint64_t itemId);
+
+        /** @brief Tells whoever sees a docs channel what changed in it. */
+        void broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        /** @return Who holds @p pageId now; 0 for nobody. */
+        uint64_t docLockHolder(uint64_t pageId) const;
+
+        /**
+         * @return Whether this connection of this account holds @p pageId; a hold that ran out
+         *         still counts while nobody else took it. @p renew starts it over if so.
+         */
+        bool holdsDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool renew);
+
         /** @brief Reference to the global server state. */
         ServerState& context;
 
@@ -430,15 +888,45 @@ namespace synapsys::controller {
         services::RoleService* roles_ = nullptr;
 
         /**
-         * @brief Every channel with its category, so permission checks never read Mongo.
+         * @brief Every channel with its category and kind, so permission checks never read Mongo.
          *
          * Rebuilt from the database whenever the structure changes, which
          * only ever happens through this class.
          */
-        QHash<uint64_t, uint64_t> channelCategory_;
+        QHash<uint64_t, services::MessageDatabase::ChannelPlace> channels_;
         std::mutex channelCacheMutex_;
 
-        /** @brief Reloads channelCategory_ from the database. */
+        /** @brief Where the rules stand, and who agreed to what; kept with the database. */
+        RulesState rules_;
+        QHash<uint64_t, int> agreed_;
+        std::mutex rulesMutex_;
+
+        /** @brief Who is editing which page, until when; only in memory, so a restart lets every page go. */
+        struct DocLock {
+            uint64_t userId = 0;
+            SocketType socket = -1;
+            uint64_t channelId = 0;
+            qint64 untilMs = 0;
+        };
+        QHash<uint64_t, DocLock> docLocks_;
+        /** @brief Held around every change to a list's columns and the order of its items. */
+        std::mutex listsMutex_;
+
+        /** @brief Held while a calendar is counted and added to, so two at once cannot pass its limit. */
+        std::mutex eventsMutex_;
+
+        /** @brief Held while a channel's current poll is replaced, so two at once cannot both be current. */
+        std::mutex pollsMutex_;
+
+        /** @brief Held only around docLocks_, never around the database: a connection ending takes it on the reactor. */
+        mutable std::mutex docLocksMutex_;
+        /** @brief Held around every change to a docs channel's tree and every save, so each sees the last. */
+        std::mutex docsMutex_;
+
+        /** @brief Reads the rules and the agreements, at start. */
+        void loadRules();
+
+        /** @brief Reloads channels_ from the database. */
         void refreshChannelCache();
 
         /**

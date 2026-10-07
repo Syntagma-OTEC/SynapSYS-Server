@@ -40,6 +40,7 @@ void TestFieldCipher::roundTrips() {
     const FieldCipher c(key('a'));
     const QString bio = QStringLiteral("Zweite Zeile\nmit Umlauten: äöü, and an emoji 🙂");
     const QString sealed = c.seal(bio, "bio", 42);
+
     QVERIFY(!sealed.contains(QStringLiteral("Umlauten")));
     QCOMPARE(c.open(sealed, "bio", 42).value_or(QString()), bio);
 }
@@ -58,6 +59,7 @@ void TestFieldCipher::sealsDifferentlyEachTime() {
 void TestFieldCipher::opensOnlyInItsOwnColumnAndRow() {
     const FieldCipher c(key('a'));
     const QString sealed = c.seal(QStringLiteral("alice"), "username", 7);
+
     QVERIFY(!c.open(sealed, "bio", 7).has_value());
     QVERIFY(!c.open(sealed, "username", 8).has_value());
 }
@@ -71,6 +73,7 @@ void TestFieldCipher::alteredValueDoesNotOpen() {
     const FieldCipher c(key('a'));
     QByteArray raw = QByteArray::fromBase64(c.seal(QStringLiteral("alice"), "username", 7).toLatin1());
     raw[raw.size() - 1] = static_cast<char>(raw[raw.size() - 1] ^ 1);
+
     QVERIFY(!c.open(QString::fromLatin1(raw.toBase64()), "username", 7).has_value());
     QVERIFY(!c.open(QStringLiteral("not base64 at all!"), "username", 7).has_value());
     QVERIFY(!c.open(QStringLiteral("QUJD"), "username", 7).has_value());   // too short to hold a nonce
@@ -79,6 +82,7 @@ void TestFieldCipher::alteredValueDoesNotOpen() {
 void TestFieldCipher::indexIsStableAndCaseBlind() {
     const FieldCipher c(key('a'));
     const QString idx = c.usernameIndex(QStringLiteral("Alice"));
+
     QCOMPARE(idx.size(), 64);
     QCOMPARE(c.usernameIndex(QStringLiteral("alice")), idx);
     QCOMPARE(FieldCipher(key('a')).usernameIndex(QStringLiteral("ALICE")), idx);

@@ -39,6 +39,15 @@
 #include "handlers/ModerationHandler.h"
 #include "handlers/RecoveryHandler.h"
 #include "handlers/RoleHandler.h"
+#include "handlers/ThreadHandler.h"
+#include "handlers/CardHandler.h"
+#include "handlers/DocsHandler.h"
+#include "handlers/ForumHandler.h"
+#include "handlers/ListsHandler.h"
+#include "handlers/MediaHandler.h"
+#include "handlers/EventsHandler.h"
+#include "handlers/SchedulingHandler.h"
+#include "handlers/RulesHandler.h"
 
 #include <QByteArray>
 #include <QString>
@@ -300,6 +309,15 @@ private:
     ModerationHandler moderation_;
     RecoveryHandler recovery_;
     RoleHandler roleHandler_;
+    ThreadHandler threads_;
+    CardHandler cards_;
+    RulesHandler rules_;
+    ForumHandler forum_;
+    DocsHandler docs_;
+    ListsHandler lists_;
+    MediaHandler media_;
+    EventsHandler events_;
+    SchedulingHandler scheduling_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;

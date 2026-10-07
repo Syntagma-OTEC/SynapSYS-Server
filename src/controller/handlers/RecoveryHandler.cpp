@@ -169,7 +169,9 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     // Recovery means the account was lost. Whoever still holds a session has it
     // on the old password.
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
+
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 0, {{"status", "success"}});
+
     // A recovery is a new password nobody logged in to choose: if it was not
     // the account's holder, this is where an administrator can see it.
     recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::audit::MemberRecover,
@@ -229,7 +231,9 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     }
 
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
+
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
+
     recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::audit::MemberRecover,
                 synapsys::model::AuditTarget::User, static_cast<uint64_t>(user.userId()), { {"by", "backupCode"} });
 }

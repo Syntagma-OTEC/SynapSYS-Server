@@ -74,6 +74,7 @@ namespace synapsys::model::search {
     inline void eachWord(const QString& text, F&& f) {
         const int n = static_cast<int>(text.size());
         int start = -1;
+
         for (int i = 0; i < n;) {
             char32_t c = text.at(i).unicode();
             int width = 1;
@@ -81,9 +82,11 @@ namespace synapsys::model::search {
                 c = QChar::surrogateToUcs4(text.at(i), text.at(i + 1));
                 width = 2;
             }
+
             const QChar::Category cat = QChar::category(c);
             const bool mark = cat == QChar::Mark_NonSpacing || cat == QChar::Mark_SpacingCombining
                            || cat == QChar::Mark_Enclosing;
+
             if (standsAlone(c)) {
                 if (start >= 0) { f(start, i - start); start = -1; }
                 f(i, width);
@@ -95,6 +98,7 @@ namespace synapsys::model::search {
             }
             i += width;
         }
+
         if (start >= 0) f(start, n - start);
     }
 
@@ -106,6 +110,7 @@ namespace synapsys::model::search {
         const QString decomposed = word.normalized(QString::NormalizationForm_KD);
         QString out;
         out.reserve(decomposed.size());
+
         for (const QChar c : decomposed) {
             const QChar::Category cat = c.category();
             if (cat == QChar::Mark_NonSpacing || cat == QChar::Mark_SpacingCombining || cat == QChar::Mark_Enclosing)
@@ -140,6 +145,7 @@ namespace synapsys::model::search {
     inline QVector<Term> terms(const QString& query) {
         QVector<Term> out;
         const QString q = query.left(kMaxQueryChars);
+
         // Odd pieces are inside quotes; an unclosed quote runs to the end.
         const QStringList pieces = q.split(QLatin1Char('"'));
         for (int p = 0; p < pieces.size(); ++p) {
@@ -222,11 +228,13 @@ namespace synapsys::model::search {
         QStringList parts;
         int pos = 0;
         if (const auto m = replyHeader().match(content); m.hasMatch()) pos = static_cast<int>(m.capturedEnd(0));
+
         for (auto m = at(imageToken(), content, pos); m.hasMatch(); m = at(imageToken(), content, pos)) {
             out.has |= HasImage;
             parts << decoded(m.captured(7));
             pos = static_cast<int>(m.capturedEnd(0));
         }
+
         for (;;) {
             if (const auto m = at(fileToken(), content, pos); m.hasMatch()) {
                 out.has |= HasFile;
@@ -240,6 +248,7 @@ namespace synapsys::model::search {
                 break;
             }
         }
+
         if (const auto m = at(linkToken(), content, pos); m.hasMatch()) {
             out.has |= HasLink;
             parts << decoded(m.captured(2)) << decoded(m.captured(3));
@@ -248,8 +257,10 @@ namespace synapsys::model::search {
 
         QString body = content.mid(pos);
         if (webAddress().match(body).hasMatch()) out.has |= HasLink;
+
         // The server's emoji and stickers are found by their names.
         body.replace(expressionToken(), QStringLiteral(" \\1 "));
+
         // Mentions name accounts by number; the number is nobody's word.
         QString text;
         int last = 0;
@@ -258,10 +269,12 @@ namespace synapsys::model::search {
             text += QStringView(body).mid(last, m.capturedStart(0) - last);
             text += QLatin1Char(' ');
             last = static_cast<int>(m.capturedEnd(0));
+
             bool ok = false;
             const quint64 user = m.captured(1).toULongLong(&ok);
             if (ok && user != 0 && !out.mentions.contains(user)) out.mentions.append(user);
         }
+
         text += QStringView(body).mid(last);
         parts << text;
         out.text = parts.join(QLatin1Char(' '));

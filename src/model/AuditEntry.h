@@ -102,6 +102,11 @@ namespace synapsys::model {
         inline const QString ChannelDefault  = QStringLiteral("channel.default");
         inline const QString ChannelMove     = QStringLiteral("channel.move");
         inline const QString ChannelReorder  = QStringLiteral("channel.reorder");
+        inline const QString ChannelRules    = QStringLiteral("channel.rules");
+        inline const QString ChannelForum    = QStringLiteral("channel.forum");
+        inline const QString ChannelList     = QStringLiteral("channel.list");
+        inline const QString ThreadRename    = QStringLiteral("thread.rename");
+        inline const QString ThreadDelete    = QStringLiteral("thread.delete");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
         inline const QString OverwriteClear  = QStringLiteral("overwrite.clear");
         // Invites
@@ -113,6 +118,15 @@ namespace synapsys::model {
         inline const QString MessageBulkMove   = QStringLiteral("message.bulk_move");
         inline const QString MessagePin        = QStringLiteral("message.pin");
         inline const QString MessageUnpin      = QStringLiteral("message.unpin");
+        inline const QString MessageCardClose  = QStringLiteral("message.card_close");
+        inline const QString MessagePageDelete = QStringLiteral("message.page_delete");
+        inline const QString MessageItemDelete = QStringLiteral("message.item_delete");
+        // Events: somebody else's, changed or cancelled by whoever manages events
+        inline const QString EventEdit         = QStringLiteral("event.edit");
+        inline const QString EventDelete       = QStringLiteral("event.delete");
+        // Availability polls: somebody else's, closed or replaced by whoever manages events
+        inline const QString EventPollClose    = QStringLiteral("event.poll_close");
+        inline const QString EventPollReplace  = QStringLiteral("event.poll_replace");
         // Settings
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
         // Server emoji and stickers
@@ -130,9 +144,11 @@ namespace synapsys::model {
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
+            ChannelRules, ChannelForum, ChannelList, ThreadRename, ThreadDelete,
             OverwriteSet, OverwriteClear,
             InviteCreate, InviteRevoke,
-            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin,
+            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
+            EventEdit, EventDelete, EventPollClose, EventPollReplace,
             SettingsUpdate,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
         };
@@ -158,12 +174,14 @@ namespace synapsys::model {
         static const QHash<QString, QStringList> prefixes = {
             { QStringLiteral("members"),  { QStringLiteral("member.") } },
             { QStringLiteral("roles"),    { QStringLiteral("role.") } },
-            { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("overwrite.") } },
+            { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("thread."),
+                                            QStringLiteral("overwrite.") } },
             { QStringLiteral("invites"),  { QStringLiteral("invite.") } },
-            { QStringLiteral("messages"), { QStringLiteral("message.") } },
+            { QStringLiteral("messages"), { QStringLiteral("message."), QStringLiteral("event.") } },
             { QStringLiteral("settings"), { QStringLiteral("settings.") } },
             { QStringLiteral("expressions"), { QStringLiteral("expression.") } },
         };
+
         QStringList out;
         const QStringList wanted = prefixes.value(group);
         for (const QString& action : auditActions())

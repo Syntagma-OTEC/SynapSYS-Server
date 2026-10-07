@@ -18,8 +18,11 @@
 #include "../../model/ServerContext.h"
 #include "src/model/Role.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+
+#include <vector>
 
 using synapsys::model::ServerContext;
 
@@ -323,4 +326,33 @@ namespace synapsys::controller {
      * @return true if it is within bounds.
      */
     bool isAcceptableChatContent(const QString& content);
+
+    /**
+     * @brief Messages as clients get them: each named by its author's name and top role as they are
+     *        now, and a card or a forum post with its state.
+     * @param viewer Who reads them, for what they answered on a card.
+     */
+    QJsonArray messagesToJson(ServerContext& ctx, std::vector<model::Message>& messages, uint64_t viewer);
+
+    /**
+     * @brief The roles let do @p wanted in a channel, each as someone holding it and nothing else would be.
+     *
+     * The overwrites only managers see are folded in. A role's members hold
+     * at least that; the server's roles are no secret, nor what a role may do
+     * where all of them read.
+     *
+     * @return Their ids.
+     */
+    QJsonArray rolesAllowedIn(ServerContext& ctx, uint64_t channel, model::Permission wanted);
+
+    /**
+     * @return What deleting someone else's message of @p kind takes: an announcement's,
+     *         a forum post's or a media item's kind's Manage permission; Manage Messages for any other.
+     */
+    inline model::Permission moderationFor(const QString& kind) {
+        if (kind == QLatin1String("post"))  return model::ManageAnnouncements;
+        if (kind == QLatin1String("forum")) return model::ManageForumPosts;
+        if (kind == QLatin1String("media")) return model::ManageMedia;
+        return model::ManageMessages;
+    }
 }

@@ -101,6 +101,7 @@ void Reactor::stop() {
         stopped_ = true;
         if (wakeFd_ >= 0) { ::close(wakeFd_); wakeFd_ = -1; }
     }
+
     if (epollFd_ >= 0) { ::close(epollFd_); epollFd_ = -1; }
 }
 
@@ -121,6 +122,7 @@ void Reactor::requestWrite(SocketType socket, const OutboundQueue* queue) {
 
 void Reactor::wake() {
     if (wakeFd_ < 0) return;
+
     const uint64_t one = 1;
     if (::write(wakeFd_, &one, sizeof(one)) < 0 && errno != EAGAIN)
         qWarning() << "Reactor: could not signal the loop:" << strerror(errno);
@@ -267,6 +269,7 @@ void Reactor::admitPreLogin(const std::string& address) {
             std::lock_guard<std::mutex> lock(conn->mutex);
             busy = conn->inFlight;
         }
+
         ++total;
         overall.consider(conn, busy);
         if (conn->address == address) {
@@ -307,6 +310,7 @@ bool Reactor::closeNowOrSoon(const std::shared_ptr<Connection>& conn) {
             return false;
         }
     }
+
     // Nothing is running on it and the loop owns the map, so it may come
     // down at once.
     teardown(conn->socket);
@@ -342,6 +346,7 @@ void Reactor::sweepIdle() {
             std::lock_guard<std::mutex> lock(conn->mutex);
             if (conn->inFlight) continue;
         }
+
         const auto age = now - conn->adoptedAt;
         if (!conn->controller->handshaken() && age >= handshakeBudget)
             expired.emplace_back(conn, "no handshake");

@@ -28,9 +28,6 @@ namespace synapsys::services {
      */
     class ServerSettings {
     public:
-        /** @brief How many messages a channel may have pinned at once. */
-        static inline const QString kMaxPinsPerChannel = QStringLiteral("maxPinsPerChannel");
-
         /**
          * @struct Spec
          * @brief One setting: its name, its range, and where its default comes from.

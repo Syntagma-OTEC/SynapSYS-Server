@@ -69,6 +69,7 @@ namespace synapsys::services {
             int64_t  timestampMs = 0; ///< When.
             bool     pinned = false;  ///< Whether it is pinned.
             QString  content;         ///< Its text as stored, obfuscated under the channel's key.
+            bool     card = false;    ///< A poll or a form: its words are a card's, not text (model/Card.h).
         };
 
         /** @brief What to look for. */

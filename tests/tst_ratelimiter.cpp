@@ -124,6 +124,7 @@ void TestRateLimiter::aFullTableForgetsTheKeyThatFailedLongestAgo() {
     limiter.recordFailure(QStringLiteral("first"));
     limiter.recordFailure(QStringLiteral("second"));
     limiter.recordFailure(QStringLiteral("third"));
+
     // Failing again moves a key to the young end, so it is not the one to go.
     limiter.recordFailure(QStringLiteral("first"));
     QVERIFY(!limiter.isAllowed(QStringLiteral("first")));
@@ -142,9 +143,11 @@ void TestRateLimiter::manyKeysStayWithinTheCap() {
     RateLimiter limiter(5, 300, 60, 1000);
     QElapsedTimer clock;
     clock.start();
+
     for (int i = 0; i < 200000; ++i)
         limiter.recordFailure(QStringLiteral("made-up-%1").arg(i));
     QCOMPARE(limiter.size(), 1000);
+
     // Every failure past the cap used to walk the whole table; this is a
     // generous bound for 200k constant-time insertions on any machine.
     QVERIFY2(clock.elapsed() < 10000, qPrintable(QStringLiteral("%1 ms").arg(clock.elapsed())));
