@@ -3,6 +3,8 @@
 #include "../network/SecureProtocol.h"
 #include <iostream>
 #include <unordered_set>
+#include <algorithm>
+#include <chrono>
 #include <sys/socket.h>
 #include <QJsonArray>
 
@@ -70,6 +72,8 @@ void MessageController::purgeOrphanedMessages() {
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
     msgDb.removeForums(orphans);
+    const std::vector<uint64_t> pages = msgDb.removeDocs(orphans);
+    attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -371,8 +375,8 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
     }
     uint64_t newId = msgDb.createChannel(catId, name.toStdString(), type);
     mappings[clientId] = newId;
-    // Announcements are posted by those let to: nobody, until someone is.
-    if (type == model::ChannelType::Announcements && roles_) {
+    // Announcements are posted, and pages written, by those let to: nobody, until someone is.
+    if ((type == model::ChannelType::Announcements || type == model::ChannelType::Docs) && roles_) {
         model::Overwrite everyone;
         everyone.roleId = model::kEveryoneRoleId;
         everyone.deny = model::CreatePosts;
@@ -479,6 +483,8 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
     msgDb.removeCards(messages);
     msgDb.removeForums(removedChannels);
+    const std::vector<uint64_t> pages = msgDb.removeDocs(removedChannels);
+    attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
     {
@@ -786,6 +792,9 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     for (const auto id : purge.removedIds) forgetForumMessage(static_cast<uint64_t>(id), 0);
     // Nothing left that names them: their votes and answers go, the counts with them.
     if (removeMetadata) msgDb.removeCardAnswersBy(userId);
+
+    // Pages are everyone's work and stay; they no longer say who wrote them.
+    if (removeMetadata) msgDb.anonymizeDocs(userId, anonymous);
     return purge.channels;
 }
 
@@ -1067,4 +1076,317 @@ std::vector<uint64_t> MessageController::forumChannels() {
     for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
         if (it->type == model::ChannelType::Forum && it->parent == 0) out.push_back(it.key());
     return out;
+}
+
+// --- Docs ---
+
+namespace {
+    qint64 steadyNowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    /** @brief A docs channel's tree, by page, for working out where a page may go. */
+    struct DocTree {
+        QHash<uint64_t, model::docs::PageInfo> pages;
+        QHash<uint64_t, QVector<uint64_t>> children;   ///< By parent, 0 for the top, in order.
+
+        explicit DocTree(const std::vector<model::docs::PageInfo>& list) {
+            for (const auto& p : list) pages.insert(p.id, p);
+
+            // A parent that is gone leaves its pages at the top rather than nowhere.
+            for (const auto& p : list) {
+                const uint64_t parent = pages.contains(p.parentId) ? p.parentId : 0;
+                children[parent].append(p.id);
+            }
+            for (auto it = children.begin(); it != children.end(); ++it)
+                std::sort(it->begin(), it->end(), [this](uint64_t a, uint64_t b) {
+                    const int pa = pages.value(a).position, pb = pages.value(b).position;
+                    return pa != pb ? pa < pb : a < b;
+                });
+        }
+
+        /** @return How deep @p id sits: 1 at the top; 0 for the top itself. Bounded, so a loop cannot hang it. */
+        int depthOf(uint64_t id) const {
+            int depth = 0;
+            for (uint64_t at = id; at != 0 && pages.contains(at) && depth <= model::docs::kMaxPages; ++depth)
+                at = pages.value(at).parentId;
+            return depth;
+        }
+
+        /** @return @p id and every page inside it. */
+        std::vector<uint64_t> subtree(uint64_t id) const {
+            std::vector<uint64_t> out{ id };
+            QSet<uint64_t> seen{ id };
+            for (size_t i = 0; i < out.size(); ++i)
+                for (uint64_t child : children.value(out[i]))
+                    if (!seen.contains(child)) {
+                        seen.insert(child);
+                        out.push_back(child);
+                    }
+            return out;
+        }
+
+        /**
+         * @return How many levels @p id and what is inside it take: 1 for a page with nothing inside.
+         *         Stops counting past the deepest a tree may be, so a loop cannot hang it.
+         */
+        int heightOf(uint64_t id, int level = 1) const {
+            if (level > model::docs::kMaxDepth) return level;
+
+            int height = level;
+            for (uint64_t child : children.value(id)) height = std::max(height, heightOf(child, level + 1));
+            return height;
+        }
+    };
+}
+
+uint64_t MessageController::docLockHolder(uint64_t pageId) const {
+    std::lock_guard<std::mutex> lock(docLocksMutex_);
+
+    const auto it = docLocks_.constFind(pageId);
+    if (it == docLocks_.constEnd() || it->untilMs < steadyNowMs()) return 0;
+    return it->userId;
+}
+
+bool MessageController::holdsDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool renew) {
+    std::lock_guard<std::mutex> lock(docLocksMutex_);
+
+    const auto it = docLocks_.find(pageId);
+    if (it == docLocks_.end() || it->userId != userId || it->socket != socket) return false;
+
+    if (renew) it->untilMs = steadyNowMs() + model::docs::kLockSeconds * 1000LL;
+    return true;
+}
+
+std::vector<model::docs::PageInfo> MessageController::docPages(uint64_t channelId) {
+    std::vector<model::docs::PageInfo> pages = msgDb.docPages(channelId);
+    for (auto& p : pages) p.lockedBy = docLockHolder(p.id);
+    return pages;
+}
+
+std::optional<services::MessageDatabase::DocPageRecord> MessageController::docPage(uint64_t id, bool withContent) {
+    auto page = msgDb.docPage(id, withContent);
+    if (!page) return page;
+
+    page->info.lockedBy = docLockHolder(id);
+    return page;
+}
+
+MessageController::DocsResult MessageController::createDocPage(uint64_t channelId, uint64_t parentId, const QString& title,
+                                                               const QString& content, const QVector<QString>& attachmentIds,
+                                                               uint64_t by, uint64_t* id) {
+    std::unique_lock<std::mutex> lock(docsMutex_);
+
+    const DocTree tree(msgDb.docPages(channelId));
+    if (tree.pages.size() >= model::docs::kMaxPages) return DocsResult::TooMany;
+    if (parentId != 0 && !tree.pages.contains(parentId)) return DocsResult::ParentInvalid;
+    if (tree.depthOf(parentId) + 1 > model::docs::kMaxDepth) return DocsResult::TooDeep;
+
+    const uint64_t pageId = generateSnowflake();
+
+    // The files first, each claimed for this page alone, as a message's are.
+    if (!attachmentDb.bindToMessage(attachmentIds, by, pageId)) {
+        attachmentDb.removeForMessages({ pageId });
+        return DocsResult::AttachmentInvalid;
+    }
+
+    services::MessageDatabase::DocPlace place;
+    place.id = pageId;
+    place.parentId = parentId;
+    place.position = static_cast<int>(tree.children.value(parentId).size());
+    msgDb.createDocPage(pageId, channelId, place, title, content, by);
+    lock.unlock();
+
+    if (id) *id = pageId;
+    if (const auto made = msgDb.docPage(pageId, false))
+        broadcastDocs(channelId, QStringLiteral("created"), QJsonObject{ {"page", made->info.toJson()} });
+    return DocsResult::Done;
+}
+
+MessageController::DocsResult MessageController::lockDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool on,
+                                                             uint64_t* lockedBy) {
+    const uint64_t channelId = msgDb.docPageChannel(pageId);
+    if (channelId == 0) return DocsResult::NotFound;
+
+    std::unique_lock<std::mutex> lock(docLocksMutex_);
+    const auto it = docLocks_.constFind(pageId);
+    const bool held = it != docLocks_.constEnd() && it->untilMs >= steadyNowMs();
+    const bool mine = held && it->userId == userId && it->socket == socket;
+
+    if (!on) {
+        // Only the connection holding it lets it go.
+        if (!mine) return DocsResult::Done;
+        docLocks_.remove(pageId);
+        lock.unlock();
+
+        broadcastDocs(channelId, QStringLiteral("unlocked"), QJsonObject{ {"pageId", QString::number(pageId)} });
+        return DocsResult::Done;
+    }
+
+    if (held && !mine) {
+        if (lockedBy) *lockedBy = it->userId;
+        return DocsResult::Locked;
+    }
+
+    // A new hold, while this connection has room for one; the ones it let run out count no more.
+    if (!mine) {
+        const qint64 now = steadyNowMs();
+        int holding = 0;
+        for (const DocLock& l : std::as_const(docLocks_)) holding += l.socket == socket && l.untilMs >= now ? 1 : 0;
+        if (holding >= model::docs::kMaxHeldPages) return DocsResult::HoldLimit;
+    }
+
+    docLocks_.insert(pageId, DocLock{ userId, socket, channelId, steadyNowMs() + model::docs::kLockSeconds * 1000LL });
+    lock.unlock();
+
+    // Renewing says nothing new.
+    if (!mine)
+        broadcastDocs(channelId, QStringLiteral("locked"),
+                      QJsonObject{ {"pageId", QString::number(pageId)}, {"lockedBy", QString::number(userId)} });
+    return DocsResult::Done;
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> MessageController::releaseDocLocks(SocketType socket) {
+    std::vector<std::pair<uint64_t, uint64_t>> released;
+
+    std::lock_guard<std::mutex> lock(docLocksMutex_);
+    for (auto it = docLocks_.begin(); it != docLocks_.end();) {
+        if (it->socket == socket) {
+            released.emplace_back(it->channelId, it.key());
+            it = docLocks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return released;
+}
+
+void MessageController::announceDocUnlocks(const std::vector<std::pair<uint64_t, uint64_t>>& pages) {
+    for (const auto& [channelId, pageId] : pages)
+        broadcastDocs(channelId, QStringLiteral("unlocked"), QJsonObject{ {"pageId", QString::number(pageId)} });
+}
+
+MessageController::DocsResult MessageController::saveDocPage(uint64_t pageId, int baseVersion, const QString& title,
+                                                             const QString& content, const QVector<QString>& attachmentIds,
+                                                             uint64_t by, SocketType socket, int* version) {
+    std::unique_lock<std::mutex> lock(docsMutex_);
+
+    const auto page = msgDb.docPage(pageId, false);
+    if (!page) return DocsResult::NotFound;
+
+    // Only by the connection holding it; saving is editing, so the hold runs from now.
+    if (!holdsDocPage(pageId, by, socket, true)) return DocsResult::NotHeld;
+    if (page->info.version != baseVersion) return DocsResult::VersionChanged;
+
+    if (!attachmentDb.bindToMessage(attachmentIds, by, pageId)) return DocsResult::AttachmentInvalid;
+
+    const int saved = msgDb.saveDocPage(pageId, baseVersion, title, content, by, 0);
+    if (saved == 0) return DocsResult::VersionChanged;
+    lock.unlock();
+
+    if (version) *version = saved;
+    if (auto after = docPage(pageId, false))
+        broadcastDocs(page->channelId, QStringLiteral("saved"), QJsonObject{ {"page", after->info.toJson()} });
+    return DocsResult::Done;
+}
+
+MessageController::DocsResult MessageController::restoreDocPage(uint64_t pageId, int version, int baseVersion, uint64_t by,
+                                                                SocketType socket, int* newVersion) {
+    std::unique_lock<std::mutex> lock(docsMutex_);
+
+    const auto page = msgDb.docPage(pageId, false);
+    if (!page) return DocsResult::NotFound;
+
+    const uint64_t holder = docLockHolder(pageId);
+    if (holder != 0 && !holdsDocPage(pageId, by, socket, false)) return DocsResult::Locked;
+    if (page->info.version != baseVersion) return DocsResult::VersionChanged;
+
+    const auto old = msgDb.docVersion(pageId, version);
+    if (!old || version >= page->info.version) return DocsResult::NotFound;
+
+    const int saved = msgDb.saveDocPage(pageId, baseVersion, old->title, old->content, by, version);
+    if (saved == 0) return DocsResult::VersionChanged;
+    lock.unlock();
+
+    if (newVersion) *newVersion = saved;
+    if (auto after = docPage(pageId, false))
+        broadcastDocs(page->channelId, QStringLiteral("saved"), QJsonObject{ {"page", after->info.toJson()} });
+    return DocsResult::Done;
+}
+
+MessageController::DocsResult MessageController::moveDocPage(uint64_t pageId, uint64_t parentId, int index) {
+    std::unique_lock<std::mutex> lock(docsMutex_);
+
+    const uint64_t channelId = msgDb.docPageChannel(pageId);
+    if (channelId == 0) return DocsResult::NotFound;
+
+    DocTree tree(msgDb.docPages(channelId));
+    if (!tree.pages.contains(pageId)) return DocsResult::NotFound;
+
+    // Not under a page of another channel, nor under itself or what is inside it.
+    if (parentId != 0) {
+        if (!tree.pages.contains(parentId)) return DocsResult::ParentInvalid;
+        const std::vector<uint64_t> inside = tree.subtree(pageId);
+        if (std::find(inside.begin(), inside.end(), parentId) != inside.end()) return DocsResult::ParentInvalid;
+    }
+    if (tree.depthOf(parentId) + tree.heightOf(pageId) > model::docs::kMaxDepth) return DocsResult::TooDeep;
+
+    // Out of where it was, into where it goes; both rows numbered again from 0.
+    const uint64_t oldParent = tree.pages.contains(tree.pages.value(pageId).parentId) ? tree.pages.value(pageId).parentId : 0;
+    tree.children[oldParent].removeAll(pageId);
+
+    QVector<uint64_t>& into = tree.children[parentId];
+    into.insert(std::clamp(index, 0, static_cast<int>(into.size())), pageId);
+    tree.pages[pageId].parentId = parentId;
+
+    std::vector<services::MessageDatabase::DocPlace> changed;
+    QJsonArray places;
+    for (uint64_t row : { oldParent, parentId }) {
+        const QVector<uint64_t>& siblings = tree.children.value(row);
+        for (int i = 0; i < siblings.size(); ++i) {
+            const model::docs::PageInfo& p = tree.pages.value(siblings[i]);
+            if (p.position == i && siblings[i] != pageId) continue;
+
+            changed.push_back({ siblings[i], row, i });
+            places.append(QJsonObject{ {"id", QString::number(siblings[i])}, {"parentId", QString::number(row)}, {"position", i} });
+        }
+        if (oldParent == parentId) break;
+    }
+    msgDb.setDocPlaces(changed);
+    lock.unlock();
+
+    broadcastDocs(channelId, QStringLiteral("moved"), QJsonObject{ {"places", places} });
+    return DocsResult::Done;
+}
+
+MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, int* removed) {
+    std::unique_lock<std::mutex> lock(docsMutex_);
+
+    const uint64_t channelId = msgDb.docPageChannel(pageId);
+    if (channelId == 0) return DocsResult::NotFound;
+
+    const DocTree tree(msgDb.docPages(channelId));
+    const std::vector<uint64_t> gone = tree.subtree(pageId);
+
+    msgDb.removeDocPages(gone);
+    attachmentDb.removeForMessages(QVector<uint64_t>(gone.begin(), gone.end()));
+    lock.unlock();
+
+    {
+        std::lock_guard<std::mutex> holds(docLocksMutex_);
+        for (uint64_t id : gone) docLocks_.remove(id);
+    }
+
+    if (removed) *removed = static_cast<int>(gone.size());
+
+    QJsonArray ids;
+    for (uint64_t id : gone) ids.append(QString::number(id));
+    broadcastDocs(channelId, QStringLiteral("deleted"), QJsonObject{ {"pageIds", ids} });
+    return DocsResult::Done;
+}
+
+void MessageController::broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload) {
+    payload["channelId"] = QString::number(channelId);
+    payload["change"] = change;
+    broadcastToChannel(payload, MAGIC_DOCS_UPDATE, channelId);
 }

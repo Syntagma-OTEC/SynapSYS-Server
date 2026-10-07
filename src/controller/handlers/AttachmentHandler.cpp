@@ -301,9 +301,11 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     } else if (record->owner == userId) {
         allowed = true;
     } else if (record->messageId != 0) {
-        // A channel file goes only where the channel goes.
-        const QString channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId));
-        allowed = !channel.isEmpty() && ctx.messageController.canView(userId, channel.toULongLong());
+        // A channel file goes only where the channel goes: its message's, or its page's.
+        uint64_t channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
+        if (channel == 0) channel = ctx.messageController.docPageChannel(record->messageId);
+
+        allowed = channel != 0 && ctx.messageController.canView(userId, channel);
     }
     if (!allowed) return refuse();
 

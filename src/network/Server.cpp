@@ -151,8 +151,10 @@ int Server::run(QCoreApplication& app) {
     chatLimiter_ = std::make_unique<RateLimiter>(chatPerTenSeconds, 10, 10);   // messages / 10 s -> 10 s lockout
     typingLimiter_ = std::make_unique<RateLimiter>(20, 10, 10);                 // notices / 10 s -> 10 s lockout
     // Reads that cost the database and the line: a history page, an unread
-    // query, a lookup, a batch of avatars. Two a second is a person scrolling.
-    queryLimiter_ = std::make_unique<RateLimiter>(120, 60, 30);                 // requests / min -> 30 s lockout
+    // query, a lookup, a batch of avatars, and what each kind of channel asks
+    // for as it opens. Opening one is several of them, so a person going
+    // through channels quickly makes a few a second; a script, a great many.
+    queryLimiter_ = std::make_unique<RateLimiter>(360, 60, 10);                 // requests / min -> 10 s lockout
     // Searches apart from those, as they are typed: one per pause in the
     // typing. The index answers in microseconds; this bounds a script.
     searchLimiter_ = std::make_unique<RateLimiter>(180, 60, 10);                // queries / min -> 10 s lockout

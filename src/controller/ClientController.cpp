@@ -75,6 +75,7 @@ ClientController::ClientController(
     cards_(context),
     rules_(context),
     forum_(context),
+    docs_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -256,6 +257,16 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
         case MAGIC_FORUM_SETTINGS_GET:      return MAGIC_FORUM_SETTINGS_GET_RESPONSE;
         case MAGIC_FORUM_SETTINGS_SAVE:     return MAGIC_FORUM_SETTINGS_SAVE_RESPONSE;
+        case MAGIC_DOCS_LIST:               return MAGIC_DOCS_LIST_RESPONSE;
+        case MAGIC_DOCS_PAGE:               return MAGIC_DOCS_PAGE_RESPONSE;
+        case MAGIC_DOCS_CREATE:             return MAGIC_DOCS_CREATE_RESPONSE;
+        case MAGIC_DOCS_SAVE:               return MAGIC_DOCS_SAVE_RESPONSE;
+        case MAGIC_DOCS_LOCK:               return MAGIC_DOCS_LOCK_RESPONSE;
+        case MAGIC_DOCS_MOVE:               return MAGIC_DOCS_MOVE_RESPONSE;
+        case MAGIC_DOCS_HISTORY:            return MAGIC_DOCS_HISTORY_RESPONSE;
+        case MAGIC_DOCS_VERSION:            return MAGIC_DOCS_VERSION_RESPONSE;
+        case MAGIC_DOCS_RESTORE:            return MAGIC_DOCS_RESTORE_RESPONSE;
+        case MAGIC_DOCS_DELETE:             return MAGIC_DOCS_DELETE_RESPONSE;
         default:                            return 0;
     }
 }
@@ -378,6 +389,23 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
         case MAGIC_FORUM_SETTINGS_SAVE:
             return 128 * KiB;
+
+        // Ids, a version, an index, a flag.
+        case MAGIC_DOCS_LIST:
+        case MAGIC_DOCS_PAGE:
+        case MAGIC_DOCS_LOCK:
+        case MAGIC_DOCS_MOVE:
+        case MAGIC_DOCS_HISTORY:
+        case MAGIC_DOCS_VERSION:
+        case MAGIC_DOCS_RESTORE:
+        case MAGIC_DOCS_DELETE:
+            return 4 * KiB;
+
+        // A page's sealed title and words at their longest, four bytes a character at
+        // worst, and the ids of its new files.
+        case MAGIC_DOCS_CREATE:
+        case MAGIC_DOCS_SAVE:
+            return 1536 * KiB;
 
         // One kAttachmentChunkBytes chunk, in base64, and its id and index.
         case MAGIC_ATTACH_CHUNK:
@@ -632,6 +660,16 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SETTINGS_GET:     forum_.handleSettingsGet(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_FORUM_SETTINGS_SAVE:    forum_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_DOCS_LIST:              docs_.handleList(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_DOCS_PAGE:              docs_.handlePage(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_DOCS_CREATE:            docs_.handleCreate(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_DOCS_SAVE:              docs_.handleSave(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_DOCS_LOCK:              docs_.handleLock(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_DOCS_MOVE:              docs_.handleMove(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_DOCS_HISTORY:           docs_.handleHistory(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_DOCS_VERSION:           docs_.handleVersion(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_DOCS_RESTORE:           docs_.handleRestore(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_DOCS_DELETE:            docs_.handleDelete(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;
@@ -786,6 +824,14 @@ void ClientController::finish() {
         auto perAddress = context.state.connectionsPerAddress.find(peerIp.toStdString());
         if (perAddress != context.state.connectionsPerAddress.end() && --perAddress->second <= 0)
             context.state.connectionsPerAddress.erase(perAddress);
+    }
+
+    // The pages it was editing are free again, before its socket number can come back as
+    // another connection's; who sees them is told from a worker, like the rest.
+    const auto unlocked = context.messageController.releaseDocLocks(socket);
+    if (!unlocked.empty()) {
+        ServerContext& ctx = context;
+        QThreadPool::globalInstance()->start([&ctx, unlocked] { ctx.messageController.announceDocUnlocks(unlocked); });
     }
 
     if (!client.user.username().isEmpty()) {

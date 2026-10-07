@@ -127,20 +127,8 @@ void RulesHandler::handleArchive(const std::string& message, SocketType clientSo
         fail("CHANNEL_NOT_FOUND");
         return;
     }
-    // Who may post here: each role, as someone holding it and nothing else would be let, the
-    // overwrites only managers see folded in. Its members hold at least that; the server's
-    // roles are no secret, nor that a role may post where all of them read.
-    const uint64_t category = ctx.messageController.categoryOf(channel);
-    const QVector<Overwrite> onCategory = category != 0 ? ctx.roles.overwrites(category, true) : QVector<Overwrite>();
-    const QVector<Overwrite> onChannel = ctx.roles.overwrites(channel, false);
-    const QVector<RoleDef> roles = ctx.roles.roles();
-    QJsonArray posters;
-    for (const RoleDef& role : roles) {
-        const QVector<quint64> held = role.id == kEveryoneRoleId ? QVector<quint64>{ role.id }
-                                                                 : QVector<quint64>{ kEveryoneRoleId, role.id };
-        if (hasPermission(model::channelPermissions(roles, held, role.id == kOwnerRoleId, onCategory, onChannel), CreatePosts))
-            posters.append(QString::number(role.id));
-    }
+    // Who may post here.
+    const QJsonArray posters = rolesAllowedIn(ctx, channel, CreatePosts);
     secureLayer->sendSecure(clientSocket, MAGIC_POST_ARCHIVE_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"months", ctx.messageController.postArchive(channel)},
         {"posters", posters}

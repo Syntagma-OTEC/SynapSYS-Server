@@ -41,6 +41,7 @@
 #include "handlers/RoleHandler.h"
 #include "handlers/ThreadHandler.h"
 #include "handlers/CardHandler.h"
+#include "handlers/DocsHandler.h"
 #include "handlers/ForumHandler.h"
 #include "handlers/RulesHandler.h"
 
@@ -308,6 +309,7 @@ private:
     CardHandler cards_;
     RulesHandler rules_;
     ForumHandler forum_;
+    DocsHandler docs_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;

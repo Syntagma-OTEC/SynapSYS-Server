@@ -9,6 +9,7 @@
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/options/find_one_and_update.hpp>
 #include <mongocxx/options/update.hpp>
+#include <mongocxx/model/update_one.hpp>
 #include <mongocxx/pipeline.hpp>
 #include <algorithm>
 #include <optional>
@@ -20,6 +21,7 @@
 #include "../utils/CoreUtils.h"
 #include "src/model/Role.h"
 #include "../model/Card.h"
+#include "../model/Docs.h"
 #include "../model/Post.h"
 #include "../model/Forum.h"
 #include "../model/Rules.h"
@@ -382,6 +384,22 @@ SYNAPSYS_MONGO_OPTIONS_END
         });
     } catch (const std::exception& e) {
         qWarning() << "Could not create the indexes of forum posts:" << e.what();
+    }
+    // A docs channel's pages; a page's versions, newest first, one of each number.
+    try {
+        withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
+            coll.create_index(make_document(kvp("channelId", 1), kvp("parentId", 1), kvp("position", 1)).view());
+        });
+        withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) {
+            mongocxx::options::index unique{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            unique.unique(true);
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("pageId", 1), kvp("version", -1)).view(), unique);
+            coll.create_index(make_document(kvp("channelId", 1)).view());
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the indexes of docs:" << e.what();
     }
     // One vote or response per person and card; a card's, and a person's, found quickly.
     try {
@@ -1976,4 +1994,240 @@ std::vector<uint64_t> MessageDatabase::forumParticipants(uint64_t threadId, uint
         }
     });
     return out;
+}
+
+// --- Docs ---
+
+namespace {
+    int getInt32(const bsoncxx::document::view& doc, const char* field) {
+        if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+        return 0;
+    }
+
+    synapsys::model::docs::PageInfo docPageFromDoc(const bsoncxx::document::view& doc) {
+        synapsys::model::docs::PageInfo p;
+        p.id = getU64(doc, "_id");
+        p.parentId = getU64(doc, "parentId");
+        p.position = std::max(0, getInt32(doc, "position"));
+        p.title = getStr(doc, "title");
+        p.version = std::max(0, getInt32(doc, "version"));
+        p.createdBy = getU64(doc, "createdBy");
+        p.editedBy = getU64(doc, "editedBy");
+        p.editedAtMs = getDate(doc, "editedAt").toMSecsSinceEpoch();
+        return p;
+    }
+
+    synapsys::model::docs::VersionInfo docVersionFromDoc(const bsoncxx::document::view& doc) {
+        synapsys::model::docs::VersionInfo v;
+        v.version = std::max(0, getInt32(doc, "version"));
+        v.editedBy = getU64(doc, "editedBy");
+        v.editedAtMs = getDate(doc, "editedAt").toMSecsSinceEpoch();
+        v.restoredFrom = std::max(0, getInt32(doc, "restoredFrom"));
+        return v;
+    }
+
+    bsoncxx::builder::basic::array pageIdArray(const std::vector<uint64_t>& ids) {
+        bsoncxx::builder::basic::array a;
+        for (uint64_t id : ids) a.append(asB64(id));
+        return a;
+    }
+}
+
+std::vector<synapsys::model::docs::PageInfo> MessageDatabase::docPages(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("content", 0)));
+        opts.limit(static_cast<int64_t>(model::docs::kMaxPages) * 2);
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<model::docs::PageInfo> pages;
+        for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId))).view(), opts))
+            pages.push_back(docPageFromDoc(doc));
+        return pages;
+    });
+}
+
+std::optional<MessageDatabase::DocPageRecord> MessageDatabase::docPage(uint64_t id, bool withContent) {
+    return withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) -> std::optional<DocPageRecord> {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        if (!withContent) opts.projection(make_document(kvp("content", 0)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        const auto doc = coll.find_one(idFilter(id).view(), opts);
+        if (!doc) return std::nullopt;
+
+        DocPageRecord r;
+        r.info = docPageFromDoc(doc->view());
+        r.channelId = getU64(doc->view(), "channelId");
+        if (withContent) r.content = getStr(doc->view(), "content");
+        return r;
+    });
+}
+
+uint64_t MessageDatabase::docPageChannel(uint64_t id) {
+    return withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) -> uint64_t {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("channelId", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        const auto doc = coll.find_one(idFilter(id).view(), opts);
+        return doc ? getU64(doc->view(), "channelId") : 0;
+    });
+}
+
+void MessageDatabase::createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
+                                    const QString& content, uint64_t by) {
+    withDb(*pool_, dbName(), [&](auto db) {
+        db["doc_pages"].insert_one(make_document(
+            kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("parentId", asB64(place.parentId)),
+            kvp("position", bsoncxx::types::b_int32{ place.position }), kvp("title", title.toStdString()),
+            kvp("content", content.toStdString()), kvp("version", bsoncxx::types::b_int32{ 1 }),
+            kvp("createdBy", asB64(by)), kvp("createdAt", now()), kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
+
+        db["doc_versions"].insert_one(make_document(
+            kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)), kvp("version", bsoncxx::types::b_int32{ 1 }),
+            kvp("title", title.toStdString()), kvp("content", content.toStdString()),
+            kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
+    });
+}
+
+int MessageDatabase::saveDocPage(uint64_t id, int baseVersion, const QString& title, const QString& content, uint64_t by,
+                                 int restoredFrom) {
+    return withDb(*pool_, dbName(), [&](auto db) -> int {
+        // Only over the version its writer started from: two saves from one base cannot both land.
+        mongocxx::options::find_one_and_update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.return_document(mongocxx::options::return_document::k_after);
+        opts.projection(make_document(kvp("version", 1), kvp("channelId", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        const auto after = db["doc_pages"].find_one_and_update(
+            make_document(kvp("_id", asB64(id)), kvp("version", bsoncxx::types::b_int32{ baseVersion })).view(),
+            make_document(kvp("$set", make_document(kvp("title", title.toStdString()), kvp("content", content.toStdString()),
+                                                    kvp("editedBy", asB64(by)), kvp("editedAt", now()))),
+                          kvp("$inc", make_document(kvp("version", 1)))).view(),
+            opts);
+        if (!after) return 0;
+
+        const int version = getInt32(after->view(), "version");
+        const uint64_t channelId = getU64(after->view(), "channelId");
+
+        bsoncxx::builder::basic::document kept;
+        kept.append(kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)),
+                    kvp("version", bsoncxx::types::b_int32{ version }), kvp("title", title.toStdString()),
+                    kvp("content", content.toStdString()), kvp("editedBy", asB64(by)), kvp("editedAt", now()));
+        if (restoredFrom > 0) kept.append(kvp("restoredFrom", bsoncxx::types::b_int32{ restoredFrom }));
+        db["doc_versions"].insert_one(kept.view());
+
+        // The oldest go once there are more than a page keeps.
+        if (version > model::docs::kMaxVersions)
+            db["doc_versions"].delete_many(make_document(
+                kvp("pageId", asB64(id)),
+                kvp("version", make_document(kvp("$lte", bsoncxx::types::b_int32{ version - model::docs::kMaxVersions })))).view());
+
+        return version;
+    });
+}
+
+void MessageDatabase::setDocPlaces(const std::vector<DocPlace>& places) {
+    if (places.empty()) return;
+
+    withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
+        // A bulk write holds views of its documents: they live until it is done.
+        std::vector<bsoncxx::document::value> filters, changes;
+        filters.reserve(places.size());
+        changes.reserve(places.size());
+
+        auto bulk = coll.create_bulk_write();
+        for (const DocPlace& p : places) {
+            filters.push_back(idFilter(p.id));
+            changes.push_back(make_document(kvp("$set", make_document(kvp("parentId", asB64(p.parentId)),
+                                                                      kvp("position", bsoncxx::types::b_int32{ p.position })))));
+            bulk.append(mongocxx::model::update_one(filters.back().view(), changes.back().view()));
+        }
+        bulk.execute();
+    });
+}
+
+void MessageDatabase::removeDocPages(const std::vector<uint64_t>& ids) {
+    if (ids.empty()) return;
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        db["doc_pages"].delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(ids))))).view());
+        db["doc_versions"].delete_many(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids))))).view());
+    });
+}
+
+std::vector<uint64_t> MessageDatabase::removeDocs(const std::vector<uint64_t>& channelIds) {
+    std::vector<uint64_t> pages;
+    if (channelIds.empty()) return pages;
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        const auto inChannels = make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds)))));
+
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& doc : db["doc_pages"].find(inChannels.view(), opts)) pages.push_back(getU64(doc, "_id"));
+
+        db["doc_pages"].delete_many(inChannels.view());
+        db["doc_versions"].delete_many(inChannels.view());
+    });
+    return pages;
+}
+
+std::vector<synapsys::model::docs::VersionInfo> MessageDatabase::docVersions(uint64_t pageId, int offset, int limit,
+                                                                           bool* more, int64_t* total) {
+    limit = std::clamp(limit, 1, model::docs::kHistoryPageSize);
+
+    return withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) {
+        const auto byPage = make_document(kvp("pageId", asB64(pageId)));
+
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("version", -1)));
+        opts.skip(static_cast<int64_t>(std::max(0, offset)));
+        opts.limit(static_cast<int64_t>(limit + 1));
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<model::docs::VersionInfo> versions;
+        for (const auto& doc : coll.find(byPage.view(), opts)) versions.push_back(docVersionFromDoc(doc));
+
+        if (more) *more = static_cast<int>(versions.size()) > limit;
+        if (static_cast<int>(versions.size()) > limit) versions.pop_back();
+        if (total) *total = coll.count_documents(byPage.view());
+        return versions;
+    });
+}
+
+std::optional<MessageDatabase::DocVersionRecord> MessageDatabase::docVersion(uint64_t pageId, int version) {
+    return withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) -> std::optional<DocVersionRecord> {
+        const auto doc = coll.find_one(make_document(kvp("pageId", asB64(pageId)),
+                                                     kvp("version", bsoncxx::types::b_int32{ version })).view());
+        if (!doc) return std::nullopt;
+
+        DocVersionRecord r;
+        r.info = docVersionFromDoc(doc->view());
+        r.title = getStr(doc->view(), "title");
+        r.content = getStr(doc->view(), "content");
+        return r;
+    });
+}
+
+void MessageDatabase::anonymizeDocs(uint64_t userId, uint64_t anonymousId) {
+    if (userId == 0) return;
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        for (const std::string field : { "createdBy", "editedBy" })
+            db["doc_pages"].update_many(make_document(kvp(field, asB64(userId))).view(),
+                                        make_document(kvp("$set", make_document(kvp(field, asB64(anonymousId))))).view());
+
+        db["doc_versions"].update_many(make_document(kvp("editedBy", asB64(userId))).view(),
+                                       make_document(kvp("$set", make_document(kvp("editedBy", asB64(anonymousId))))).view());
+    });
 }

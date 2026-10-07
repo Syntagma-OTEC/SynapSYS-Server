@@ -86,7 +86,7 @@ namespace synapsys::model {
     /** @return Whether channels of kind @p t can be made now. */
     inline bool canCreateChannelType(ChannelType t) {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
-            || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
+            || t == ChannelType::Docs || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 
     /**
@@ -116,10 +116,16 @@ namespace synapsys::model {
      * Administrator stands for every bit in hasPermission(), so it goes too;
      * what it allows is already spelled out bit by bit in what a channel's
      * permissions are worked out to, and the rest of that stays.
+     *
+     * A docs channel keeps two of them: its pages carry files, and whoever
+     * manages messages there deletes pages that are not theirs.
      */
     inline quint64 permissionsIn(ChannelType t, quint64 held) {
         if (holdsMessages(t)) return held;
-        constexpr quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
+
+        quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
+        if (t == ChannelType::Docs) messaging &= ~(AttachFiles | ManageMessages);
+
         return held & ~(messaging | Administrator);
     }
 }

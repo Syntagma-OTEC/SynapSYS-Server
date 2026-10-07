@@ -17,6 +17,7 @@
 #include <atomic>
 #include <thread>
 #include "../model/ChannelType.h"
+#include "../model/Docs.h"
 #include "../model/Forum.h"
 #include "../model/Message.h"
 #include "../model/Thread.h"
@@ -628,6 +629,75 @@ namespace synapsys::services {
 
         /** @return Who wrote in a post: its author first, then whoever replied, at most @p max of them. */
         std::vector<uint64_t> forumParticipants(uint64_t threadId, uint64_t authorId, int max);
+
+        // --- Docs (model/Docs.h) ---
+
+        /** @brief A page as kept: what the tree knows of it, its channel, and its sealed words when asked for. */
+        struct DocPageRecord {
+            model::docs::PageInfo info;
+            uint64_t channelId = 0;
+            QString content;
+        };
+
+        /** @brief Where a page sits: under which page, and where among its siblings. */
+        struct DocPlace {
+            uint64_t id = 0;
+            uint64_t parentId = 0;
+            int position = 0;
+        };
+
+        /** @return A docs channel's pages without their words, in no particular order. */
+        std::vector<model::docs::PageInfo> docPages(uint64_t channelId);
+
+        /** @return The page with @p id, its words too if @p withContent; nothing for no page. */
+        std::optional<DocPageRecord> docPage(uint64_t id, bool withContent);
+
+        /** @return The channel page @p id is in; 0 for no page. */
+        uint64_t docPageChannel(uint64_t id);
+
+        /** @brief Keeps a new page as its first version. */
+        void createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
+                           const QString& content, uint64_t by);
+
+        /**
+         * @brief Keeps a page's new version, if it is still at @p baseVersion.
+         * @param restoredFrom The version it brings back; 0 for an edit.
+         * @return The new version; 0 if the page is gone or another version came first.
+         */
+        int saveDocPage(uint64_t id, int baseVersion, const QString& title, const QString& content, uint64_t by,
+                        int restoredFrom);
+
+        /** @brief Moves pages to these places. */
+        void setDocPlaces(const std::vector<DocPlace>& places);
+
+        /** @brief Deletes these pages and their versions. */
+        void removeDocPages(const std::vector<uint64_t>& ids);
+
+        /**
+         * @brief Deletes every page of these channels and their versions.
+         * @return The pages that went, for their files.
+         */
+        std::vector<uint64_t> removeDocs(const std::vector<uint64_t>& channelIds);
+
+        /**
+         * @brief A page of a page's history, newest first.
+         * @param more Set to whether there are older ones.
+         * @param total Set to how many versions it keeps.
+         */
+        std::vector<model::docs::VersionInfo> docVersions(uint64_t pageId, int offset, int limit, bool* more, int64_t* total);
+
+        /** @brief One version of a page, with its sealed title and words. */
+        struct DocVersionRecord {
+            model::docs::VersionInfo info;
+            QString title;
+            QString content;
+        };
+
+        /** @return Version @p version of a page; nothing if it does not keep it. */
+        std::optional<DocVersionRecord> docVersion(uint64_t pageId, int version);
+
+        /** @brief Pages and versions written by @p userId no longer name them. */
+        void anonymizeDocs(uint64_t userId, uint64_t anonymousId);
 
     private:
         /** @brief How many messages a thread holds, withdrawn ones and notices left out. */

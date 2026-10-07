@@ -333,4 +333,15 @@ namespace synapsys::controller {
      * @param viewer Who reads them, for what they answered on a card.
      */
     QJsonArray messagesToJson(ServerContext& ctx, std::vector<model::Message>& messages, uint64_t viewer);
+
+    /**
+     * @brief The roles let do @p wanted in a channel, each as someone holding it and nothing else would be.
+     *
+     * The overwrites only managers see are folded in. A role's members hold
+     * at least that; the server's roles are no secret, nor what a role may do
+     * where all of them read.
+     *
+     * @return Their ids.
+     */
+    QJsonArray rolesAllowedIn(ServerContext& ctx, uint64_t channel, model::Permission wanted);
 }

@@ -118,6 +118,7 @@ namespace synapsys::model {
         inline const QString MessagePin        = QStringLiteral("message.pin");
         inline const QString MessageUnpin      = QStringLiteral("message.unpin");
         inline const QString MessageCardClose  = QStringLiteral("message.card_close");
+        inline const QString MessagePageDelete = QStringLiteral("message.page_delete");
         // Settings
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
         // Server emoji and stickers
@@ -138,7 +139,7 @@ namespace synapsys::model {
             ChannelRules, ChannelForum, ThreadRename, ThreadDelete,
             OverwriteSet, OverwriteClear,
             InviteCreate, InviteRevoke,
-            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose,
+            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete,
             SettingsUpdate,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
         };

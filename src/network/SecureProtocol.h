@@ -223,6 +223,37 @@
 #define MAGIC_FORUM_UPDATE               0x20110001  // server -> those who see the forum, {channelId, postId, card: PostState}
 #define MAGIC_FORUM_SETTINGS_UPDATE      0x20110002  // server -> those who see the forum, {channelId}: ask again
 
+// --- Docs (0x12) -------------------------------------------------------------------
+// A docs channel's pages, in a tree (model/Docs.h). Titles and words are
+// sealed under the channel's key, apart; a page's words are {body, media}.
+// Writing takes Create Posts there, new files Attach Files as well; deleting
+// a page, with the pages inside it, takes being its creator or Manage
+// Messages. A page is saved only by whoever holds it (MAGIC_DOCS_LOCK) and
+// only over the version they started from. Files are bound to their page.
+#define MAGIC_DOCS_LIST                  0x00120001  // client -> server, View Channel: {channelId}
+#define MAGIC_DOCS_LIST_RESPONSE         0x10120001  // server -> client, {status, channelId, pages: [PageInfo], editors: [roleId]} or {channelId, error}
+#define MAGIC_DOCS_PAGE                  0x00120002  // client -> server, View Channel: {pageId}
+#define MAGIC_DOCS_PAGE_RESPONSE         0x10120002  // server -> client, {status, page: PageInfo, content, versions: [VersionInfo] (newest few), versionCount} or {pageId, error}
+#define MAGIC_DOCS_CREATE                0x00120003  // client -> server, Create Posts: {channelId, parentId ("0" for the top), title, content, attachments?: [id]}
+#define MAGIC_DOCS_CREATE_RESPONSE       0x10120003  // server -> client, {status, channelId, pageId} or {channelId, error}
+#define MAGIC_DOCS_SAVE                  0x00120004  // client -> server, Create Posts and holding it: {pageId, baseVersion, title, content, attachments?: [id]}
+#define MAGIC_DOCS_SAVE_RESPONSE         0x10120004  // server -> client, {status, pageId, version} or {pageId, error}
+#define MAGIC_DOCS_LOCK                  0x00120005  // client -> server, Create Posts: {pageId, on}: take or renew the hold on a page, or let it go
+#define MAGIC_DOCS_LOCK_RESPONSE         0x10120005  // server -> client, {status, pageId, on, seconds} or {pageId, error, lockedBy?}
+#define MAGIC_DOCS_MOVE                  0x00120006  // client -> server, Create Posts: {pageId, parentId, index}
+#define MAGIC_DOCS_MOVE_RESPONSE         0x10120006  // server -> client, {status, pageId} or {pageId, error}
+#define MAGIC_DOCS_HISTORY               0x00120007  // client -> server, View Channel: {pageId, offset?}: newest first
+#define MAGIC_DOCS_HISTORY_RESPONSE      0x10120007  // server -> client, {status, pageId, offset, versions: [VersionInfo], more, total} or {pageId, error}
+#define MAGIC_DOCS_VERSION               0x00120008  // client -> server, View Channel: {pageId, version}
+#define MAGIC_DOCS_VERSION_RESPONSE      0x10120008  // server -> client, {status, pageId, version: VersionInfo, title, content} or {pageId, version, error}
+#define MAGIC_DOCS_RESTORE               0x00120009  // client -> server, Create Posts, nobody else holding it: {pageId, version, baseVersion}
+#define MAGIC_DOCS_RESTORE_RESPONSE      0x10120009  // server -> client, {status, pageId, version} or {pageId, error}
+#define MAGIC_DOCS_DELETE                0x0012000A  // client -> server, its creator or Manage Messages: {pageId}
+#define MAGIC_DOCS_DELETE_RESPONSE       0x1012000A  // server -> client, {status, pageId, removed} or {pageId, error}
+#define MAGIC_DOCS_UPDATE                0x20120001  // server -> those who see the channel, {channelId, change, ...}:
+                                                     //   "created"/"saved": page: PageInfo; "moved": places: [{id, parentId, position}];
+                                                     //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server

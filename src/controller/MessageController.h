@@ -403,6 +403,83 @@ namespace synapsys::controller {
         /** @return The forums: channels, not threads, of that kind. */
         std::vector<uint64_t> forumChannels();
 
+        // --- Docs (model/Docs.h) ---
+
+        /** @brief How a change to a docs channel went. */
+        enum class DocsResult {
+            Done,
+            NotFound,          ///< No such page, or not in that channel.
+            ParentInvalid,     ///< The page it was to go under is not there, or is itself or inside it.
+            TooDeep,           ///< It would nest deeper than model::docs::kMaxDepth.
+            TooMany,           ///< The channel has as many pages as it may.
+            AttachmentInvalid, ///< A file named was not the writer's to give.
+            NotHeld,           ///< Saved without holding the page.
+            Locked,            ///< Somebody else is editing it.
+            HoldLimit,         ///< This connection holds as many pages as it may.
+            VersionChanged     ///< It changed since the writer started from it.
+        };
+
+        /** @return A docs channel's pages, each with who is editing it. */
+        std::vector<model::docs::PageInfo> docPages(uint64_t channelId);
+
+        /** @return The page with @p id, with who is editing it, its words too if @p withContent. */
+        std::optional<services::MessageDatabase::DocPageRecord> docPage(uint64_t id, bool withContent);
+
+        /** @return The channel page @p id is in; 0 for no page. */
+        uint64_t docPageChannel(uint64_t id) { return msgDb.docPageChannel(id); }
+
+        /** @brief A page of a page's history; see MessageDatabase::docVersions(). */
+        std::vector<model::docs::VersionInfo> docVersions(uint64_t pageId, int offset, int limit, bool* more, int64_t* total) {
+            return msgDb.docVersions(pageId, offset, limit, more, total);
+        }
+
+        /** @return One version of a page; see MessageDatabase::docVersion(). */
+        std::optional<services::MessageDatabase::DocVersionRecord> docVersion(uint64_t pageId, int version) {
+            return msgDb.docVersion(pageId, version);
+        }
+
+        /**
+         * @brief Makes a page, last under @p parentId, and tells whoever sees the channel.
+         * @param attachmentIds New files it names, its writer's unsent uploads.
+         * @param id Set to the new page's id.
+         */
+        DocsResult createDocPage(uint64_t channelId, uint64_t parentId, const QString& title, const QString& content,
+                                 const QVector<QString>& attachmentIds, uint64_t by, uint64_t* id);
+
+        /**
+         * @brief Takes, renews or lets go of the hold on a page, for one connection of one account.
+         * @param lockedBy Set to who holds it, when that is somebody else.
+         */
+        DocsResult lockDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool on, uint64_t* lockedBy);
+
+        /**
+         * @brief Lets go of every page a connection held, at once, before its socket can be reused.
+         * @return Those pages, each as {channel, page}, for announceDocUnlocks().
+         */
+        std::vector<std::pair<uint64_t, uint64_t>> releaseDocLocks(SocketType socket);
+
+        /** @brief Tells whoever sees them that these pages, each {channel, page}, are free. */
+        void announceDocUnlocks(const std::vector<std::pair<uint64_t, uint64_t>>& pages);
+
+        /**
+         * @brief Keeps a page's new version, from the connection holding it, and tells whoever sees the channel.
+         * @param version Set to the new version.
+         */
+        DocsResult saveDocPage(uint64_t pageId, int baseVersion, const QString& title, const QString& content,
+                               const QVector<QString>& attachmentIds, uint64_t by, SocketType socket, int* version);
+
+        /** @brief Brings back an old version as a new one, unless somebody else is editing the page. */
+        DocsResult restoreDocPage(uint64_t pageId, int version, int baseVersion, uint64_t by, SocketType socket, int* newVersion);
+
+        /** @brief Moves a page, with what is inside it, to @p index under @p parentId. */
+        DocsResult moveDocPage(uint64_t pageId, uint64_t parentId, int index);
+
+        /**
+         * @brief Deletes a page, the pages inside it and their files, and tells whoever sees the channel.
+         * @param removed Set to how many pages went.
+         */
+        DocsResult deleteDocPage(uint64_t pageId, int* removed);
+
         // --- Cards: polls and forms ---
 
         /**
@@ -616,6 +693,18 @@ namespace synapsys::controller {
         /** @brief Tells whoever sees its forum how a post now stands. */
         void broadcastForumState(const services::MessageDatabase::ForumPostRecord& post);
 
+        /** @brief Tells whoever sees a docs channel what changed in it. */
+        void broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        /** @return Who holds @p pageId now; 0 for nobody. */
+        uint64_t docLockHolder(uint64_t pageId) const;
+
+        /**
+         * @return Whether this connection of this account holds @p pageId; a hold that ran out
+         *         still counts while nobody else took it. @p renew starts it over if so.
+         */
+        bool holdsDocPage(uint64_t pageId, uint64_t userId, SocketType socket, bool renew);
+
         /** @brief Reference to the global server state. */
         ServerState& context;
 
@@ -641,6 +730,19 @@ namespace synapsys::controller {
         RulesState rules_;
         QHash<uint64_t, int> agreed_;
         std::mutex rulesMutex_;
+
+        /** @brief Who is editing which page, until when; only in memory, so a restart lets every page go. */
+        struct DocLock {
+            uint64_t userId = 0;
+            SocketType socket = -1;
+            uint64_t channelId = 0;
+            qint64 untilMs = 0;
+        };
+        QHash<uint64_t, DocLock> docLocks_;
+        /** @brief Held only around docLocks_, never around the database: a connection ending takes it on the reactor. */
+        mutable std::mutex docLocksMutex_;
+        /** @brief Held around every change to a docs channel's tree and every save, so each sees the last. */
+        std::mutex docsMutex_;
 
         /** @brief Reads the rules and the agreements, at start. */
         void loadRules();
