@@ -553,6 +553,14 @@ namespace synapsys::controller {
         /** @return The lists: channels, not threads, of that kind. */
         std::vector<uint64_t> listChannels();
 
+        // --- Media (model/Media.h) ---
+
+        /** @brief A page of a media channel's gallery; see MessageDatabase::mediaItems(). */
+        std::vector<Message> mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more);
+
+        /** @return The media channels: channels, not threads, of that kind. */
+        std::vector<uint64_t> mediaChannels();
+
         // --- Cards: polls and forms ---
 
         /**
@@ -762,6 +770,9 @@ namespace synapsys::controller {
 
         /** @brief A message just deleted: a forum post takes its replies with it, a reply comes off its post's count. */
         void forgetForumMessage(uint64_t id, uint64_t channel);
+
+        /** @brief Messages just deleted: media items take their comments with them. @p channel 0 for any. */
+        void forgetMediaItems(const std::vector<uint64_t>& ids, uint64_t channel);
 
         /** @brief Tells whoever sees its forum how a post now stands. */
         void broadcastForumState(const services::MessageDatabase::ForumPostRecord& post);

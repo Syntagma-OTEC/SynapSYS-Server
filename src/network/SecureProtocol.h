@@ -288,6 +288,16 @@
                                                      //   "moved": places: [{id, column, position}]; "vote": itemId, votes, userId, on;
                                                      //   "settings": ask again
 
+// --- Media (0x14) ------------------------------------------------------------
+// A media channel's pictures, videos and links (model/Media.h). An item is
+// MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create
+// Posts: {content, channelId, kind, media: picture|video|link, attachments}.
+// Its content is sealed; what it is, the message's target, is not. New,
+// edited, deleted and reacted-to items reach those who see the channel as any
+// message does; an item's comments are a thread started from it.
+#define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|link, before?}
+#define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more} or {channelId, error}
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server

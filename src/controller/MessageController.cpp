@@ -570,10 +570,12 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
 
     // The threads the channel list shows them, under their channels; a forum's posts are in the forum.
     QHash<uint64_t, QJsonArray> threads;
-    // A forum's posts and a list's items keep their threads in their own place, not in the tree.
+    // A forum's posts, a list's items and a media channel's keep their threads in their own place, not in the tree.
     std::vector<uint64_t> apart = forumChannels();
     const std::vector<uint64_t> listsApart = listChannels();
     apart.insert(apart.end(), listsApart.begin(), listsApart.end());
+    const std::vector<uint64_t> mediaApart = mediaChannels();
+    apart.insert(apart.end(), mediaApart.begin(), mediaApart.end());
     for (const model::Thread& t : msgDb.threadsShownTo(userId, apart)) threads[t.channelId].append(t.toJson());
 
     // The overwrite tables are for whoever may change them; to everyone
@@ -733,6 +735,7 @@ bool MessageController::deleteMessage(const QString& messageId, uint64_t authorU
     for (const QString& notice : msgDb.removeNoticesAbout(messageId))
         broadcastMessageDelete(QJsonObject{ {"messageId", notice}, {"channelId", channelId}, {"hard", true} });
     forgetForumMessage(messageId.toULongLong(), channelId.toULongLong());
+    forgetMediaItems({ messageId.toULongLong() }, channelId.toULongLong());
     return true;
 }
 
@@ -797,6 +800,7 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     msgDb.removeCards(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()));
     // Their forum posts go with their replies.
     for (const auto id : purge.removedIds) forgetForumMessage(static_cast<uint64_t>(id), 0);
+    forgetMediaItems(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()), 0);
     // Nothing left that names them: their votes and answers go, the counts with them.
     if (removeMetadata) msgDb.removeCardAnswersBy(userId);
 
@@ -1023,6 +1027,17 @@ void MessageController::forgetForumMessage(uint64_t id, uint64_t channel) {
     // A reply: one fewer, and no longer what solved its post, if it was.
     const auto thread = msgDb.thread(channel);
     if (const auto post = msgDb.noteForumReplies(channel, thread ? thread->messageCount : 0, false, id)) broadcastForumState(*post);
+}
+
+void MessageController::forgetMediaItems(const std::vector<uint64_t>& ids, uint64_t channel) {
+    // Only an item's comments: not from inside a thread, and not anywhere but a media channel.
+    if (ids.empty()) return;
+    if (channel != 0 && (parentOf(channel) != 0 || channelType(channel) != model::ChannelType::Media)) return;
+
+    for (const model::Thread& t : msgDb.threadsStartedFrom(ids)) {
+        if (parentOf(t.channelId) != 0 || channelType(t.channelId) != model::ChannelType::Media) continue;
+        if (deleteThread(t.id)) broadcastThreadDeleted(t.id, t.channelId);
+    }
 }
 
 MessageController::ForumPostResult MessageController::createForumPost(Message message, const QVector<QString>& attachmentIds,
@@ -1659,6 +1674,18 @@ std::vector<uint64_t> MessageController::listChannels() {
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
         if (it->type == model::ChannelType::List && it->parent == 0) out.push_back(it.key());
+    return out;
+}
+
+std::vector<Message> MessageController::mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more) {
+    return msgDb.mediaItems(channelId, kind, before, limit, more);
+}
+
+std::vector<uint64_t> MessageController::mediaChannels() {
+    std::vector<uint64_t> out;
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
+        if (it->type == model::ChannelType::Media && it->parent == 0) out.push_back(it.key());
     return out;
 }
 

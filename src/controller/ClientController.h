@@ -44,6 +44,7 @@
 #include "handlers/DocsHandler.h"
 #include "handlers/ForumHandler.h"
 #include "handlers/ListsHandler.h"
+#include "handlers/MediaHandler.h"
 #include "handlers/RulesHandler.h"
 
 #include <QByteArray>
@@ -312,6 +313,7 @@ private:
     ForumHandler forum_;
     DocsHandler docs_;
     ListsHandler lists_;
+    MediaHandler media_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;

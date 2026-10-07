@@ -23,6 +23,7 @@
 #include "../model/Card.h"
 #include "../model/Docs.h"
 #include "../model/Lists.h"
+#include "../model/Media.h"
 #include "../model/Post.h"
 #include "../model/Forum.h"
 #include "../model/Rules.h"
@@ -338,7 +339,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             e.pinned = getDate(doc, "pinnedAt").isValid();
             e.content = getStr(doc, "content");
             e.card = model::cards::isCardKind(getStr(doc, "kind")) || getStr(doc, "kind") == model::posts::kPost
-                  || getStr(doc, "kind") == model::forum::kForum;
+                  || getStr(doc, "kind") == model::forum::kForum || getStr(doc, "kind") == model::media::kMedia;
             if (e.channelId != 0) search_->buildAdd(e);
         }
     });
@@ -366,12 +367,34 @@ SYNAPSYS_MONGO_OPTIONS_END
     } catch (const std::exception& e) {
         qWarning() << "Could not create the index of pinned messages:" << e.what();
     }
+    // A media channel's gallery, all of it or one kind, newest first: an index over just its items.
+    try {
+        withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+            // The options keep a view of these, not a copy: they have to outlive the calls.
+            const auto onlyItems = make_document(kvp("kind", model::media::kMedia.toStdString()));
+            const auto allKeys = make_document(kvp("channelId", 1), kvp("_id", -1));
+            const auto kindKeys = make_document(kvp("channelId", 1), kvp("target", 1), kvp("_id", -1));
+            mongocxx::options::index all{};
+            mongocxx::options::index byKind{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            all.name("media_by_channel");
+            all.partial_filter_expression(onlyItems.view());
+            byKind.name("media_by_channel_kind");
+            byKind.partial_filter_expression(onlyItems.view());
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(allKeys.view(), all);
+            coll.create_index(kindKeys.view(), byKind);
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the index of media items:" << e.what();
+    }
     // A channel's threads, the most recently active first; and the threads someone follows.
     try {
         withCollection(*pool_, dbName(), "threads", [&](auto coll) {
             coll.create_index(make_document(kvp("channelId", 1), kvp("lastActivity", -1)).view());
             coll.create_index(make_document(kvp("lastActivity", -1)).view());
             coll.create_index(make_document(kvp("followers", 1)).view());
+            coll.create_index(make_document(kvp("starterMessageId", 1)).view());
         });
     } catch (const std::exception& e) {
         qWarning() << "Could not create the indexes of threads:" << e.what();
@@ -515,7 +538,8 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         search_->add(SearchIndex::Entry{ msgId, message.channelId().toULongLong(), message.userId(),
                                          message.timestamp().toMSecsSinceEpoch(), false, message.content(),
                                          model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost
-                                             || message.kind() == model::forum::kForum });
+                                             || message.kind() == model::forum::kForum
+                                             || message.kind() == model::media::kMedia });
 }
 
 uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
@@ -1300,6 +1324,19 @@ std::optional<synapsys::model::Thread> MessageDatabase::thread(uint64_t id) {
     });
 }
 
+std::vector<synapsys::model::Thread> MessageDatabase::threadsStartedFrom(const std::vector<uint64_t>& messageIds) {
+    std::vector<model::Thread> out;
+    if (messageIds.empty()) return out;
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        bsoncxx::builder::basic::array starters;
+        for (uint64_t id : messageIds) starters.append(asB64(id));
+        const auto filter = make_document(kvp("starterMessageId", make_document(kvp("$in", starters.view()))));
+        for (const auto& doc : db["threads"].find(filter.view())) out.push_back(threadFromDoc(doc));
+    });
+    return out;
+}
+
 std::vector<synapsys::model::Thread> MessageDatabase::threadsOf(uint64_t channelId, int offset, int limit, bool* more) {
     limit = std::clamp(limit, 1, model::kThreadPageSize);
     return withDb(*pool_, dbName(), [&](auto db) {
@@ -1784,6 +1821,39 @@ SYNAPSYS_MONGO_OPTIONS_END
             out.append(QJsonObject{ {"month", it.key()}, {"count", it->first}, {"firstId", QString::number(it->second)} });
         }
         return out;
+    });
+}
+
+// --- Media ---
+
+std::vector<Message> MessageDatabase::mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more) {
+    more = false;
+    limit = std::clamp(limit, 1, 100);
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        bsoncxx::builder::basic::document filter{};
+        filter.append(kvp("channelId", QString::number(channelId).toStdString()));
+        filter.append(kvp("kind", model::media::kMedia.toStdString()));
+        if (!kind.isEmpty()) filter.append(kvp("target", kind.toStdString()));
+        filter.append(kvp("deleted", make_document(kvp("$ne", true))));
+        if (before != 0) filter.append(kvp("_id", make_document(kvp("$lt", asB64(before)))));
+
+        // One more than a page, to know whether there is another.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("_id", -1)));
+        opts.limit(static_cast<int64_t>(limit) + 1);
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<Message> items;
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (static_cast<int>(items.size()) == limit) {
+                more = true;
+                break;
+            }
+            items.push_back(messageFromDoc(doc));
+        }
+        return items;
     });
 }
 

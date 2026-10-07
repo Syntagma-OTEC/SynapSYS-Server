@@ -57,10 +57,11 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
         fail("FORBIDDEN");
         return;
     }
-    // In an announcements channel a thread is a post's comments: it starts from one.
-    // In a forum each post's replies come with it, and nothing else starts one.
+    // In an announcements channel a thread is a post's comments, and in a media
+    // channel an item's: it starts from one. In a forum each post's replies come
+    // with it, and nothing else starts one.
     const ChannelType type = ctx.messageController.channelType(channel);
-    if ((type == ChannelType::Announcements && starter == 0) || type == ChannelType::Forum) {
+    if (((type == ChannelType::Announcements || type == ChannelType::Media) && starter == 0) || type == ChannelType::Forum) {
         fail("FORBIDDEN");
         return;
     }

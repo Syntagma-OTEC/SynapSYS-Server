@@ -77,6 +77,7 @@ ClientController::ClientController(
     forum_(context),
     docs_(context),
     lists_(context),
+    media_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -253,6 +254,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_RULES_AGREE:             return MAGIC_RULES_AGREE_RESPONSE;
         case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
         case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
+        case MAGIC_MEDIA_LIST:              return MAGIC_MEDIA_LIST_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
         case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
@@ -400,6 +402,10 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
         case MAGIC_FORUM_SETTINGS_SAVE:
             return 128 * KiB;
+
+        // A media channel, a kind and an item.
+        case MAGIC_MEDIA_LIST:
+            return 4 * KiB;
 
         // Ids, a version, an index, a flag.
         case MAGIC_DOCS_LIST:
@@ -685,6 +691,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_RULES_AGREE:            rules_.handleAgree(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_MEDIA_LIST:             media_.handleList(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;

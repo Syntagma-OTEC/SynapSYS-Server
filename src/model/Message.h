@@ -143,7 +143,10 @@ namespace synapsys::model {
         /** @param id The thread started from it; empty for none. */
         void setThreadId(const QString& id) { threadId_ = id; }
 
-        /** @return Empty for a message; "pin" for the notice of a pin; "poll" or "form" for a card. */
+        /**
+         * @return Empty for a message; "pin" for the notice of a pin; "poll" or "form" for a card;
+         *         "post", "forum" or "media" for an announcement, a forum post or a media item.
+         */
         QString kind() const { return kind_; }
 
         /** @return Whether it is a notice the server wrote, with no text of its own. */
@@ -155,7 +158,7 @@ namespace synapsys::model {
         /** @param card A card's state; see card(). */
         void setCard(const QJsonObject& card) { card_ = card; }
 
-        /** @return For a notice, the message it is about; empty otherwise. */
+        /** @return For a notice, the message it is about; for a media item, what it is (model/Media.h); empty otherwise. */
         QString target() const { return target_; }
 
         /** @param id The server-assigned message id. */
@@ -224,9 +227,9 @@ namespace synapsys::model {
         }
 
         /**
-         * @brief Makes it a notice; see kind().
-         * @param kind "pin", "poll" or "form", or empty for a message.
-         * @param target The message the notice is about.
+         * @brief Makes it a notice, a card, a post or an item; see kind().
+         * @param kind See kind(); empty for a message.
+         * @param target See target().
          */
         void setKind(const QString& kind, const QString& target) { kind_ = kind; target_ = target; }
 

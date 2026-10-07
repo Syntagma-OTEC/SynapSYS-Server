@@ -1,6 +1,7 @@
 #include "ChatHandler.h"
 #include "../../model/Card.h"
 #include "../../model/Forum.h"
+#include "../../model/Media.h"
 #include "../../model/Post.h"
 
 #include "AttachmentHandler.h"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <optional>
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
@@ -364,21 +366,34 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "RULES_NOT_AGREED"}});
         return;
     }
-    // A post goes in an announcements channel or a forum, by those who may
-    // post there; anything else into one goes in the thread of one of its posts.
+    // A post goes in an announcements channel or a forum, and an item in a
+    // media channel, by those who may post there; anything else into one goes
+    // in the thread of one of its posts or items.
     // Read with value(): the operator would add the key to the request it looks in.
     const QString kind = obj.value("kind").toString();
     const bool post = kind == model::posts::kPost;
     const bool forumPost = kind == model::forum::kForum;
+    const bool mediaItem = kind == model::media::kMedia;
     const uint64_t channelNumber = channelId.toULongLong();
     const bool topLevel = ctx.messageController.parentOf(channelNumber) == 0;
     const model::ChannelType type = ctx.messageController.channelType(channelNumber);
     const bool mayWrite = post      ? topLevel && type == model::ChannelType::Announcements && hasPermission(perms, CreatePosts)
                         : forumPost ? topLevel && type == model::ChannelType::Forum && hasPermission(perms, CreatePosts)
+                        : mediaItem ? topLevel && type == model::ChannelType::Media && hasPermission(perms, CreatePosts)
                                     : hasPermission(perms, SendMessages) && (!topLevel || model::takesChat(type));
-    if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post && !forumPost)) {
+    if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post && !forumPost && !mediaItem)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORBIDDEN"}});
         return;
+    }
+
+    // An item says what it is, which is all the gallery's filters go by.
+    std::optional<model::media::Kind> mediaKind;
+    if (mediaItem) {
+        mediaKind = model::media::kindFromKey(obj.value("media").toString());
+        if (!mediaKind) {
+            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "INVALID_FORMAT"}});
+            return;
+        }
     }
 
     // A forum post: tags the forum has, at least one when it has any, and a
@@ -431,6 +446,15 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // An item carries the files its kind does, and no more.
+    if (mediaKind) {
+        const auto [least, most] = model::media::fileCount(*mediaKind);
+        if (attachmentIds.size() < least || attachmentIds.size() > most) {
+            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
+            return;
+        }
+    }
+
     // The roles it may ping, out of the ones it says it names: each must
     // exist and be mentionable, unless the author may ping everyone here.
     // The text is opaque to the server, so this is the only say it has.
@@ -449,6 +473,7 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     Message msg(client.user.username(), content, channelId);
     if (post) msg.setKind(model::posts::kPost, QString());
     if (forumPost) msg.setKind(model::forum::kForum, QString());
+    if (mediaKind) msg.setKind(model::media::kMedia, model::media::kindKey(*mediaKind));
     msg.setUserId(authorId);
     msg.setAuthorRole(ctx.roles.topRole(authorId).name);
     msg.setMentionEveryone(mayPingAny);

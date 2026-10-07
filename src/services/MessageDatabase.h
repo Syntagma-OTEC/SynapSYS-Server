@@ -413,6 +413,9 @@ namespace synapsys::services {
         /** @return The thread with @p id, its messages counted. */
         std::optional<model::Thread> thread(uint64_t id);
 
+        /** @return The threads started from these messages, their messages not counted. */
+        std::vector<model::Thread> threadsStartedFrom(const std::vector<uint64_t>& messageIds);
+
         /**
          * @brief A page of a channel's threads, the most recently active first.
          * @param more Set to whether there are more after this page.
@@ -557,6 +560,19 @@ namespace synapsys::services {
          * @return [{month: "yyyy-MM", count, firstId}], the newest month first.
          */
         QJsonArray postArchive(uint64_t channelId);
+
+        // --- Media (model/Media.h) ---
+
+        /**
+         * @brief A page of a media channel's gallery, newest first.
+         * @param channelId The channel.
+         * @param kind Only items of this kind ("picture", "video" or "link"); empty for all.
+         * @param before Only items older than this one; 0 for the newest.
+         * @param limit Most to return.
+         * @param more Set to whether there are older ones.
+         * @return The items, newest first.
+         */
+        std::vector<Message> mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more);
 
         // --- Forums (model/Forum.h) ---
 
