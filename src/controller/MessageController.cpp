@@ -76,6 +76,7 @@ void MessageController::purgeOrphanedMessages() {
     const std::vector<uint64_t> pages = msgDb.removeDocs(orphans);
     attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
     msgDb.removeLists(orphans);
+    msgDb.removeEvents(orphans);
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -481,6 +482,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     const std::vector<uint64_t> pages = msgDb.removeDocs(removedChannels);
     attachmentDb.removeForMessages(QVector<uint64_t>(pages.begin(), pages.end()));
     msgDb.removeLists(removedChannels);
+    msgDb.removeEvents(removedChannels);
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
     {
@@ -802,6 +804,9 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
 
     // Nothing in a list is theirs to do any more; with their metadata, nothing names them or counts their votes.
     msgDb.anonymizeLists(userId, anonymous, removeMetadata);
+
+    // Nothing they said about going stands; with their metadata, nothing they organised names them.
+    msgDb.anonymizeEvents(userId, anonymous, removeMetadata);
     return purge.channels;
 }
 
@@ -1672,6 +1677,57 @@ std::vector<uint64_t> MessageController::listChannels() {
     for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
         if (it->type == model::ChannelType::List && it->parent == 0) out.push_back(it.key());
     return out;
+}
+
+std::vector<model::events::EventInfo> MessageController::eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs) {
+    return msgDb.eventsBetween(channelId, fromMs, toMs, model::events::kMaxEvents);
+}
+
+std::optional<services::MessageDatabase::EventRecord> MessageController::event(uint64_t id) {
+    return msgDb.event(id);
+}
+
+uint64_t MessageController::createEvent(services::MessageDatabase::EventRecord record) {
+    std::lock_guard<std::mutex> lock(eventsMutex_);
+    if (msgDb.eventCount(record.info.channelId) >= model::events::kMaxEvents) return 0;
+
+    record.info.id = generateSnowflake();
+    msgDb.createEvent(record);
+    return record.info.id;
+}
+
+bool MessageController::editEvent(const services::MessageDatabase::EventRecord& record) {
+    return msgDb.editEvent(record);
+}
+
+bool MessageController::removeEvent(uint64_t id) {
+    return msgDb.removeEvent(id);
+}
+
+std::vector<services::MessageDatabase::RsvpCount> MessageController::rsvpCounts(const std::vector<uint64_t>& eventIds,
+                                                                                qint64 fromMs, qint64 toMs) {
+    return msgDb.rsvpCounts(eventIds, fromMs, toMs);
+}
+
+std::vector<services::MessageDatabase::RsvpRecord> MessageController::rsvpsBy(uint64_t userId, const std::vector<uint64_t>& eventIds,
+                                                                              qint64 fromMs, qint64 toMs) {
+    return msgDb.rsvpsBy(userId, eventIds, fromMs, toMs);
+}
+
+std::vector<services::MessageDatabase::RsvpRecord> MessageController::rsvpsOf(uint64_t eventId, qint64 occurrence, int offset,
+                                                                              int limit, bool withAnswers, int* total) {
+    return msgDb.rsvpsOf(eventId, occurrence, offset, limit, withAnswers, total);
+}
+
+void MessageController::setRsvp(uint64_t eventId, uint64_t channelId, qint64 occurrence, uint64_t userId, const QString& status,
+                                const QJsonArray& answers) {
+    msgDb.setRsvp(eventId, channelId, occurrence, userId, status, answers);
+}
+
+void MessageController::broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload) {
+    payload["channelId"] = QString::number(channelId);
+    payload["change"] = change;
+    broadcastToChannel(payload, MAGIC_EVENT_UPDATE, channelId);
 }
 
 std::vector<Message> MessageController::mediaItems(uint64_t channelId, const QString& kind, uint64_t before, int limit, bool& more) {

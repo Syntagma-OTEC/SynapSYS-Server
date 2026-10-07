@@ -288,6 +288,32 @@
                                                      //   "moved": places: [{id, column, position}]; "vote": itemId, votes, userId, on;
                                                      //   "settings": ask again
 
+// --- Calendars (0x15) ---------------------------------------------------------
+// A calendar channel's events (model/Events.h). An event's title and words are
+// sealed; when it happens, how it repeats, its colour, the channel it is in and
+// the shape of its questions are not. Times are UTC milliseconds. Events are
+// added with Create Events, changed and cancelled by their organiser or Manage
+// Events. Answers ("going", "maybe", "cant") are per occurrence, with Send
+// Messages; what one said to the event's questions is read by its organiser and
+// Manage Events.
+#define MAGIC_EVENT_LIST                 0x00150001  // client -> server, View Channel: {channelId, from, to} (at most 62 days)
+#define MAGIC_EVENT_LIST_RESPONSE        0x10150001  // server -> client, {status, channelId, from, to, events: [EventInfo], rsvps: [{eventId, occurrence, going, maybe, cant}], mine: [{eventId, occurrence, status}]} or {channelId, error}
+#define MAGIC_EVENT_GET                  0x00150002  // client -> server, View Channel: {eventId, occurrence}
+#define MAGIC_EVENT_GET_RESPONSE         0x10150002  // server -> client, {status, event: EventInfo, content, occurrence, going: [userId], maybe: [userId], cant: [userId], counts: {going, maybe, cant}, mine?: {status, answers}, mayReadAnswers} or {eventId, error}
+#define MAGIC_EVENT_CREATE               0x00150003  // client -> server, Create Events: {channelId, title, content, start, end, allDay, repeat, until?, zone, colour, placeChannelId?, spec?}
+#define MAGIC_EVENT_CREATE_RESPONSE      0x10150003  // server -> client, {status, channelId, eventId} or {channelId, error}
+#define MAGIC_EVENT_EDIT                 0x00150004  // client -> server, its organiser or Manage Events: {eventId, and what CREATE takes but channelId}
+#define MAGIC_EVENT_EDIT_RESPONSE        0x10150004  // server -> client, {status, eventId} or {eventId, error}
+#define MAGIC_EVENT_DELETE               0x00150005  // client -> server, its organiser or Manage Events: {eventId}
+#define MAGIC_EVENT_DELETE_RESPONSE      0x10150005  // server -> client, {status, eventId} or {eventId, error}
+#define MAGIC_EVENT_RSVP                 0x00150006  // client -> server, Send Messages: {eventId, occurrence, status: going|maybe|cant|"" (taken back), answers?}
+#define MAGIC_EVENT_RSVP_RESPONSE        0x10150006  // server -> client, {status, eventId, occurrence} or {eventId, error}
+#define MAGIC_EVENT_ANSWERS              0x00150007  // client -> server, its organiser or Manage Events: {eventId, occurrence, offset?}
+#define MAGIC_EVENT_ANSWERS_RESPONSE     0x10150007  // server -> client, {status, eventId, occurrence, offset, responses: [{userId, status, answers, at}], total} or {eventId, error}
+#define MAGIC_EVENT_UPDATE               0x20150001  // server -> those who see the calendar, {channelId, change, ...}:
+                                                     //   "event": event: EventInfo; "deleted": eventId;
+                                                     //   "rsvp": eventId, occurrence, going, maybe, cant, userId, status
+
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create

@@ -18,6 +18,7 @@
 #include <thread>
 #include "../model/ChannelType.h"
 #include "../model/Docs.h"
+#include "../model/Events.h"
 #include "../model/Lists.h"
 #include "../model/Forum.h"
 #include "../model/Message.h"
@@ -563,6 +564,70 @@ namespace synapsys::services {
          * @return [{month: "yyyy-MM", count, firstId}], the newest month first.
          */
         QJsonArray postArchive(uint64_t channelId);
+
+        // --- Calendars (model/Events.h) ---
+
+        /** @brief An event as kept: what the server reads of it, and its sealed words. */
+        struct EventRecord {
+            model::events::EventInfo info;
+            QString content;   ///< Sealed EventText.
+        };
+
+        /** @return A calendar's events that may happen between two instants: their first before the end, and not over before the start. */
+        std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs, int limit);
+
+        /** @return One event, its words too; nothing for none. */
+        std::optional<EventRecord> event(uint64_t id);
+
+        /** @return How many events a calendar holds. */
+        int eventCount(uint64_t channelId);
+
+        /** @brief Keeps a new event. */
+        void createEvent(const EventRecord& event);
+
+        /** @brief Changes an event: its words, times and the rest; who made it and when stay. @return false if it is gone. */
+        bool editEvent(const EventRecord& event);
+
+        /** @brief Deletes an event, and what was said about going to it. @return false if it was gone. */
+        bool removeEvent(uint64_t id);
+
+        /** @brief Deletes these calendars' events, and their answers. */
+        void removeEvents(const std::vector<uint64_t>& channelIds);
+
+        /** @brief How many said what, about one occurrence of an event. */
+        struct RsvpCount {
+            uint64_t eventId = 0;
+            qint64   occurrence = 0;
+            int      going = 0;
+            int      maybe = 0;
+            int      cant = 0;
+        };
+
+        /** @return The counts for these events' occurrences between two instants. */
+        std::vector<RsvpCount> rsvpCounts(const std::vector<uint64_t>& eventIds, qint64 fromMs, qint64 toMs);
+
+        /** @brief What one account said about one occurrence. */
+        struct RsvpRecord {
+            uint64_t   eventId = 0;
+            qint64     occurrence = 0;
+            uint64_t   userId = 0;
+            QString    status;     ///< "going", "maybe" or "cant".
+            QJsonArray answers;    ///< Its answers to the event's questions; written ones sealed.
+            qint64     atMs = 0;
+        };
+
+        /** @return What @p userId said about these events' occurrences between two instants. */
+        std::vector<RsvpRecord> rsvpsBy(uint64_t userId, const std::vector<uint64_t>& eventIds, qint64 fromMs, qint64 toMs);
+
+        /** @return Who said what about one occurrence, oldest first; answers only if @p withAnswers. */
+        std::vector<RsvpRecord> rsvpsOf(uint64_t eventId, qint64 occurrence, int offset, int limit, bool withAnswers, int* total);
+
+        /** @brief Says, or takes back, one account's answer about one occurrence. An empty @p status takes it back. */
+        void setRsvp(uint64_t eventId, uint64_t channelId, qint64 occurrence, uint64_t userId, const QString& status,
+                     const QJsonArray& answers);
+
+        /** @brief An account gone: its answers go; with its metadata, nothing it organised names it. */
+        void anonymizeEvents(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
         // --- Media (model/Media.h) ---
 

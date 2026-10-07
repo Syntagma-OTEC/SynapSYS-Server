@@ -78,6 +78,7 @@ ClientController::ClientController(
     docs_(context),
     lists_(context),
     media_(context),
+    events_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -255,6 +256,13 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
         case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
         case MAGIC_MEDIA_LIST:              return MAGIC_MEDIA_LIST_RESPONSE;
+        case MAGIC_EVENT_LIST:              return MAGIC_EVENT_LIST_RESPONSE;
+        case MAGIC_EVENT_GET:               return MAGIC_EVENT_GET_RESPONSE;
+        case MAGIC_EVENT_CREATE:            return MAGIC_EVENT_CREATE_RESPONSE;
+        case MAGIC_EVENT_EDIT:              return MAGIC_EVENT_EDIT_RESPONSE;
+        case MAGIC_EVENT_DELETE:            return MAGIC_EVENT_DELETE_RESPONSE;
+        case MAGIC_EVENT_RSVP:              return MAGIC_EVENT_RSVP_RESPONSE;
+        case MAGIC_EVENT_ANSWERS:           return MAGIC_EVENT_ANSWERS_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
         case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
@@ -406,6 +414,22 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // A media channel, a kind and an item.
         case MAGIC_MEDIA_LIST:
             return 4 * KiB;
+
+        // A calendar and a stretch of time; an event and an occurrence; a page.
+        case MAGIC_EVENT_LIST:
+        case MAGIC_EVENT_GET:
+        case MAGIC_EVENT_DELETE:
+        case MAGIC_EVENT_ANSWERS:
+            return 4 * KiB;
+
+        // An event's sealed title and words at their longest, and its questions' shape.
+        case MAGIC_EVENT_CREATE:
+        case MAGIC_EVENT_EDIT:
+            return 192 * KiB;
+
+        // An answer and what was said to an event's questions, written ones sealed.
+        case MAGIC_EVENT_RSVP:
+            return 160 * KiB;
 
         // Ids, a version, an index, a flag.
         case MAGIC_DOCS_LIST:
@@ -692,6 +716,13 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_MEDIA_LIST:             media_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_EVENT_EDIT:             events_.handleEdit(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_EVENT_DELETE:           events_.handleDelete(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_EVENT_RSVP:             events_.handleRsvp(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_EVENT_ANSWERS:          events_.handleAnswers(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;

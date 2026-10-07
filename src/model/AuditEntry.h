@@ -121,6 +121,9 @@ namespace synapsys::model {
         inline const QString MessageCardClose  = QStringLiteral("message.card_close");
         inline const QString MessagePageDelete = QStringLiteral("message.page_delete");
         inline const QString MessageItemDelete = QStringLiteral("message.item_delete");
+        // Events: somebody else's, changed or cancelled by whoever manages events
+        inline const QString EventEdit         = QStringLiteral("event.edit");
+        inline const QString EventDelete       = QStringLiteral("event.delete");
         // Settings
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
         // Server emoji and stickers
@@ -142,6 +145,7 @@ namespace synapsys::model {
             OverwriteSet, OverwriteClear,
             InviteCreate, InviteRevoke,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
+            EventEdit, EventDelete,
             SettingsUpdate,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
         };
@@ -170,7 +174,7 @@ namespace synapsys::model {
             { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("thread."),
                                             QStringLiteral("overwrite.") } },
             { QStringLiteral("invites"),  { QStringLiteral("invite.") } },
-            { QStringLiteral("messages"), { QStringLiteral("message.") } },
+            { QStringLiteral("messages"), { QStringLiteral("message."), QStringLiteral("event.") } },
             { QStringLiteral("settings"), { QStringLiteral("settings.") } },
             { QStringLiteral("expressions"), { QStringLiteral("expression.") } },
         };

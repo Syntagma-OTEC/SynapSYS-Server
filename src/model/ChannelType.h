@@ -86,8 +86,8 @@ namespace synapsys::model {
     /** @return Whether channels of kind @p t can be made now. */
     inline bool canCreateChannelType(ChannelType t) {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
-            || t == ChannelType::List || t == ChannelType::Docs || t == ChannelType::Media || t == ChannelType::Rules
-            || t == ChannelType::Voice || t == ChannelType::Streaming;
+            || t == ChannelType::List || t == ChannelType::Docs || t == ChannelType::Media || t == ChannelType::Calendar
+            || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 
     /**

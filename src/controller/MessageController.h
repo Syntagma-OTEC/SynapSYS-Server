@@ -553,6 +553,41 @@ namespace synapsys::controller {
         /** @return The lists: channels, not threads, of that kind. */
         std::vector<uint64_t> listChannels();
 
+        // --- Calendars (model/Events.h) ---
+
+        /** @brief See MessageDatabase::eventsBetween(). */
+        std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs);
+
+        /** @brief See MessageDatabase::event(). */
+        std::optional<services::MessageDatabase::EventRecord> event(uint64_t id);
+
+        /** @brief Keeps a new event under a new id. @return Its id; 0 when its calendar holds as many as it may. */
+        uint64_t createEvent(services::MessageDatabase::EventRecord record);
+
+        /** @brief See MessageDatabase::editEvent(). */
+        bool editEvent(const services::MessageDatabase::EventRecord& record);
+
+        /** @brief See MessageDatabase::removeEvent(). */
+        bool removeEvent(uint64_t id);
+
+        /** @brief See MessageDatabase::rsvpCounts(). */
+        std::vector<services::MessageDatabase::RsvpCount> rsvpCounts(const std::vector<uint64_t>& eventIds, qint64 fromMs, qint64 toMs);
+
+        /** @brief See MessageDatabase::rsvpsBy(). */
+        std::vector<services::MessageDatabase::RsvpRecord> rsvpsBy(uint64_t userId, const std::vector<uint64_t>& eventIds,
+                                                                    qint64 fromMs, qint64 toMs);
+
+        /** @brief See MessageDatabase::rsvpsOf(). */
+        std::vector<services::MessageDatabase::RsvpRecord> rsvpsOf(uint64_t eventId, qint64 occurrence, int offset, int limit,
+                                                                    bool withAnswers, int* total);
+
+        /** @brief See MessageDatabase::setRsvp(). */
+        void setRsvp(uint64_t eventId, uint64_t channelId, qint64 occurrence, uint64_t userId, const QString& status,
+                     const QJsonArray& answers);
+
+        /** @brief Tells those who see a calendar what changed in it (MAGIC_EVENT_UPDATE). */
+        void broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload);
+
         // --- Media (model/Media.h) ---
 
         /** @brief A page of a media channel's gallery; see MessageDatabase::mediaItems(). */
@@ -834,6 +869,9 @@ namespace synapsys::controller {
         QHash<uint64_t, DocLock> docLocks_;
         /** @brief Held around every change to a list's columns and the order of its items. */
         std::mutex listsMutex_;
+
+        /** @brief Held while a calendar is counted and added to, so two at once cannot pass its limit. */
+        std::mutex eventsMutex_;
 
         /** @brief Held only around docLocks_, never around the database: a connection ending takes it on the reactor. */
         mutable std::mutex docLocksMutex_;
