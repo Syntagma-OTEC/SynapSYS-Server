@@ -33,11 +33,14 @@ CardHandler::CardHandler(ServerContext& context) : ctx(context) {}
 
 void CardHandler::handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CARD_CREATE_RESPONSE)) return;
+
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_CARD_CREATE_RESPONSE, 1, {{"error", error}});
     };
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t authorId = static_cast<uint64_t>(client.user.userId());
+
     // Counted like any message: a card is stored and sent to everyone like one.
     if (!requestBudget(ctx.services.chatLimiter, QString::number(authorId), clientSocket, secureLayer, MAGIC_CARD_CREATE_RESPONSE)) return;
 
@@ -48,7 +51,11 @@ void CardHandler::handleCreate(const std::string& message, SocketType clientSock
         fail("INVALID_FORMAT");
         return;
     }
-    if (!isAcceptableChatContent(content)) { fail(content.size() > kMaxChatContentLength ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"); return; }
+    if (!isAcceptableChatContent(content)) {
+        fail(content.size() > kMaxChatContentLength ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID");
+        return;
+    }
+
     const double closesIn = obj["closesIn"].toDouble(-1);
     if (!cards::closingChoices().contains(static_cast<qint64>(closesIn)) || closesIn != static_cast<double>(static_cast<qint64>(closesIn))) {
         fail("INVALID_FORMAT");
@@ -79,22 +86,26 @@ void CardHandler::handleCreate(const std::string& message, SocketType clientSock
     card.setKind(kind, QString());
     const QDateTime closesAt = closesIn > 0 ? QDateTime::currentDateTimeUtc().addSecs(static_cast<qint64>(closesIn)) : QDateTime();
     const uint64_t id = ctx.messageController.createCard(card, spec, closesAt);
+
     secureLayer->sendSecure(clientSocket, MAGIC_CARD_CREATE_RESPONSE, 0, {{"status", "success"}, {"messageId", QString::number(id)}});
 }
 
 void CardHandler::handleVote(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CARD_VOTE_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["messageId"]);
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_CARD_VOTE_RESPONSE, 1, {{"messageId", QString::number(id)}, {"error", error}});
     };
     if (id == 0 || !obj["picks"].isArray()) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_VOTE_RESPONSE)) return;
 
     const auto card = ctx.messageController.card(id);
     if (!card || card->kind != cards::kPoll) { fail("MESSAGE_NOT_FOUND"); return; }
+
     // Where the voter may write: whoever may not see the channel is told nothing more about it.
     const quint64 perms = channelPermissions(ctx, userId, QString::number(card->channelId));
     if (!hasPermission(perms, ViewChannel)) { fail("MESSAGE_NOT_FOUND"); return; }
@@ -111,21 +122,25 @@ void CardHandler::handleVote(const std::string& message, SocketType clientSocket
         case MessageDatabase::CardAnswer::Closed:   fail("CARD_CLOSED");       return;
         case MessageDatabase::CardAnswer::Done:     break;
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_CARD_VOTE_RESPONSE, 0, {
         {"status", "success"}, {"messageId", QString::number(id)}, {"channelId", QString::number(card->channelId)},
         {"card", ctx.messageController.cardStates({ id }, userId).value(id)}
     });
+
     ctx.messageController.broadcastCardUpdate(id, card->channelId);
 }
 
 void CardHandler::handleClose(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CARD_CLOSE_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["messageId"]);
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_CARD_CLOSE_RESPONSE, 1, {{"messageId", QString::number(id)}, {"error", error}});
     };
     if (id == 0) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CARD_CLOSE_RESPONSE)) return;
 
@@ -137,7 +152,9 @@ void CardHandler::handleClose(const std::string& message, SocketType clientSocke
     if (card->closed(QDateTime::currentDateTimeUtc()) || !ctx.messageController.closeCard(id)) { fail("CARD_CLOSED"); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_CARD_CLOSE_RESPONSE, 0, {{"status", "success"}, {"messageId", QString::number(id)}});
+
     ctx.messageController.broadcastCardUpdate(id, card->channelId);
+
     // Somebody else's, closed by a moderator, is something to account for.
     if (author != actorId) {
         const uint64_t place = ctx.messageController.parentOf(card->channelId);
@@ -150,12 +167,14 @@ void CardHandler::handleClose(const std::string& message, SocketType clientSocke
 
 void CardHandler::handleSubmit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CARD_SUBMIT_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["messageId"]);
     auto fail = [&](const QString& error) {
         secureLayer->sendSecure(clientSocket, MAGIC_CARD_SUBMIT_RESPONSE, 1, {{"messageId", QString::number(id)}, {"error", error}});
     };
     if (id == 0 || !obj["answers"].isArray()) { fail(QStringLiteral("INVALID_FORMAT")); return; }
+
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_SUBMIT_RESPONSE)) return;
 
@@ -170,28 +189,35 @@ void CardHandler::handleSubmit(const std::string& message, SocketType clientSock
     const cards::FormSpec spec = cards::FormSpec::fromJson(card->spec, &ok);
     QString why;
     const QJsonArray answers = obj["answers"].toArray();
-    if (!ok || !cards::checkResponse(spec, answers, &why)) { fail(why.isEmpty() ? QStringLiteral("INVALID_FORMAT") : why); return; }
+    if (!ok || !cards::checkResponse(spec, answers, &why)) {
+        fail(why.isEmpty() ? QStringLiteral("INVALID_FORMAT") : why);
+        return;
+    }
 
     switch (ctx.messageController.submit(id, userId, answers)) {
         case MessageDatabase::CardAnswer::NotFound: fail(QStringLiteral("MESSAGE_NOT_FOUND")); return;
         case MessageDatabase::CardAnswer::Closed:   fail(QStringLiteral("CARD_CLOSED"));       return;
         case MessageDatabase::CardAnswer::Done:     break;
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_CARD_SUBMIT_RESPONSE, 0, {
         {"status", "success"}, {"messageId", QString::number(id)}, {"channelId", QString::number(card->channelId)},
         {"card", ctx.messageController.cardStates({ id }, userId).value(id)}
     });
+
     ctx.messageController.broadcastCardUpdate(id, card->channelId);
 }
 
 void CardHandler::handleMine(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CARD_MINE_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["messageId"]);
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_CARD_MINE_RESPONSE, 1, {{"messageId", QString::number(id)}, {"error", error}});
     };
     if (id == 0) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_MINE_RESPONSE)) return;
 
@@ -201,6 +227,7 @@ void CardHandler::handleMine(const std::string& message, SocketType clientSocket
         fail("MESSAGE_NOT_FOUND");
         return;
     }
+
     const auto answers = ctx.messageController.answersBy(id, userId);
     secureLayer->sendSecure(clientSocket, MAGIC_CARD_MINE_RESPONSE, 0, {
         {"status", "success"}, {"messageId", QString::number(id)},
@@ -210,6 +237,7 @@ void CardHandler::handleMine(const std::string& message, SocketType clientSocket
 
 void CardHandler::handleAnswers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CARD_ANSWERS_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["messageId"]);
     auto fail = [&](const char* error) {
@@ -217,17 +245,20 @@ void CardHandler::handleAnswers(const std::string& message, SocketType clientSoc
     };
     const int offset = obj["offset"].toInt(0);
     if (id == 0 || offset < 0 || offset > 1000000) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CARD_ANSWERS_RESPONSE)) return;
 
     const auto card = ctx.messageController.card(id);
     const quint64 perms = card ? channelPermissions(ctx, userId, QString::number(card->channelId)) : 0;
     if (!card || card->kind != cards::kForm || !hasPermission(perms, ViewChannel)) { fail("MESSAGE_NOT_FOUND"); return; }
+
     // Its author's, and the channel's moderators': nobody else reads what others answered.
     if (ctx.messageController.getMessageAuthorUserId(QString::number(id)) != userId && !hasPermission(perms, ManageMessages)) {
         fail("FORBIDDEN");
         return;
     }
+
     bool more = false;
     const QJsonArray responses = ctx.messageController.responsesTo(id, offset, kResponsePage, &more);
     secureLayer->sendSecure(clientSocket, MAGIC_CARD_ANSWERS_RESPONSE, 0, {

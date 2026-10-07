@@ -183,11 +183,13 @@ inline QString defaultAvatarBase64(const QString& path) {
     reader.setAutoTransform(false);
     const QImage image = reader.read();
     if (image.isNull()) return {};
+
     // Handed to the same check as an upload, as PNG.
     const QByteArray png = imageToBase64(image.width() > kMaxAvatarSourceEdge || image.height() > kMaxAvatarSourceEdge
                                              ? image.scaled(kAvatarStoredEdge, kAvatarStoredEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation)
                                              : image,
                                          "PNG");
+
     QString normalized;
     return normalizeAvatarBase64(QString::fromLatin1(png), normalized) ? normalized : QString();
 }
@@ -208,6 +210,7 @@ inline bool normalizeExpressionBase64(const QString& base64In, int edge, QString
     if (bytes.isEmpty()) return false;
 
     QImageReader::setAllocationLimit(64);
+
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer);
@@ -221,12 +224,14 @@ inline bool normalizeExpressionBase64(const QString& base64In, int edge, QString
 
     QImage image = reader.read();
     if (image.isNull()) return false;
+
     if (image.width() > edge || image.height() > edge)
         image = image.scaled(edge, edge, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     image = image.convertToFormat(QImage::Format_ARGB32);
 
     const QByteArray encoded = imageToBase64(image, "PNG");
     if (encoded.isEmpty()) return false;
+
     base64Out = QString::fromLatin1(encoded);
     return true;
 }
@@ -236,6 +241,7 @@ inline bool normalizeBannerBase64(const QString& base64In, QString& base64Out) {
     if (bytes.isEmpty()) return false;
 
     QImageReader::setAllocationLimit(64);
+
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer);
@@ -249,12 +255,14 @@ inline bool normalizeBannerBase64(const QString& base64In, QString& base64Out) {
 
     QImage image = reader.read();
     if (image.isNull()) return false;
+
     if (image.width() > kBannerStoredWidth || image.height() > kBannerStoredHeight)
         image = image.scaled(kBannerStoredWidth, kBannerStoredHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     image = image.convertToFormat(QImage::Format_ARGB32);
 
     const QByteArray encoded = imageToBase64(image, "PNG");
     if (encoded.isEmpty()) return false;
+
     base64Out = QString::fromLatin1(encoded);
     return true;
 }

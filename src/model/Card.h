@@ -135,6 +135,7 @@ namespace synapsys::model::cards {
             s.options = shaped && n == std::floor(n) ? static_cast<int>(n) : 0;
             s.multiple = o["multiple"].toBool();
             s.showVoters = o["showVoters"].toBool();
+
             if (ok) *ok = shaped && s.options >= kMinPollOptions && s.options <= kMaxPollOptions;
             return s;
         }
@@ -156,6 +157,7 @@ namespace synapsys::model::cards {
             bool good = o["questions"].isArray();
             const QJsonArray qs = o["questions"].toArray();
             good = good && !qs.isEmpty() && qs.size() <= kMaxFormQuestions;
+
             for (const QJsonValue& v : qs) {
                 if (!good) break;
                 const QJsonObject q = v.toObject();
@@ -164,6 +166,7 @@ namespace synapsys::model::cards {
                 question.type = questionTypeFrom(q["type"].toString(), &known);
                 good = known && v.isObject() && q["required"].isBool();
                 question.required = q["required"].toBool();
+
                 if (hasChoices(question.type)) {
                     const double n = q["choices"].toDouble();
                     good = good && q["choices"].isDouble() && n == std::floor(n) && n >= kMinChoices && n <= kMaxChoices;
@@ -171,6 +174,7 @@ namespace synapsys::model::cards {
                 }
                 s.questions.append(question);
             }
+
             if (ok) *ok = good;
             return s;
         }
@@ -220,6 +224,7 @@ namespace synapsys::model::cards {
             FormText t;
             t.title = o["title"].toString().left(kMaxTitleChars);
             t.description = o["description"].toString().left(kMaxDescriptionChars);
+
             for (const QJsonValue& v : o["questions"].toArray()) {
                 if (t.questions.size() >= kMaxFormQuestions) break;
                 Item i;
@@ -251,6 +256,7 @@ namespace synapsys::model::cards {
             good = v.isDouble() && d == std::floor(d) && i >= 0 && i < spec.options && !out.contains(i);
             out.append(i);
         }
+
         std::sort(out.begin(), out.end());
         if (ok) *ok = good;
         return good ? out : QVector<int>{};
@@ -273,32 +279,38 @@ namespace synapsys::model::cards {
     inline bool checkResponse(const FormSpec& spec, const QJsonArray& answers, QString* error) {
         auto fail = [error](const char* why) { if (error) *error = QString::fromLatin1(why); return false; };
         if (answers.size() > spec.questions.size()) return fail("TOO_MANY_ANSWERS");
+
         QSet<int> seen;
         for (const QJsonValue& v : answers) {
             if (!v.isObject()) return fail("INVALID_FORMAT");
+
             const QJsonObject a = v.toObject();
             const double qd = a["q"].toDouble(-1);
             const int q = static_cast<int>(qd);
             if (!a["q"].isDouble() || qd != std::floor(qd) || q < 0 || q >= spec.questions.size() || seen.contains(q))
                 return fail("INVALID_FORMAT");
             seen.insert(q);
+
             const Question& question = spec.questions[q];
             switch (question.type) {
                 case QuestionType::Short:
                 case QuestionType::Paragraph: {
                     if (!a["text"].isString() || a.size() != 2) return fail("INVALID_FORMAT");
+
                     const int max = (question.type == QuestionType::Short ? kMaxShortAnswerChars : kMaxParagraphChars) + 16;
                     const int n = codePoints(a["text"].toString());
                     // The transform keeps two code points of its own; anything shorter is not sealed text.
                     if (n < 3 || n > max) return fail("ANSWER_TOO_LONG");
                     break;
                 }
+
                 case QuestionType::One:
                 case QuestionType::Several: {
                     if (!a["picks"].isArray() || a.size() != 2) return fail("INVALID_FORMAT");
                     const QJsonArray picks = a["picks"].toArray();
                     if (picks.isEmpty() || picks.size() > question.choices) return fail("INVALID_FORMAT");
                     if (question.type == QuestionType::One && picks.size() != 1) return fail("INVALID_FORMAT");
+
                     QSet<int> chosen;
                     for (const QJsonValue& p : picks) {
                         const double d = p.toDouble(-1);
@@ -309,12 +321,14 @@ namespace synapsys::model::cards {
                     }
                     break;
                 }
+
                 case QuestionType::Number: {
                     const double n = a["number"].toDouble(std::nan(""));
                     if (!a["number"].isDouble() || a.size() != 2 || !std::isfinite(n) || std::fabs(n) > kMaxNumber)
                         return fail("INVALID_FORMAT");
                     break;
                 }
+
                 case QuestionType::Date: {
                     const QString s = a["date"].toString();
                     const QDate d = QDate::fromString(s, Qt::ISODate);
@@ -323,6 +337,7 @@ namespace synapsys::model::cards {
                         return fail("INVALID_FORMAT");
                     break;
                 }
+
                 case QuestionType::Scale: {
                     const double d = a["scale"].toDouble(-1);
                     if (!a["scale"].isDouble() || a.size() != 2 || d != std::floor(d) || d < kScaleMin || d > kScaleMax)
@@ -331,6 +346,7 @@ namespace synapsys::model::cards {
                 }
             }
         }
+
         for (int q = 0; q < spec.questions.size(); ++q)
             if (spec.questions[q].required && !seen.contains(q)) return fail("ANSWER_REQUIRED");
         return true;

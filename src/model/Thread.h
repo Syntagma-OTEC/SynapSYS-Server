@@ -64,6 +64,7 @@ namespace synapsys::model {
         QJsonObject toJson() const {
             QJsonArray follow;
             for (quint64 f : followers) follow.append(QString::number(f));
+
             QJsonObject o{
                 {"id", QString::number(id)},
                 {"channelId", QString::number(channelId)},
@@ -74,6 +75,7 @@ namespace synapsys::model {
                 {"messageCount", messageCount},
                 {"followers", follow},
             };
+
             if (starterMessageId != 0) o["starterMessageId"] = QString::number(starterMessageId);
             return o;
         }
@@ -88,6 +90,7 @@ namespace synapsys::model {
             t.createdAt = QDateTime::fromString(o["createdAt"].toString(), Qt::ISODateWithMs);
             t.lastActivity = QDateTime::fromString(o["lastActivity"].toString(), Qt::ISODateWithMs);
             t.messageCount = std::max(0, o["messageCount"].toInt());
+
             for (const QJsonValue& v : o["followers"].toArray())
                 if (const quint64 f = v.toString().toULongLong(); f != 0 && !t.followers.contains(f)) t.followers.append(f);
             return t;

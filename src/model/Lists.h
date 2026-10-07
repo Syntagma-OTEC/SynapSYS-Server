@@ -141,6 +141,7 @@ namespace synapsys::model::lists {
                 }
                 return out;
             };
+
             SettingsText s;
             s.columns = read(o["columns"], kMaxColumns);
             s.labels = read(o["labels"], kMaxLabels);

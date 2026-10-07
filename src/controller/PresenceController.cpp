@@ -27,6 +27,7 @@ void PresenceController::moveToWorkerThread(QThread* thread) {
 
 void PresenceController::userConnected(const User& user, model::SocketType socket) {
     emit userConnectedSignal(user);
+
     // A new connection has no roster at all, so it is sent one even if it
     // matches the last one sent. With rosters folded together that is a real
     // case: a departure and an arrival of the same account inside one
@@ -53,6 +54,7 @@ void PresenceController::scheduleRoster() {
         rosterTimer_->setSingleShot(true);
         connect(rosterTimer_, &QTimer::timeout, this, &PresenceController::sendRosterNow);
     }
+
     if (rosterTimer_->isActive()) return;
 
     const qint64 since = sinceLastRoster_.isValid() ? sinceLastRoster_.elapsed() : kRosterIntervalMs;
@@ -85,6 +87,7 @@ QJsonObject PresenceController::rosterEntry(const User& user) const {
     decorated.setRoles(context.roles.rolesOf(id));
     decorated.setRole(context.roles.topRole(id).name);
     QJsonObject entry = decorated.toJsonObject();
+
     // Which accounts are waiting to choose a password is between the server
     // and those accounts; the roster is everyone's.
     entry.remove("mustChangePassword");
@@ -113,11 +116,13 @@ void PresenceController::broadcastActiveUsersOrThrow() {
             else same->everySessionAway = same->everySessionAway && client.away;
         }
     }
+
     for (const Live& l : live) {
         // Invisible is listed below with everyone who is not connected,
         // exactly as they are: from the database, with nothing added.
         const std::optional<Presence> shown = shownPresence(l.user.presence(), l.everySessionAway);
         if (!shown) continue;
+
         QJsonObject entry = rosterEntry(l.user);
         entry["presence"] = presenceName(*shown);
         activeUsersArray.append(entry);

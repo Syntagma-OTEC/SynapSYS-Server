@@ -37,6 +37,7 @@ namespace {
         const size_t n = v.size();
         if (pos >= n) return false;
         if (v[pos] >= x) return v[pos] == x;
+
         // v[lo] < x: double the step until it overshoots, then halve back in.
         size_t lo = pos, bound = 1;
         while (lo + bound < n && v[lo + bound] < x) { lo += bound; bound <<= 1; }
@@ -57,6 +58,7 @@ namespace {
             out.size = out.list->size();
             return true;
         }
+
         out.bits.assign((universe + 63) / 64, 0);
         for (const auto* l : lists)
             for (uint32_t n : *l) out.bits[n >> 6] |= uint64_t{1} << (n & 63);
@@ -77,6 +79,7 @@ uint32_t SearchIndex::keyFor(uint64_t channelId) const {
         std::lock_guard<std::mutex> lock(keysMutex_);
         if (auto it = keyCache_.find(channelId); it != keyCache_.end()) return it->second;
     }
+
     // A channel keeps its key for life, so asking once is enough.
     const uint32_t key = keys_(channelId);
     std::lock_guard<std::mutex> lock(keysMutex_);
@@ -95,6 +98,7 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
         qWarning() << "Search: message" << entry.id << "could not be read:" << e.what();
         return p;
     }
+
     // A card is found by what it asks and offers, a post by its title and
     // body, not by the shape their words are kept in. An edit says nothing
     // of its kind: words kept that way are known by their shape.
@@ -114,6 +118,7 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
         }
         if (!parts.isEmpty()) plain = parts.join(QLatin1Char('\n'));
     }
+
     const search::Searchable s = search::searchable(plain);
     const QSet<QString> words = search::words(s.text);
     p.words.reserve(static_cast<size_t>(words.size() + s.mentions.size()) + 4);
@@ -160,6 +165,7 @@ void SearchIndex::finishBuild() {
             }
             ops.swap(journal_);
         }
+
         for (const Op& op : ops) apply(op);
     }
 }
@@ -245,10 +251,12 @@ void SearchIndex::applyEdit(uint64_t id, const QString& content) {
         const Doc& d = docs_[it->second];
         e = Entry{ d.id, d.channelId, d.authorId, d.timestampMs, d.pinned, content };
     }
+
     Prepared p = prepare(e);
     std::unique_lock lock(mutex_);
     const auto it = numberOf_.find(id);
     if (it == numberOf_.end()) return;
+
     // Where it is and whether it is pinned now, should either have changed meanwhile.
     const Doc& d = docs_[it->second];
     p.entry.channelId = d.channelId;
@@ -278,8 +286,10 @@ void SearchIndex::applyReassign(uint64_t from, uint64_t to) {
     std::unique_lock lock(mutex_);
     for (Doc& d : docs_)
         if (d.alive && d.authorId == from) d.authorId = to;
+
     const auto it = postings_.find(authorWord(from));
     if (it == postings_.end()) return;
+
     std::vector<uint32_t> moved = std::move(it->second);
     postings_.erase(it);
     std::vector<uint32_t>& target = postings_[authorWord(to)];
@@ -298,6 +308,7 @@ void SearchIndex::insertLocked(const Prepared& p) {
     const auto n = static_cast<uint32_t>(docs_.size());
     docs_.push_back(Doc{ p.entry.id, p.entry.channelId, p.entry.authorId, p.entry.timestampMs, true, p.entry.pinned });
     numberOf_[p.entry.id] = n;
+
     // The newest number there is, so it goes on the end of every list.
     for (const std::string& w : p.words) postings_[w].push_back(n);
     postings_[authorWord(p.entry.authorId)].push_back(n);
@@ -319,11 +330,13 @@ void SearchIndex::compactLocked(bool force) {
     std::vector<uint32_t> renumbered(docs_.size(), UINT32_MAX);
     std::vector<Doc> kept;
     kept.reserve(docs_.size() - static_cast<size_t>(retired_));
+
     for (size_t i = 0; i < docs_.size(); ++i) {
         if (!docs_[i].alive) continue;
         renumbered[i] = static_cast<uint32_t>(kept.size());
         kept.push_back(docs_[i]);
     }
+
     for (auto it = postings_.begin(); it != postings_.end();) {
         std::vector<uint32_t>& list = it->second;
         size_t out = 0;
@@ -333,6 +346,7 @@ void SearchIndex::compactLocked(bool force) {
         list.shrink_to_fit();
         it = list.empty() ? postings_.erase(it) : std::next(it);
     }
+
     docs_.swap(kept);
     numberOf_.clear();
     numberOf_.reserve(docs_.size());
@@ -367,6 +381,7 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
         if (!unite(lists, universe, s)) return result;
         sets.push_back(std::move(s));
     }
+
     auto anyOf = [&](const std::vector<uint64_t>& ids, std::string (*wordFor)(uint64_t)) {
         if (ids.empty()) return true;
         std::vector<const std::vector<uint32_t>*> lists;
@@ -377,7 +392,9 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
         sets.push_back(std::move(s));
         return true;
     };
+
     if (!anyOf(query.authors, authorWord) || !anyOf(query.mentions, mentionWord)) return result;
+
     for (int bit = 0; bit < 8; ++bit) {
         if (!(query.has & (1 << bit))) continue;
         const auto it = postings_.find(hasWord(bit));

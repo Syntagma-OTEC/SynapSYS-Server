@@ -150,6 +150,7 @@ void TestFraming::randomSplits() {
         // A fresh receiver each time: it expects the sequence from the start.
         SecureLayer receiver(Pair::secret(), SecureLayer::Role::Server);
         const auto got = feed(wire, sizes, receiver);
+
         QCOMPARE(got.size(), expected.size());
         for (int i = 0; i < got.size(); ++i) {
             QCOMPARE(got[i].magic, expected[i].magic);
@@ -208,6 +209,7 @@ void TestFraming::paddingHidesHowLongABodyIs() {
     QCOMPARE(smallest, SecureRequest::kHeaderSize + AEAD_NONCE_SIZE + 256 + 16);
     for (int n : { 1, 17, 100, 239 })
         QCOMPARE(pair.client.sealFrame(0x00070001, 0, QByteArray(n, 'a')).size(), smallest);
+
     // Then powers of two, then multiples of 64 KiB.
     using synapsys::network::frame::paddedLength;
     QCOMPARE(paddedLength(0), quint64(256));
@@ -224,6 +226,7 @@ void TestFraming::whatAFrameIsIsOnlyKnownInside() {
     SecureRequest req;
     int consumed = 0;
     QVERIFY(SecureRequest::deserializeAt(wire, 0, req, consumed));
+
     // Nothing of it before opening...
     QCOMPARE(req.header.magic, quint32(0));
     QCOMPARE(req.header.status, quint8(0));

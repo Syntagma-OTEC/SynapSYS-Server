@@ -64,6 +64,7 @@ namespace synapsys::controller {
         bool ok = false;
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
+
         // Nobody sends, pins or moves messages where a channel holds none. A
         // thread has no permissions of its own: its channel's hold there.
         // And nobody writes before agreeing to the rules.
@@ -130,11 +131,13 @@ namespace synapsys::controller {
             // Before anything else, so a login checking its password right
             // now finds out when it comes to register.
             ++revocations;
+
             for (auto it = ctx.state.clients.begin(); it != ctx.state.clients.end();) {
                 if (static_cast<uint64_t>(it->user.userId()) != userId || it->socket == exceptSocket) {
                     ++it;
                     continue;
                 }
+
                 auto ch = ctx.state.channels.find(it->socket);
                 if (ch != ctx.state.channels.end()) targets.push_back(ch->second);
                 it = ctx.state.clients.erase(it);
@@ -162,6 +165,7 @@ namespace synapsys::controller {
         const bool wasActive = user.isActive();
         if (wasActive) ctx.userDatabase.deactivateUser(static_cast<qint64>(userId));
         auto reopen = [&] { if (wasActive) ctx.userDatabase.reactivateUser(static_cast<qint64>(userId)); };
+
         disconnectUserSessions(ctx, userId, QStringLiteral("ACCOUNT_DELETED"), requesterSocket);
         if (requesterSocket >= 0) {
             std::lock_guard<std::mutex> lock(ctx.state.mutex);
@@ -189,6 +193,7 @@ namespace synapsys::controller {
             reopen();
             return false;
         }
+
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));
 
@@ -223,13 +228,14 @@ namespace synapsys::controller {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         qint64 due = nextPrune.load();
         if (now < due || !nextPrune.compare_exchange_strong(due, now + 3600 * 1000)) return;
+
         static const int days = std::clamp(dotenv::config.get<int>("AUDIT_LOG_DAYS", 90), 1, 3650);
         const qint64 cutoffMs = now - qint64(days) * 24 * 3600 * 1000;
+
         // The same layout generateSnowflake() writes: milliseconds above bit 22.
         const int pruned = ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);
         if (pruned > 0) qInfo() << "Audit log: removed" << pruned << "entries older than" << days << "days";
     }
-
 
     // Author names are resolved at read time, from user_id, in one batched
     // lookup rather than one per message; the role shown is the top one they
@@ -243,11 +249,13 @@ namespace synapsys::controller {
             if (model::cards::isCardKind(msg.kind()) && !msg.deleted()) cardIds.push_back(msg.id().toULongLong());
             if (msg.kind() == model::forum::kForum && !msg.deleted()) forumIds.push_back(msg.id().toULongLong());
         }
+
         if (!cardIds.empty()) {
             const QHash<uint64_t, QJsonObject> states = ctx.messageController.cardStates(cardIds, viewer);
             for (auto& msg : messages)
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
         }
+
         if (!forumIds.empty()) {
             const QHash<uint64_t, QJsonObject> states = ctx.messageController.forumStates(forumIds);
             for (auto& msg : messages)

@@ -98,6 +98,7 @@ namespace synapsys::model::expressions {
             e.name = o.value("name").toString();
             e.hash = o.value("hash").toString();
             e.createdBy = o.value("createdBy").toString().toULongLong();
+
             static const QRegularExpression hex(QStringLiteral("\\A[0-9a-f]{64}\\z"));
             if (e.id == 0 || !kind || !isValidName(e.name) || !hex.match(e.hash).hasMatch()) return std::nullopt;
             e.kind = *kind;
@@ -149,12 +150,14 @@ namespace synapsys::model::expressions {
         if (key.isEmpty() || key.size() > 64) return false;
         const QVector<uint> points = key.toUcs4();
         if (points.size() > 16) return false;
+
         bool picture = false, keycap = false, ascii = false;
         for (const uint c : points) {
             const bool joiner = c == 0x200D || c == 0xFE0E || c == 0xFE0F || (c >= 0xE0020 && c <= 0xE007F);
             if (c == 0x20E3) { keycap = true; continue; }
             if (joiner) continue;
             if ((c >= '0' && c <= '9') || c == '#' || c == '*') { ascii = true; continue; }
+
             const bool pictographic =
                    (c >= 0x1F000 && c <= 0x1FAFF)   // pictographs, emoticons, transport, flags, skin tones
                 || (c >= 0x2600 && c <= 0x27BF)     // symbols, dingbats
@@ -168,6 +171,7 @@ namespace synapsys::model::expressions {
             if (!pictographic) return false;
             picture = true;
         }
+
         if (ascii) return keycap;
         return picture;
     }

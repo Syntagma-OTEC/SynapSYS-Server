@@ -152,6 +152,7 @@ std::vector<char32_t> NCCrypt::utf8Decode(const std::string& input) {
     out.reserve(input.size());
     size_t i = 0;
     const size_t n = input.size();
+
     while (i < n) {
         unsigned char b0 = static_cast<unsigned char>(input[i]);
         char32_t cp;

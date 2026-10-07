@@ -197,6 +197,7 @@ namespace synapsys::model::events {
     inline QVector<qint64> occurrences(const EventInfo& e, qint64 fromMs, qint64 toMs, int limit = kMaxOccurrences) {
         QVector<qint64> out;
         if (toMs <= fromMs || limit <= 0) return out;
+
         const qint64 length = std::max<qint64>(0, e.endMs - e.startMs);
         auto overlaps = [&](qint64 s) { return s < toMs && (s + length > fromMs || (length == 0 && s >= fromMs)); };
 
@@ -229,6 +230,7 @@ namespace synapsys::model::events {
             } else {
                 date = firstDate.addDays(k * step);
             }
+
             const qint64 s = QDateTime(date, at, zone).toMSecsSinceEpoch();
             if (e.untilMs > 0 && s > e.untilMs) break;
             if (s >= toMs) break;

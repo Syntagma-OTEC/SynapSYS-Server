@@ -91,6 +91,7 @@ void AttachmentDatabase::ensureIndexes() {
 bool AttachmentDatabase::putChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt) {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
+
     try {
         bsoncxx::builder::basic::document doc;
         doc.append(kvp("_id", chunkId(id, index)));
@@ -112,6 +113,7 @@ bool AttachmentDatabase::putChunk(const QString& id, int index, const QByteArray
 void AttachmentDatabase::discard(const QString& id) {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
+
     try {
         db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
     } catch (const std::exception& e) {
@@ -174,6 +176,7 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
     r.owner     = getU64(v, "owner");
     r.recipient = getU64(v, "recipient");
     r.messageId = getU64(v, "messageId");
+
     if (auto e = v["scope"]; e && e.type() == bsoncxx::type::k_string)
         r.dm = std::string(e.get_string().value) == "dm";
     if (auto e = v["size"]; e && e.type() == bsoncxx::type::k_int64)
@@ -182,6 +185,7 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
         r.chunkCount = e.get_int32().value;
     if (auto e = v["expiresAt"]; e && e.type() == bsoncxx::type::k_date)
         r.expiresAt = QDateTime::fromMSecsSinceEpoch(e.get_date().value.count(), QTimeZone::UTC);
+
     return r;
 }
 
@@ -199,6 +203,7 @@ QByteArray AttachmentDatabase::chunk(const QString& id, int index) {
 
 bool AttachmentDatabase::areUnsentChannelUploads(const QVector<QString>& ids, uint64_t owner) {
     if (ids.isEmpty()) return true;
+
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kFiles];
 
@@ -214,6 +219,7 @@ bool AttachmentDatabase::areUnsentChannelUploads(const QVector<QString>& ids, ui
 
 bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId) {
     if (ids.isEmpty()) return true;
+
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
@@ -226,6 +232,7 @@ bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t own
             make_document(kvp("$set", make_document(kvp("messageId", asB64(messageId)))),
                           kvp("$unset", make_document(kvp("expiresAt", "")))).view());
         if (!result || result->matched_count() != static_cast<std::int64_t>(ids.size())) return false;
+
         db[kChunks].update_many(
             make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view(),
             make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
@@ -239,6 +246,7 @@ bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t own
 qint64 AttachmentDatabase::bytesStoredForOwner(uint64_t owner) {
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kFiles];
+
     try {
         mongocxx::pipeline stages;
         stages.match(make_document(kvp("owner", asB64(owner))));
@@ -259,6 +267,7 @@ qint64 AttachmentDatabase::bytesStoredForOwner(uint64_t owner) {
 
 int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
     if (messageIds.isEmpty()) return 0;
+
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
@@ -280,6 +289,7 @@ int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
 void AttachmentDatabase::remove(const QString& id) {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
+
     // Record first: from then on no fetch can start on chunks that are going.
     db[kFiles].delete_one(make_document(kvp("_id", id.toStdString())).view());
     db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
@@ -307,12 +317,14 @@ int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t ano
     if (anonymize)
         db[kFiles].update_many(make_document(kvp("owner", asB64(userId))).view(),
                                make_document(kvp("$set", make_document(kvp("owner", asB64(anonymousId))))).view());
+
     return static_cast<int>(ids.size());
 }
 
 int AttachmentDatabase::pendingCountForOwner(uint64_t owner) {
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kFiles];
+
     auto filter = make_document(
         kvp("owner", asB64(owner)),
         kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
@@ -322,6 +334,7 @@ int AttachmentDatabase::pendingCountForOwner(uint64_t owner) {
 int AttachmentDatabase::parkedCountForRecipient(uint64_t recipient) {
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kFiles];
+
     auto filter = make_document(
         kvp("recipient", asB64(recipient)),
         kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));

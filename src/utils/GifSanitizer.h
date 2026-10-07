@@ -86,6 +86,7 @@ namespace synapsys::gif {
 
         int frames = 0;
         bool loopWritten = false;
+
         while (true) {
             if (pos >= in.size()) return false;            // no trailer
             const int introducer = u8(in, pos);
@@ -113,6 +114,7 @@ namespace synapsys::gif {
                 if (label == 0xFF && pos + 12 <= in.size() && u8(in, pos) == 11) {
                     const QByteArray id = in.mid(pos + 1, 11);
                     pos += 12;
+
                     // The loop count alone, rewritten in its one form: a sub-block
                     // of three bytes, 1 and a little-endian count.
                     if ((id == "NETSCAPE2.0" || id == "ANIMEXTS1.0") && !loopWritten
@@ -123,6 +125,7 @@ namespace synapsys::gif {
                         loopWritten = true;
                         pos += 4;
                     }
+
                     if (!subBlocks(in, pos, nullptr)) return false;
                     continue;
                 }
@@ -139,6 +142,7 @@ namespace synapsys::gif {
                 const int flags = u8(in, pos + 9);
                 if (w < 1 || h < 1 || left + w > width || top + h > height) return false;
                 if (++frames > kMaxFrames) return false;
+
                 result.append(in.constData() + pos, 10);
                 pos += 10;
                 if (flags & 0x80) {
@@ -147,6 +151,7 @@ namespace synapsys::gif {
                     result.append(in.constData() + pos, table);
                     pos += table;
                 }
+
                 if (pos >= in.size()) return false;
                 const int minCodeSize = u8(in, pos);
                 if (minCodeSize < 2 || minCodeSize > 8) return false;

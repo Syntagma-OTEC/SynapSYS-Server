@@ -55,6 +55,7 @@ ForumHandler::ForumHandler(ServerContext& context) : ctx(context) {}
 
 void ForumHandler::handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_FORUM_LIST_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t channel = idFrom(obj["channelId"]);
     auto fail = [&](const char* error, QJsonObject extra = {}) {
@@ -70,12 +71,14 @@ void ForumHandler::handleList(const std::string& message, SocketType clientSocke
         fail("INVALID_FORMAT");
         return;
     }
+
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_LIST_RESPONSE)) return;
     if (!isForum(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
         return;
     }
+
     const forum::Sort sort = forum::sortFromKey(obj["sort"].toString());
 
     // Words to match: the posts the search index finds for them here, newest
@@ -106,6 +109,7 @@ void ForumHandler::handleList(const std::string& message, SocketType clientSocke
     QVector<int64_t> wanted;
     for (uint64_t id : ids) wanted.append(static_cast<int64_t>(id));
     std::vector<Message> stored = ctx.messageController.returnMessagesByIds(wanted);
+
     // In the list's order; a post withdrawn meanwhile is left out.
     QHash<uint64_t, Message> byId;
     for (Message& m : stored) byId.insert(m.id().toULongLong(), std::move(m));
@@ -123,25 +127,33 @@ void ForumHandler::handleList(const std::string& message, SocketType clientSocke
 
 void ForumHandler::handlePost(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_FORUM_POST_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t postId = idFrom(obj["postId"]);
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_FORUM_POST_RESPONSE, 1, {{"postId", QString::number(postId)}, {"error", error}});
     };
     if (postId == 0) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_POST_RESPONSE)) return;
 
     // One answer for a post that is not there and one this account may not see.
     const auto post = ctx.messageController.forumPost(postId);
-    if (!post || !hasChannelPermission(ctx, userId, QString::number(post->channelId), ViewChannel)) { fail("POST_NOT_FOUND"); return; }
+    if (!post || !hasChannelPermission(ctx, userId, QString::number(post->channelId), ViewChannel)) {
+        fail("POST_NOT_FOUND");
+        return;
+    }
     const auto stored = messageById(ctx, postId);
     if (!stored || stored->deleted()) { fail("POST_NOT_FOUND"); return; }
+
     std::vector<Message> one{ *stored };
     const QJsonArray json = messagesToJson(ctx, one, userId);
+
     QJsonArray participants;
     for (uint64_t id : ctx.messageController.forumParticipants(post->state.threadId, post->authorId, forum::kMaxParticipants))
         participants.append(QString::number(id));
+
     QJsonObject answer{ {"status", "success"}, {"post", json.isEmpty() ? QJsonObject() : json.first().toObject()},
                         {"participants", participants} };
     if (const auto thread = ctx.messageController.thread(post->state.threadId)) answer["thread"] = thread->toJson();
@@ -150,6 +162,7 @@ void ForumHandler::handlePost(const std::string& message, SocketType clientSocke
 
 void ForumHandler::handleSolve(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_FORUM_SOLVE_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t postId = idFrom(obj["postId"]);
     auto fail = [&](const char* error) {
@@ -159,6 +172,7 @@ void ForumHandler::handleSolve(const std::string& message, SocketType clientSock
     const bool reopen = obj["solutionId"].toString() == QLatin1String("0");
     const uint64_t solutionId = reopen ? 0 : idFrom(obj["solutionId"]);
     if (postId == 0 || (!reopen && solutionId == 0)) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_SOLVE_RESPONSE)) return;
 
@@ -179,12 +193,15 @@ void ForumHandler::handleSolve(const std::string& message, SocketType clientSock
         }
         solvedBy = reply->userId();
     }
+
     if (!ctx.messageController.setForumSolution(postId, solutionId, solvedBy)) { fail("POST_NOT_FOUND"); return; }
+
     secureLayer->sendSecure(clientSocket, MAGIC_FORUM_SOLVE_RESPONSE, 0, {{"status", "success"}, {"postId", QString::number(postId)}});
 }
 
 void ForumHandler::handleTags(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_FORUM_TAGS_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t postId = idFrom(obj["postId"]);
     auto fail = [&](const char* error) {
@@ -192,6 +209,7 @@ void ForumHandler::handleTags(const std::string& message, SocketType clientSocke
     };
     const auto tags = forum::tagIdsFrom(obj.value("tags"), forum::kMaxTagsPerPost);
     if (postId == 0 || !tags) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_TAGS_RESPONSE)) return;
 
@@ -208,11 +226,13 @@ void ForumHandler::handleTags(const std::string& message, SocketType clientSocke
     if (!offered.isEmpty() && tags->isEmpty()) { fail("TAGS_REQUIRED"); return; }
 
     if (!ctx.messageController.setForumTags(postId, *tags)) { fail("POST_NOT_FOUND"); return; }
+
     secureLayer->sendSecure(clientSocket, MAGIC_FORUM_TAGS_RESPONSE, 0, {{"status", "success"}, {"postId", QString::number(postId)}});
 }
 
 void ForumHandler::handleSettingsGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_GET_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t channel = idFrom(obj["channelId"]);
     auto fail = [&](const char* error) {
@@ -220,12 +240,14 @@ void ForumHandler::handleSettingsGet(const std::string& message, SocketType clie
                                 {{"channelId", QString::number(channel)}, {"error", error}});
     };
     if (channel == 0) { fail("INVALID_FORMAT"); return; }
+
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_GET_RESPONSE)) return;
     if (!isForum(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         fail("CHANNEL_NOT_FOUND");
         return;
     }
+
     const auto settings = ctx.messageController.forumSettings(channel);
     const auto counts = ctx.messageController.forumCounts(channel);
     secureLayer->sendSecure(clientSocket, MAGIC_FORUM_SETTINGS_GET_RESPONSE, 0, {
@@ -238,6 +260,7 @@ void ForumHandler::handleSettingsGet(const std::string& message, SocketType clie
 
 void ForumHandler::handleSettingsSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t channel = idFrom(obj["channelId"]);
     auto fail = [&](const char* error) {
@@ -252,6 +275,7 @@ void ForumHandler::handleSettingsSave(const std::string& message, SocketType cli
         fail("INVALID_FORMAT");
         return;
     }
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE)) return;
     const quint64 perms = channelPermissions(ctx, actorId, QString::number(channel));
@@ -259,7 +283,9 @@ void ForumHandler::handleSettingsSave(const std::string& message, SocketType cli
     if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
 
     ctx.messageController.saveForumSettings(channel, content, *tagIds, actorId);
+
     secureLayer->sendSecure(clientSocket, MAGIC_FORUM_SETTINGS_SAVE_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+
     recordAudit(ctx, actorId, audit::ChannelForum, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"tags", static_cast<int>(tagIds->size())} });
 }

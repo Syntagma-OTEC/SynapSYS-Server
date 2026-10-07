@@ -273,16 +273,19 @@ namespace synapsys::model {
         quint64 out = base;
         for (const QVector<Overwrite>* layer : { &category, &channel }) {
             quint64 allow = 0, deny = 0;
+
             for (const Overwrite& w : *layer) {
                 if (w.roleId != kEveryoneRoleId) continue;
                 out &= ~(w.deny & kChannelPermissions);
                 out |= (w.allow & kChannelPermissions);
             }
+
             for (const Overwrite& w : *layer) {
                 if (w.roleId == kEveryoneRoleId || !held.contains(w.roleId)) continue;
                 deny  |= w.deny;
                 allow |= w.allow;
             }
+
             out &= ~(deny & kChannelPermissions);
             out |= (allow & kChannelPermissions);
         }

@@ -26,6 +26,7 @@ bool OutboundQueue::enqueue(quint32 /*magic*/, QByteArray&& frame) {
         std::lock_guard<std::mutex> lock(mutex_);
         ok = pushLocked(std::move(frame), notify);
     }
+
     // Outside the lock: the reactor takes its own, and a sender holding this
     // one while it waits for that would be a lock order nobody else follows.
     if (notify && wantWrite_) wantWrite_(this);
@@ -94,6 +95,7 @@ OutboundQueue::WriteResult OutboundQueue::writeLocked() {
             }
             continue;
         }
+
         if (sent < 0 && sendInterrupted()) continue;
         if (sent < 0 && sendTimedOut()) return WriteResult::Blocked;
         return WriteResult::Failed;
@@ -111,6 +113,7 @@ bool OutboundQueue::settle(quint32 magic) {
             if (closed_) return false;
             if (pending_ <= kOwnerAheadBytes) return true;
         }
+
         return waitUntilAtMost(kOwnerAheadBytes, seconds(SecureLayer::kSendDeadlineSeconds),
                                SecureLayer::sendStallSeconds(), true);
     }
@@ -151,6 +154,7 @@ bool OutboundQueue::waitUntilAtMost(std::size_t atMost, milliseconds budget, int
             fail("its peer is not reading");
             return false;
         }
+
         // Without the lock, so the reactor and other senders carry on. A wait
         // that ends early is simply checked again above.
         waitWritable(fd, static_cast<int>(std::min<milliseconds::rep>(
@@ -164,6 +168,7 @@ bool OutboundQueue::flush() {
         armed_ = false;
         return false;
     }
+
     switch (writeLocked()) {
         case WriteResult::Blocked:
             return true;
@@ -173,6 +178,7 @@ bool OutboundQueue::flush() {
         case WriteResult::Drained:
             break;
     }
+
     armed_ = false;
     return false;
 }
@@ -185,6 +191,7 @@ bool OutboundQueue::expireIfStalled(steady_clock::time_point now, int stallSecon
         failLocked("its peer is not reading");
         return true;
     }
+
     // A peer taking a byte now and then keeps the stall clock from running
     // out; this is what stops it holding one frame open indefinitely.
     if (now - headSince_ >= seconds(SecureLayer::kSendDeadlineSeconds)) {

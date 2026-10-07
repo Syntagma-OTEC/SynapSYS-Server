@@ -196,6 +196,7 @@ void ConsoleController::redraw() {
 
 void ConsoleController::redrawLogPane() {
     if (!logWin_) return;
+
     int rows, cols;
     getmaxyx(logWin_, rows, cols);
 
@@ -228,6 +229,7 @@ void ConsoleController::redrawLogPane() {
 
 void ConsoleController::redrawCmdListPane() {
     if (!cmdListWin_) return;
+
     int rows, cols;
     getmaxyx(cmdListWin_, rows, cols);
 
@@ -268,6 +270,7 @@ void ConsoleController::redrawCmdListPane() {
 
 void ConsoleController::redrawInputPane() {
     if (!inputWin_) return;
+
     int rows, cols;
     getmaxyx(inputWin_, rows, cols);
     (void)rows;
@@ -388,6 +391,7 @@ void ConsoleController::processKey(int ch) {
             ++historyPos_;
             inputBuf_ = historyPos_ == history_.size() ? historyDraft_ : history_[historyPos_];
         }
+
         std::lock_guard<std::mutex> lock(cursesMutex_);
         redrawInputPane();
         doupdate();
@@ -743,12 +747,16 @@ void ConsoleController::banUser(const QStringList& args) {
     const model::User u = resolveUser(args.first());
     if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
     if (!u.isActive())   { log("[ERR] Already banned: " + u.username().toStdString()); return; }
-    if (ctx_.roles.isOwner(static_cast<uint64_t>(u.userId()))) { log("[ERR] The owner cannot be banned; transfer ownership first"); return; }
+    if (ctx_.roles.isOwner(static_cast<uint64_t>(u.userId()))) {
+        log("[ERR] The owner cannot be banned; transfer ownership first");
+        return;
+    }
 
     if (!ctx_.userDatabase.deactivateUser(u.userId())) {
         log("[ERR] Could not ban " + u.username().toStdString());
         return;
     }
+
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "BANNED_BY_ADMIN");
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberBan, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
     log("[INFO] Banned " + u.username().toStdString() + " (" + std::to_string(n) + " session(s) ended)");
@@ -764,6 +772,7 @@ void ConsoleController::unbanUser(const QStringList& args) {
         log("[ERR] Could not unban " + u.username().toStdString());
         return;
     }
+
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberUnban, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
     log("[INFO] Unbanned " + u.username().toStdString());
 }
@@ -802,7 +811,10 @@ void ConsoleController::changeRole(const QString& who, const QString& roleName, 
     // account is left that could do this from a client.
     const uint64_t id = static_cast<uint64_t>(u.userId());
     const QString result = give ? ctx_.roles.assign(id, role->id) : ctx_.roles.unassign(id, role->id);
-    if (!result.isEmpty()) { log("[ERR] Could not change the roles of " + u.username().toStdString() + ": " + result.toStdString()); return; }
+    if (!result.isEmpty()) {
+        log("[ERR] Could not change the roles of " + u.username().toStdString() + ": " + result.toStdString());
+        return;
+    }
 
     syncRolesToLiveClients(ctx_, id);
     RoleHandler::announceRoleChange(ctx_);
@@ -819,7 +831,10 @@ void ConsoleController::setOwner(const QStringList& args) {
 
     const uint64_t previous = ctx_.roles.ownerId();
     const QString result = ctx_.roles.setOwner(static_cast<uint64_t>(u.userId()));
-    if (!result.isEmpty()) { log("[ERR] Could not make " + u.username().toStdString() + " the owner: " + result.toStdString()); return; }
+    if (!result.isEmpty()) {
+        log("[ERR] Could not make " + u.username().toStdString() + " the owner: " + result.toStdString());
+        return;
+    }
 
     if (previous != 0) syncRolesToLiveClients(ctx_, previous);
     syncRolesToLiveClients(ctx_, static_cast<uint64_t>(u.userId()));
@@ -837,6 +852,7 @@ void ConsoleController::forcePasswordChange(const QStringList& args) {
         log("[ERR] Could not flag " + u.username().toStdString());
         return;
     }
+
     // The flag is read into the session at login, so live sessions would
     // carry on unaffected. Ending them sends the user through the gate.
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "KICKED_BY_ADMIN");
@@ -971,8 +987,10 @@ void ConsoleController::generateInvite(const QStringList& args) {
         hours = args.first().toInt(&isNumber);
         if (!isNumber || hours < 1 || hours > 720) { log("[ERR] Usage: /invite [hours 1-720]"); return; }
     }
+
     QString code = inviteCodeService.generate(hours);
     recordAudit(ctx_, model::kAuditConsole, model::audit::InviteCreate, model::AuditTarget::Invite, 0, { {"hours", hours} });
+
     // On the screen for the operator to hand out, never in the log file:
     // a code is a way in for whoever reads it first.
     logSensitive("[INVITE] Generated one-time code: " + code.toStdString()
@@ -1009,6 +1027,7 @@ void ConsoleController::revokeInvite(const QStringList& args) {
         log("[ERR] No unused code " + code.toStdString());
         return;
     }
+
     recordAudit(ctx_, model::kAuditConsole, model::audit::InviteRevoke, model::AuditTarget::Invite, 0);
     log("[INFO] Revoked invite code " + code.toStdString());
 }

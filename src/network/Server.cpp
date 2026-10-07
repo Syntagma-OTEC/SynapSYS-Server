@@ -31,6 +31,7 @@ Server::~Server() {
     if (!context_.shuttingDown) {
         SocketUtils::closeSocket(serverSocket_);
     }
+
     if (presenceController_) presenceController_->deleteLater();
 }
 
@@ -56,6 +57,7 @@ int Server::run(QCoreApplication& app) {
         std::cerr << "FATAL: MAX_CONNECTIONS_PER_ADDRESS must be greater than zero (got " << maxPerAddress_ << ")\n";
         return -1;
     }
+
     sendBufferBytes_ = dotenv::config.get<int>("SOCKET_SEND_BUFFER_KB", 512) * 1024;
 
     // How long a frame waits for a peer to take a single byte of it. Shorter
@@ -107,6 +109,7 @@ int Server::run(QCoreApplication& app) {
     // databases constructed later reload the .env.
     dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
     dotenv::config.forget("DATA_KEY_B64");
+
     std::cout << "[INFO] Server identity fingerprint: "
               << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
               << "\n";
@@ -118,6 +121,7 @@ int Server::run(QCoreApplication& app) {
         std::cerr << "Failed to bootstrap the owner account: " << e.what() << "\n";
         return -1;
     }
+
     if (roles_->ownerId() == 0) {
         // Only if the owner role was taken from everyone from the console.
         // The server runs, but nobody can manage anything until it is given.
@@ -129,38 +133,47 @@ int Server::run(QCoreApplication& app) {
     loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
     inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
     prekeyLimiter_ = std::make_unique<RateLimiter>(30, 60, 30); // 30 requests / 60s -> 30s lockout
+
     // Per address, alongside the per-username one: on its own, a limiter keyed
     // by username lets anyone lock any account by guessing at it.
     loginIpLimiter_ = std::make_unique<RateLimiter>(20, 300, 300);   // 20 fails / 5 min -> 5 min lockout
+
     // Recovery runs before any login and costs an Argon2 per guess, so it is
     // budgeted per address and counts every request, not only failures.
     // Configurable like the chat limit, because a test makes more recovery
     // requests in a few minutes than anyone recovering an account would.
     const int recoveriesPerTenMinutes = std::clamp(dotenv::config.get<int>("RECOVERY_RATE_LIMIT", 10), 1, 1000);
     recoveryLimiter_ = std::make_unique<RateLimiter>(recoveriesPerTenMinutes, 600, 600);  // requests / 10 min -> 10 min lockout
+
     // Counts every upload, like the prekey limiter: sixty images in ten minutes
     // is a busy afternoon of screenshots, and a flood is refused past it.
     uploadLimiter_ = std::make_unique<RateLimiter>(60, 600, 300);    // 60 uploads / 10 min -> 5 min lockout
+
     // A picker page is one search and one batch of previews; typing a query
     // is a search per pause. Generous for a person, short work for a script.
     gifLimiter_ = std::make_unique<RateLimiter>(120, 60, 60);        // 120 requests / min -> 1 min lockout
+
     // Messages count whether or not they were stored: what is being bounded
     // is how often one account makes the server broadcast. Configurable,
     // because a test needs to send a great deal in a short time.
     const int chatPerTenSeconds = std::max(1, dotenv::config.get<int>("CHAT_RATE_LIMIT", 30));
     chatLimiter_ = std::make_unique<RateLimiter>(chatPerTenSeconds, 10, 10);   // messages / 10 s -> 10 s lockout
     typingLimiter_ = std::make_unique<RateLimiter>(20, 10, 10);                 // notices / 10 s -> 10 s lockout
+
     // Reads that cost the database and the line: a history page, an unread
     // query, a lookup, a batch of avatars, and what each kind of channel asks
     // for as it opens. Opening one is several of them, so a person going
     // through channels quickly makes a few a second; a script, a great many.
     queryLimiter_ = std::make_unique<RateLimiter>(360, 60, 10);                 // requests / min -> 10 s lockout
+
     // Searches apart from those, as they are typed: one per pause in the
     // typing. The index answers in microseconds; this bounds a script.
     searchLimiter_ = std::make_unique<RateLimiter>(180, 60, 10);                // queries / min -> 10 s lockout
+
     // Attachment chunks of 256 KiB: 1,200 a minute is some 300 MB, far past
     // anyone viewing or sending files, and a bound on anyone scripting it.
     transferLimiter_ = std::make_unique<RateLimiter>(1200, 60, 30);             // chunks / min -> 30 s lockout
+
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
@@ -220,6 +233,7 @@ int Server::run(QCoreApplication& app) {
 
     presenceController_ = new PresenceController(*serverContext_);
     serverContext_->presence = presenceController_;
+
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
 
@@ -230,6 +244,7 @@ int Server::run(QCoreApplication& app) {
                                       workers_, activeConnections_);
     reactor_->setPreLoginTimeout(std::max(1, dotenv::config.get<int>("PRELOGIN_TIMEOUT_SECS", 30)));
     reactor_->setHandshakeTimeout(std::max(1, dotenv::config.get<int>("HANDSHAKE_TIMEOUT_SECS", 5)));
+
     // A quarter of the slots for connections that have not logged in yet, and
     // a handful of those per address, so idle sockets cannot keep real
     // clients out; past either, the oldest of them makes way.
@@ -248,7 +263,8 @@ int Server::run(QCoreApplication& app) {
     if (headless)
         std::cerr << "[INFO] No terminal: running headless, console commands are unavailable\n";
 
-    ConsoleController console(*serverContext_, serverSocket_, workers_, headless);    synapsys::controller::g_console = &console;
+    ConsoleController console(*serverContext_, serverSocket_, workers_, headless);
+    synapsys::controller::g_console = &console;
 
     static synapsys::controller::LogStreamBuf coutBuf(console);
     static synapsys::controller::LogStreamBuf cerrBuf(console);
@@ -284,8 +300,8 @@ int Server::run(QCoreApplication& app) {
     if (!context_.shuttingDown) {
         SocketUtils::closeSocket(serverSocket_);
     }
-    if (acceptThread.joinable()) acceptThread.join();
 
+    if (acceptThread.joinable()) acceptThread.join();
 
     // Before the console's streambufs go away: tearing a connection down logs,
     // and the reactor is the last thing still able to.
@@ -365,6 +381,7 @@ void Server::acceptClients() {
         if (clientSocket == -1) {
             if (!running_) break;
             const int error = errno;
+
             // Out of descriptors or kernel memory. The pending connection
             // stays in the backlog, so accept() fails again at once, and
             // retrying straight away is a busy loop on one core that logs a
@@ -379,11 +396,13 @@ void Server::acceptClients() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
+
             // A peer that reset before it was accepted, or a signal: nothing to do.
             if (error == ECONNABORTED || error == EINTR || error == EPROTO) continue;
             std::cerr << "Problem with client connecting: " << std::strerror(error) << "\n";
             continue;
         }
+
         if (acceptStarved) {
             std::cerr << "Accepting connections again.\n";
             acceptStarved = false;
@@ -410,6 +429,7 @@ void Server::acceptClients() {
                 context_.sockets.push_back(clientSocket);
             }
         }
+
         if (overAddressCap) {
             rejectAtCapacity(clientSocket);
             continue;
@@ -442,6 +462,7 @@ void Server::checkDescriptorLimit() {
         raised.rlim_cur = (limit.rlim_max == RLIM_INFINITY) ? needed : std::min(needed, limit.rlim_max);
         if (::setrlimit(RLIMIT_NOFILE, &raised) == 0) limit = raised;
     }
+
     if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < needed) {
         std::cerr << "[WARN] The open-file limit is " << limit.rlim_cur << ", but MAX_CLIENTS="
                   << maxClients_ << " and the database pools need about " << needed

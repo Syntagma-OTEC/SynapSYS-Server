@@ -155,6 +155,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
     const uint64_t viewerId = static_cast<uint64_t>(client.user.userId());
     const quint64 viewerPerms = serverPermissions(ctx, viewerId);
     if (!hasPermission(viewerPerms, ViewAuditLog)) return refuse("FORBIDDEN");
+
     // Each page is a database read and a lookup of names.
     if (!requestBudget(ctx.services.queryLimiter, QString::number(viewerId), clientSocket, secureLayer, MAGIC_AUDIT_LOG_RESPONSE)) return;
     if (!doc.isObject()) return refuse("INVALID_FORMAT");
@@ -175,6 +176,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
         if (!auditGroups().contains(group)) return refuse("INVALID_FORMAT");
         query.actions = auditActionsIn(group);
     }
+
     if (!action.isEmpty()) {
         if (!auditActions().contains(action) || (!group.isEmpty() && !query.actions.contains(action)))
             return refuse("INVALID_FORMAT");
@@ -190,6 +192,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
         if (e.actorId > kAuditConsole) userIds.insert(e.actorId);
         if (e.targetKind == AuditTarget::User && e.targetId != 0) userIds.insert(e.targetId);
     }
+
     const QHash<uint64_t, User> users = ctx.userDatabase.getUsersByIds(userIds);
     auto person = [&](uint64_t id, uint64_t alias) {
         QJsonObject out{ {"id", QString::number(id)} };
@@ -216,12 +219,14 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
             {"action", e.action},
             {"actor", person(e.actorId, e.actorAlias)},
         };
+
         QJsonObject details = readableDetails(e.details, sight);
         // Who was let in or kept out, and of what, is for those who could
         // read the overwrite tables themselves.
         if ((e.action == audit::OverwriteSet || e.action == audit::OverwriteClear) && !sight.managesPermissions()) {
             for (const char* key : { "role", "allow", "deny", "allowBefore", "denyBefore" }) details.remove(QLatin1String(key));
         }
+
         switch (e.targetKind) {
             case AuditTarget::User:
                 // A message deleted somewhere the reader cannot see says
@@ -229,6 +234,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
                 if (details["inChannel"].toObject()["hidden"].toBool()) entry["target"] = QJsonObject{ {"hidden", true} };
                 else entry["target"] = person(e.targetId, 0);
                 break;
+
             case AuditTarget::Role: {
                 // Every role is in everyone's role list, so its name is no secret.
                 const auto role = ctx.roles.role(e.targetId);
@@ -238,6 +244,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
                 entry["target"] = target;
                 break;
             }
+
             case AuditTarget::Channel:
             case AuditTarget::Category: {
                 const bool category = e.targetKind == AuditTarget::Category;
@@ -250,10 +257,12 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
                 entry["target"] = target;
                 break;
             }
+
             case AuditTarget::Invite:
             case AuditTarget::None:
                 break;
         }
+
         entry["targetKind"] = static_cast<int>(e.targetKind);
         entry["details"] = details;
         out.append(entry);

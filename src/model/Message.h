@@ -221,6 +221,7 @@ namespace synapsys::model {
                 if (r.users.isEmpty()) reactions_.removeAt(i);
                 return true;
             }
+
             if (!on) return false;
             reactions_.append(Reaction{ key, { user } });
             return true;
@@ -243,6 +244,7 @@ namespace synapsys::model {
             obj["userId"] = QString::number(userId_);
             obj["username"] = username_;
             obj["content"] = content_;
+
             // An instant, in UTC with its "Z", never a wall-clock time: without
             // a zone every reader took it as their own local time, and saw the
             // server's clock instead of theirs.
@@ -251,6 +253,7 @@ namespace synapsys::model {
             obj["edited"] = edited_;
             obj["deleted"] = deleted_;
             obj["mentionEveryone"] = mentionEveryone_;
+
             if (!mentionRoles_.isEmpty()) {
                 QJsonArray roles;
                 for (quint64 id : mentionRoles_) roles.append(QString::number(id));
@@ -268,6 +271,7 @@ namespace synapsys::model {
                 obj["target"] = target_;
             }
             if (!card_.isEmpty()) obj["card"] = card_;
+
             if (!reactions_.isEmpty()) {
                 QJsonArray reactions;
                 for (const Reaction& r : reactions_) {
@@ -321,24 +325,29 @@ namespace synapsys::model {
             msg.edited_ = obj["edited"].toBool(false);
             msg.deleted_ = obj["deleted"].toBool(false);
             msg.mentionEveryone_ = obj["mentionEveryone"].toBool(false);
+
             for (const QJsonValue& v : obj["mentionRoles"].toArray()) {
                 const quint64 id = v.toString().toULongLong();
                 if (id != 0 && !msg.mentionRoles_.contains(id)) msg.mentionRoles_.append(id);
             }
+
             if (obj.contains("editedAt"))
                 msg.editedAt_ = QDateTime::fromString(obj["editedAt"].toString(), Qt::ISODate);
             if (obj.contains("pinnedAt")) {
                 msg.pinnedAt_ = QDateTime::fromString(obj["pinnedAt"].toString(), Qt::ISODate);
                 msg.pinnedBy_ = msg.pinnedAt_.isValid() ? obj["pinnedBy"].toString().toULongLong() : 0;
             }
+
             msg.kind_ = obj["kind"].toString();
             msg.target_ = msg.kind_.isEmpty() ? QString() : obj["target"].toString();
+
             // A poll's or a form's state; a forum post's (model/Forum.h).
             if (obj["card"].isObject() && (msg.kind_ == QLatin1String("poll") || msg.kind_ == QLatin1String("form")
                                            || msg.kind_ == QLatin1String("forum")))
                 msg.card_ = obj["card"].toObject();
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);
+
             for (const QJsonValue& v : obj["reactions"].toArray()) {
                 Reaction r;
                 r.key = v.toObject()["key"].toString();

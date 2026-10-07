@@ -443,6 +443,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_SCHED_REMIND:
         case MAGIC_SCHED_ANSWER:
             return 4 * KiB;
+
         case MAGIC_SCHED_CREATE:
             return 8 * KiB;
 
@@ -529,6 +530,7 @@ bool ClientController::admitFrame(quint32 magic, qsizetype bodySize) {
                                  << Qt::dec << " before logging in";
         return false;
     }
+
     // In the terms maxBodyFor() is written in: the body, its sequence
     // number and the tag, as the ciphertext was before frames were padded.
     const qint64 asSealed = static_cast<qint64>(bodySize) + 8 + crypto_aead_xchacha20poly1305_ietf_ABYTES;
@@ -551,6 +553,7 @@ bool ClientController::mayWarn() {
         warningsInWindow_ = 0;
         warningsSuppressed_ = 0;
     }
+
     if (warningsInWindow_ < kWarningsPerWindow) {
         ++warningsInWindow_;
         return true;
@@ -780,6 +783,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
                     qWarning() << "Dropping socket" << socket << "-" << unknownMagics_ << "requests nothing handles";
                 return false;
             }
+
             if (mayWarn())
                 qWarning() << "Unknown command magic: " << Qt::hex << magic << "from socket: " << socket;
             break;
@@ -829,11 +833,13 @@ void ClientController::handlePresenceSet(const std::string& messageStr) {
         choice = model::presenceFromName(obj.value("choice").toString());
         if (!choice) return;
     }
+
     std::optional<bool> away;
     if (obj.contains("away")) {
         if (!obj.value("away").isBool()) return;
         away = obj.value("away").toBool();
     }
+
     if (!choice && !away) return;
 
     // Each is a roster to everyone: dropped past the budget, like typing
@@ -857,6 +863,7 @@ void ClientController::handlePresenceSet(const std::string& messageStr) {
             if (ch != context.state.channels.end() && ch->second && ch->second->usable()) sessions.push_back(ch->second);
         }
     }
+
     if (choice) {
         client.user.setPresence(*choice);
         const QJsonObject told{{"choice", model::presenceName(*choice)}};
@@ -876,6 +883,7 @@ bool ClientController::handleAccountDeleteCommand(const std::string& messageStr)
     if (presenceController) {
         presenceController->refreshUserList();
     }
+
     if (!deleted) return true;
 
     // And this connection ends with it: it was opened for an account that is
@@ -911,6 +919,7 @@ void ClientController::finish() {
 
         for (const Client& c : context.state.clients)
             if (c.socket == socket) invisible = c.user.presence() == model::Presence::Invisible;
+
         auto it = std::remove_if(context.state.clients.begin(), context.state.clients.end(),
             [this](const Client& c) { return c.socket == socket; });
         context.state.clients.erase(it, context.state.clients.end());

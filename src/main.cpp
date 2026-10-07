@@ -69,6 +69,7 @@ namespace {
                          "because SYNAPSYS_ALLOW_SHARED_ENV=1.\n";
             return true;
         }
+
         std::cerr << "FATAL: " << path << " is readable by other users (mode "
                   << std::oct << (st.st_mode & 0777) << std::dec
                   << "), and it holds the identity seed, the data key and the database passwords.\n"
@@ -90,6 +91,7 @@ int main(int argc, char* argv[]) {
             std::cout << "SynapSYS-Server " << SYNAPSYS_VERSION << "\n";
             return 0;
         }
+
         if (arg == "--licenses") {
             std::cout
                 << "SynapSYS-Server " << SYNAPSYS_VERSION << "\n"

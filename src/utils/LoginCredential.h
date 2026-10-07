@@ -59,6 +59,7 @@ namespace synapsys::auth {
          */
         inline QByteArray argon2id(const QByteArray& secret, const unsigned char* salt) {
             if (sodium_init() < 0) throw std::runtime_error("libsodium init failed");
+
             QByteArray out(kCredentialBytes, Qt::Uninitialized);
             if (crypto_pwhash(reinterpret_cast<unsigned char*>(out.data()), static_cast<unsigned long long>(out.size()),
                               secret.constData(), static_cast<unsigned long long>(secret.size()), salt,
@@ -111,6 +112,7 @@ namespace synapsys::auth {
         // identity key the handshake proved, it cannot.
         static const QByteArray tag("SynapSYS-login-v2", 18);   // with its terminating zero
         const QByteArray salt = QByteArray::fromHex(saltHex.toLatin1());
+
         unsigned char mixed[crypto_pwhash_SALTBYTES];
         crypto_generichash_state state;
         crypto_generichash_init(&state, nullptr, 0, sizeof(mixed));
@@ -128,6 +130,7 @@ namespace synapsys::auth {
             throw;
         }
         detail::wipe(secret);
+
         const QString hex = QString::fromLatin1(out.toHex());
         detail::wipe(out);
         return hex;
@@ -145,6 +148,7 @@ namespace synapsys::auth {
     inline QString normalizedBackupCode(const QString& typed) {
         QString out;
         out.reserve(kBackupCodeLength);
+
         for (QChar c : typed) {
             if (c == u'-' || c.isSpace()) continue;
             c = c.toUpper();
@@ -163,6 +167,7 @@ namespace synapsys::auth {
      */
     inline QStringList newBackupCodes() {
         if (sodium_init() < 0) throw std::runtime_error("libsodium init failed");
+
         const char* alphabet = backupCodeAlphabet();
         QStringList codes;
         while (codes.size() < kBackupCodeCount) {
@@ -191,9 +196,11 @@ namespace synapsys::auth {
     inline QString backupCodeVerifier(const QString& code) {
         const QString normal = normalizedBackupCode(code);
         if (normal.isEmpty()) return {};
+
         static const unsigned char salt[crypto_pwhash_SALTBYTES] = {
             'S', 'y', 'n', 'a', 'p', 'S', 'Y', 'S', '-', 'b', 'a', 'c', 'k', 'u', 'p', '2'
         };
+
         QByteArray secret = normal.toLatin1();
         QByteArray out;
         try {
@@ -203,6 +210,7 @@ namespace synapsys::auth {
             throw;
         }
         detail::wipe(secret);
+
         const QString hex = QString::fromLatin1(out.toHex());
         detail::wipe(out);
         return hex;

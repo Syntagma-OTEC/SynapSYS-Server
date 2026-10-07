@@ -52,18 +52,21 @@ namespace {
             request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SynapSYS-Server"));
             request.setMaximumRedirectsAllowed(3);
             QNetworkReply* reply = nam.get(request);
+
             // A redirect is followed only if it stays where the original was
             // allowed to go; the provider does not get to point the server
             // at anything else on the network.
             QObject::connect(reply, &QNetworkReply::redirected, reply, [&allowed, reply](const QUrl& to) {
                 if (!allowed(to)) reply->abort();
             });
+
             QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&out, i, reply, maxBytes](qint64 got, qint64 total) {
                 if (got > maxBytes || total > maxBytes) {
                     out[i].tooLarge = true;
                     reply->abort();
                 }
             });
+
             QObject::connect(reply, &QNetworkReply::finished, &loop, [&out, &pending, &loop, i, reply]() {
                 // The body is read even on an HTTP error: KLIPY explains a bad
                 // key in a JSON body behind a 404.
@@ -75,6 +78,7 @@ namespace {
                 if (--pending == 0) loop.quit();
             });
         }
+
         // Past the transfer timeout already; only here so nothing can hang the worker.
         QTimer::singleShot(kTimeoutMs * 2, &loop, &QEventLoop::quit);
         loop.exec();
@@ -94,6 +98,7 @@ GifSearch::GifSearch() {
     dotenv::config.load();
     key_ = QString::fromStdString(dotenv::config.get<std::string>("KLIPY_API_KEY", "")).trimmed();
     base_ = QUrl(QString::fromStdString(dotenv::config.get<std::string>("KLIPY_API_BASE", "https://api.klipy.com/api/v1")));
+
     // The key travels in the URL path, so anywhere off this machine has to
     // be HTTPS. Plain HTTP is for a stand-in on the loopback, as the tests use.
     const bool loopback = base_.host() == QLatin1String("127.0.0.1") || base_.host() == QLatin1String("localhost")
@@ -103,6 +108,7 @@ GifSearch::GifSearch() {
         qWarning() << "KLIPY_API_BASE must be an https URL (http only on the loopback); ignoring" << base_.toString();
         base_ = QUrl(QStringLiteral("https://api.klipy.com/api/v1"));
     }
+
     contentFilter_ = QString::fromStdString(dotenv::config.get<std::string>("KLIPY_CONTENT_FILTER", "medium"));
     locale_ = QString::fromStdString(dotenv::config.get<std::string>("KLIPY_LOCALE", ""));
     files_.setMaxCost(128 * 1024);
@@ -110,9 +116,11 @@ GifSearch::GifSearch() {
 
 bool GifSearch::isProviderUrl(const QUrl& url) const {
     if (!url.isValid() || url.host().isEmpty()) return false;
+
     // HTTPS, unless the API itself is configured on something else, as a test server is.
     const QString wanted = base_.scheme() == QLatin1String("https") ? QStringLiteral("https") : base_.scheme();
     if (url.scheme() != QLatin1String("https") && url.scheme() != wanted) return false;
+
     const QString host = url.host().toLower();
     return host == base_.host().toLower() || host == QLatin1String("klipy.com") || host.endsWith(QLatin1String(".klipy.com"));
 }
@@ -125,6 +133,7 @@ GifSearch::Page GifSearch::parsePage(const QByteArray& json) {
         page.error = QStringLiteral("PROVIDER_ERROR");
         return page;
     }
+
     const QJsonObject data = envelope["data"].toObject();
     page.hasNext = data["has_next"].toBool();
 
@@ -144,10 +153,12 @@ GifSearch::Page GifSearch::parsePage(const QByteArray& json) {
         item.previewUrl = QUrl(preview["url"].toString());
         item.fullUrl = QUrl(full["url"].toString());
         if (!isProviderUrl(item.previewUrl) || !isProviderUrl(item.fullUrl)) continue;
+
         item.previewSize = QSize(preview["width"].toInt(), preview["height"].toInt());
         item.fullSize = QSize(full["width"].toInt(), full["height"].toInt());
         item.fullBytes = full["size"].toInteger();
         if (item.fullSize.isEmpty() || item.previewSize.isEmpty()) continue;
+
         page.items.append(item);
     }
     return page;
@@ -159,6 +170,7 @@ GifSearch::Page GifSearch::search(const QString& query, int page) {
         out.error = QStringLiteral("GIFS_DISABLED");
         return out;
     }
+
     const QString q = query.simplified().left(100);
     page = std::clamp(page, 1, 50);
     const QString cacheKey = q.toLower() + QLatin1Char('#') + QString::number(page);
@@ -171,6 +183,7 @@ GifSearch::Page GifSearch::search(const QString& query, int page) {
     QUrl url = base_;
     url.setPath(base_.path() + QLatin1Char('/') + QString::fromLatin1(QUrl::toPercentEncoding(key_))
                 + (q.isEmpty() ? QStringLiteral("/gifs/trending") : QStringLiteral("/gifs/search")));
+
     QUrlQuery params;
     if (!q.isEmpty()) params.addQueryItem(QStringLiteral("q"), q);
     params.addQueryItem(QStringLiteral("page"), QString::number(page));
@@ -185,6 +198,7 @@ GifSearch::Page GifSearch::search(const QString& query, int page) {
         out.error = QStringLiteral("PROVIDER_ERROR");
         return out;
     }
+
     out = parsePage(fetched.body);
     if (!out.error.isEmpty()) return out;
 
@@ -210,19 +224,23 @@ QVector<GifSearch::Media> GifSearch::media(const QStringList& ids, bool full) {
                 out[i].error = QStringLiteral("NOT_FOUND");
                 continue;
             }
+
             const QString cacheKey = ids[i] + (full ? QStringLiteral("#full") : QStringLiteral("#preview"));
             if (QByteArray* cached = files_.object(cacheKey)) {
                 out[i].bytes = *cached;
                 continue;
             }
+
             urls.append(full ? it->fullUrl : it->previewUrl);
             wanted.append(i);
         }
     }
+
     if (urls.isEmpty()) return out;
 
     const QVector<Fetched> fetched = fetchAll(urls, full ? kMaxFileBytes : kMaxPreviewBytes,
                                               [this](const QUrl& u) { return isProviderUrl(u); });
+
     std::lock_guard<std::mutex> lock(mutex_);
     for (int k = 0; k < fetched.size(); ++k) {
         Media& m = out[wanted[k]];

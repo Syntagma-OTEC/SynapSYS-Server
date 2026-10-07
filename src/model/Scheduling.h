@@ -219,13 +219,16 @@ namespace synapsys::model::scheduling {
                 const int c = counts.value(base + i);
                 if (c > 0 && !floors.contains(c)) floors.append(c);
             }
+
             for (int floor : std::as_const(floors)) {
                 int i = 0;
                 while (i < r.count) {
                     if (counts.value(base + i) < floor) { ++i; continue; }
+
                     int j = i;
                     int least = counts.value(base + i);
                     while (j < r.count && counts.value(base + j) >= floor) least = std::min(least, counts.value(base + j++));
+
                     // Kept once, at the most it can say: everyone free all through it.
                     if (least == floor) {
                         Best b;
@@ -246,6 +249,7 @@ namespace synapsys::model::scheduling {
         if (anHourPossible)
             candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [](const Best& b) { return b.length < 2; }),
                              candidates.end());
+
         std::sort(candidates.begin(), candidates.end(), [](const Best& a, const Best& b) {
             if (a.free != b.free) return a.free > b.free;
             if (a.length != b.length) return a.length > b.length;

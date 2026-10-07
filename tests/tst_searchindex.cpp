@@ -85,16 +85,19 @@ private slots:
                                                "<file:%1:%2:2048:quarterly-report.pdf>hey <@4242> look at <#77> "
                                                "https://example.com")
                                     .arg(QString(32, QLatin1Char('a')), key);
+
         const search::Searchable s = search::searchable(content);
         QVERIFY(s.has & search::HasImage);
         QVERIFY(s.has & search::HasFile);
         QVERIFY(s.has & search::HasLink);
         QVERIFY(!(s.has & search::HasVideo));
         QCOMPARE(s.mentions, QVector<quint64>{ 4242 });
+
         const QSet<QString> w = search::words(s.text);
         QVERIFY(w.contains(QStringLiteral("holiday")));
         QVERIFY(w.contains(QStringLiteral("quarterly")));
         QVERIFY(w.contains(QStringLiteral("hey")));
+
         // Never the blob's key, its id, or anybody's number.
         QVERIFY(!w.contains(key.toCaseFolded()));
         QVERIFY(!w.contains(QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")));
@@ -106,9 +109,11 @@ private slots:
     void notReadyUntilBuilt() {
         SearchIndex index([](uint64_t c) { return keyOf(c); });
         QVERIFY(!index.search(everywhere(QStringLiteral("x"))).has_value());
+
         index.beginBuild(1);
         index.buildAdd(entry(1, kGeneral, kAlice, QStringLiteral("hello")));
         QVERIFY(!index.search(everywhere(QStringLiteral("hello"))).has_value());
+
         index.finishBuild();
         QCOMPARE(ids(index, everywhere(QStringLiteral("hello"))), std::vector<uint64_t>{ 1 });
     }
@@ -120,6 +125,7 @@ private slots:
             entry(3, kRandom,  kAlice, QStringLiteral("lunch? staging is down")),
             entry(4, kRandom,  kBob,   QStringLiteral("Deployed. Staging is green.")),
         });
+
         QCOMPARE(ids(*index, everywhere(QStringLiteral("deploy"))), (std::vector<uint64_t>{ 4, 2, 1 }));
         QCOMPARE(ids(*index, everywhere(QStringLiteral("\"deploy\""))), std::vector<uint64_t>{ 2 });
         QCOMPARE(ids(*index, everywhere(QStringLiteral("STAGING deploy"))), (std::vector<uint64_t>{ 4, 2 }));
@@ -132,10 +138,12 @@ private slots:
             entry(1, kGeneral, kAlice, QStringLiteral("plans")),
             entry(2, kSecret,  kAlice, QStringLiteral("secret plans")),
         });
+
         SearchIndex::Query q = everywhere(QStringLiteral("plans"));
         q.channels = { kGeneral };
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 1 });
         QCOMPARE(index->search(q)->total, 1);
+
         q.channels.clear();
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{});
     }
@@ -143,30 +151,38 @@ private slots:
     void filters() {
         const QString file = QStringLiteral("<file:%1:%2:10:notes.txt>see attached")
                                  .arg(QString(32, QLatin1Char('b')), QString(43, QLatin1Char('k')));
+
         auto index = built({
             entry(1, kGeneral, kAlice, QStringLiteral("hello <@8>"), 1000),
             entry(2, kGeneral, kBob,   QStringLiteral("hello there"), 2000),
             entry(3, kRandom,  kAlice, file, 3000),
             entry(4, kRandom,  kBob,   QStringLiteral("hello https://example.org"), 4000),
         });
+
         SearchIndex::Query q = everywhere();
         q.authors = { kAlice };
         QCOMPARE(ids(*index, q), (std::vector<uint64_t>{ 3, 1 }));
+
         q = everywhere(QStringLiteral("hello"));
         q.mentions = { kBob };
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 1 });
+
         q = everywhere();
         q.has = search::HasFile;
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 3 });
+
         q = everywhere(QStringLiteral("notes"));
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 3 });
+
         q = everywhere(QStringLiteral("hello"));
         q.has = search::HasLink;
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 4 });
+
         q = everywhere(QStringLiteral("hello"));
         q.afterMs = 1000;
         q.beforeMs = 4000;
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 2 });
+
         index->setPinned(2, true);
         q = everywhere();
         q.pinned = true;
@@ -177,6 +193,7 @@ private slots:
         std::vector<SearchIndex::Entry> entries;
         for (uint64_t i = 1; i <= 60; ++i) entries.push_back(entry(i, kGeneral, kAlice, QStringLiteral("ping %1").arg(i)));
         auto index = built(entries);
+
         SearchIndex::Query q = everywhere(QStringLiteral("ping"));
         auto first = index->search(q);
         QCOMPARE(first->total, 60);
@@ -184,10 +201,12 @@ private slots:
         QCOMPARE(first->ids.front(), uint64_t{60});
         QCOMPARE(first->ids.back(), uint64_t{36});
         QVERIFY(first->more);
+
         q.olderThan = first->ids.back();
         auto second = index->search(q);
         QCOMPARE(second->ids.front(), uint64_t{35});
         QCOMPARE(second->total, 60);
+
         q.olderThan = 11;
         auto last = index->search(q);
         QCOMPARE(static_cast<int>(last->ids.size()), 10);
@@ -199,9 +218,11 @@ private slots:
             entry(1, kGeneral, kAlice, QStringLiteral("old words")),
             entry(2, kGeneral, kBob,   QStringLiteral("stay here")),
         });
+
         index->edit(1, sealed(kGeneral, QStringLiteral("new words")));
         QCOMPARE(ids(*index, everywhere(QStringLiteral("old"))), std::vector<uint64_t>{});
         QCOMPARE(ids(*index, everywhere(QStringLiteral("new"))), std::vector<uint64_t>{ 1 });
+
         // Edited, it keeps its place by id.
         QCOMPARE(ids(*index, everywhere(QStringLiteral("words"))), std::vector<uint64_t>{ 1 });
 
@@ -230,19 +251,23 @@ private slots:
         SearchIndex index([](uint64_t c) { return keyOf(c); });
         index.beginBuild(3);
         index.buildAdd(entry(1, kGeneral, kAlice, QStringLiteral("first draft")));
+
         // Arrive while it builds, some about messages it has not read yet.
         index.edit(1, sealed(kGeneral, QStringLiteral("final text")));
         index.add(entry(5, kGeneral, kBob, QStringLiteral("live message")));
         index.remove(2);
         index.setPinned(3, true);
+
         index.buildAdd(entry(2, kGeneral, kAlice, QStringLiteral("doomed")));
         index.buildAdd(entry(3, kGeneral, kAlice, QStringLiteral("pinned later")));
         index.buildAdd(entry(5, kGeneral, kBob, QStringLiteral("live message")));
         index.finishBuild();
+
         QCOMPARE(ids(index, everywhere(QStringLiteral("draft"))), std::vector<uint64_t>{});
         QCOMPARE(ids(index, everywhere(QStringLiteral("final"))), std::vector<uint64_t>{ 1 });
         QCOMPARE(ids(index, everywhere(QStringLiteral("doomed"))), std::vector<uint64_t>{});
         QCOMPARE(ids(index, everywhere(QStringLiteral("live"))), std::vector<uint64_t>{ 5 });
+
         SearchIndex::Query q = everywhere();
         q.pinned = true;
         QCOMPARE(ids(index, q), std::vector<uint64_t>{ 3 });
@@ -253,13 +278,16 @@ private slots:
         std::vector<SearchIndex::Entry> entries;
         for (uint64_t i = 1; i <= 5000; ++i) entries.push_back(entry(i, kGeneral, kAlice, QStringLiteral("word%1 common").arg(i % 7)));
         auto index = built(entries);
+
         std::vector<uint64_t> gone;
         for (uint64_t i = 1; i <= 4000; ++i) gone.push_back(i);
         index->remove(gone);
         QCOMPARE(index->size(), 1000);
+
         const auto r = index->search(everywhere(QStringLiteral("common")));
         QCOMPARE(r->total, 1000);
         QCOMPARE(r->ids.front(), uint64_t{5000});
+
         index->edit(4500, sealed(kGeneral, QStringLiteral("changed")));
         QCOMPARE(ids(*index, everywhere(QStringLiteral("changed"))), std::vector<uint64_t>{ 4500 });
     }
@@ -268,6 +296,7 @@ private slots:
         SearchIndex::Entry e = entry(1, kGeneral, kAlice, QStringLiteral("x"));
         e.content = QStringLiteral("not ciphertext at all");
         auto index = built({ e });
+
         SearchIndex::Query q = everywhere();
         q.authors = { kAlice };
         QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 1 });
@@ -278,6 +307,7 @@ private slots:
         const QStringList vocabulary = QStringLiteral(
             "alpha beta gamma delta epsilon release build deploy staging server client window socket "
             "theme picture message channel member role invite lunch coffee meeting tomorrow today").split(QLatin1Char(' '));
+
         std::vector<SearchIndex::Entry> entries;
         const int n = 200000;
         entries.reserve(n);
@@ -289,6 +319,7 @@ private slots:
             entries.push_back(entry(static_cast<uint64_t>(i), i % 3 == 0 ? kRandom : kGeneral,
                                     static_cast<uint64_t>(i % 50 + 1), words.join(QLatin1Char(' '))));
         }
+
         QElapsedTimer clock;
         clock.start();
         auto index = built(entries);
@@ -301,12 +332,15 @@ private slots:
             qInfo().noquote() << label << ":" << r->total << "matches in" << t.nsecsElapsed() / 1000 << "us";
             return *r;
         };
+
         QCOMPARE(time("rare word", everywhere(QStringLiteral("unique123456"))).ids, std::vector<uint64_t>{ 123456 });
         time("two common words", everywhere(QStringLiteral("deploy staging")));
         time("prefix of many", everywhere(QStringLiteral("unique1")));
+
         SearchIndex::Query q = everywhere(QStringLiteral("coffee"));
         q.authors = { 7 };
         time("word from one author", q);
+
         SearchIndex::Query all = everywhere();
         all.authors = { 7 };
         time("one author, no words", all);

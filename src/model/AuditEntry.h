@@ -181,6 +181,7 @@ namespace synapsys::model {
             { QStringLiteral("settings"), { QStringLiteral("settings.") } },
             { QStringLiteral("expressions"), { QStringLiteral("expression.") } },
         };
+
         QStringList out;
         const QStringList wanted = prefixes.value(group);
         for (const QString& action : auditActions())

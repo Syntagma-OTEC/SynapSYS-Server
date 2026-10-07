@@ -57,6 +57,7 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
         fail("FORBIDDEN");
         return;
     }
+
     // In an announcements channel a thread is a post's comments, and in a media
     // channel an item's: it starts from one. In a forum each post's replies come
     // with it, and nothing else starts one.
@@ -84,6 +85,7 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t channel = idFrom(obj["channelId"]);
     const int offset = obj["offset"].toInt(0);
+
     // Or some threads by id, as the messages they started from name them.
     std::vector<uint64_t> ids;
     bool idsBad = obj.contains("ids") && (!obj["ids"].isArray() || obj["ids"].toArray().size() > kThreadPageSize);
@@ -95,12 +97,15 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
         }
         idsBad = idsBad || ids.empty();
     }
+
     if (channel == 0 || offset < 0 || offset > 100000 || idsBad) {
         secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
         return;
     }
+
     const uint64_t userId = userIdOn(ctx, clientSocket);
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_THREAD_LIST_RESPONSE)) return;
+
     if (!hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel) || ctx.messageController.parentOf(channel) != 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 1,
                                 {{"channelId", QString::number(channel)}, {"error", "FORBIDDEN"}});
@@ -109,6 +114,7 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
 
     bool more = false;
     QJsonArray threads;
+
     if (!ids.empty()) {
         for (const Thread& t : ctx.messageController.threadsByIds(channel, ids)) threads.append(t.toJson());
         secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 0, {
@@ -116,6 +122,7 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
         });
         return;
     }
+
     for (const Thread& t : ctx.messageController.threadsOf(channel, offset, kThreadPageSize, &more)) threads.append(t.toJson());
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"offset", offset},
@@ -125,6 +132,7 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
 
 void ThreadHandler::handleRename(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_THREAD_RENAME_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["threadId"]);
     auto fail = [&](const char* error) {
@@ -135,6 +143,7 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_RENAME_RESPONSE)) return;
+
     auto thread = ctx.messageController.thread(id);
     const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->channelId)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
@@ -143,8 +152,10 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
     if (!ctx.messageController.renameThread(id, name)) { fail("THREAD_NOT_FOUND"); return; }
     const QString before = thread->name;
     thread->name = name;
+
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_RENAME_RESPONSE, 0, {{"status", "success"}, {"threadId", QString::number(id)}});
     ctx.messageController.broadcastThread(*thread, QStringLiteral("renamed"));
+
     // Somebody else's, renamed by a moderator, is something to account for.
     if (thread->createdBy != actorId)
         recordAudit(ctx, actorId, audit::ThreadRename, AuditTarget::Channel, thread->channelId,
@@ -153,6 +164,7 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
 
 void ThreadHandler::handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_THREAD_DELETE_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["threadId"]);
     auto fail = [&](const char* error) {
@@ -162,10 +174,12 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_DELETE_RESPONSE)) return;
+
     const auto thread = ctx.messageController.thread(id);
     const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->channelId)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
     if (!hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
+
     // A forum post's replies go with the post, not on their own.
     const ChannelType type = ctx.messageController.channelType(thread->channelId);
     if (type == ChannelType::Forum) { fail("FORBIDDEN"); return; }
@@ -175,8 +189,10 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
 
     const auto gone = ctx.messageController.deleteThread(id);
     if (!gone) { fail("THREAD_NOT_FOUND"); return; }
+
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_DELETE_RESPONSE, 0, {{"status", "success"}, {"threadId", QString::number(id)}});
     ctx.messageController.broadcastThreadDeleted(id, gone->channelId);
+
     recordAudit(ctx, actorId, audit::ThreadDelete, AuditTarget::Channel, gone->channelId,
                 { {"name", ctx.messageController.itemName(gone->channelId, false)}, {"thread", gone->name},
                   {"messages", thread->messageCount} });
@@ -184,6 +200,7 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
 
 void ThreadHandler::handleFollow(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_THREAD_FOLLOW_RESPONSE)) return;
+
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const uint64_t id = idFrom(obj["threadId"]);
     auto fail = [&](const char* error) {
@@ -193,13 +210,16 @@ void ThreadHandler::handleFollow(const std::string& message, SocketType clientSo
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_FOLLOW_RESPONSE)) return;
+
     const auto thread = ctx.messageController.thread(id);
     if (!thread || !hasChannelPermission(ctx, actorId, QString::number(thread->channelId), ViewChannel)) {
         fail("THREAD_NOT_FOUND");
         return;
     }
+
     const auto now = ctx.messageController.setFollowing(id, actorId, obj["on"].toBool());
     if (!now) { fail("THREAD_NOT_FOUND"); return; }
+
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_FOLLOW_RESPONSE, 0, {{"status", "success"}, {"thread", now->toJson()}});
     ctx.messageController.broadcastThread(*now, QStringLiteral("updated"));
 }

@@ -39,6 +39,7 @@ void RoleService::load() {
 
     if (!q.exec(QStringLiteral("SELECT role_id, name, color, position, permissions, hoist, mentionable FROM roles")))
         throw std::runtime_error("RoleService: cannot read roles: " + q.lastError().text().toStdString());
+
     while (q.next()) {
         RoleDef r;
         r.id          = q.value(0).toULongLong();
@@ -52,12 +53,14 @@ void RoleService::load() {
         if (r.isOwner()) { r.position = kOwnerPosition; r.permissions = kAllPermissions; }
         roles_.insert(r.id, r);
     }
+
     // The builtins exist whatever the table says, so nothing below has to check.
     if (!roles_.contains(kEveryoneRoleId)) roles_.insert(kEveryoneRoleId, everyoneRole());
     if (!roles_.contains(kOwnerRoleId))    roles_.insert(kOwnerRoleId, ownerRole());
 
     if (!q.exec(QStringLiteral("SELECT user_id, role_id FROM user_roles")))
         throw std::runtime_error("RoleService: cannot read user roles: " + q.lastError().text().toStdString());
+
     while (q.next()) {
         const uint64_t user = q.value(0).toULongLong();
         const quint64 role = q.value(1).toULongLong();
@@ -68,6 +71,7 @@ void RoleService::load() {
 
     if (!q.exec(QStringLiteral("SELECT target_id, target_kind, role_id, allow_bits, deny_bits FROM permission_overwrites")))
         throw std::runtime_error("RoleService: cannot read overwrites: " + q.lastError().text().toStdString());
+
     while (q.next()) {
         Overwrite w;
         w.roleId = q.value(2).toULongLong();
@@ -202,10 +206,12 @@ QString RoleService::renumberLocked() {
     QVector<RoleDef*> ordered;
     for (RoleDef& r : roles_)
         if (!r.isBuiltin()) ordered.append(&r);
+
     std::sort(ordered.begin(), ordered.end(), [](const RoleDef* a, const RoleDef* b) {
         if (a->position != b->position) return a->position < b->position;
         return a->id < b->id;
     });
+
     int position = 1;
     for (RoleDef* r : ordered) {
         if (r->position != position && !storePosition(r->id, position)) return QStringLiteral("SERVER_ERROR");
@@ -219,6 +225,7 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
     if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
 
     std::unique_lock<std::shared_mutex> lock(mutex_);
+
     // Every permission check walks the whole table, and every change is sent
     // to everyone: a server does not need hundreds of roles.
     if (roles_.size() >= kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
@@ -248,6 +255,7 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
             return QStringLiteral("SERVER_ERROR");
         }
     }
+
     roles_.insert(r.id, r);
     if (newId) *newId = r.id;
     return renumberLocked();
@@ -297,6 +305,7 @@ QString RoleService::updateRole(const RoleDef& def) {
         qWarning() << "updateRole failed:" << q.lastError().text();
         return QStringLiteral("SERVER_ERROR");
     }
+
     *it = r;
     return {};
 }
@@ -318,6 +327,7 @@ QString RoleService::deleteRole(quint64 id) {
             return QStringLiteral("SERVER_ERROR");
         }
     }
+
     roles_.erase(it);
     for (auto& held : userRoles_) held.removeAll(id);
     for (auto& list : overwrites_)
@@ -332,6 +342,7 @@ QString RoleService::reorder(const QVector<quint64>& idsHighToLow) {
         if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
         if (it->isBuiltin()) return QStringLiteral("BUILTIN");
     }
+
     // The listed roles trade places among the slots they already hold and
     // nothing else moves: a role can never be lifted past one that was not
     // listed, so a manager cannot raise a role above their own top.
@@ -358,6 +369,7 @@ QString RoleService::assign(uint64_t userId, quint64 roleId) {
         qWarning() << "assign role failed:" << q.lastError().text();
         return QStringLiteral("SERVER_ERROR");
     }
+
     userRoles_[userId].append(roleId);
     return {};
 }
@@ -377,6 +389,7 @@ QString RoleService::unassign(uint64_t userId, quint64 roleId) {
         qWarning() << "unassign role failed:" << q.lastError().text();
         return QStringLiteral("SERVER_ERROR");
     }
+
     auto held = userRoles_.find(userId);
     if (held != userRoles_.end()) {
         held->removeAll(roleId);
@@ -394,15 +407,18 @@ QString RoleService::setOwner(uint64_t userId) {
     QSqlQuery clear(db);
     clear.prepare(QStringLiteral("DELETE FROM user_roles WHERE role_id = :r"));
     clear.bindValue(":r", u64(kOwnerRoleId));
+
     QSqlQuery set(db);
     set.prepare(QStringLiteral("INSERT INTO user_roles (user_id, role_id) VALUES (:u, :r)"));
     set.bindValue(":u", u64(userId));
     set.bindValue(":r", u64(kOwnerRoleId));
+
     if (!clear.exec() || !set.exec() || !db.commit()) {
         qWarning() << "setOwner failed:" << set.lastError().text();
         db.rollback();
         return QStringLiteral("SERVER_ERROR");
     }
+
     owner_ = userId;
     return {};
 }
@@ -412,6 +428,7 @@ QString RoleService::setOverwrite(uint64_t targetId, bool category, const Overwr
     w.allow &= kChannelPermissions;
     w.deny  &= kChannelPermissions;
     w.deny  &= ~w.allow;   // one or the other, never both
+
     if (w.allow == 0 && w.deny == 0) return clearOverwrite(targetId, category, w.roleId);
 
     std::unique_lock<std::shared_mutex> lock(mutex_);
@@ -453,6 +470,7 @@ QString RoleService::clearOverwrite(uint64_t targetId, bool category, quint64 ro
         qWarning() << "clearOverwrite failed:" << q.lastError().text();
         return QStringLiteral("SERVER_ERROR");
     }
+
     auto it = overwrites_.find(targetKey(targetId, category));
     if (it != overwrites_.end()) {
         it->erase(std::remove_if(it->begin(), it->end(), [roleId](const Overwrite& w) { return w.roleId == roleId; }), it->end());

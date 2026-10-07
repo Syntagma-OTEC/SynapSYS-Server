@@ -66,6 +66,7 @@ void MessageController::purgeOrphanedMessages() {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
         for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it) existing.insert(it.key());
     }
+
     const std::vector<uint64_t> orphans = msgDb.orphanedChannels(existing);
     if (orphans.empty()) return;
 
@@ -116,10 +117,12 @@ std::vector<uint64_t> MessageController::channelsIn(uint64_t categoryId) {
 
 bool MessageController::showsCategory(uint64_t userId, uint64_t categoryId) {
     if (!roles_ || categoryId == 0) return false;
+
     const std::vector<uint64_t> channels = channelsIn(categoryId);
     for (uint64_t channel : channels)
         if (hasPermission(roles_->channelPermissions(userId, channel, categoryId), ViewChannel)) return true;
     if (!channels.empty()) return false;
+
     const quint64 serverPerms = roles_->serverPermissions(userId);
     const bool manages = hasPermission(serverPerms, ManagePermissions) || hasPermission(serverPerms, ManageChannels);
     return manages && hasPermission(roles_->channelPermissions(userId, 0, categoryId), ViewChannel);
@@ -127,6 +130,7 @@ bool MessageController::showsCategory(uint64_t userId, uint64_t categoryId) {
 
 bool MessageController::canView(uint64_t userId, uint64_t channelId) {
     if (!roles_) return false;
+
     uint64_t category = 0, from = channelId;
     {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
@@ -136,11 +140,13 @@ bool MessageController::canView(uint64_t userId, uint64_t channelId) {
         // A thread is seen by whoever sees its channel.
         if (it->parent != 0) from = it->parent;
     }
+
     return hasPermission(roles_->channelPermissions(userId, from, category), ViewChannel);
 }
 
 bool MessageController::canSendIn(uint64_t userId, uint64_t channelId) {
     if (!roles_) return false;
+
     uint64_t category = 0, from = channelId;
     {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
@@ -149,6 +155,7 @@ bool MessageController::canSendIn(uint64_t userId, uint64_t channelId) {
         category = it->category;
         if (it->parent != 0) from = it->parent;
     }
+
     const quint64 perms = roles_->channelPermissions(userId, from, category);
     return hasPermission(perms, ViewChannel) && hasPermission(perms, SendMessages);
 }
@@ -179,6 +186,7 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
         attachmentDb.removeForMessages({ msgId });
         return false;
     }
+
     msgDb.insertMessageWithId(msg, msgId);
 
     // A message in a thread brings it back to the channel list, its author
@@ -282,7 +290,10 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
     QString clientId = op["client_id"].toString();
     uint64_t id = 0;
     if (!clientId.isEmpty()) {
-        if (!mappings.contains(clientId)) { error = QString("Cannot set permissions: client_id %1 not resolved").arg(clientId); return false; }
+        if (!mappings.contains(clientId)) {
+            error = QString("Cannot set permissions: client_id %1 not resolved").arg(clientId);
+            return false;
+        }
         id = mappings[clientId];
     } else {
         bool ok = false;
@@ -291,7 +302,10 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
     }
 
     const QString kind = op["kind"].toString();
-    if (kind != QLatin1String("channel") && kind != QLatin1String("category")) { error = "Permission operation needs kind channel or category"; return false; }
+    if (kind != QLatin1String("channel") && kind != QLatin1String("category")) {
+        error = "Permission operation needs kind channel or category";
+        return false;
+    }
     const bool category = kind == QLatin1String("category");
 
     bool ok = false;
@@ -328,8 +342,6 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
          });
     return true;
 }
-
-
 
 // HELPERS
 
@@ -391,6 +403,7 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
         error = QStringLiteral("RULES_EXISTS");
         return false;
     }
+
     uint64_t newId = msgDb.createChannel(catId, name.toStdString(), type);
     mappings[clientId] = newId;
     note(done, model::audit::ChannelCreate, model::AuditTarget::Channel, newId,
@@ -499,6 +512,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     msgDb.removeLists(removedChannels);
     msgDb.removeEvents(removedChannels);
     msgDb.removeScheduling(removedChannels);
+
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
     {
@@ -509,6 +523,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
             rulesGone = true;
         }
     }
+
     if (rulesGone) {
         msgDb.removeRules();
         broadcastRulesUpdate();
@@ -533,6 +548,7 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
         error = "Missing layout in set_layout";
         return false;
     }
+
     std::vector<services::MessageDatabase::LayoutCategory> layout;
     for (const QJsonValue& entryVal : op["layout"].toArray()) {
         const QJsonObject entry = entryVal.toObject();
@@ -552,6 +568,7 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
         }
         layout.push_back(std::move(category));
     }
+
     std::vector<services::MessageDatabase::LayoutMove> moves;
     bool reordered = false;
     if (!msgDb.applyLayout(layout, error, &moves, &reordered)) return false;
@@ -569,7 +586,6 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
         note(done, model::audit::ChannelReorder, model::AuditTarget::None, 0, {});
     return true;
 }
-
 
 QJsonArray MessageController::returnChannelStructure() {
     return msgDb.getChannelStructure();
@@ -686,6 +702,7 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
 
 void MessageController::broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId) {
     if (channelId == 0) { broadcastPayload(payload, magic); return; }
+
     // Decided once per recipient, from memory: the roster's worth of users
     // times a message each is the hot path of the whole server.
     QHash<uint64_t, bool> decided;
@@ -715,6 +732,7 @@ void MessageController::broadcastChannelStructure() {
                 targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
         }
     }
+
     for (const Target& t : targets)
         sendChannelStructureTo(t.channel->socket(), t.channel->layer.get(), t.userId);
 }
@@ -739,12 +757,15 @@ bool MessageController::editMessage(const QString& messageId, const QString& new
 bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
     const QString channelId = msgDb.getChannelIdForMessage(messageId);
     if (!msgDb.deleteMessage(messageId, authorUserId, hardDelete)) return false;
+
     // A soft delete keeps the tombstone, not what it showed: no files, no card.
     attachmentDb.removeForMessages({ messageId.toULongLong() });
     msgDb.removeCards({ messageId.toULongLong() });
+
     // A notice about a message that is gone points at nothing: it goes too.
     for (const QString& notice : msgDb.removeNoticesAbout(messageId))
         broadcastMessageDelete(QJsonObject{ {"messageId", notice}, {"channelId", channelId}, {"hard", true} });
+
     forgetForumMessage(messageId.toULongLong(), channelId.toULongLong());
     forgetMediaItems({ messageId.toULongLong() }, channelId.toULongLong());
     return true;
@@ -769,10 +790,12 @@ services::MessageDatabase::ThreadStart MessageController::createThread(uint64_t 
 std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
     const auto gone = msgDb.deleteThread(id);
     if (!gone) return gone;
+
     {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
         channels_.remove(id);
     }
+
     // What was said in it goes with it, files included.
     const std::vector<uint64_t> messages = msgDb.deleteMessagesInChannels({ id });
     attachmentDb.removeForMessages(QVector<uint64_t>(messages.begin(), messages.end()));
@@ -809,9 +832,11 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     attachmentDb.removeForMessages(removed);
     attachmentDb.purgeOwner(userId, removeMetadata, anonymous);
     msgDb.removeCards(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()));
+
     // Their forum posts go with their replies.
     for (const auto id : purge.removedIds) forgetForumMessage(static_cast<uint64_t>(id), 0);
     forgetMediaItems(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()), 0);
+
     // Nothing left that names them: their votes and answers go, the counts with them.
     if (removeMetadata) msgDb.removeCardAnswersBy(userId);
 
@@ -898,6 +923,7 @@ bool MessageController::channelExists(uint64_t channelId) {
 std::vector<QString> MessageController::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
     return msgDb.bulkMoveMessages(items, targetChannelId);
 }
+
 // --- Rules ---
 
 void MessageController::loadRules() {
@@ -907,14 +933,17 @@ void MessageController::loadRules() {
         state.version = r->version;
         state.required = r->requiredVersion;
     }
+
     // Rules whose channel went while the server was down are gone too.
     if (state.channel != 0 && msgDb.rulesChannel() != state.channel) {
         msgDb.removeRules();
         state = RulesState{};
     }
+
     // A rules channel made before any rules were saved.
     if (state.channel == 0) state.channel = msgDb.rulesChannel();
     const QHash<uint64_t, int> agreed = state.version > 0 ? msgDb.ruleAgreements() : QHash<uint64_t, int>{};
+
     std::lock_guard<std::mutex> lock(rulesMutex_);
     rules_ = state;
     agreed_ = agreed;
@@ -938,7 +967,9 @@ bool MessageController::mustAgreeToRules(uint64_t userId) {
         state = rules_;
         agreed = agreed_.value(userId, 0);
     }
+
     if (state.required <= 0 || state.channel == 0 || agreed >= state.required || !roles_) return false;
+
     // Those who run the server are not held back by what they wrote.
     if (roles_->isOwner(userId) || model::hasPermission(roles_->serverPermissions(userId), model::ManageChannels)) return false;
     // Nobody is held to rules they cannot read.
@@ -956,6 +987,7 @@ services::MessageDatabase::RulesRecord MessageController::saveRules(uint64_t cha
     const auto saved = msgDb.saveRules(channelId, content, by, reagree);
     if (rules_.channel != channelId) agreed_.clear();
     rules_ = RulesState{ channelId, saved.version, saved.requiredVersion };
+
     // Whoever saves them has read them.
     if (reagree) {
         msgDb.agreeToRules(by, saved.version);
@@ -1005,6 +1037,7 @@ void MessageController::sendChannelStructureToUser(uint64_t userId) {
             if (it != context.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
         }
     }
+
     for (const auto& channel : targets) sendChannelStructureTo(channel->socket(), channel->layer.get(), userId);
 }
 
@@ -1012,6 +1045,7 @@ services::MessageDatabase::PinResult MessageController::setPinned(const QString&
     QString where;
     const auto result = msgDb.setPinned(messageId, pin, by, &where);
     if (channelId) *channelId = where;
+
     // A forum's pinned posts head its list.
     if (result == services::MessageDatabase::PinResult::Done && channelType(where.toULongLong()) == model::ChannelType::Forum
         && parentOf(where.toULongLong()) == 0) {
@@ -1028,6 +1062,7 @@ void MessageController::noteThreadActivity(uint64_t channel, uint64_t authorId) 
     const auto thread = msgDb.noteThreadMessage(channel, authorId);
     if (!thread) return;
     broadcastThread(*thread, QStringLiteral("updated"));
+
     // A reply to a forum post: the forum's list sorts by how many there are, and by the latest.
     if (channelType(channel) == model::ChannelType::Forum)
         if (const auto post = msgDb.noteForumReplies(channel, thread->messageCount, true, 0)) broadcastForumState(*post);
@@ -1045,6 +1080,7 @@ void MessageController::forgetForumMessage(uint64_t id, uint64_t channel) {
             broadcastThreadDeleted(post->state.threadId, post->channelId);
         return;
     }
+
     // A reply: one fewer, and no longer what solved its post, if it was.
     const auto thread = msgDb.thread(channel);
     if (const auto post = msgDb.noteForumReplies(channel, thread ? thread->messageCount : 0, false, id)) broadcastForumState(*post);
@@ -1067,12 +1103,14 @@ MessageController::ForumPostResult MessageController::createForumPost(Message me
     const uint64_t msgId = generateSnowflake();
     message.setId(QString::number(msgId));
     const uint64_t channel = message.channelId().toULongLong();
+
     // The files first, each claimed for this post alone, as a message's are.
     if (!attachmentDb.bindToMessage(attachmentIds, message.userId(), msgId)) {
         attachmentDb.removeForMessages({ msgId });
         return ForumPostResult::AttachmentInvalid;
     }
     msgDb.insertMessageWithId(message, msgId);
+
     model::Thread made;
     if (createThread(channel, threadName, msgId, message.userId(), &made) != services::MessageDatabase::ThreadStart::Done) {
         // No post without somewhere for its replies: taken back, files and all.
@@ -1080,8 +1118,10 @@ MessageController::ForumPostResult MessageController::createForumPost(Message me
         attachmentDb.removeForMessages({ msgId });
         return ForumPostResult::ThreadLimit;
     }
+
     msgDb.createForumPost(msgId, channel, made.id, message.userId(), tags);
     if (id) *id = msgId;
+
     // Its thread first, so the post arrives knowing where its replies go.
     broadcastThread(made, QStringLiteral("created"));
     message.setThreadId(QString::number(made.id));

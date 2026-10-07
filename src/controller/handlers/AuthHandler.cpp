@@ -208,6 +208,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
         return false;
     }
+
     // A name longer than any account's, or a password that is not a hash,
     // belongs to nobody, and neither is worth a lookup or a limiter entry.
     // Refused as credentials, so the answer says nothing more than that.
@@ -221,6 +222,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
         return false;
     }
+
     const QString limiterKey = limiterKeyFor(username);
 
     // By name only. Naming the account by id as well would let the limiter's
@@ -236,6 +238,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         epoch = revocationEpochLocked();
     }
+
     User storedUser;
     {
         // Asking the limiter, checking the password and telling the limiter
@@ -250,6 +253,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
             return false;
         }
+
         storedUser = ctx.userDatabase.getUser(0, username.toStdString());
         const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
         static const std::string decoyHash = hashPassword(std::string());
@@ -275,10 +279,12 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_SESSIONS"}});
         return false;
     }
+
     decorateWithRoles(ctx, storedUser);
     // Read before the connection counts as the account's, so an invisible
     // one is never in a roster as online, not even for an instant.
     storedUser.setPresence(ctx.userDatabase.presenceOf(userId));
+
     QJsonObject payload;
     payload["status"] = "success";
     payload["user"] = storedUser.toJsonObject(User::AvatarField::Inline);
@@ -340,10 +346,12 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
             }
             epoch = revocationEpochLocked();
         }
+
         const User fresh = ctx.userDatabase.getUserAnyStatus(userId);
         if (fresh.userId() == 0 || !fresh.isActive() || fresh.hashedPassword() != storedUser.hashedPassword()
             || fresh.mustChangePassword() != storedUser.mustChangePassword()) break;
     }
+
     if (!registered) {
         client.user = User();
         qInfo() << "A login was withdrawn: the account changed while it was being checked";
@@ -353,6 +361,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
 
     // The name as the account has it, not as it was typed.
     qInfo() << storedUser.username() << " has logged in.";
+
     // Not announced for an account that shows as not connected.
     if (storedUser.presence() != model::Presence::Invisible)
         ctx.messageController.handleClientLoginMessage(storedUser.username().toStdString());
@@ -522,6 +531,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     // Each one ends in a roster rebuilt and sent to everyone, and may carry
     // two images to decode.
     if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_UPDATE_RESPONSE)) return false;
+
     QString username = obj.value("username").toString();
     QString currentPwd = obj.value("current").toString();
     QString newPwd = obj.value("new").toString();
@@ -576,6 +586,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         }
         extras.bio = bio;
     }
+
     if (obj.contains("customStatus")) {
         // One line under a name: no control characters at all, line breaks included.
         QString status = obj.value("customStatus").toString();
@@ -588,6 +599,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         }
         extras.customStatus = status;
     }
+
     extras.clearBanner = obj.value("clearBanner").toBool(false);
     QString banner = obj.value("banner").toString();
     if (!banner.isEmpty() && !extras.clearBanner) {
@@ -673,11 +685,13 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
                 {{"error", "UPDATE_FAIL"}});
             break;
     }
+
     return false;
 }
 
 void AuthHandler::handleAvatarRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_AVATAR_RESPONSE)) return;
+
     // Each answer can carry kMaxAvatarRequest pictures.
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userIdOn(ctx, clientSocket)), clientSocket, secureLayer, MAGIC_AVATAR_RESPONSE)) return;
 
@@ -718,8 +732,10 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
             for (qsizetype i = start; i < order.size(); ++i) deferred.append(order[i]);
             break;
         }
+
         const QStringList batch = order.mid(start, kAvatarReadBatch);
         const QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(QSet<QString>(batch.cbegin(), batch.cend()));
+
         for (const QString& hash : batch) {
             const auto it = found.constFind(hash);
             if (it == found.constEnd()) continue;
@@ -752,6 +768,7 @@ bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType cl
         secureLayer->sendSecure(clientSocket, responseMagic, 1, {{"error", "SERVER_BUSY"}});
         return false;
     }
+
     if (!ctx.services.loginLimiter.isAllowed(limiterKey)) {
         secureLayer->sendSecure(clientSocket, responseMagic, 1,
             {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey)}});
@@ -766,6 +783,7 @@ bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType cl
         secureLayer->sendSecure(clientSocket, responseMagic, 1, {{"error", "WRONG_PASSWORD"}});
         return false;
     }
+
     ctx.services.loginLimiter.recordSuccess(limiterKey);
     return true;
 }
@@ -799,12 +817,15 @@ void AuthHandler::handleAccountDelete(const std::string& message, SocketType cli
     }
 
     secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 0, {{"status", "success"}});
+
     // That an account went, by and to whom only if they let their traces stay.
     const uint64_t named = options.removeMetadata ? 0 : userId;
     recordAudit(ctx, named, synapsys::model::audit::MemberSelfDelete, synapsys::model::AuditTarget::User, named);
+
     // This connection is nobody's now: no "has logged out" for an account
     // that asked to leave no trace.
     client.user = User();
+
     // No name: whoever asked for their metadata to go should not find it here.
     qInfo().noquote() << "An account was deleted by its holder"
                       << (options.removeMessages ? "(messages removed)" : "(messages kept)");
@@ -824,6 +845,7 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
+
     if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
     if (!verifyCurrentPassword(obj.value("current").toString(), clientSocket, client, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
 
@@ -831,6 +853,7 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 0, {{"status", "success"}});
 }
 
@@ -864,6 +887,7 @@ void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 0, {{"status", "success"}});
 }
 

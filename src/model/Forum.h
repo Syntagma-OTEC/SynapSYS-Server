@@ -88,6 +88,7 @@ namespace synapsys::model::forum {
         if (!value.isArray()) return std::nullopt;
         const QJsonArray list = value.toArray();
         if (list.size() > max) return std::nullopt;
+
         QStringList ids;
         for (const QJsonValue& v : list) {
             const QString id = v.toString();
@@ -116,6 +117,7 @@ namespace synapsys::model::forum {
         static SettingsText fromJson(const QJsonObject& o) {
             SettingsText s;
             s.guidelines = o["guidelines"].toString().left(kMaxGuidelinesChars);
+
             QSet<QString> seen;
             for (const QJsonValue& v : o["tags"].toArray()) {
                 if (s.tags.size() >= kMaxTags) break;
@@ -162,6 +164,7 @@ namespace synapsys::model::forum {
             PostState s;
             for (const QJsonValue& v : o["tags"].toArray())
                 if (isTagId(v.toString()) && s.tags.size() < kMaxTagsPerPost) s.tags << v.toString();
+
             s.threadId = o["threadId"].toString().toULongLong();
             s.solutionId = o["solutionId"].toString().toULongLong();
             s.solvedBy = s.solutionId != 0 ? o["solvedBy"].toString().toULongLong() : 0;

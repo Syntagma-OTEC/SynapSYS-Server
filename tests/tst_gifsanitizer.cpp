@@ -19,7 +19,12 @@
 using synapsys::gif::sanitize;
 
 namespace {
-    QByteArray le16(int v) { QByteArray b(2, '\0'); b[0] = char(v & 0xFF); b[1] = char((v >> 8) & 0xFF); return b; }
+    QByteArray le16(int v) {
+        QByteArray b(2, '\0');
+        b[0] = char(v & 0xFF);
+        b[1] = char((v >> 8) & 0xFF);
+        return b;
+    }
 
     /** @brief Header, logical screen and a two-colour global table. */
     QByteArray header(int w, int h) {
@@ -82,6 +87,7 @@ private slots:
         const QByteArray text = QByteArray("\x21\x01", 2) + char(12) + QByteArray(12, 'a') + char(3) + "abc" + QByteArray(1, '\0');
         const QByteArray in = header(4, 4) + comment + other + gce() + text + frame(1, 1) + comment + trailer() + "junk after the end";
         QByteArray out;
+
         QVERIFY(sanitize(in, 256, 256, out));
         QVERIFY(!out.contains("hello there"));
         QVERIFY(!out.contains("XMP"));
@@ -97,6 +103,7 @@ private slots:
         QVERIFY(sanitize(in, 256, 256, out));
         QCOMPARE(out.count("NETSCAPE2.0"), 1);
         QVERIFY(out.contains(loop(3)));
+
         QByteArray copy = out;
         QBuffer buffer(&copy);
         buffer.open(QIODevice::ReadOnly);
@@ -155,6 +162,7 @@ private slots:
     void mutatedFilesNeverReadPastTheEndOrGrow() {
         const QByteArray whole = header(3, 3) + loop(0) + gce() + frame() + gce() + frame(2, 2) + trailer();
         QRandomGenerator rng(20261005);
+
         for (int round = 0; round < 20000; ++round) {
             QByteArray in = whole;
             const int edits = 1 + rng.bounded(4);
@@ -166,6 +174,7 @@ private slots:
                 else in.insert(at, char(rng.bounded(256)));
                 if (in.size() < 2) in = whole;
             }
+
             QByteArray out;
             if (sanitize(in, 256, 256, out)) {
                 QVERIFY(out.size() <= in.size());

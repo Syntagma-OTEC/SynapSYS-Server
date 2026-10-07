@@ -52,11 +52,13 @@ namespace synapsys::model::rules {
             RulesText t;
             t.title = o["title"].toString().left(kMaxTitleChars);
             t.intro = o["intro"].toString().left(kMaxIntroChars);
+
             for (const QJsonValue& v : o["rules"].toArray()) {
                 if (t.rules.size() >= kMaxRules) break;
                 t.rules.append({ v.toObject()["title"].toString().left(kMaxTitleChars),
                                  v.toObject()["text"].toString().left(kMaxRuleChars) });
             }
+
             return t;
         }
     };

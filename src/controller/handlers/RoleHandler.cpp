@@ -65,6 +65,7 @@ namespace {
             base64 = QString::fromLatin1(rebuilt.toBase64());
             return Picture::Ok;
         }
+
         QString normalized;
         if (!normalizeExpressionBase64(base64, edge, normalized)) return Picture::Invalid;
         if (normalized.size() > base64Size(maxBytes)) return Picture::TooLarge;
@@ -102,8 +103,10 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     const quint64 actorPerms = serverPermissions(ctx, actorId);
     if (!hasPermission(actorPerms, ManageRoles)) return refuse("FORBIDDEN");
+
     // Every change here is broadcast to everyone, and reordering renumbers the table.
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_ROLE_MANAGE_RESPONSE)) return;
+
     const bool actorOwner = ctx.roles.isOwner(actorId);
     const int actorTop = ctx.roles.topPosition(actorId);
 
@@ -130,8 +133,10 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         const RoleDef def = readRole(obj, *existing);
         // Permissions being added, not ones the role already had.
         if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return refuse("CANNOT_GRANT");
+
         result = ctx.roles.updateRole(def);
         touched = roleId;
+
         // What changed, each as from and to; nothing at all, no entry.
         if (def.name != existing->name)
             auditDetails["name"] = QJsonObject{ {"from", existing->name}, {"to", def.name} };
@@ -151,6 +156,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         const auto existing = ctx.roles.role(roleId);
         if (!existing) return refuse("ROLE_NOT_FOUND");
         if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
+
         result = ctx.roles.deleteRole(roleId);
         touched = roleId;
         audited = audit::RoleDelete;
@@ -167,6 +173,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
             if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
             order.append(id);
         }
+
         if (order.isEmpty()) return refuse("INVALID_FORMAT");
         result = ctx.roles.reorder(order);
         audited = audit::RoleReorder;
@@ -175,6 +182,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     }
 
     if (!result.isEmpty()) return refuse(result.toLatin1().constData());
+
     if (!audited.isEmpty())
         recordAudit(ctx, actorId, audited, audited == audit::RoleReorder ? AuditTarget::None : AuditTarget::Role,
               audited == audit::RoleReorder ? 0 : touched, auditDetails);
@@ -182,6 +190,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     qInfo() << client.user.username() << "changed roles:" << action << (touched ? QString::number(touched) : QString());
     secureLayer->sendSecure(clientSocket, MAGIC_ROLE_MANAGE_RESPONSE, 0,
                             {{"status", "success"}, {"action", action}, {"roleId", QString::number(touched)}});
+
     announceRoleChange(ctx);
 }
 
@@ -191,6 +200,7 @@ void RoleHandler::handleSettingsRequest(const std::string&, SocketType clientSoc
         secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_RESPONSE, 1, {{"error", "FORBIDDEN"}});
         return;
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_RESPONSE, 0,
                             {{"status", "success"}, {"settings", ctx.services.settings.describe()}});
 }
@@ -212,6 +222,7 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
         secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
         return;
     }
+
     int previous = 0;
     if (!ctx.services.settings.set(name, static_cast<int>(asked), &previous)) {
         secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
@@ -223,6 +234,7 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
                     { {"name", name}, {"from", previous}, {"to", static_cast<int>(asked)} });
         ctx.messageController.broadcastLimits(ctx.services.settings.values());
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 0,
                             {{"status", "success"}, {"settings", ctx.services.settings.describe()}});
 }
@@ -247,16 +259,17 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
     }
 
     const QString code = ctx.services.invites.generate(hours);
+
     // How long it lasts, never the code: whoever reads the log could register with it.
     recordAudit(ctx, actorId, audit::InviteCreate, AuditTarget::Invite, 0, { {"hours", hours} });
     qInfo() << client.user.username() << "created an invite code, valid" << hours << "h";
+
     secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 0, {
         {"status", "success"},
         {"code", code},
         {"expiresAt", QDateTime::currentDateTimeUtc().addSecs(qint64(hours) * 3600).toString(Qt::ISODate)}
     });
 }
-
 
 void RoleHandler::handleExpressionAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
@@ -297,6 +310,7 @@ void RoleHandler::handleExpressionAdd(const std::string& message, SocketType cli
     e.name = name;
     e.hash = User::avatarHashOf(image);
     e.createdBy = actorId;
+
     switch (ctx.userDatabase.addExpression(e, image)) {
     case services::UserDatabase::ExpressionWrite::NameTaken: fail("NAME_TAKEN"); return;
     case services::UserDatabase::ExpressionWrite::Done:      break;
@@ -305,7 +319,9 @@ void RoleHandler::handleExpressionAdd(const std::string& message, SocketType cli
 
     recordAudit(ctx, actorId, audit::ExpressionAdd, AuditTarget::None, 0,
                 { {"name", e.name}, {"kind", ex::kindName(e.kind)}, {"animated", e.animated} });
+
     secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_ADD_RESPONSE, 0, {{"status", "success"}, {"expression", e.toJson()}});
+
     ctx.messageController.broadcastExpressions(expressionList(ctx));
 }
 
@@ -326,6 +342,7 @@ void RoleHandler::handleExpressionRename(const std::string& message, SocketType 
     QString before;
     for (const auto& e : ctx.userDatabase.expressions())
         if (e.id == id) before = e.name;
+
     ex::Expression renamed;
     switch (ctx.userDatabase.renameExpression(id, name, &renamed)) {
     case services::UserDatabase::ExpressionWrite::Done:      break;
@@ -339,6 +356,7 @@ void RoleHandler::handleExpressionRename(const std::string& message, SocketType 
                     { {"from", before}, {"to", renamed.name}, {"kind", ex::kindName(renamed.kind)} });
         ctx.messageController.broadcastExpressions(expressionList(ctx));
     }
+
     secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_RENAME_RESPONSE, 0, {{"status", "success"}, {"expression", renamed.toJson()}});
 }
 
@@ -352,18 +370,22 @@ void RoleHandler::handleExpressionDelete(const std::string& message, SocketType 
 
     const quint64 id = parse(message).value("id").toString().toULongLong();
     if (id == 0) { fail("MISSING_FIELDS"); return; }
+
     ex::Expression removed;
     switch (ctx.userDatabase.removeExpression(id, &removed)) {
     case services::UserDatabase::ExpressionWrite::Done:     break;
     case services::UserDatabase::ExpressionWrite::NotFound: fail("EXPRESSION_NOT_FOUND"); return;
     default:                                                fail("SERVER_ERROR"); return;
     }
+
     // Reactions with it go with it; the messages that name it keep its name in its place.
     if (removed.kind == ex::Kind::Emoji) ctx.messageController.removeReactionKey(ex::customReactionKey(removed.id));
 
     recordAudit(ctx, actorId, audit::ExpressionDelete, AuditTarget::None, 0,
                 { {"name", removed.name}, {"kind", ex::kindName(removed.kind)}, {"animated", removed.animated} });
+
     secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_DELETE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
+
     ctx.messageController.broadcastExpressions(expressionList(ctx));
 }
 
