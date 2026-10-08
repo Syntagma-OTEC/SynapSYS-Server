@@ -140,6 +140,31 @@ private slots:
         QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", twice)));
     }
 
+    void aDividerIsANameAndNothingElse() {
+        // A divider travels with the plan.
+        QJsonObject plan = with(goodPlan(), "roles", 0, "divider", true);
+        plan = with(plan, "roles", 0, "permissions", "0");
+        plan = with(plan, "roles", 0, "color", 0);
+        plan = with(plan, "roles", 0, "mentionable", false);
+        plan = with(plan, "categories", 0, "overwrites", QJsonArray{ overwrite(tmpl::everyoneRef(), 0, ViewChannel) });
+
+        const auto read = tmpl::Plan::fromJson(plan);
+        QVERIFY(read);
+        QVERIFY(read->roles[0].divider);
+        QVERIFY(!read->roles[1].divider);
+        QCOMPARE(read->toJson(), plan);
+
+        // Nothing it could give, and not a flag of another type.
+        QVERIFY(!tmpl::Plan::fromJson(with(plan, "roles", 0, "permissions", QString::number(SendMessages))));
+        QVERIFY(!tmpl::Plan::fromJson(with(plan, "roles", 0, "color", 0x123456)));
+        QVERIFY(!tmpl::Plan::fromJson(with(plan, "roles", 0, "hoist", true)));
+        QVERIFY(!tmpl::Plan::fromJson(with(plan, "roles", 0, "divider", "yes")));
+
+        // And no overwrite may name it.
+        const QJsonArray naming{ overwrite("r1", SendMessages, 0) };
+        QVERIFY(!tmpl::Plan::fromJson(with(plan, "channels", 0, "overwrites", naming)));
+    }
+
     void referencesAreShortUniqueAndPlain() {
         QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "roles", 1, "ref", "r1")));
         QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "categories", 0, "ref", "r1")));

@@ -76,6 +76,7 @@ namespace synapsys::model::tmpl {
         bool hoist = false;
         bool mentionable = false;
         quint64 permissions = 0;
+        bool divider = false;      ///< A divider: no colour, flags or permissions, and no overwrite names it.
     };
 
     /** @brief A category to make. */
@@ -124,10 +125,13 @@ namespace synapsys::model::tmpl {
             };
 
             QJsonArray roleList;
-            for (const PlanRole& r : roles)
-                roleList.append(QJsonObject{ {"ref", r.ref}, {"name", r.name}, {"color", static_cast<qint64>(r.color)},
-                                             {"hoist", r.hoist}, {"mentionable", r.mentionable},
-                                             {"permissions", QString::number(r.permissions)} });
+            for (const PlanRole& r : roles) {
+                QJsonObject role{ {"ref", r.ref}, {"name", r.name}, {"color", static_cast<qint64>(r.color)},
+                                  {"hoist", r.hoist}, {"mentionable", r.mentionable},
+                                  {"permissions", QString::number(r.permissions)} };
+                if (r.divider) role["divider"] = true;
+                roleList.append(role);
+            }
 
             QJsonArray categoryList;
             for (const PlanCategory& c : categories)
@@ -254,8 +258,14 @@ namespace synapsys::model::tmpl {
                 role.mentionable = r["mentionable"].toBool();
                 if (!bitsOf(r["permissions"], role.permissions) || (role.permissions & ~kAllPermissions)) return std::nullopt;
 
+                // A divider is a heading and nothing else: no overwrite may name
+                // it, so its reference is not one an overwrite can use.
+                if (r.contains("divider") && !r["divider"].isBool()) return std::nullopt;
+                role.divider = r["divider"].toBool();
+                if (role.divider && (role.color != 0 || role.hoist || role.mentionable || role.permissions != 0)) return std::nullopt;
+
                 refs.insert(role.ref);
-                roleRefs.insert(role.ref);
+                if (!role.divider) roleRefs.insert(role.ref);
                 plan.roles.append(role);
             }
 

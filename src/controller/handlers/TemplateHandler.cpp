@@ -245,6 +245,7 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
             def.permissions = r.permissions;
             def.hoist = r.hoist;
             def.mentionable = r.mentionable;
+            def.divider = r.divider;
             defs.append(def);
         }
 

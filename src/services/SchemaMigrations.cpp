@@ -353,11 +353,25 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                22,
+                "role dividers",
+                {
+                    // A divider is a row among the roles that only heads the
+                    // ones below it on member cards; see Role.h. Nobody holds
+                    // one, and it carries no colour, flags or permissions.
+                    R"SQL(
+                        ALTER TABLE roles
+                        ADD COLUMN IF NOT EXISTS is_divider TINYINT(1) NOT NULL DEFAULT 0
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     22,
+            //     23,
             //     "short description",
             //     {
             //         R"SQL(

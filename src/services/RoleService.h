@@ -187,7 +187,8 @@ namespace synapsys::services {
          * @brief Changes a role's name, colour, permissions, hoist or mentionable.
          *
          * The owner role is fixed. @everyone takes only permissions, and
-         * never the ones in kNeverOnEveryone. Position is not changed here.
+         * never the ones in kNeverOnEveryone; a divider only a name.
+         * Position is not changed here.
          *
          * @param def The role with its new values; matched by id.
          * @return Empty, or ROLE_NOT_FOUND, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, BUILTIN, SERVER_ERROR.
@@ -202,6 +203,20 @@ namespace synapsys::services {
         QString deleteRole(quint64 id);
 
         /**
+         * @brief Turns a role that gives nothing into a divider of the same place.
+         *
+         * Whoever held it stops holding it. Refused for a role with any
+         * permission, or named by any overwrite: losing it would change
+         * what its holders can do.
+         *
+         * @param id The role.
+         * @param name The divider's name.
+         * @param formerHolders Receives the accounts that held it.
+         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, DIVIDER, HAS_PERMISSIONS, NAME_TAKEN, INVALID_NAME, SERVER_ERROR.
+         */
+        QString toDivider(quint64 id, const QString& name, QVector<uint64_t>* formerHolders);
+
+        /**
          * @brief Sets the order of the roles that can be ordered.
          * @param idsHighToLow Every non-builtin role, highest first. Roles left out keep their relative order below the listed ones.
          * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR.
@@ -211,16 +226,16 @@ namespace synapsys::services {
         /**
          * @brief Gives a user a role.
          * @param userId The account.
-         * @param roleId The role; never the owner role or @everyone.
-         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR. Already held is not an error.
+         * @param roleId The role; never the owner role, @everyone or a divider.
+         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, DIVIDER, SERVER_ERROR. Already held is not an error.
          */
         QString assign(uint64_t userId, quint64 roleId);
 
         /**
          * @brief Takes a role away from a user.
          * @param userId The account.
-         * @param roleId The role; never the owner role or @everyone.
-         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR. Not held is not an error.
+         * @param roleId The role; never the owner role, @everyone or a divider.
+         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, DIVIDER, SERVER_ERROR. Not held is not an error.
          */
         QString unassign(uint64_t userId, quint64 roleId);
 
@@ -239,7 +254,7 @@ namespace synapsys::services {
          * @param targetId The channel or category.
          * @param category true for a category.
          * @param overwrite The role and its allow and deny bits; both empty clears it.
-         * @return Empty, or ROLE_NOT_FOUND, SERVER_ERROR.
+         * @return Empty, or ROLE_NOT_FOUND, DIVIDER, SERVER_ERROR.
          */
         QString setOverwrite(uint64_t targetId, bool category, const model::Overwrite& overwrite);
 

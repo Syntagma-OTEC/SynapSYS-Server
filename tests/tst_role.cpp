@@ -224,6 +224,56 @@ private slots:
         QCOMPARE(wb.allow, quint64(ViewChannel));   // a server bit does not survive
         QCOMPARE(wb.deny, quint64(SendMessages));
     }
+
+    void aDividerHoldsNothingAndOutranksNobody() {
+        QVector<RoleDef> roles = roster();
+        RoleDef divider = make(20, "Ranks", 25, Administrator);   // whatever it claims
+        divider.divider = true;
+        roles.append(divider);
+
+        // Even if it were listed among someone's roles, it gives nothing and is nobody's top.
+        QCOMPARE(serverPermissions(roles, {20}, false), kEveryoneDefault);
+        QCOMPARE(topPosition(roles, {12, 20}, false), 10);
+        QCOMPARE(topRole(roles, {12, 20}, false).id, quint64(12));
+
+        QVERIFY(!isAssignable(divider));
+        QVERIFY(!isAssignable(everyoneRole()));
+        QVERIFY(!isAssignable(ownerRole()));
+        QVERIFY(isAssignable(make(12, "Crew", 10, CreateInvites)));
+    }
+
+    void aDividerSurvivesJsonWithNothingToGive() {
+        RoleDef d = make(21, "About", 4, 0);
+        d.divider = true;
+        QVERIFY(RoleDef::fromJson(d.toJson()).divider);
+
+        // Whatever a forged one says it gives, it gives nothing.
+        QJsonObject forged = d.toJson();
+        forged["permissions"] = QString::number(Administrator);
+        QCOMPARE(RoleDef::fromJson(forged).permissions, quint64(0));
+
+        QVERIFY(!RoleDef::fromJson(make(22, "Plain", 3, 0).toJson()).divider);
+    }
+
+    void rolesDrawnAsDividersAreRecognised() {
+        const auto named = [](const QString& name, quint64 permissions = 0) { return make(30, name, 2, permissions); };
+
+        QVERIFY(looksLikeDivider(named(QStringLiteral("-----| ABOUT |-----"))));
+        QVERIFY(looksLikeDivider(named(QStringLiteral("──────| MISC. |──────"))));
+        QVERIFY(looksLikeDivider(named(QStringLiteral("━━━ Ranks ━━━"))));
+        QVERIFY(looksLikeDivider(named(QStringLiteral("=== PINGS ==="))));
+
+        // Not one that gives something, a plain name, lines alone, or a built-in role.
+        QVERIFY(!looksLikeDivider(named(QStringLiteral("-----| ABOUT |-----"), SendMessages)));
+        QVERIFY(!looksLikeDivider(named(QStringLiteral("Moderators"))));
+        QVERIFY(!looksLikeDivider(named(QStringLiteral("C++ / C# devs"))));
+        QVERIFY(!looksLikeDivider(named(QStringLiteral("----------"))));
+        QVERIFY(!looksLikeDivider(everyoneRole()));
+
+        QCOMPARE(dividerNameFrom(QStringLiteral("-----| ABOUT |-----")), QStringLiteral("ABOUT"));
+        QCOMPARE(dividerNameFrom(QStringLiteral("──────| MISC. |──────")), QStringLiteral("MISC"));
+        QCOMPARE(dividerNameFrom(QStringLiteral("==  Two   words  ==")), QStringLiteral("Two words"));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestRole)

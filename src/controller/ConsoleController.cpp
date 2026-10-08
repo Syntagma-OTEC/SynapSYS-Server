@@ -785,6 +785,12 @@ void ConsoleController::unbanUser(const QStringList& args) {
 void ConsoleController::listRoles() {
     log("[INFO] Roles, highest first:");
     for (const model::RoleDef& r : ctx_.roles.roles()) {
+        // A divider holds nothing, so there is nothing to list after it.
+        if (r.divider) {
+            log("  " + std::to_string(r.position) + "  " + r.name.toStdString() + "  (divider)");
+            continue;
+        }
+
         QStringList names;
         for (model::Permission p : model::allPermissions())
             if (r.permissions & p) names << model::permissionKey(p);

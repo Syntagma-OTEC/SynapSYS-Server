@@ -112,17 +112,31 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
 
     QString result;
     quint64 touched = 0;
+    QVector<uint64_t> formerHolders;
     QString audited;
     QJsonObject auditDetails;
 
     if (action == QLatin1String("create")) {
-        const RoleDef def = readRole(obj, RoleDef{});
+        if (obj.contains("divider") && !obj["divider"].isBool()) return refuse("INVALID_FORMAT");
+
+        RoleDef def = readRole(obj, RoleDef{});
+        def.divider = obj["divider"].toBool();
+
+        // A divider gives nothing; the service makes sure of it whatever came.
+        if (def.divider) {
+            RoleDef bare;
+            bare.name = def.name;
+            bare.divider = true;
+            def = bare;
+        }
+
         // Only what the actor holds: a role is a way to hand permissions on.
         if (!canGrant(actorPerms, def.permissions)) return refuse("CANNOT_GRANT");
         result = ctx.roles.createRole(def, &touched);
         audited = audit::RoleCreate;
         auditDetails = { {"name", def.name}, {"permissions", QString::number(def.permissions)},
                          {"color", static_cast<qint64>(def.color)}, {"hoist", def.hoist}, {"mentionable", def.mentionable} };
+        if (def.divider) auditDetails["divider"] = true;
     } else if (action == QLatin1String("update")) {
         const quint64 roleId = obj["roleId"].toString().toULongLong();
         const auto existing = ctx.roles.role(roleId);
@@ -130,7 +144,15 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         // The owner role is nobody's to manage, but its holder may give it
         // a name and a colour; the service keeps everything else fixed.
         if (existing->isOwner() ? !actorOwner : !canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
-        const RoleDef def = readRole(obj, *existing);
+
+        // A divider takes a new name and nothing else, so nothing else is read or logged.
+        RoleDef def = *existing;
+        if (existing->divider) {
+            if (obj.contains("name")) def.name = cleanName(obj["name"].toString());
+        } else {
+            def = readRole(obj, *existing);
+        }
+
         // Permissions being added, not ones the role already had.
         if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return refuse("CANNOT_GRANT");
 
@@ -161,6 +183,20 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         touched = roleId;
         audited = audit::RoleDelete;
         auditDetails = { {"name", existing->name} };
+    } else if (action == QLatin1String("to_divider")) {
+        const quint64 roleId = obj["roleId"].toString().toULongLong();
+        const auto existing = ctx.roles.role(roleId);
+        if (!existing) return refuse("ROLE_NOT_FOUND");
+        if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
+        if (!obj["name"].isString()) return refuse("INVALID_FORMAT");
+
+        const QString name = cleanName(obj["name"].toString());
+        result = ctx.roles.toDivider(roleId, name, &formerHolders);
+        touched = roleId;
+
+        audited = audit::RoleUpdate;
+        auditDetails = { {"role", name}, {"divider", true}, {"holders", formerHolders.size()} };
+        if (name != existing->name) auditDetails["name"] = QJsonObject{ {"from", existing->name}, {"to", name} };
     } else if (action == QLatin1String("reorder")) {
         QVector<quint64> order;
         for (const QJsonValue& v : obj["order"].toArray()) {
@@ -190,6 +226,9 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
     qInfo() << client.user.username() << "changed roles:" << action << (touched ? QString::number(touched) : QString());
     secureLayer->sendSecure(clientSocket, MAGIC_ROLE_MANAGE_RESPONSE, 0,
                             {{"status", "success"}, {"action", action}, {"roleId", QString::number(touched)}});
+
+    // Whoever held a role that became a divider holds it no more.
+    for (uint64_t holder : std::as_const(formerHolders)) syncRolesToLiveClients(ctx, holder);
 
     announceRoleChange(ctx);
 }

@@ -26,6 +26,9 @@
  *    a user manages, assigns and reorders only roles below their own top;
  *    and grants only permissions they hold themselves, unless they are an
  *    administrator.
+ *  - A divider is a row among the roles that only names the ones below it,
+ *    down to the next divider, on member cards. It holds no permissions,
+ *    no colour and no place in the member list, and nobody holds it.
  *
  * Kept byte-identical between the server and the client.
  */
@@ -150,6 +153,7 @@ namespace synapsys::model {
         quint64 permissions = 0;    ///< What holding it allows.
         bool    hoist = false;      ///< Whether its holders get a section of their own in the member list.
         bool    mentionable = false;///< Reserved: whether anyone may ping the role.
+        bool    divider = false;    ///< A heading for the roles below it, never held; see the file comment.
 
         /** @return Whether this is the @everyone role. */
         bool isEveryone() const { return id == kEveryoneRoleId; }
@@ -173,6 +177,7 @@ namespace synapsys::model {
             o["permissions"] = QString::number(permissions);
             o["hoist"]       = hoist;
             o["mentionable"] = mentionable;
+            if (divider) o["divider"] = true;
             return o;
         }
 
@@ -190,6 +195,8 @@ namespace synapsys::model {
             r.permissions = o["permissions"].toString().toULongLong() & kAllPermissions;
             r.hoist       = o["hoist"].toBool();
             r.mentionable = o["mentionable"].toBool();
+            r.divider     = o["divider"].toBool();
+            if (r.divider) r.permissions = 0;
             return r;
         }
     };
@@ -248,7 +255,7 @@ namespace synapsys::model {
         if (owner) return kAllPermissions;
         quint64 out = 0;
         for (const RoleDef& r : roles)
-            if (r.isEveryone() || held.contains(r.id)) out |= r.permissions;
+            if (!r.divider && (r.isEveryone() || held.contains(r.id))) out |= r.permissions;
         return (out & Administrator) ? kAllPermissions : out;
     }
 
@@ -306,7 +313,7 @@ namespace synapsys::model {
         if (owner) return kOwnerPosition;
         int top = kEveryonePosition;
         for (const RoleDef& r : roles)
-            if (held.contains(r.id) && r.position > top) top = r.position;
+            if (!r.divider && held.contains(r.id) && r.position > top) top = r.position;
         return top;
     }
 
@@ -327,6 +334,7 @@ namespace synapsys::model {
         for (const RoleDef& r : roles) {
             if (owner && r.isOwner()) return r;
             if (r.isEveryone()) { if (!any) best = r; continue; }
+            if (r.divider) continue;
             if (held.contains(r.id) && (!any || r.position > best.position)) { best = r; any = true; }
         }
         return best;
@@ -380,6 +388,64 @@ namespace synapsys::model {
     inline bool canGrant(quint64 actorPermissions, quint64 granted) {
         if (actorPermissions & Administrator) return true;
         return (granted & ~actorPermissions) == 0;
+    }
+
+    /**
+     * @brief Whether a character is the kind a name is drawn out with into a line.
+     * @param c The character.
+     * @return true for dashes, lines, bars, dots and the like, and spaces.
+     */
+    inline bool isDividerStroke(QChar c) {
+        if (c.isSpace()) return true;
+
+        // Box drawing (U+2500 to U+257F) and the general punctuation dashes and bullets.
+        const char16_t u = c.unicode();
+        if ((u >= 0x2500 && u <= 0x257F) || (u >= 0x2010 && u <= 0x2015) || u == 0x2022 || u == 0x00B7 || u == 0x2219) return true;
+
+        static const QString kStrokes = QStringLiteral("-_=~*+.:|/\\<>[](){}#");
+        return kStrokes.contains(c);
+    }
+
+    /**
+     * @brief The name a divider made from a role would have: the words, without the lines around them.
+     * @param name The role's name, e.g. "-----| ABOUT |-----".
+     * @return "ABOUT", or empty when nothing but lines is left.
+     */
+    inline QString dividerNameFrom(const QString& name) {
+        int from = 0, to = name.size();
+        while (from < to && isDividerStroke(name.at(from))) ++from;
+        while (to > from && isDividerStroke(name.at(to - 1))) --to;
+        return name.mid(from, to - from).simplified();
+    }
+
+    /**
+     * @brief Whether a role is one made to look like a divider before dividers existed.
+     *
+     * Such roles hold no permissions, and their names are mostly lines
+     * drawn around a word or two. Only a suggestion: nothing is changed
+     * without the user asking.
+     *
+     * @param role The role.
+     * @return true if turning it into a divider would lose nothing and keep its meaning.
+     */
+    inline bool looksLikeDivider(const RoleDef& role) {
+        if (role.divider || role.isBuiltin() || role.permissions != 0) return false;
+
+        int strokes = 0;
+        for (const QChar c : role.name)
+            if (isDividerStroke(c) && !c.isSpace()) ++strokes;
+
+        const QString words = dividerNameFrom(role.name);
+        return strokes >= 3 && !words.isEmpty() && words.size() * 2 <= role.name.size();
+    }
+
+    /**
+     * @brief Whether a role may be given to a member at all.
+     * @param role The role.
+     * @return false for @everyone, the owner role and dividers.
+     */
+    inline bool isAssignable(const RoleDef& role) {
+        return !role.isBuiltin() && !role.divider;
     }
 
     /**
