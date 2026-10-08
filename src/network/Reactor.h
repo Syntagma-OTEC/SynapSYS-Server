@@ -69,12 +69,14 @@ namespace synapsys::network {
         /**
          * @param context            Shared server state, services and databases.
          * @param presence           Told when a client arrives or leaves.
-         * @param workers            Pool the handlers run on.
+         * @param workers            Pool the handlers of logged-in connections run on.
+         * @param loginWorkers       Pool everything before a login runs on, the login with it.
          * @param activeConnections  Admission counter, decremented as connections end.
          */
         Reactor(model::ServerContext& context,
                 controller::PresenceController* presence,
                 QThreadPool& workers,
+                QThreadPool& loginWorkers,
                 std::atomic<int>& activeConnections);
 
         ~Reactor();
@@ -184,8 +186,11 @@ namespace synapsys::network {
         /** @brief Reads what is ready and gives a worker something to do. */
         void handleReadable(const std::shared_ptr<Connection>& conn);
 
-        /** @brief Runs on a worker: feeds the controller until there is nothing left. */
-        void runConnection(const std::shared_ptr<Connection>& conn);
+        /**
+         * @brief Runs on a worker: feeds the controller until there is nothing left.
+         * @param loginPool Whether this is the login pool, which may wait longer for a password check.
+         */
+        void runConnection(const std::shared_ptr<Connection>& conn, bool loginPool);
 
         /** @brief Applies whatever other threads asked for since the last wake. */
         void drainRequests();
@@ -253,6 +258,14 @@ namespace synapsys::network {
         model::ServerContext& context_;
         controller::PresenceController* presence_;
         QThreadPool& workers_;
+
+        /**
+         * @brief Where connections that have not logged in yet are handled.
+         *
+         * Password checks are slow on purpose, and a crowd logging in at once
+         * waits for them here, not in front of members who are already in.
+         */
+        QThreadPool& loginWorkers_;
         std::atomic<int>& activeConnections_;
 
         int epollFd_ = -1;

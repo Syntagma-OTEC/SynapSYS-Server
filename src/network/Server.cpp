@@ -4,6 +4,7 @@
 
 #include "src/utils/LogStreamBuf.h"
 #include "src/utils/AuthUtils.h"
+#include "src/utils/ThreadCounts.h"
 #include "src/utils/CoreUtils.h"
 #include "src/utils/ImageUtils.h"
 #include "src/utils/LoginCredential.h"
@@ -43,11 +44,12 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
-    const int workerThreads = dotenv::config.get<int>("WORKER_THREADS", 16);
-    if (workerThreads <= 0) {
-        std::cerr << "FATAL: WORKER_THREADS must be greater than zero (got " << workerThreads << ")\n";
+    if (dotenv::config.get<int>("WORKER_THREADS", 16) <= 0) {
+        std::cerr << "FATAL: WORKER_THREADS must be greater than zero (got "
+                  << dotenv::config.get<int>("WORKER_THREADS", 16) << ")\n";
         return -1;
     }
+    const int workerThreads = synapsys::threads::workers();
     workers_.setMaxThreadCount(workerThreads);
 
     // One address gets a share of the connection budget, not all of it: a
@@ -71,8 +73,16 @@ int Server::run(QCoreApplication& app) {
     // when the server is busiest.
     workers_.setExpiryTimeout(-1);
 
+    // Logins on their own threads: one per password check that may run at
+    // once, and two for the quick steps around them, the handshake, the salt
+    // and resuming. A crowd logging in then waits behind itself, never in
+    // front of members who are already in.
+    const int loginThreads = synapsys::threads::logins();
+    loginWorkers_.setMaxThreadCount(loginThreads);
+    loginWorkers_.setExpiryTimeout(-1);
+
     std::cout << "[INFO] Client capacity: " << maxClients_ << " concurrent connections, "
-              << workerThreads << " worker threads\n";
+              << workerThreads << " worker threads, " << loginThreads << " for logins\n";
 
     checkDescriptorLimit();
 
@@ -242,7 +252,7 @@ int Server::run(QCoreApplication& app) {
     QObject::connect(presenceController_, &PresenceController::userDisconnectedSignal, [](){});
 
     reactor_ = std::make_unique<Reactor>(*serverContext_, presenceController_,
-                                      workers_, activeConnections_);
+                                      workers_, loginWorkers_, activeConnections_);
     reactor_->setPreLoginTimeout(std::max(1, dotenv::config.get<int>("PRELOGIN_TIMEOUT_SECS", 30)));
     reactor_->setHandshakeTimeout(std::max(1, dotenv::config.get<int>("HANDSHAKE_TIMEOUT_SECS", 5)));
 
@@ -307,6 +317,7 @@ int Server::run(QCoreApplication& app) {
     // Before the console's streambufs go away: tearing a connection down logs,
     // and the reactor is the last thing still able to.
     if (reactor_) reactor_->stop();
+    loginWorkers_.waitForDone();
     workers_.waitForDone();
     // Nothing can ask for a tree any more; the one being sent is let finish.
     if (messageController_) messageController_->stopTreePushes();

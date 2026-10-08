@@ -1,4 +1,5 @@
 #include "MessageDatabase.h"
+#include "../utils/ThreadCounts.h"
 #include "../utils/dotenv.h"
 #include <bsoncxx/builder/basic/array.hpp>
 #include <bsoncxx/builder/basic/document.hpp>
@@ -281,10 +282,9 @@ MessageDatabase::MessageDatabase() {
 
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
 
-    // A connection for every worker, and a few for the threads around them;
-    // past that a request waits, and gives up rather than wait for ever.
-    const int workers = std::max(1, dotenv::config.get<int>("WORKER_THREADS", 16));
-    const int poolSize = std::clamp(dotenv::config.get<int>("MONGO_POOL_SIZE", workers + 4), 2, 500);
+    // A connection for every handler thread, and a few for the threads around
+    // them; past that a request waits, and gives up rather than wait for ever.
+    const int poolSize = std::clamp(dotenv::config.get<int>("MONGO_POOL_SIZE", threads::databaseConnections()), 2, 500);
 
     uri += (uri.find('?') == std::string::npos) ? '?' : '&';
     uri += "maxPoolSize=" + std::to_string(poolSize);

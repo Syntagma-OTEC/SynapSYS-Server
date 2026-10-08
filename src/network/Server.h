@@ -101,6 +101,9 @@ private:
     // call waits, so sizing this to the number of cores would leave the
     // machine idle while logins queue.
     QThreadPool      workers_;
+
+    /** @brief Runs connections until they have logged in; see Reactor::loginWorkers_. */
+    QThreadPool      loginWorkers_;
     int              maxClients_ = 0;
     int              maxPerAddress_ = 0;
     int              sendBufferBytes_ = 0;

@@ -1,4 +1,5 @@
 #include "Reactor.h"
+#include "../utils/AuthUtils.h"
 
 #include "../utils/SocketUtils.h"
 
@@ -35,8 +36,9 @@ namespace {
 Reactor::Reactor(model::ServerContext& context,
                  controller::PresenceController* presence,
                  QThreadPool& workers,
+                 QThreadPool& loginWorkers,
                  std::atomic<int>& activeConnections)
-    : context_(context), presence_(presence), workers_(workers),
+    : context_(context), presence_(presence), workers_(workers), loginWorkers_(loginWorkers),
       activeConnections_(activeConnections) {}
 
 Reactor::~Reactor() { stop(); }
@@ -83,6 +85,7 @@ void Reactor::stop() {
     // Workers can still be mid-handler, and they call wake() on the way out.
     // Draining them here is what makes the sweep below, and closing wakeFd_,
     // safe from this thread.
+    loginWorkers_.waitForDone();
     workers_.waitForDone();
 
     // The loop has gone, so this thread is now the only one touching the map.
@@ -450,11 +453,18 @@ void Reactor::handleReadable(const std::shared_ptr<Connection>& conn) {
     // hide real races too.
     if (schedule) {
         auto held = conn;
-        workers_.start(QRunnable::create([this, held] { runConnection(held); }));
+        // Not logged in yet, and so maybe about to check a password: on the
+        // login pool, where a crowd doing that waits behind itself alone.
+        const bool loginPool = !conn->controller->loggedIn();
+        (loginPool ? loginWorkers_ : workers_).start(QRunnable::create([this, held, loginPool] { runConnection(held, loginPool); }));
     }
 }
 
-void Reactor::runConnection(const std::shared_ptr<Connection>& conn) {
+void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginPool) {
+    // A password check waits for its turn on the login pool, where waiting
+    // holds up nobody but other logins; on the shared one it answers busy soon.
+    const synapsys::auth_detail::HashGate::WaitScope wait(loginPool ? synapsys::auth_detail::HashGate::kWaitSeconds
+                                                          : synapsys::auth_detail::HashGate::kMemberWaitSeconds);
     for (;;) {
         QByteArray chunk;
         bool closing = false;

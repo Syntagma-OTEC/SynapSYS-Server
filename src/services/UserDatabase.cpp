@@ -1,5 +1,6 @@
 #include "UserDatabase.h"
 #include "SchemaMigrations.h"
+#include "../utils/ThreadCounts.h"
 #include "../utils/AuthUtils.h"
 #include "../utils/LoginCredential.h"
 #include "../utils/UsernamePolicy.h"
@@ -57,10 +58,10 @@ UserDatabase::UserDatabase() {
 
     cipher_.emplace(FieldCipher::fromEnvironment());
 
-    // A connection for every worker, and a few for the threads around them:
-    // only threads borrow connections, so more than that would sit unused.
-    const int workers = std::max(1, dotenv::config.get<int>("WORKER_THREADS", 16));
-    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", workers + 4);
+    // A connection for every handler thread, and a few for the threads around
+    // them: only threads borrow connections, so more than that would sit unused.
+    const int handlers = threads::workers() + threads::logins();
+    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", threads::databaseConnections());
 
     const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
     const auto user = dotenv::config.get<std::string>("USR_DB_USER", "localuser");
@@ -73,13 +74,13 @@ UserDatabase::UserDatabase() {
 
     resumeDays_ = std::clamp(dotenv::config.get<int>("RESUME_DAYS", 30), 0, kMaxResumeDays);
 
-    // Warn when the workers outnumber the connections: some of them would
-    // wait for one while the rest of the server sits idle.
-    if (poolSize < workers) {
+    // Warn when the handler threads outnumber the connections: some of them
+    // would wait for one while the rest of the server sits idle.
+    if (poolSize < handlers) {
         qWarning().nospace()
-            << "UserDatabase: DB_POOL_SIZE is " << poolSize << " for " << workers
-            << " worker threads. Workers past the " << poolSize << "th wait for a connection; consider at least "
-            << workers + 4 << ".";
+            << "UserDatabase: DB_POOL_SIZE is " << poolSize << " for " << handlers
+            << " handler threads. Threads past the " << poolSize << "th wait for a connection; consider at least "
+            << threads::databaseConnections() << ".";
     }
 
     for (int i = 0; i < poolSize; ++i) {

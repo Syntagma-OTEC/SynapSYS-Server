@@ -82,7 +82,8 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | Key | Default | Notes |
 |---|---|---|
 | `PORT` | `1644` | Listen port |
-| `WORKER_THREADS` | `16` | Threads that run request handlers. Above the core count on purpose: handlers block on Argon2 and the databases. |
+| `WORKER_THREADS` | `16` | Threads that run logged-in members' requests. Above the core count on purpose: handlers block on the databases. |
+| `LOGIN_THREADS` | password checks at once + 2 | Threads for connections that have not logged in yet, logins included. Password checks run at most half the cores at once, four at most; a crowd logging in waits on these and never in front of members who are already in. |
 | `HEADLESS` | `0` | `1` runs without the ncurses console even with a terminal. Without one it goes headless on its own. |
 | `MAX_CLIENTS` | `1000` | Concurrent connections, not members: a member on two devices holds two. Connections beyond it are refused with an error the client shows. Each one needs a file descriptor, so the open-file limit has to be above it. |
 | `MAX_CONNECTIONS_PER_ADDRESS` | `32` | Connections one address may hold at once, so a single host cannot use up `MAX_CLIENTS` on its own. Raise it behind a proxy or NAT that many users share. |
@@ -96,8 +97,8 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `RECOVERY_RATE_LIMIT` | `10` | Account-recovery requests one address may make in ten minutes; past it, recovery is refused for ten minutes. |
 | `MAX_SESSIONS_PER_ACCOUNT` | `5` | How many sessions one account may have at once, 1 to 50; a login past it is refused. |
 | `RESUME_DAYS` | `30` | How many days a device stays logged in unused, 0 to 90, after which its password is asked again; it is asked after 90 days in any case. A device logs back in with a single-use token instead of its password, so a reconnect costs no password check. 0 turns this off. |
-| `DB_POOL_SIZE` | `WORKER_THREADS + 4` | MariaDB connections. Only threads borrow them, so more than that sits unused; fewer than `WORKER_THREADS` makes workers wait. |
-| `MONGO_POOL_SIZE` | `WORKER_THREADS + 4` | MongoDB connections, for each of the two pools (messages, attachments). A request that waits more than 30 seconds for one fails instead of hanging. |
+| `DB_POOL_SIZE` | `WORKER_THREADS + LOGIN_THREADS + 4` | MariaDB connections. Only threads borrow them, so more than that sits unused; fewer than the two thread counts together makes threads wait. |
+| `MONGO_POOL_SIZE` | `WORKER_THREADS + LOGIN_THREADS + 4` | MongoDB connections, for each of the two pools (messages, attachments). A request that waits more than 30 seconds for one fails instead of hanging. |
 | `USR_DB_*` | — | MariaDB host, user, password, database |
 | `MSG_DB_*` | — | MongoDB URI, database, collections |
 | `MAX_ATTACHMENT_MB` | `25` | Largest file, video or image one message may carry, in MB, up to `4096`. Uploads are written to MongoDB a chunk at a time as they arrive, so this bounds disk, not memory; DM files wait there until their recipient collects them, so size the disk for it. Clients are told at login. |
