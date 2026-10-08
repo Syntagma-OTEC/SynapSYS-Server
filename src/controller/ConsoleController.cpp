@@ -364,7 +364,12 @@ void ConsoleController::processKey(int ch) {
         const auto it = std::find_if(commands_.begin(), commands_.end(),
                                      [&](const Command& c) { return c.name == cmd; });
         if (it != commands_.end()) {
-            it->run(parts); // may call poweroff(), which sets running_ = false
+            // A command that cannot reach a database fails alone, not the console with it.
+            try {
+                it->run(parts); // may call poweroff(), which sets running_ = false
+            } catch (const std::exception& e) {
+                log("[ERR] /" + cmd.toStdString() + " failed: " + e.what());
+            }
         } else {
             log("[ERR] Unknown command: /" + cmd.toStdString());
         }

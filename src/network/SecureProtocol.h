@@ -75,8 +75,9 @@
 #define MAGIC_CHANNEL_STRUCTURE         0x10050003  // server -> logged-in clients, the channel tree with keys, after it changed
 
 // --- Presence (0x06) -----------------------------------------------------------
-#define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, active/inactive users list
-#define MAGIC_USER_STATUS_UPDATE        0x10060002  // server -> client, join/leave/online/offline
+#define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, {activeUsers, inactiveUsers}: the whole roster, once per connection
+#define MAGIC_USER_STATUS_UPDATE        0x10060002  // retired in protocol 4: never sent; the roster's changes say who came and went
+#define MAGIC_USER_LIST_DELTA           0x10060004  // server -> client, {changed, removed}: roster entries that changed, each with "online", and accounts gone
 #define MAGIC_PRESENCE_SET              0x00060003  // client -> server, {choice?, away?}; see Presence.h
 #define MAGIC_PRESENCE_CHOICE           0x10060003  // server -> every session of the account, {choice}
 
@@ -460,7 +461,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 3;
+    constexpr quint8 kProtocolVersion = 4;
 
     /**
      * @brief Largest body a frame may declare.

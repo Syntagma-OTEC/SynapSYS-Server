@@ -224,15 +224,6 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
     return true;
 }
 
-// Handle a login notification message from a client (now encrypted broadcast)
-void MessageController::handleClientLoginMessage(const std::string& message) {
-    QJsonObject payload;
-    payload["event"] = "login";
-    payload["username"] = QString::fromStdString(message);
-
-    broadcastPayload(payload, MAGIC_USER_STATUS_UPDATE);
-}
-
 bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError,
                                           std::vector<model::AuditEntry>* applied) {
     outTempToReal.clear();

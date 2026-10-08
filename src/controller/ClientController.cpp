@@ -925,15 +925,9 @@ void ClientController::finish() {
     // more for nobody.
     if (outbound_) outbound_->close();
 
-    // Read from the shared record, which a choice made in another session
-    // reaches: this connection's own copy may be older.
-    bool invisible = client.user.presence() == model::Presence::Invisible;
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         context.state.channels.erase(socket);
-
-        for (const Client& c : context.state.clients)
-            if (c.socket == socket) invisible = c.user.presence() == model::Presence::Invisible;
 
         auto it = std::remove_if(context.state.clients.begin(), context.state.clients.end(),
             [this](const Client& c) { return c.socket == socket; });
@@ -956,19 +950,10 @@ void ClientController::finish() {
         QThreadPool::globalInstance()->start([&ctx, unlocked] { ctx.messageController.announceDocUnlocks(unlocked); });
     }
 
-    if (!client.user.username().isEmpty()) {
-        // Told from a worker, never from here: finish() runs on the reactor's
-        // own thread when a connection ends, and the announcement is a write
-        // to every other connection, any one of which may be slow to take it.
-        const QString name = client.user.username();
-        ServerContext& ctx = context;
-        PresenceController* presence = presenceController;
-        QThreadPool::globalInstance()->start([name, invisible, &ctx, presence] {
-            // Nobody was told it came, so nobody is told it went.
-            if (!invisible) ctx.messageController.handleClientLoginMessage(name.toStdString() + " has logged out.");
-            if (presence) presence->userDisconnected(name);
-        });
-    }
+    // Everyone else learns of it from the roster, built on its own thread:
+    // this only asks for one, which finish(), on the reactor's thread, may do.
+    if (!client.user.username().isEmpty() && presenceController)
+        presenceController->userDisconnected(client.user.username());
 }
 
 } // namespace synapsys::controller

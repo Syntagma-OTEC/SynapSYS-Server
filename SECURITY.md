@@ -323,6 +323,12 @@ host run apart from the server. It does not hide anything from the server
 itself, which holds the key and has to read names to show them, nor from the
 operator.
 
+While it runs, the server keeps every account's name, bio and status opened in
+memory, with its avatar and banner hashes, to list members and to name the
+authors of messages without reading the database for each. Passwords, keys and
+recovery data are not among them. A copy of the running server's memory holds
+these in the clear, as it already held the key that opens them.
+
 ### Kept until delivered
 
 | What | How long | What for |

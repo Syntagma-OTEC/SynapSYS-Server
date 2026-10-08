@@ -112,12 +112,6 @@ namespace synapsys::controller {
         services::AttachmentDatabase& attachments() { return attachmentDb; }
 
         /**
-         * @brief Handles a client login message.
-         * @param message Login message payload.
-         */
-        void handleClientLoginMessage(const std::string &message);
-
-        /**
          * @brief Broadcasts a plain message to all connected clients.
          * @param message Message to broadcast.
          */

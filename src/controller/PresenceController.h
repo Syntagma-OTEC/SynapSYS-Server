@@ -82,11 +82,17 @@ namespace synapsys::controller {
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& context;
 
-        /** @brief The last roster sent, so an unchanged one is not resent. */
-        static std::string cachedJson;
+        /**
+         * @brief Every account's entry as last sent, by account, serialised.
+         *
+         * What every connection that has a roster holds: the next round sends
+         * them only the entries that differ from these. Touched only on this
+         * object's thread.
+         */
+        QHash<uint64_t, QByteArray> lastSent_;
 
-        /** @brief Guards cachedJson and freshSockets_. */
-        static std::mutex cacheMtx;
+        /** @brief Guards freshSockets_. */
+        std::mutex freshMutex_;
 
         /**
          * @brief Connections that logged in since the last roster went out, and have none.
@@ -134,10 +140,12 @@ namespace synapsys::controller {
         void sendRosterNow();
 
         /**
-         * @brief Builds the roster and sends it to every client.
+         * @brief Sends every client what changed in the roster.
          *
+         * A connection that has none yet gets all of it, MAGIC_USER_LIST_UPDATE;
+         * every other one only the entries that changed and the accounts that
+         * went, MAGIC_USER_LIST_DELTA, and nothing at all when nothing did.
          * Administrators receive account ids, everyone else a redacted copy.
-         * Returns early when the result matches what was last sent.
          */
         void broadcastActiveUsers();
     };

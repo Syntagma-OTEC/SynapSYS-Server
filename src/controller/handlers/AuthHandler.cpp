@@ -464,12 +464,9 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         return false;
     }
 
-    // The name as the account has it, not as it was typed.
+    // The name as the account has it, not as it was typed. Everyone else
+    // learns of it from the roster, which lists an invisible account as not connected.
     qInfo() << storedUser.username() << " has logged in.";
-
-    // Not announced for an account that shows as not connected.
-    if (storedUser.presence() != model::Presence::Invisible)
-        ctx.messageController.handleClientLoginMessage(storedUser.username().toStdString());
     return true;
 }
 

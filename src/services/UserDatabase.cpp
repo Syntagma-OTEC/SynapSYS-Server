@@ -338,6 +338,9 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
 // ---------------------------------------------------------------------------
 
 bool UserDatabase::insertUser(const User &user) {
+    // Whatever happens below, the account is read again when next wanted.
+    const MemberWrite touched{ *this, static_cast<uint64_t>(user.userId()) };
+
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
@@ -612,12 +615,87 @@ int UserDatabase::countDmMessageMailbox(uint64_t toUserId) {
 }
 
 std::vector<User> UserDatabase::getUsers() {
+    // Ordered by id, as the roster has always had them.
+    const QHash<uint64_t, User> all = members();
+    std::vector<uint64_t> ids;
+    ids.reserve(static_cast<size_t>(all.size()));
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it) ids.push_back(it.key());
+    std::sort(ids.begin(), ids.end());
+
+    std::vector<User> users;
+    users.reserve(ids.size());
+    for (uint64_t id : ids) users.push_back(all.value(id));
+    return users;
+}
+
+QHash<uint64_t, User> UserDatabase::getUsersByIds(const QSet<uint64_t>& userIds) {
+    QHash<uint64_t, User> result;
+    if (userIds.isEmpty()) return result;
+
+    const QHash<uint64_t, User> all = members();
+    for (uint64_t id : userIds)
+        if (const auto it = all.constFind(id); it != all.constEnd()) result.insert(id, *it);
+    return result;
+}
+
+QHash<uint64_t, User> UserDatabase::members() {
+    // A few tries at a read nothing changed under; past that the database
+    // answers directly, which is never wrong, only slower.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        uint64_t generation = 0;
+        bool loaded = false;
+        QSet<uint64_t> stale;
+        {
+            std::lock_guard<std::mutex> lock(membersMutex_);
+            if (membersLoaded_ && membersStale_.isEmpty()) return members_;
+            generation = membersGeneration_;
+            loaded = membersLoaded_;
+            stale = membersStale_;
+        }
+
+        // Whole the first time, then only what changed.
+        const QHash<uint64_t, User> fresh = readMembers(loaded ? &stale : nullptr);
+
+        std::lock_guard<std::mutex> lock(membersMutex_);
+        if (generation != membersGeneration_) continue;
+
+        if (!loaded) {
+            members_ = fresh;
+            membersLoaded_ = true;
+        } else {
+            // One not read back is gone.
+            for (uint64_t id : stale) {
+                if (const auto it = fresh.constFind(id); it != fresh.constEnd()) members_.insert(id, *it);
+                else members_.remove(id);
+            }
+        }
+        membersStale_.clear();
+        return members_;
+    }
+
+    return readMembers(nullptr);
+}
+
+void UserDatabase::memberChanged(uint64_t userId) {
+    std::lock_guard<std::mutex> lock(membersMutex_);
+    ++membersGeneration_;
+    membersStale_.insert(userId);
+}
+
+QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
+    QHash<uint64_t, User> result;
+    if (only && only->isEmpty()) return result;
+
+    // Placeholders for the accounts asked for; none for every account.
+    QStringList placeholders;
+    if (only)
+        for (int i = 0; i < only->size(); ++i) placeholders << QStringLiteral(":id%1").arg(i);
+
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // The hash, not the image: this runs on every presence change for every
-    // user, and the LONGTEXT is what the hash exists to avoid reading.
-    query.prepare(R"SQL(
+    // The hash, not the image: the LONGTEXT is what the hash exists to avoid reading.
+    query.prepare(QStringLiteral(R"SQL(
         SELECT
             user_id,
             account_id,
@@ -629,16 +707,19 @@ std::vector<User> UserDatabase::getUsers() {
             custom_status,
             banner_hash
         FROM users
-        ORDER BY user_id ASC
-    )SQL");
+        %1
+    )SQL").arg(only ? QStringLiteral("WHERE user_id IN (%1)").arg(placeholders.join(QStringLiteral(", "))) : QString()));
 
-    std::vector<User> users;
-
-    if (!query.exec()) {
-        qWarning() << "getUsers failed:"
-                << query.lastError().text();
-        return users;
+    if (only) {
+        int index = 0;
+        for (uint64_t id : *only)
+            query.bindValue(QStringLiteral(":id%1").arg(index++), QVariant::fromValue<quint64>(id));
     }
+
+    // A failed read throws rather than coming back empty: kept, an empty
+    // answer would read as every account gone.
+    if (!query.exec())
+        throw std::runtime_error("reading accounts failed: " + query.lastError().text().toStdString());
 
     while (query.next()) {
         User user(
@@ -648,26 +729,19 @@ std::vector<User> UserDatabase::getUsers() {
             "",
             "",
             QString(),
-            QDateTime::fromString(
-                query.value("created_at").toString(),
-                Qt::ISODate
-            ),
+            QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
             query.value("is_active").toBool()
         );
 
-        user.setProfilePictureHash(
-            query.value("profile_picture_hash").toString()
-        );
-
+        user.setProfilePictureHash(query.value("profile_picture_hash").toString());
         user.setBio(openColumn(query, "bio"));
         user.setCustomStatus(openColumn(query, "custom_status"));
-
         user.setBannerHash(query.value("banner_hash").toString());
 
-        users.push_back(user);
+        result.insert(static_cast<uint64_t>(user.userId()), user);
     }
 
-    return users;
+    return result;
 }
 
 QHash<QString, QString> UserDatabase::getAvatarsByHash(
@@ -712,6 +786,9 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
 }
 
 bool UserDatabase::deactivateUser(const qint64 &userId) {
+    // Whatever happens below, the account is read again when next wanted.
+    const MemberWrite touched{ *this, static_cast<uint64_t>(userId) };
+
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
@@ -734,6 +811,9 @@ bool UserDatabase::deactivateUser(const qint64 &userId) {
 }
 
 bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
+    // Whatever happens below, the account is read again when next wanted.
+    const MemberWrite touched{ *this, static_cast<uint64_t>(userId) };
+
     auto guard = acquire();
     QSqlDatabase& db = guard.db();
     if (!beginTransaction(db, "deleteUser")) return false;
@@ -794,6 +874,9 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     const std::string &newProfilePic,
     bool skipPasswordVerification,
     const ProfileExtras &extras) {
+    // Whatever happens below, the account is read again when next wanted.
+    const MemberWrite touched{ *this, userId };
+
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
@@ -1239,6 +1322,9 @@ QString UserDatabase::getRecoveryKey(
 }
 
 bool UserDatabase::reactivateUser(qint64 userId) {
+    // Whatever happens below, the account is read again when next wanted.
+    const MemberWrite touched{ *this, static_cast<uint64_t>(userId) };
+
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
@@ -1337,89 +1423,6 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
     user.setLoginSalt(query.value("login_salt").toString());
 
     return user;
-}
-
-QHash<uint64_t, User> UserDatabase::getUsersByIds(
-    const QSet<uint64_t> &userIds) {
-    QHash<uint64_t, User> result;
-
-    if (userIds.isEmpty())
-        return result;
-
-    QStringList placeholders;
-    placeholders.reserve(userIds.size());
-
-    int index = 0;
-
-    for (uint64_t id: userIds) {
-        Q_UNUSED(id)
-        placeholders << QString(":id%1").arg(index++);
-    }
-
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(QString(R"SQL(
-        SELECT
-            user_id,
-            account_id,
-            username,
-            profile_picture_hash,
-            created_at,
-            is_active,
-            bio,
-            custom_status,
-            banner_hash
-        FROM users
-        WHERE user_id IN (%1)
-    )SQL").arg(placeholders.join(", ")));
-
-    index = 0;
-
-    for (uint64_t id: userIds) {
-        query.bindValue(
-            QString(":id%1").arg(index++),
-            QVariant::fromValue<quint64>(id)
-        );
-    }
-
-    if (!query.exec()) {
-        qWarning() << "getUsersByIds failed:"
-                << query.lastError().text();
-        return result;
-    }
-
-    while (query.next()) {
-        User user(
-            query.value("user_id").toLongLong(),
-            openColumn(query, "username"),
-            query.value("account_id").toString(),
-            "",
-            "",
-            QString(),
-            QDateTime::fromString(
-                query.value("created_at").toString(),
-                Qt::ISODate
-            ),
-            query.value("is_active").toBool()
-        );
-
-        user.setProfilePictureHash(
-            query.value("profile_picture_hash").toString()
-        );
-
-        user.setBio(openColumn(query, "bio"));
-        user.setCustomStatus(openColumn(query, "custom_status"));
-
-        user.setBannerHash(query.value("banner_hash").toString());
-
-        result.insert(
-            static_cast<uint64_t>(user.userId()),
-            user
-        );
-    }
-
-    return result;
 }
 
 // ---------------------------------------------------------------------------

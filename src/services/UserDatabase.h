@@ -229,8 +229,9 @@ namespace synapsys::services {
         /**
          * @brief Every account, for the roster.
          *
-         * Reads the avatar hash rather than the image: this runs on every
-         * presence change, for every user.
+         * From memory: the public fields of every account (name, avatar and
+         * banner hashes, bio, status, when it was made, whether it is active),
+         * read once and kept up as accounts change. Never a password or a key.
          *
          * @return All accounts, ordered by id.
          */
@@ -483,7 +484,10 @@ namespace synapsys::services {
         User getUserAnyStatus(uint64_t userId);
 
         /**
-         * @brief Loads several accounts at once, for resolving author names.
+         * @brief Several accounts at once, for resolving author names.
+         *
+         * From memory, as getUsers() keeps them.
+         *
          * @param userIds The accounts to load.
          * @return Account id to user, for those that exist.
          */
@@ -898,6 +902,39 @@ namespace synapsys::services {
          * the server running.
          */
         static constexpr int kAcquireTimeoutSeconds = 30;
+
+        /**
+         * @brief Every account's public fields, as kept in memory; see getUsers().
+         *
+         * Read whole the first time, then only the accounts changed since.
+         */
+        QHash<uint64_t, User> members();
+
+        /**
+         * @brief Reads accounts' public fields from the database.
+         * @param only The accounts to read, or nullptr for every one.
+         */
+        QHash<uint64_t, User> readMembers(const QSet<uint64_t>* only);
+
+        /** @brief An account's public fields were written, or it was removed: read it again when next wanted. */
+        void memberChanged(uint64_t userId);
+
+        /** @brief Calls memberChanged() on every way out of a write. */
+        struct MemberWrite {
+            UserDatabase& db;
+            uint64_t userId;
+            ~MemberWrite() { db.memberChanged(userId); }
+        };
+
+        /** @brief See members(): what is known, and which accounts changed since they were read. */
+        QHash<uint64_t, User> members_;
+        bool membersLoaded_ = false;
+        QSet<uint64_t> membersStale_;
+
+        /** @brief Moved on by every change, so a read that raced one is not kept. */
+        uint64_t membersGeneration_ = 0;
+
+        std::mutex membersMutex_;
 
         /**
          * @brief Ends the chains past their time, at startup.

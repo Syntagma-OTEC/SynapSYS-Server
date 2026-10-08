@@ -14,9 +14,6 @@
 using synapsys::controller::PresenceController;
 using namespace synapsys::model;
 
-std::string PresenceController::cachedJson = "";
-std::mutex PresenceController::cacheMtx;
-
 PresenceController::PresenceController(ServerContext& context, QObject* parent)
     : QObject(parent), context(context) {}
 
@@ -33,7 +30,7 @@ void PresenceController::userConnected(const User& user, model::SocketType socke
     // case: a departure and an arrival of the same account inside one
     // interval leave the roster as it was, and so does an invisible login.
     {
-        std::lock_guard<std::mutex> lock(cacheMtx);
+        std::lock_guard<std::mutex> lock(freshMutex_);
         freshSockets_.insert(socket);
     }
     QMetaObject::invokeMethod(this, "scheduleRoster", Qt::QueuedConnection);
@@ -95,67 +92,76 @@ QJsonObject PresenceController::rosterEntry(const User& user) const {
 }
 
 void PresenceController::broadcastActiveUsersOrThrow() {
-    QJsonArray activeUsersArray;
-    QJsonArray inactiveUsersArray;
-    std::set<uint64_t> shownOnline;
-
-    // Copied out under the lock and decorated after it: every entry asks the
-    // role service for its roles, and the accept thread and every connection
-    // ending need this mutex meanwhile. One entry per account, however many
-    // sessions it has: away only if every one of them is.
-    struct Live { User user; bool everySessionAway; };
-    std::vector<Live> live;
+    // Who is connected, one entry per account, copied out under the lock:
+    // away only if every one of its sessions is.
+    struct Live { Presence choice; bool everySessionAway; };
+    QHash<uint64_t, Live> live;
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         for (const auto& client : context.state.clients) {
             if (client.user.username().isEmpty() || !client.user.isActive()) continue;
-            const auto same = std::find_if(live.begin(), live.end(), [&client](const Live& l) {
-                return l.user.userId() == client.user.userId();
-            });
-            if (same == live.end()) live.push_back({ client.user, client.away });
-            else same->everySessionAway = same->everySessionAway && client.away;
+            const uint64_t id = static_cast<uint64_t>(client.user.userId());
+            auto it = live.find(id);
+            if (it == live.end()) live.insert(id, { client.user.presence(), client.away });
+            else it->everySessionAway = it->everySessionAway && client.away;
         }
     }
 
-    for (const Live& l : live) {
-        // Invisible is listed below with everyone who is not connected,
-        // exactly as they are: from the database, with nothing added.
-        const std::optional<Presence> shown = shownPresence(l.user.presence(), l.everySessionAway);
-        if (!shown) continue;
+    // Every account as the roster shows it, from memory. One shown online
+    // carries its presence; invisible is listed with everyone who is not
+    // connected, exactly as they are, with nothing added.
+    QJsonArray active, inactive, changed, removed;
+    QHash<uint64_t, QByteArray> current;
+    for (const User& user : context.userDatabase.getUsers()) {
+        const uint64_t id = static_cast<uint64_t>(user.userId());
+        QJsonObject entry = rosterEntry(user);
 
-        QJsonObject entry = rosterEntry(l.user);
-        entry["presence"] = presenceName(*shown);
-        activeUsersArray.append(entry);
-        shownOnline.insert(static_cast<uint64_t>(l.user.userId()));
+        std::optional<Presence> shown;
+        if (const auto l = live.constFind(id); l != live.constEnd()) shown = shownPresence(l->choice, l->everySessionAway);
+        if (shown) entry["presence"] = presenceName(*shown);
+        (shown ? active : inactive).append(entry);
+
+        // Compared as sent: an account whose entry reads the same is left out of the change.
+        QJsonObject delta = entry;
+        delta["online"] = shown.has_value();
+        const QByteArray bytes = QJsonDocument(delta).toJson(QJsonDocument::Compact);
+        if (lastSent_.value(id) != bytes) changed.append(delta);
+        current.insert(id, bytes);
     }
+    for (auto it = lastSent_.constBegin(); it != lastSent_.constEnd(); ++it)
+        if (!current.contains(it.key())) removed.append(QString::number(it.key()));
 
-    for (const auto& user : context.userDatabase.getUsers()) {
-        if (shownOnline.find(static_cast<uint64_t>(user.userId())) == shownOnline.end()) {
-            inactiveUsersArray.append(rosterEntry(user));
-        }
-    }
+    const bool anyChange = !changed.isEmpty() || !removed.isEmpty();
+    lastSent_ = std::move(current);
 
-    QJsonObject fullObj;
-    fullObj["activeUsers"]   = activeUsersArray;
-    fullObj["inactiveUsers"] = inactiveUsersArray;
-
-    std::string fullJson = QJsonDocument(fullObj).toJson(QJsonDocument::Compact).toStdString();
-
-    // Unchanged, it goes only to connections that have none yet.
-    std::set<SocketType> onlyTo;
-    bool unchanged = false;
+    // Taken last, once nothing above can fail: a connection waiting for its
+    // first roster is not dropped by a round that never went out.
+    std::set<SocketType> fresh;
     {
-        std::lock_guard<std::mutex> lock(cacheMtx);
-        unchanged = fullJson == cachedJson;
-        if (unchanged && freshSockets_.empty()) return;
-        if (unchanged) onlyTo = freshSockets_;
-        cachedJson = fullJson;
-        freshSockets_.clear();
+        std::lock_guard<std::mutex> lock(freshMutex_);
+        fresh.swap(freshSockets_);
+    }
+    if (!anyChange && fresh.empty()) return;
+
+    // Held by shared_ptr for the same reason broadcastPayload does: these are
+    // used after the lock is released, and a connection may end meanwhile.
+    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; bool fresh; };
+    std::vector<Target> targets;
+    {
+        std::lock_guard<std::mutex> lock(context.state.mutex);
+        for (const auto& client : context.state.clients) {
+            const bool isFresh = fresh.count(client.socket) > 0;
+            if (!isFresh && !anyChange) continue;
+            auto it = context.state.channels.find(client.socket);
+            if (it == context.state.channels.end() || !it->second || !it->second->usable()) continue;
+            targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()), isFresh });
+        }
     }
 
-    auto redact = [](const QJsonArray& arr) {
+    // Who may see account ids is a permission: everyone else's copy goes without them.
+    const auto redact = [](const QJsonArray& arr) {
         QJsonArray out;
-        for (const auto& v : arr) {
+        for (const QJsonValue& v : arr) {
             QJsonObject o = v.toObject();
             o.remove("accountId");
             out.append(o);
@@ -163,40 +169,30 @@ void PresenceController::broadcastActiveUsersOrThrow() {
         return out;
     };
 
-    QJsonObject redactedObj;
-    redactedObj["activeUsers"]   = redact(activeUsersArray);
-    redactedObj["inactiveUsers"] = redact(inactiveUsersArray);
+    // Each of the four serialised once, if anyone gets it, sealed for each recipient.
+    QByteArray wholeAdmin, wholeOther, deltaAdmin, deltaOther;
+    const auto whole = [&](bool admin) -> const QByteArray& {
+        QByteArray& json = admin ? wholeAdmin : wholeOther;
+        if (json.isEmpty())
+            json = QJsonDocument(QJsonObject{ {"activeUsers", admin ? active : redact(active)},
+                                              {"inactiveUsers", admin ? inactive : redact(inactive)} }).toJson(QJsonDocument::Compact);
+        return json;
+    };
+    const auto delta = [&](bool admin) -> const QByteArray& {
+        QByteArray& json = admin ? deltaAdmin : deltaOther;
+        if (json.isEmpty())
+            json = QJsonDocument(QJsonObject{ {"changed", admin ? changed : redact(changed)}, {"removed", removed} })
+                       .toJson(QJsonDocument::Compact);
+        return json;
+    };
 
-    // Held by shared_ptr for the same reason broadcastPayload does: these are
-    // used after the lock is released, and a connection may end meanwhile.
-    std::vector<std::pair<std::shared_ptr<model::ClientChannel>, uint64_t>> targets;
-    {
-        std::lock_guard<std::mutex> lock(context.state.mutex);
-        for (const auto& client : context.state.clients) {
-            if (unchanged && onlyTo.find(client.socket) == onlyTo.end()) continue;
-            auto it = context.state.channels.find(client.socket);
-            if (it == context.state.channels.end() || !it->second || !it->second->usable()) continue;
-            targets.emplace_back(it->second, static_cast<uint64_t>(client.user.userId()));
-        }
+    for (const Target& t : targets) {
+        if (!t.channel->layer) continue;
+        // Asked from memory, after the lock is dropped, like the entries above.
+        const bool admin = hasPermission(context.roles.serverPermissions(t.userId), ViewAccountIds);
+        if (t.fresh) t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_USER_LIST_UPDATE, 0, whole(admin));
+        else         t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_USER_LIST_DELTA, 0, delta(admin));
     }
-
-    // Live, from memory: who may see account ids is a permission. Asked after
-    // the lock is dropped, for the same reason as the entries above.
-    std::vector<std::shared_ptr<model::ClientChannel>> admins, others;
-    for (const auto& [channel, userId] : targets) {
-        if (hasPermission(context.roles.serverPermissions(userId), ViewAccountIds))
-            admins.push_back(channel);
-        else
-            others.push_back(channel);
-    }
-
-    // Each version serialised once, sealed for each recipient.
-    const QByteArray adminJson = QByteArray::fromStdString(fullJson);
-    const QByteArray otherJson = QJsonDocument(redactedObj).toJson(QJsonDocument::Compact);
-    for (auto& channel : admins)
-        if (channel->layer) channel->layer->sendSecureJson(channel->socket(), MAGIC_USER_LIST_UPDATE, 0, adminJson);
-    for (auto& channel : others)
-        if (channel->layer) channel->layer->sendSecureJson(channel->socket(), MAGIC_USER_LIST_UPDATE, 0, otherJson);
 }
 
 void PresenceController::refreshUserList() {
