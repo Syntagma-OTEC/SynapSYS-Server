@@ -161,6 +161,19 @@ namespace synapsys::controller {
     int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket = -1);
 
     /**
+     * @brief Ends the sessions one chain of resume tokens opened, telling each why.
+     *
+     * Counts as a revocation, as disconnectUserSessions() does. The chain
+     * itself is ended by whoever calls this, before calling it.
+     *
+     * @param ctx The server's shared state and services.
+     * @param chain The chain's id.
+     * @param reasonCode What each session is told.
+     * @return How many connections were ended.
+     */
+    int disconnectResumeChain(ServerContext& ctx, const QString& chain, const QString& reasonCode);
+
+    /**
      * @struct AccountDeletion
      * @brief What goes with an account besides the account itself.
      *

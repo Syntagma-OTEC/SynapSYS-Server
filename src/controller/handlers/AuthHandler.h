@@ -60,6 +60,17 @@ namespace synapsys::controller {
                          Client& client, SecureLayer* secureLayer);
 
         /**
+         * @brief Logs a device back in with a resume token instead of its password.
+         *
+         * Answered on MAGIC_LOGIN_RESPONSE as a login is, with the next token.
+         * One that is refused costs the address as a wrong password does; an
+         * old one used again ends its chain and every session it opened. See
+         * UserDatabase::resume().
+         */
+        bool handleResume(const std::string& message, SocketType clientSocket, const QString& peerIp,
+                          Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Consumes an invite code and creates an account.
          *
          * @param peerIp Used to rate-limit invite guessing per source address.
@@ -130,6 +141,27 @@ namespace synapsys::controller {
         void handleAvatarRequest(const std::string& message, SocketType clientSocket,
                                   SecureLayer* secureLayer);
     private:
+        /** @brief How a connection that proved its account goes on resuming it. */
+        struct Resuming {
+            QString chain;           ///< Its chain of resume tokens, or empty for none.
+            QString token;           ///< The token to hand it, or empty for none.
+            bool    started = false; ///< Whether this login started the chain.
+        };
+
+        /**
+         * @brief Answers a login that has proved its account and makes the connection that account.
+         *
+         * Registered only if nothing was revoked meanwhile, or if the account,
+         * and the chain it resumed, still stand once read again.
+         *
+         * @param storedUser The account, as read when it was proved.
+         * @param epoch The revocation epoch read before it was proved.
+         * @param resuming Its chain of resume tokens.
+         * @return true if the connection is now the account's.
+         */
+        bool completeLogin(User storedUser, uint64_t epoch, const Resuming& resuming,
+                           SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /**
          * @brief How many sessions an account has now.
          * @param userId The account.

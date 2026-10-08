@@ -57,7 +57,10 @@ UserDatabase::UserDatabase() {
 
     cipher_.emplace(FieldCipher::fromEnvironment());
 
-    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 16);
+    // A connection for every worker, and a few for the threads around them:
+    // only threads borrow connections, so more than that would sit unused.
+    const int workers = std::max(1, dotenv::config.get<int>("WORKER_THREADS", 16));
+    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", workers + 4);
 
     const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
     const auto user = dotenv::config.get<std::string>("USR_DB_USER", "localuser");
@@ -68,15 +71,15 @@ UserDatabase::UserDatabase() {
     if (poolSize <= 0)
         throw std::runtime_error("UserDatabase: DB_POOL_SIZE must be greater than zero");
 
-    // Warn when the pool is too small for MAX_CLIENTS. A restart brings every
-    // client back at once, and below one connection per sixteen of them that
-    // stops being survivable.
-    const int maxClients = dotenv::config.get<int>("MAX_CLIENTS", 200);
-    if (poolSize * 16 < maxClients) {
+    resumeDays_ = std::clamp(dotenv::config.get<int>("RESUME_DAYS", 30), 0, kMaxResumeDays);
+
+    // Warn when the workers outnumber the connections: some of them would
+    // wait for one while the rest of the server sits idle.
+    if (poolSize < workers) {
         qWarning().nospace()
-            << "UserDatabase: DB_POOL_SIZE is " << poolSize << " for MAX_CLIENTS "
-            << maxClients << ". Every request past the " << poolSize
-            << "th waits; consider at least " << (maxClients + 15) / 16 << ".";
+            << "UserDatabase: DB_POOL_SIZE is " << poolSize << " for " << workers
+            << " worker threads. Workers past the " << poolSize << "th wait for a connection; consider at least "
+            << workers + 4 << ".";
     }
 
     for (int i = 0; i < poolSize; ++i) {
@@ -231,6 +234,7 @@ bool UserDatabase::initializeDatabase() {
         }
 
     const bool ok = runMigrations(db);
+    if (ok) purgeExpiredResumeChains(db);
 
     QSqlQuery unlock(db);
     unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
@@ -2204,6 +2208,301 @@ bool UserDatabase::getDmMailboxPreference(uint64_t userId) {
         return true;
 
     return query.value(0).toInt() != 0;
+}
+
+// ---------------------------------------------------------------------------
+// Resume tokens
+// ---------------------------------------------------------------------------
+
+namespace {
+    using synapsys::auth::kResumeChainBytes;
+    using synapsys::auth::kResumeSecretBytes;
+
+    /**
+     * What the database keeps of a resume token's secret: a digest under its
+     * own domain, so the column is worth nothing as anything else. The secret
+     * is random and as long as a key, so no salt and no slow hash are needed.
+     */
+    QByteArray resumeDigest(const QByteArray& secret) {
+        static const QByteArray domain("SynapSYS-resume-v1", 19);   // with its terminating zero
+
+        unsigned char digest[32];
+        crypto_generichash_state state;
+        crypto_generichash_init(&state, nullptr, 0, sizeof(digest));
+        crypto_generichash_update(&state, reinterpret_cast<const unsigned char*>(domain.constData()),
+                                  static_cast<unsigned long long>(domain.size()));
+        crypto_generichash_update(&state, reinterpret_cast<const unsigned char*>(secret.constData()),
+                                  static_cast<unsigned long long>(secret.size()));
+        crypto_generichash_final(&state, digest, sizeof(digest));
+
+        return QByteArray(reinterpret_cast<const char*>(digest), sizeof(digest)).toHex();
+    }
+
+    /** Random bytes, as many as asked for. */
+    QByteArray randomBytes(int count) {
+        QByteArray bytes(count, Qt::Uninitialized);
+        randombytes_buf(bytes.data(), static_cast<size_t>(bytes.size()));
+        return bytes;
+    }
+
+    /** Whether a stored digest is the presented one, in time that does not depend on where they differ. */
+    bool sameDigest(const QByteArray& stored, const QByteArray& presented) {
+        return stored.size() == presented.size()
+            && sodium_memcmp(stored.constData(), presented.constData(), static_cast<size_t>(presented.size())) == 0;
+    }
+
+    /** Ends one chain on a connection that is in a transaction. */
+    bool deleteResumeChain(QSqlDatabase& db, const QString& chain) {
+        QSqlQuery query(db);
+        query.prepare("DELETE FROM resume_chains WHERE chain_id = :chain");
+        query.bindValue(":chain", chain);
+        if (query.exec()) return true;
+
+        qWarning() << "Ending a resume chain failed:" << query.lastError().text();
+        return false;
+    }
+} // namespace
+
+QString UserDatabase::startResumeChain(uint64_t userId, QString& chain) {
+    chain.clear();
+    if (!resumesEnabled() || userId == 0) return {};
+
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+
+    // Each statement on its own, outside a transaction. A locking read of the
+    // account's chains would hold a gap of the index until commit, and many
+    // logins at once would then deadlock on each other's inserts. The cap is
+    // kept the next time if two logins of one account cross here.
+
+    // The account's chains past their time go first.
+    QSqlQuery expired(db);
+    expired.prepare(R"SQL(
+        DELETE FROM resume_chains
+        WHERE user_id = :user_id
+          AND (used_at <= UTC_TIMESTAMP() - INTERVAL :idle DAY
+               OR created_at <= UTC_TIMESTAMP() - INTERVAL :lifetime DAY)
+    )SQL");
+    expired.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    expired.bindValue(":idle", resumeDays_);
+    expired.bindValue(":lifetime", kMaxResumeDays);
+    if (!expired.exec()) qWarning() << "Clearing an account's expired resume chains failed:" << expired.lastError().text();
+
+    // Then the least recently used, until the new one fits under the cap.
+    QSqlQuery standing(db);
+    standing.prepare(R"SQL(
+        SELECT chain_id
+        FROM resume_chains
+        WHERE user_id = :user_id
+        ORDER BY used_at DESC, chain_id
+    )SQL");
+    standing.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    QStringList surplus;
+    if (standing.exec()) {
+        for (int kept = 0; standing.next(); ++kept)
+            if (kept >= kMaxResumeChains - 1) surplus << standing.value(0).toString();
+    } else {
+        qWarning() << "Listing an account's resume chains failed:" << standing.lastError().text();
+    }
+    standing.finish();
+
+    for (const QString& old : surplus) deleteResumeChain(db, old);
+
+    // Tried twice: an insert can still lose a deadlock to another account's
+    // housekeeping, and a login is not worth failing over that.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const QString chainId = QString::fromLatin1(randomBytes(kResumeChainBytes).toHex());
+        QByteArray secret = randomBytes(kResumeSecretBytes);
+
+        QSqlQuery insert(db);
+        insert.prepare(R"SQL(
+            INSERT INTO resume_chains (chain_id, user_id, current_hash, created_at, used_at)
+            VALUES (:chain, :user_id, :digest, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+        )SQL");
+        insert.bindValue(":chain", chainId);
+        insert.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        insert.bindValue(":digest", QString::fromLatin1(resumeDigest(secret)));
+
+        if (insert.exec()) {
+            chain = chainId;
+            const QString token = chainId + QString::fromLatin1(secret.toHex());
+            synapsys::auth::detail::wipe(secret);
+            return token;
+        }
+
+        qWarning() << "Starting a resume chain failed:" << insert.lastError().text();
+        synapsys::auth::detail::wipe(secret);
+    }
+    return {};
+}
+
+UserDatabase::Resumption UserDatabase::resume(const QString& token) {
+    Resumption result;
+    if (!resumesEnabled() || !synapsys::auth::isResumeToken(token)) return result;
+
+    const QString chain = token.left(2 * kResumeChainBytes);
+    QByteArray secret = QByteArray::fromHex(token.mid(2 * kResumeChainBytes).toLatin1());
+    const QByteArray presented = resumeDigest(secret);
+    synapsys::auth::detail::wipe(secret);
+
+    // Until a verdict is reached, a failure is the database's, not the token's.
+    result.outcome = Resumption::Outcome::Unavailable;
+
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "resume")) return result;
+
+    // Locked to the end of the transaction: two uses of one chain at once
+    // are taken one after the other, and the second sees what the first did.
+    QSqlQuery query(db);
+    query.prepare(R"SQL(
+        SELECT user_id, current_hash, next_hash,
+               used_at > UTC_TIMESTAMP() - INTERVAL :idle DAY
+                   AND created_at > UTC_TIMESTAMP() - INTERVAL :lifetime DAY
+        FROM resume_chains
+        WHERE chain_id = :chain
+        FOR UPDATE
+    )SQL");
+    query.bindValue(":idle", resumeDays_);
+    query.bindValue(":lifetime", kMaxResumeDays);
+    query.bindValue(":chain", chain);
+
+    if (!query.exec()) {
+        qWarning() << "resume failed:" << query.lastError().text();
+        db.rollback();
+        return result;
+    }
+    if (!query.next()) {
+        db.rollback();
+        result.outcome = Resumption::Outcome::Refused;
+        return result;
+    }
+
+    const uint64_t userId   = query.value(0).toULongLong();
+    const QByteArray current = query.value(1).toString().toLatin1();
+    const QByteArray next    = query.value(2).toString().toLatin1();
+    const bool live          = query.value(3).toInt() == 1;
+    query.finish();
+
+    const bool isNext    = !next.isEmpty() && sameDigest(next, presented);
+    const bool isCurrent = sameDigest(current, presented);
+
+    // The chain's id with a secret it does not hold. Nobody has the id
+    // without having had one of its tokens, so this is an old token used
+    // again: by the device, or by someone holding a copy, and which one
+    // cannot be told. The chain ends, for both.
+    if (!isNext && !isCurrent) {
+        if (deleteResumeChain(db, chain) && commitTransaction(db, "resume")) {
+            result.outcome = Resumption::Outcome::Replayed;
+            result.userId  = userId;
+            result.chain   = chain;
+        } else {
+            db.rollback();
+        }
+        return result;
+    }
+
+    if (!live) {
+        if (deleteResumeChain(db, chain) && commitTransaction(db, "resume")) result.outcome = Resumption::Outcome::Refused;
+        else db.rollback();
+        return result;
+    }
+
+    QByteArray fresh = randomBytes(kResumeSecretBytes);
+    QSqlQuery update(db);
+    if (isNext) {
+        // The device has the last one handed out: it becomes the chain's
+        // own, and the one before it is good for nothing from now on.
+        update.prepare(R"SQL(
+            UPDATE resume_chains
+            SET current_hash = next_hash, next_hash = :fresh, used_at = UTC_TIMESTAMP()
+            WHERE chain_id = :chain
+        )SQL");
+    } else {
+        // The device never got the last one handed out, or never kept it:
+        // that one is replaced, and good for nothing from now on.
+        update.prepare(R"SQL(
+            UPDATE resume_chains
+            SET next_hash = :fresh, used_at = UTC_TIMESTAMP()
+            WHERE chain_id = :chain
+        )SQL");
+    }
+    update.bindValue(":fresh", QString::fromLatin1(resumeDigest(fresh)));
+    update.bindValue(":chain", chain);
+
+    if (!update.exec()) {
+        qWarning() << "resume failed:" << update.lastError().text();
+        db.rollback();
+        synapsys::auth::detail::wipe(fresh);
+        return result;
+    }
+    if (!commitTransaction(db, "resume")) {
+        synapsys::auth::detail::wipe(fresh);
+        return result;
+    }
+
+    result.outcome   = Resumption::Outcome::Resumed;
+    result.userId    = userId;
+    result.chain     = chain;
+    result.nextToken = chain + QString::fromLatin1(fresh.toHex());
+    synapsys::auth::detail::wipe(fresh);
+    return result;
+}
+
+bool UserDatabase::resumeChainStands(const QString& chain, uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        SELECT 1
+        FROM resume_chains
+        WHERE chain_id = :chain
+          AND user_id = :user_id
+        LIMIT 1
+    )SQL");
+    query.bindValue(":chain", chain);
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    // An error reads as ended: a login that cannot be confirmed does not stand.
+    return query.exec() && query.next();
+}
+
+void UserDatabase::endResumeChains(uint64_t userId, const QString& keep) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        DELETE FROM resume_chains
+        WHERE user_id = :user_id
+          AND chain_id <> :keep
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    query.bindValue(":keep", keep);
+
+    if (!query.exec()) qWarning() << "endResumeChains failed:" << query.lastError().text();
+}
+
+void UserDatabase::endResumeChain(const QString& chain) {
+    auto guard = acquire();
+    deleteResumeChain(guard.db(), chain);
+}
+
+void UserDatabase::purgeExpiredResumeChains(QSqlDatabase& db) {
+    QSqlQuery query(db);
+    if (!resumesEnabled()) {
+        // Off means no token works, so none is kept.
+        if (!query.exec("DELETE FROM resume_chains"))
+            qWarning() << "Clearing resume chains failed:" << query.lastError().text();
+        return;
+    }
+
+    query.prepare(R"SQL(
+        DELETE FROM resume_chains
+        WHERE used_at <= UTC_TIMESTAMP() - INTERVAL :idle DAY
+           OR created_at <= UTC_TIMESTAMP() - INTERVAL :lifetime DAY
+    )SQL");
+    query.bindValue(":idle", resumeDays_);
+    query.bindValue(":lifetime", kMaxResumeDays);
+    if (!query.exec()) qWarning() << "Clearing expired resume chains failed:" << query.lastError().text();
 }
 
 // ---------------------------------------------------------------------------

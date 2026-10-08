@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QSet>
 #include <QStringList>
+#include <map>
 #include <vector>
 #include <string>
 #include <memory>
@@ -927,9 +928,25 @@ namespace synapsys::services {
         void anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
     private:
-        /** @brief How many messages a thread holds, withdrawn ones and notices left out. */
-        template <typename Db>
-        int countThreadMessages(Db& db, uint64_t id);
+        /**
+         * @brief Adds to or takes from the message counts of the threads among some channels.
+         *
+         * A thread is a channel whose id is the thread's, so each count is
+         * the thread of that id, if there is one; a channel that is no
+         * thread matches nothing. Called after the write that changed the
+         * messages, never inside it: one pool lease at a time.
+         *
+         * @param deltas Channel id, as messages store it, to the change in its count.
+         */
+        void adjustThreadCounts(const std::map<std::string, int>& deltas);
+
+        /**
+         * @brief Counts every thread's messages afresh, withdrawn ones and notices left out.
+         *
+         * At startup, before anyone connects: whatever a count may have
+         * drifted by is set right once a run.
+         */
+        void recountThreadMessages();
 
         /** @brief Creates the indexes the queries here rely on, if they are not there yet. */
         void ensureIndexes();

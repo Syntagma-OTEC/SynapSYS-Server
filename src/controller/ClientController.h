@@ -225,8 +225,9 @@ private:
     /**
      * @brief Logs the client in, then announces it and pushes DM state.
      * @param messageStr Decrypted request body.
+     * @param resume true for MAGIC_LOGIN_RESUME, false for MAGIC_LOGIN.
      */
-    void handleLoginCommand(const std::string& messageStr);
+    void handleLoginCommand(const std::string& messageStr, bool resume);
 
     /**
      * @brief Applies a profile update, then rebroadcasts the roster so

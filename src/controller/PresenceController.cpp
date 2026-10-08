@@ -190,10 +190,13 @@ void PresenceController::broadcastActiveUsersOrThrow() {
             others.push_back(channel);
     }
 
+    // Each version serialised once, sealed for each recipient.
+    const QByteArray adminJson = QByteArray::fromStdString(fullJson);
+    const QByteArray otherJson = QJsonDocument(redactedObj).toJson(QJsonDocument::Compact);
     for (auto& channel : admins)
-        context.messageController.sendSecure(channel->socket(), channel->layer.get(), MAGIC_USER_LIST_UPDATE, 0, fullObj);
+        if (channel->layer) channel->layer->sendSecureJson(channel->socket(), MAGIC_USER_LIST_UPDATE, 0, adminJson);
     for (auto& channel : others)
-        context.messageController.sendSecure(channel->socket(), channel->layer.get(), MAGIC_USER_LIST_UPDATE, 0, redactedObj);
+        if (channel->layer) channel->layer->sendSecureJson(channel->socket(), MAGIC_USER_LIST_UPDATE, 0, otherJson);
 }
 
 void PresenceController::refreshUserList() {

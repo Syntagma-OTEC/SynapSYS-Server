@@ -207,6 +207,7 @@ bool ClientController::consumeHandshake() {
 quint32 ClientController::responseMagicFor(quint32 requestMagic) {
     switch (requestMagic) {
         case MAGIC_LOGIN:                   return MAGIC_LOGIN_RESPONSE;
+        case MAGIC_LOGIN_RESUME:            return MAGIC_LOGIN_RESPONSE;
         case MAGIC_LOGIN_SALT:              return MAGIC_LOGIN_SALT_RESPONSE;
         case MAGIC_REGISTER:                return MAGIC_REGISTER_RESPONSE;
         case MAGIC_UPDATE:
@@ -317,6 +318,7 @@ bool ClientController::allowedBeforeLogin(quint32 magic) {
         case MAGIC_SERVER_INFO_REQUEST:
         case MAGIC_LOGIN_SALT:
         case MAGIC_LOGIN:
+        case MAGIC_LOGIN_RESUME:
         case MAGIC_REGISTER:
         case MAGIC_RECOVERY_REQUEST:
         case MAGIC_RECOVERY_VERIFY:
@@ -349,7 +351,8 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
 
-        // A channel id; a presence.
+        // A resume token; a channel id; a presence.
+        case MAGIC_LOGIN_RESUME:
         case MAGIC_TYPING_START:
         case MAGIC_TYPING_STOP:
         case MAGIC_PRESENCE_SET:
@@ -671,7 +674,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
 
     switch (magic) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
-        case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;
+        case MAGIC_LOGIN:                  handleLoginCommand(messageStr, false);                                                break;
+        case MAGIC_LOGIN_RESUME:           handleLoginCommand(messageStr, true);                                                 break;
         case MAGIC_LOGIN_SALT:             auth_.handleLoginSalt(messageStr, socket, peerIp, secureLayer.get());                 break;
         case MAGIC_SERVER_INFO_REQUEST:    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);                    break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
@@ -802,13 +806,14 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     return true;
 }
 
-void ClientController::handleLoginCommand(const std::string& messageStr) {
+void ClientController::handleLoginCommand(const std::string& messageStr, bool resume) {
     // The answer to a login that succeeds carries the account, the channel
     // tree and what follows it from the same handler, which is more than the
     // pre-login cap allows. So the attempt runs under the logged-in one, and
     // is put back if it fails, when all that was sent is a short refusal.
     outbound_->setLoggedIn(true);
-    const bool loggedIn = auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
+    const bool loggedIn = resume ? auth_.handleResume(messageStr, socket, peerIp, client, secureLayer.get())
+                                 : auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
 
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
     outbound_->setLoggedIn(loggedIn_.load(std::memory_order_relaxed));

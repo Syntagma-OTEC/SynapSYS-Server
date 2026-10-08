@@ -918,21 +918,29 @@ void ConsoleController::showFingerprint() {
         + network::identityFingerprint(ctx_.services.identity.publicKeyBytes()).toStdString());
 }
 
-void ConsoleController::listLockouts() {
-    const std::pair<const char*, services::RateLimiter*> limiters[] = {
-        { "login",     &ctx_.services.loginLimiter },
-        { "login-ip",  &ctx_.services.loginIpLimiter },
-        { "invite-ip", &ctx_.services.inviteLimiter },
-        { "prekey",    &ctx_.services.prekeyLimiter },
-        { "recovery",  &ctx_.services.recoveryLimiter },
-        { "upload",    &ctx_.services.uploadLimiter },
-        { "gif",       &ctx_.services.gifLimiter },
-        { "chat",      &ctx_.services.chatLimiter },
-        { "typing",    &ctx_.services.typingLimiter },
-    };
+namespace {
+    /** @brief Every rate limiter, by the name the console shows it under. */
+    std::vector<std::pair<const char*, services::RateLimiter*>> everyLimiter(model::ServerServices& s) {
+        return {
+            { "login",     &s.loginLimiter },
+            { "login-ip",  &s.loginIpLimiter },
+            { "invite-ip", &s.inviteLimiter },
+            { "prekey",    &s.prekeyLimiter },
+            { "recovery",  &s.recoveryLimiter },
+            { "upload",    &s.uploadLimiter },
+            { "gif",       &s.gifLimiter },
+            { "chat",      &s.chatLimiter },
+            { "typing",    &s.typingLimiter },
+            { "query",     &s.queryLimiter },
+            { "search",    &s.searchLimiter },
+            { "transfer",  &s.transferLimiter },
+        };
+    }
+}
 
+void ConsoleController::listLockouts() {
     int total = 0;
-    for (const auto& [name, limiter] : limiters) {
+    for (const auto& [name, limiter] : everyLimiter(ctx_.services)) {
         for (const auto& [key, secs] : limiter->lockouts()) {
             ++total;
             // Screen only: a key is an address or a name, and SECURITY.md
@@ -948,17 +956,23 @@ void ConsoleController::unlockKey(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /unlock <username|address>"); return; }
     const QString key = args.first();
 
+    // Every form the key takes: the name as typed, and in lowercase as the
+    // login limiter keys names; an address, and the login salt's key for it;
+    // and for an account, its id and the keys made from it, which is what
+    // most limiters count by.
+    QStringList keys{ key, key.toLower(), QStringLiteral("salt:") + key };
+    const model::User user = ctx_.userDatabase.getUser(qint64(0), key.toStdString());
+    if (user.userId() != 0) {
+        const QString id = QString::number(user.userId());
+        keys << id;
+        for (const char* prefix : { "dm:", "docs:", "lists:", "events:", "presence:", "session:", "target:" })
+            keys << QLatin1String(prefix) + id;
+    }
+
     // Every limiter: the operator knows who is locked out, not which limiter
     // did it, and clearing a key a limiter never held is a no-op.
-    for (services::RateLimiter* limiter : { &ctx_.services.loginLimiter, &ctx_.services.loginIpLimiter,
-                                            &ctx_.services.inviteLimiter, &ctx_.services.prekeyLimiter,
-                                            &ctx_.services.recoveryLimiter, &ctx_.services.uploadLimiter,
-                                            &ctx_.services.gifLimiter, &ctx_.services.chatLimiter,
-                                            &ctx_.services.typingLimiter }) {
-        limiter->recordSuccess(key);
-        // The login limiter keys names in lowercase, as the database compares them.
-        limiter->recordSuccess(key.toLower());
-    }
+    for (const auto& [name, limiter] : everyLimiter(ctx_.services))
+        for (const QString& k : std::as_const(keys)) limiter->recordSuccess(k);
 
     log("[INFO] Cleared " + key.toStdString() + " from every rate limiter");
 }

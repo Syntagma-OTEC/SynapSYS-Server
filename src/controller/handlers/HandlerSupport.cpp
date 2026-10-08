@@ -122,35 +122,65 @@ namespace synapsys::controller {
         return revocations;
     }
 
-    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket) {
-        // Collected under the lock, told and shut outside it: sendSecure blocks
-        // on a blocking socket, and the accept thread needs this mutex.
-        std::vector<std::shared_ptr<model::ClientChannel>> targets;
-        {
-            std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            // Before anything else, so a login checking its password right
-            // now finds out when it comes to register.
-            ++revocations;
+    namespace {
+        /**
+         * Ends every session @p ends picks out, telling each why. Collected
+         * under the lock, told and shut outside it: sendSecure blocks on a
+         * blocking socket, and the accept thread needs this mutex.
+         */
+        template <typename Pick>
+        int endSessions(ServerContext& ctx, const QString& reasonCode, Pick ends) {
+            std::vector<std::shared_ptr<model::ClientChannel>> targets;
+            {
+                std::lock_guard<std::mutex> lock(ctx.state.mutex);
+                // Before anything else, so a login checking its password right
+                // now finds out when it comes to register.
+                ++revocations;
 
-            for (auto it = ctx.state.clients.begin(); it != ctx.state.clients.end();) {
-                if (static_cast<uint64_t>(it->user.userId()) != userId || it->socket == exceptSocket) {
-                    ++it;
-                    continue;
+                for (auto it = ctx.state.clients.begin(); it != ctx.state.clients.end();) {
+                    if (!ends(*it)) {
+                        ++it;
+                        continue;
+                    }
+
+                    auto ch = ctx.state.channels.find(it->socket);
+                    if (ch != ctx.state.channels.end()) targets.push_back(ch->second);
+                    it = ctx.state.clients.erase(it);
                 }
-
-                auto ch = ctx.state.channels.find(it->socket);
-                if (ch != ctx.state.channels.end()) targets.push_back(ch->second);
-                it = ctx.state.clients.erase(it);
             }
+
+            for (const auto& target : targets) {
+                if (!target || target->socket() < 0) continue;
+                if (target->layer)
+                    target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, {{"error", reasonCode}});
+                ::shutdown(target->socket(), SHUT_RDWR);
+            }
+            return static_cast<int>(targets.size());
+        }
+    }
+
+    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket) {
+        // The session left alone keeps its chain of resume tokens too.
+        QString keptChain;
+        if (exceptSocket >= 0) {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& c : ctx.state.clients)
+                if (c.socket == exceptSocket) keptChain = c.resumeChain;
         }
 
-        for (const auto& target : targets) {
-            if (!target || target->socket() < 0) continue;
-            if (target->layer)
-                target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, {{"error", reasonCode}});
-            ::shutdown(target->socket(), SHUT_RDWR);
-        }
-        return static_cast<int>(targets.size());
+        // The account's chains end before the revocation is counted. A resume
+        // that checked its token before this finds its chain gone when it
+        // comes to register; one that registered before it is ended below.
+        ctx.userDatabase.endResumeChains(userId, keptChain);
+
+        return endSessions(ctx, reasonCode, [userId, exceptSocket](const model::Client& c) {
+            return static_cast<uint64_t>(c.user.userId()) == userId && c.socket != exceptSocket;
+        });
+    }
+
+    int disconnectResumeChain(ServerContext& ctx, const QString& chain, const QString& reasonCode) {
+        if (chain.isEmpty()) return 0;
+        return endSessions(ctx, reasonCode, [&chain](const model::Client& c) { return c.resumeChain == chain; });
     }
 
     bool deleteAccount(ServerContext& ctx, const model::User& user, const AccountDeletion& options,

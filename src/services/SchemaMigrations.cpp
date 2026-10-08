@@ -325,11 +325,39 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                21,
+                "resume tokens",
+                {
+                    // A device's chain of resume tokens: what logs it back in
+                    // without its password. Only digests of the secrets, never
+                    // the secrets. The next one is kept apart until the device
+                    // uses it, so an answer lost on the way costs nothing.
+                    // Times are UTC.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS resume_chains (
+                            chain_id      CHAR(32)        CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                            user_id       BIGINT UNSIGNED NOT NULL,
+                            current_hash  CHAR(64)        CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                            next_hash     CHAR(64)        CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+                            created_at    DATETIME        NOT NULL,
+                            used_at       DATETIME        NOT NULL,
+                            PRIMARY KEY (chain_id),
+                            KEY idx_resume_chains_user (user_id, used_at),
+                            CONSTRAINT fk_resume_chains_user FOREIGN KEY (user_id)
+                                REFERENCES users (user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=ascii
+                          COLLATE=ascii_bin
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     21,
+            //     22,
             //     "short description",
             //     {
             //         R"SQL(

@@ -12,9 +12,41 @@
 #include <QPair>
 #include <QVector>
 
+#include <unordered_set>
+
 namespace synapsys::controller {
 
 namespace {
+    /**
+     * @brief Sends a frame to every session one account has open.
+     *
+     * Looked up under the lock, sent outside it: a send can block on a slow
+     * peer, and holding state.mutex across it wedges the accept thread. Each
+     * whole channel is kept, so a connection ending mid-send cannot have its
+     * descriptor reissued underneath the send.
+     *
+     * @return Whether at least one session took it.
+     */
+    bool deliverToSessions(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& payload) {
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            std::unordered_set<SocketType> seen;
+            for (const auto& c : ctx.state.clients) {
+                if (static_cast<uint64_t>(c.user.userId()) != userId || !seen.insert(c.socket).second) continue;
+                auto it = ctx.state.channels.find(c.socket);
+                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
+            }
+        }
+
+        // Serialised once, sealed for each.
+        const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+        bool delivered = false;
+        for (const auto& target : targets)
+            delivered = target->layer->sendSecureJson(target->socket(), magic, 0, json) || delivered;
+        return delivered;
+    }
+
     /** @brief Most one-time prekeys one upload may carry. */
     constexpr int kMaxOpksPerUpload = 100;
 
@@ -338,28 +370,9 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     relayPayload["prevChain"]  = QString::number(prevChain);
     relayPayload["msgNum"]     = QString::number(msgNum);
 
-    // Looked up under the lock, sent outside it. sendSecure blocks on a
-    // blocking socket, and holding state.mutex across it wedges the accept
-    // thread, which needs the same mutex.
-    // The whole channel: it keeps the descriptor open as well as the layer
-    // alive, so the connection ending mid-send cannot reissue it underneath us.
-    std::shared_ptr<model::ClientChannel> target;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
-            auto it = ctx.state.channels.find(c.socket);
-            if (it == ctx.state.channels.end()) break;
-            target = it->second;
-            break;
-        }
-    }
-
-    bool delivered = false;
-    if (target && target->usable()) {
-        target->layer->sendSecure(target->socket(), MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
-        delivered = true;
-    }
+    // To every session the recipient has open: each keeps its own copy of
+    // the conversation, and one left out would fall behind for good.
+    const bool delivered = deliverToSessions(ctx, toUserId, MAGIC_DM_MESSAGE_RECEIVE, relayPayload);
 
     if (!delivered) {
         if (ctx.userDatabase.getDmMailboxPreference(toUserId)) {
@@ -436,24 +449,8 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
                                       const QString& kind, quint32 liveMagic,
                                       const QJsonObject& relayPayload)
 {
-    // Same as the message path: look up here, send outside the lock.
-    std::shared_ptr<model::ClientChannel> target;
-    {
-        std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients) {
-            if (static_cast<uint64_t>(c.user.userId()) != toUserId) continue;
-            auto it = ctx.state.channels.find(c.socket);
-            if (it == ctx.state.channels.end()) break;
-            target = it->second;
-            break;
-        }
-    }
-
-    bool delivered = false;
-    if (target && target->usable()) {
-        target->layer->sendSecure(target->socket(), liveMagic, 0, relayPayload);
-        delivered = true;
-    }
+    // Same as the message path: every session the recipient has open.
+    const bool delivered = deliverToSessions(ctx, toUserId, liveMagic, relayPayload);
     if (!delivered && !ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload)) {
         qWarning() << "Could not hold a DM" << kind << "for" << toUserId << "from" << fromUserId;
     }

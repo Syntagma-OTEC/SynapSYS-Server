@@ -81,6 +81,28 @@ namespace synapsys::auth {
         return true;
     }
 
+    /** @brief Bytes naming a device's chain of resume tokens; sent as twice as many hex characters. */
+    constexpr int kResumeChainBytes = 16;
+
+    /** @brief Bytes of a resume token's secret; sent as twice as many hex characters. */
+    constexpr int kResumeSecretBytes = 32;
+
+    /**
+     * @brief Whether @p text is shaped like a resume token: 96 lowercase hex characters.
+     *
+     * A resume token logs a device back in without its password, once: each
+     * use hands back the next. The first 32 characters name the device's
+     * chain of tokens, the other 64 are the secret.
+     *
+     * @param text The token as sent.
+     */
+    inline bool isResumeToken(const QString& text) {
+        if (text.size() != 2 * (kResumeChainBytes + kResumeSecretBytes)) return false;
+        for (const QChar c : text)
+            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
+        return true;
+    }
+
     /** @return A fresh random login salt, as lowercase hex. */
     inline QString newLoginSalt() {
         if (sodium_init() < 0) throw std::runtime_error("libsodium init failed");

@@ -260,19 +260,28 @@ namespace synapsys::services {
         /** @brief Reads the tables into memory. Caller holds the write lock. */
         void load();
 
-        /** @brief Gives every non-builtin role a dense position from 1 up, in its current order. Caller holds the write lock. */
+        /**
+         * @brief Gives every non-builtin role a dense position from 1 up, in its current order.
+         *
+         * What moved is written in one transaction: one commit, not one per
+         * role. Caller holds the write lock.
+         */
         QString renumberLocked();
 
-        /** @brief Writes one role's position. */
-        bool storePosition(quint64 id, int position);
-
-        /** @brief Key for the overwrite map. */
-        static QString targetKey(uint64_t targetId, bool category) {
-            return (category ? QStringLiteral("c") : QStringLiteral("h")) + QString::number(targetId);
+        /**
+         * @brief Key for the overwrite map: the id, and one bit for a category.
+         *
+         * Ids are snowflakes below 2^63, so the shift loses nothing.
+         */
+        static quint64 targetKey(uint64_t targetId, bool category) {
+            return (static_cast<quint64>(targetId) << 1) | (category ? 1u : 0u);
         }
 
-        /** @brief Every role sorted highest first. Caller holds a lock. */
-        QVector<model::RoleDef> sortedLocked() const;
+        /** @brief Every role sorted highest first: kept, not sorted per call. Caller holds a lock. */
+        const QVector<model::RoleDef>& sortedLocked() const { return sorted_; }
+
+        /** @brief Sorts the roles again, after any change to them. Caller holds the write lock. */
+        void resortLocked();
 
         /**
          * @brief Whether @p userId is the owner. Caller holds a lock.
@@ -288,8 +297,9 @@ namespace synapsys::services {
         UserDatabase& db_;
         mutable std::shared_mutex mutex_;
         QHash<quint64, model::RoleDef>          roles_;
+        QVector<model::RoleDef>                 sorted_;     ///< roles_, highest first: every permission check reads it.
         QHash<uint64_t, QVector<quint64>>       userRoles_;
-        QHash<QString, QVector<model::Overwrite>> overwrites_;
+        QHash<quint64, QVector<model::Overwrite>> overwrites_;
         uint64_t owner_ = 0;
     };
 

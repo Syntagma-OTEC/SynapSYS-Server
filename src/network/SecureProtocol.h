@@ -43,11 +43,12 @@
 #define MAGIC_SERVER_INFO               0x10000001  // server -> client, {identityKey, signature, serverName, icon}
 
 // --- Auth (0x01) ------------------------------------------------------------
-#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password}; see LoginCredential.h
+#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password, resume}; see LoginCredential.h
 #define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client
 #define MAGIC_LOGOUT                    0x00010002  // client -> server
 #define MAGIC_LOGIN_SALT                0x00010003  // client -> server, before login: {username}
 #define MAGIC_LOGIN_SALT_RESPONSE       0x10010003  // server -> client, {salt}; a name nobody has gets a salt too
+#define MAGIC_LOGIN_RESUME              0x00010004  // client -> server, {token}: logs back in with a resume token; answered by MAGIC_LOGIN_RESPONSE
 
 // --- Registration (0x02) -----------------------------------------------------
 #define MAGIC_REGISTER                  0x00020001  // client -> server

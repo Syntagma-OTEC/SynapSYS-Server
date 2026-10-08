@@ -659,6 +659,70 @@ namespace synapsys::services {
          */
         bool setPresence(uint64_t userId, model::Presence presence);
 
+        /** @brief What came of presenting a resume token. */
+        struct Resumption {
+            /** @brief The verdict. */
+            enum class Outcome {
+                Resumed,   ///< The token was good: the account and the next token are filled in.
+                Refused,   ///< No such chain, an expired one, or resuming is off.
+                Replayed,  ///< A chain's secret that is no longer its own: the chain is ended.
+                Unavailable ///< The database failed: nothing was decided, and asking again may work.
+            };
+
+            Outcome  outcome = Outcome::Refused; ///< The verdict.
+            uint64_t userId  = 0;                ///< The account, unless Refused.
+            QString  chain;                      ///< The chain, unless Refused.
+            QString  nextToken;                  ///< What the device resumes with next time, when Resumed.
+        };
+
+        /** @return Whether resume tokens are handed out and taken; RESUME_DAYS of 0 turns them off. */
+        bool resumesEnabled() const { return resumeDays_ > 0; }
+
+        /**
+         * @brief Starts a device's chain of resume tokens, after a password login.
+         *
+         * The account's expired chains go, and its oldest ones while it has
+         * kMaxResumeChains or more.
+         *
+         * @param userId The account that logged in.
+         * @param chain Set to the new chain's id.
+         * @return The first token, or an empty string when resuming is off or the write failed.
+         */
+        QString startResumeChain(uint64_t userId, QString& chain);
+
+        /**
+         * @brief Checks a resume token and hands out the next one.
+         *
+         * Each token works until the device has used the one after it. A
+         * secret the chain no longer holds ends the chain: either the device
+         * or someone with a copy of its token used it before, and which one
+         * cannot be told.
+         *
+         * @param token The token as sent, already shaped by isResumeToken().
+         * @return The verdict.
+         */
+        Resumption resume(const QString& token);
+
+        /**
+         * @brief Whether a chain still stands for an account.
+         * @param chain The chain's id.
+         * @param userId The account it must belong to.
+         */
+        bool resumeChainStands(const QString& chain, uint64_t userId);
+
+        /**
+         * @brief Ends an account's chains of resume tokens.
+         * @param userId The account.
+         * @param keep A chain to leave standing, or empty for none.
+         */
+        void endResumeChains(uint64_t userId, const QString& keep = {});
+
+        /**
+         * @brief Ends one chain of resume tokens.
+         * @param chain The chain's id.
+         */
+        void endResumeChain(const QString& chain);
+
         /**
          * @brief Sets whether messages are held while a user is offline.
          * @param userId The account to change.
@@ -834,6 +898,25 @@ namespace synapsys::services {
          * the server running.
          */
         static constexpr int kAcquireTimeoutSeconds = 30;
+
+        /**
+         * @brief Ends the chains past their time, at startup.
+         * @param db The connection the migrations ran on.
+         */
+        void purgeExpiredResumeChains(QSqlDatabase& db);
+
+        /**
+         * @brief Days a chain of resume tokens stands unused, from RESUME_DAYS.
+         *
+         * 30 by default, at most kMaxResumeDays; 0 turns resuming off.
+         */
+        int resumeDays_ = 30;
+
+        /** @brief Days a chain stands at most, used or not: then the password is asked again. */
+        static constexpr int kMaxResumeDays = 90;
+
+        /** @brief Chains one account may hold: one per device it stays logged in on. */
+        static constexpr int kMaxResumeChains = 10;
 
         /** @brief Most held control messages for one recipient. */
         static constexpr int kMaxDmControlPerUser = 2000;

@@ -36,7 +36,8 @@ Server::~Server() {
 }
 
 int Server::run(QCoreApplication& app) {
-    maxClients_ = dotenv::config.get<int>("MAX_CLIENTS", 200);
+    // Connections, not members: room for about 500 members on two devices each.
+    maxClients_ = dotenv::config.get<int>("MAX_CLIENTS", 1000);
     if (maxClients_ <= 0) {
         std::cerr << "FATAL: MAX_CLIENTS must be greater than zero (got " << maxClients_ << ")\n";
         return -1;

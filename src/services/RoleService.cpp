@@ -77,19 +77,20 @@ void RoleService::load() {
         if (!roles_.contains(w.roleId)) continue;
         overwrites_[targetKey(q.value(0).toULongLong(), q.value(1).toInt() == 1)].append(w);
     }
+
+    resortLocked();
 }
 
 // --- Reads ---
 
-QVector<RoleDef> RoleService::sortedLocked() const {
-    QVector<RoleDef> out;
-    out.reserve(roles_.size());
-    for (const RoleDef& r : roles_) out.append(r);
-    std::sort(out.begin(), out.end(), [](const RoleDef& a, const RoleDef& b) {
+void RoleService::resortLocked() {
+    sorted_.clear();
+    sorted_.reserve(roles_.size());
+    for (const RoleDef& r : roles_) sorted_.append(r);
+    std::sort(sorted_.begin(), sorted_.end(), [](const RoleDef& a, const RoleDef& b) {
         if (a.position != b.position) return a.position > b.position;
         return a.id < b.id;
     });
-    return out;
 }
 
 QVector<RoleDef> RoleService::roles() const {
@@ -152,7 +153,7 @@ RoleDef RoleService::topRole(uint64_t userId) const {
 
 bool RoleService::canTarget(uint64_t actorId, uint64_t targetId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    const auto sorted = sortedLocked();
+    const auto& sorted = sortedLocked();
     return model::canTarget(model::topPosition(sorted, userRoles_.value(actorId), ownsLocked(actorId)), ownsLocked(actorId),
                             model::topPosition(sorted, userRoles_.value(targetId), ownsLocked(targetId)), ownsLocked(targetId));
 }
@@ -166,9 +167,9 @@ QVector<RoleService::RoleOverwrite> RoleService::overwritesForRole(quint64 roleI
     std::shared_lock<std::shared_mutex> lock(mutex_);
     QVector<RoleOverwrite> out;
     for (auto it = overwrites_.constBegin(); it != overwrites_.constEnd(); ++it) {
-        // The key is targetKey()'s: "c" or "h" and the id.
-        const bool category = it.key().startsWith(QLatin1Char('c'));
-        const uint64_t target = it.key().mid(1).toULongLong();
+        // The key is targetKey()'s: the id, and a low bit for a category.
+        const bool category = (it.key() & 1u) != 0;
+        const uint64_t target = static_cast<uint64_t>(it.key() >> 1);
         for (const Overwrite& w : *it)
             if (w.roleId == roleId) out.append({ target, category, w });
     }
@@ -189,15 +190,6 @@ QJsonArray RoleService::overwritesJson(uint64_t targetId, bool category) const {
 
 // --- Writes ---
 
-bool RoleService::storePosition(quint64 id, int position) {
-    auto guard = db_.acquire();
-    QSqlQuery q(guard.db());
-    q.prepare(QStringLiteral("UPDATE roles SET position = :p WHERE role_id = :id"));
-    q.bindValue(":p", position);
-    q.bindValue(":id", u64(id));
-    return q.exec();
-}
-
 QString RoleService::renumberLocked() {
     // Dense from 1, in the order they already have; the builtins keep theirs.
     QVector<RoleDef*> ordered;
@@ -209,11 +201,37 @@ QString RoleService::renumberLocked() {
         return a->id < b->id;
     });
 
-    int position = 1;
-    for (RoleDef* r : ordered) {
-        if (r->position != position && !storePosition(r->id, position)) return QStringLiteral("SERVER_ERROR");
-        r->position = position++;
+    QVector<QPair<RoleDef*, int>> moved;
+    for (int i = 0; i < ordered.size(); ++i)
+        if (ordered[i]->position != i + 1) moved.append({ ordered[i], i + 1 });
+
+    // All of it or none: memory changes only once the commit has.
+    if (!moved.isEmpty()) {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        const auto failed = [&] {
+            db.rollback();
+            resortLocked();
+            return QStringLiteral("SERVER_ERROR");
+        };
+        if (!db.transaction()) return failed();
+
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("UPDATE roles SET position = :p WHERE role_id = :id"));
+        for (const auto& [role, position] : moved) {
+            q.bindValue(":p", position);
+            q.bindValue(":id", u64(role->id));
+            if (!q.exec()) {
+                qWarning() << "renumbering roles failed:" << q.lastError().text();
+                return failed();
+            }
+        }
+        if (!db.commit()) return failed();
+
+        for (const auto& [role, position] : moved) role->position = position;
     }
+
+    resortLocked();
     return {};
 }
 
@@ -371,6 +389,7 @@ QString RoleService::updateRole(const RoleDef& def) {
     }
 
     *it = r;
+    resortLocked();
     return {};
 }
 

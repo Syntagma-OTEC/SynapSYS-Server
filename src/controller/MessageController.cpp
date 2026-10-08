@@ -688,13 +688,16 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
         }
     }
 
+    // The same bytes for everyone: serialised once, sealed for each.
+    const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+
     // Who may see it is decided after the lock is dropped. It is a permission
     // check per recipient, and the accept thread and every connection ending
     // need this mutex in the meantime.
     for (const Target& t : targets) {
         if (wanted && !wanted(t.userId)) continue;
         const auto& channel = t.channel;
-        if (!sendSecure(channel->socket(), channel->layer.get(), magic, 0, payload)) {
+        if (!channel->layer || !channel->layer->sendSecureJson(channel->socket(), magic, 0, json)) {
             std::cerr << "Failed sending message to socket " << channel->socket() << std::endl;
         }
     }
@@ -1512,8 +1515,14 @@ std::vector<lists::ItemInfo> MessageController::listItems(uint64_t channelId, ui
     std::vector<uint64_t> threads;
     for (const auto& r : records)
         if (r.info.threadId != 0) threads.push_back(r.info.threadId);
+    // A page of threads at a time: one lookup takes at most that many, and a list has more items.
     QHash<uint64_t, int> comments;
-    for (const model::Thread& t : msgDb.threadsByIds(channelId, threads)) comments.insert(t.id, t.messageCount);
+    for (size_t from = 0; from < threads.size(); from += model::kThreadPageSize) {
+        const auto first = threads.begin() + static_cast<std::ptrdiff_t>(from);
+        const auto last = threads.begin() + static_cast<std::ptrdiff_t>(std::min(threads.size(), from + model::kThreadPageSize));
+        for (const model::Thread& t : msgDb.threadsByIds(channelId, std::vector<uint64_t>(first, last)))
+            comments.insert(t.id, t.messageCount);
+    }
 
     std::vector<lists::ItemInfo> items;
     items.reserve(records.size());
