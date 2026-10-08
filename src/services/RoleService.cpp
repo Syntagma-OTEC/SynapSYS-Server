@@ -21,7 +21,7 @@ namespace {
 }
 
 RoleService::RoleService(UserDatabase& db) : db_(db) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     load();
 }
 
@@ -239,7 +239,7 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
     if (!validName(def.name)) return QStringLiteral("INVALID_NAME");
     if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
 
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
 
     // Every permission check walks the whole table, and every change is sent
     // to everyone: a server does not need hundreds of roles.
@@ -282,7 +282,7 @@ QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>*
         if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
     }
 
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     if (roles_.size() + defs.size() > kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
 
     // Unique as createRole() has them: regardless of case, the new ones among themselves too.
@@ -344,7 +344,7 @@ QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>*
 }
 
 QString RoleService::updateRole(const RoleDef& def) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     auto it = roles_.find(def.id);
     if (it == roles_.end()) return QStringLiteral("ROLE_NOT_FOUND");
     if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
@@ -394,7 +394,7 @@ QString RoleService::updateRole(const RoleDef& def) {
 }
 
 QString RoleService::deleteRole(quint64 id) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     auto it = roles_.find(id);
     if (it == roles_.end()) return QStringLiteral("ROLE_NOT_FOUND");
     if (it->isBuiltin()) return QStringLiteral("BUILTIN");
@@ -419,7 +419,7 @@ QString RoleService::deleteRole(quint64 id) {
 }
 
 QString RoleService::reorder(const QVector<quint64>& idsHighToLow) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     for (quint64 id : idsHighToLow) {
         auto it = roles_.constFind(id);
         if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
@@ -437,7 +437,7 @@ QString RoleService::reorder(const QVector<quint64>& idsHighToLow) {
 }
 
 QString RoleService::assign(uint64_t userId, quint64 roleId) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     auto it = roles_.constFind(roleId);
     if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
     if (it->isBuiltin()) return QStringLiteral("BUILTIN");
@@ -458,7 +458,7 @@ QString RoleService::assign(uint64_t userId, quint64 roleId) {
 }
 
 QString RoleService::unassign(uint64_t userId, quint64 roleId) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     auto it = roles_.constFind(roleId);
     if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
     if (it->isBuiltin()) return QStringLiteral("BUILTIN");
@@ -482,7 +482,7 @@ QString RoleService::unassign(uint64_t userId, quint64 roleId) {
 }
 
 QString RoleService::setOwner(uint64_t userId) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     auto guard = db_.acquire();
     QSqlDatabase& db = guard.db();
     if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
@@ -514,7 +514,7 @@ QString RoleService::setOverwrite(uint64_t targetId, bool category, const Overwr
 
     if (w.allow == 0 && w.deny == 0) return clearOverwrite(targetId, category, w.roleId);
 
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     if (!roles_.contains(w.roleId)) return QStringLiteral("ROLE_NOT_FOUND");
 
     auto guard = db_.acquire();
@@ -542,7 +542,7 @@ QString RoleService::setOverwrite(uint64_t targetId, bool category, const Overwr
 }
 
 QString RoleService::clearOverwrite(uint64_t targetId, bool category, quint64 roleId) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
     q.prepare(QStringLiteral("DELETE FROM permission_overwrites WHERE target_id = :t AND target_kind = :k AND role_id = :r"));
@@ -563,7 +563,7 @@ QString RoleService::clearOverwrite(uint64_t targetId, bool category, quint64 ro
 }
 
 void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
     q.prepare(QStringLiteral("DELETE FROM permission_overwrites WHERE target_id = :t AND target_kind = :k"));
@@ -574,7 +574,7 @@ void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
 }
 
 void RoleService::forgetUser(uint64_t userId) {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
+    WriteLock lock(*this);
     userRoles_.remove(userId);
     if (ownsLocked(userId)) owner_ = 0;
 }

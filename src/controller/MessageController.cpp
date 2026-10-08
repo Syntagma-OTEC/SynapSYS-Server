@@ -110,6 +110,7 @@ void MessageController::refreshChannelCache() {
     QHash<uint64_t, services::MessageDatabase::ChannelPlace> fresh = msgDb.channelPlaces();
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     channels_ = std::move(fresh);
+    channelsGeneration_.fetch_add(1, std::memory_order_release);
 }
 
 uint64_t MessageController::categoryOf(uint64_t channelId) {
@@ -152,19 +153,20 @@ bool MessageController::showsCategory(uint64_t userId, uint64_t categoryId) {
 }
 
 bool MessageController::canView(uint64_t userId, uint64_t channelId) {
-    if (!roles_) return false;
+    return viewersAmong({ userId }, channelId).contains(userId);
+}
 
-    uint64_t category = 0, from = channelId;
-    {
-        std::lock_guard<std::mutex> lock(channelCacheMutex_);
-        auto it = channels_.constFind(channelId);
-        if (it == channels_.constEnd()) return false;
-        category = it->category;
-        // A thread is seen by whoever sees its channel.
-        if (it->parent != 0) from = it->parent;
-    }
-
+bool MessageController::seesNow(uint64_t userId, uint64_t from, uint64_t category) {
     return hasPermission(roles_->channelPermissions(userId, from, category), ViewChannel);
+}
+
+void MessageController::rememberSeen(uint64_t userId, uint64_t from, bool sees, uint64_t rolesAt, uint64_t channelsAt) {
+    // Worked out across a change: not kept, and worked out again next time.
+    if (roles_->generation() != rolesAt || channelsGeneration_.load(std::memory_order_acquire) != channelsAt) return;
+
+    VisibleChannels& known = visible_[userId];
+    if (known.roles != rolesAt || known.channels != channelsAt) known = VisibleChannels{ rolesAt, channelsAt, {} };
+    known.sees.insert(from, sees);
 }
 
 bool MessageController::canSendIn(uint64_t userId, uint64_t channelId) {
@@ -779,19 +781,89 @@ void MessageController::broadcastWhere(const QJsonObject& payload, quint32 magic
     }
 }
 
+void MessageController::broadcastToSome(const QJsonObject& payload, quint32 magic,
+                                        const std::function<QSet<uint64_t>(const std::vector<uint64_t>&)>& decide) {
+    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
+    std::vector<Target> targets;
+    std::vector<uint64_t> users;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        std::unordered_set<SocketType> seen;
+        for (const auto& client : context.clients) {
+            if (!seen.insert(client.socket).second) continue;
+            auto it = context.channels.find(client.socket);
+            if (it != context.channels.end() && it->second && it->second->usable()) {
+                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
+                users.push_back(targets.back().userId);
+            }
+        }
+    }
+    if (targets.empty()) return;
+
+    const QSet<uint64_t> to = decide(users);
+    const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    for (const Target& t : targets) {
+        if (!to.contains(t.userId) || !t.channel->layer) continue;
+        if (!t.channel->layer->sendSecureJson(t.channel->socket(), magic, 0, json))
+            std::cerr << "Failed sending message to socket " << t.channel->socket() << std::endl;
+    }
+}
+
+QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId) {
+    QSet<uint64_t> yes;
+    if (!roles_) return yes;
+
+    // Read before anything is looked up: a change made after this is never
+    // answered for by what is remembered with these.
+    const uint64_t rolesAt = roles_->generation();
+    const uint64_t channelsAt = channelsGeneration_.load(std::memory_order_acquire);
+
+    // A thread is seen by whoever sees its channel.
+    uint64_t from = channelId, category = 0;
+    {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        const auto it = channels_.constFind(channelId);
+        if (it == channels_.constEnd()) return yes;
+        category = it->category;
+        if (it->parent != 0) {
+            from = it->parent;
+            category = channels_.value(from).category;
+        }
+    }
+
+    // What is remembered and current answers; the rest is worked out outside the lock.
+    std::vector<uint64_t> unknown;
+    {
+        std::lock_guard<std::mutex> lock(visibleMutex_);
+        for (uint64_t id : userIds) {
+            const auto it = visible_.constFind(id);
+            const bool current = it != visible_.constEnd() && it->roles == rolesAt && it->channels == channelsAt;
+            const auto seen = current ? it->sees.constFind(from) : QHash<uint64_t, bool>::const_iterator();
+            if (!current || seen == it->sees.constEnd()) unknown.push_back(id);
+            else if (*seen) yes.insert(id);
+        }
+    }
+    if (unknown.empty()) return yes;
+
+    QHash<uint64_t, bool> worked;
+    for (uint64_t id : unknown) {
+        if (worked.contains(id)) continue;
+        const bool sees = seesNow(id, from, category);
+        worked.insert(id, sees);
+        if (sees) yes.insert(id);
+    }
+
+    std::lock_guard<std::mutex> lock(visibleMutex_);
+    for (auto it = worked.constBegin(); it != worked.constEnd(); ++it) rememberSeen(it.key(), from, it.value(), rolesAt, channelsAt);
+    return yes;
+}
+
 void MessageController::broadcastToChannel(const QJsonObject& payload, quint32 magic, uint64_t channelId) {
     if (channelId == 0) { broadcastPayload(payload, magic); return; }
 
-    // Decided once per recipient, from memory: the roster's worth of users
-    // times a message each is the hot path of the whole server.
-    QHash<uint64_t, bool> decided;
-    broadcastWhere(payload, magic, [this, channelId, &decided](uint64_t userId) {
-        auto it = decided.constFind(userId);
-        if (it != decided.constEnd()) return *it;
-        const bool ok = canView(userId, channelId);
-        decided.insert(userId, ok);
-        return ok;
-    });
+    // Every recipient decided in one step, from the sets of channels each sees:
+    // the roster's worth of users times a message each is the hot path of the whole server.
+    broadcastToSome(payload, magic, [this, channelId](const std::vector<uint64_t>& users) { return viewersAmong(users, channelId); });
 }
 
 void MessageController::sendChannelStructureTo(SocketType clientSocket, SecureLayer* secureLayer, uint64_t userId) {
@@ -1041,7 +1113,31 @@ void MessageController::broadcastMessageDelete(const QJsonObject& payload) {
 }
 
 void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
-    broadcastToChannel(payload, MAGIC_TYPING_INDICATOR, payload["channelId"].toString().toULongLong());
+    const uint64_t channelId = payload["channelId"].toString().toULongLong();
+    if (channelId == 0) return;
+
+    // The sessions showing it, collected under the lock and told after it.
+    struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
+    std::vector<Target> targets;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        std::unordered_set<SocketType> seen;
+        for (const auto& client : context.clients) {
+            if (client.viewing != channelId || !seen.insert(client.socket).second) continue;
+            auto it = context.channels.find(client.socket);
+            if (it != context.channels.end() && it->second && it->second->usable())
+                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
+        }
+    }
+    if (targets.empty()) return;
+
+    // What a session says it shows is its own word: whether it may see the
+    // channel is asked here, as for anything else sent there.
+    const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    for (const Target& t : targets) {
+        if (!canView(t.userId, channelId) || !t.channel->layer) continue;
+        t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_TYPING_INDICATOR, 0, json);
+    }
 }
 
 uint64_t MessageController::getMessageAuthorUserId(const QString& messageId) {

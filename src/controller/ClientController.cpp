@@ -357,6 +357,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_TYPING_START:
         case MAGIC_TYPING_STOP:
         case MAGIC_PRESENCE_SET:
+        case MAGIC_VIEWING:
             return 4 * KiB;
 
         // kMaxChatContentLength characters, six bytes each at worst once
@@ -703,6 +704,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DM_MESSAGE_SEND:        dm_.handleDmMessageSend(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_DM_MAILBOX_PREF_UPDATE: dm_.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_PRESENCE_SET:           handlePresenceSet(messageStr);                                                       break;
+        case MAGIC_VIEWING:                handleViewing(messageStr);                                                           break;
         case MAGIC_DM_REQUEST:             dm_.handleDmRequest(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DM_REQUEST_ACCEPT:      dm_.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_DM_REQUEST_REJECT:      dm_.handleDmRequestReject(messageStr, socket, client, secureLayer.get());             break;
@@ -891,6 +893,28 @@ void ClientController::handlePresenceSet(const std::string& messageStr) {
     }
 
     if (presenceController) presenceController->refreshUserList();
+}
+
+void ClientController::handleViewing(const std::string& messageStr) {
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (userId == 0) return;
+
+    // Each one is a write under the lock every connection shares: bounded
+    // like typing, in a budget of its own. One dropped costs only typing
+    // notices, until the next.
+    const QString limiterKey = QStringLiteral("viewing:") + QString::number(userId);
+    if (!context.services.typingLimiter.isAllowed(limiterKey)) return;
+    context.services.typingLimiter.recordFailure(limiterKey);
+
+    // Anything that is not a channel id is no channel. Whether it may see the
+    // channel is asked whenever something is sent there, not here.
+    const QString channel = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr)).object().value("channelId").toString();
+    bool ok = false;
+    const uint64_t viewing = channel.size() <= 20 ? channel.toULongLong(&ok) : 0;
+
+    std::lock_guard<std::mutex> lock(context.state.mutex);
+    for (auto& c : context.state.clients)
+        if (c.socket == socket) c.viewing = ok ? viewing : 0;
 }
 
 bool ClientController::handleAccountDeleteCommand(const std::string& messageStr) {

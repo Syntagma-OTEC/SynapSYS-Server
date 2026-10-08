@@ -17,7 +17,9 @@
 #include "../model/AuditEntry.h"
 
 #include <QHash>
+#include <QSet>
 #include <functional>
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <condition_variable>
@@ -242,6 +244,13 @@ namespace synapsys::controller {
 
         /**
          * @brief Whether a user may view a channel.
+         *
+         * Answered from what was worked out before for the account, stamped
+         * with the generations of the roles and the channels it was worked
+         * out at: anything from before a change to either is forgotten, so
+         * nothing is answered from before a change already made. See
+         * RoleService::generation().
+         *
          * @param userId The account.
          * @param channelId The channel.
          * @return true if ViewChannel is held there.
@@ -794,7 +803,11 @@ namespace synapsys::controller {
         void broadcastMessageDelete(const QJsonObject& payload);
 
         /**
-         * @brief Relays a typing indicator to everyone else in the channel.
+         * @brief Relays a typing indicator to the sessions showing the channel.
+         *
+         * Only those whose last MAGIC_VIEWING named it, and of those only the
+         * ones that may see it: nobody shows typing anywhere else.
+         *
          * @param payload Body to send, naming the channel and the typist.
          */
         void broadcastTypingStatus(const QJsonObject& payload);
@@ -948,6 +961,30 @@ namespace synapsys::controller {
         QHash<uint64_t, services::MessageDatabase::ChannelPlace> channels_;
         std::mutex channelCacheMutex_;
 
+        /** @brief Moved on, under channelCacheMutex_, with every change to the channels (threads apart) in channels_. */
+        std::atomic<uint64_t> channelsGeneration_{0};
+
+        /**
+         * @brief Whether one account sees each channel asked about, threads apart,
+         *        and the generations that was worked out at; see canView().
+         *
+         * Filled a channel at a time, as broadcasts ask: a first broadcast
+         * costs what checking each recipient did, the ones after it a lookup.
+         */
+        struct VisibleChannels {
+            uint64_t roles = 0;
+            uint64_t channels = 0;
+            QHash<uint64_t, bool> sees;
+        };
+        QHash<uint64_t, VisibleChannels> visible_;
+        std::mutex visibleMutex_;
+
+        /** @brief Whether @p userId sees channel @p from, in category @p category, worked out now. */
+        bool seesNow(uint64_t userId, uint64_t from, uint64_t category);
+
+        /** @brief Notes what was worked out, unless the roles or the channels changed since @p rolesAt and @p channelsAt. */
+        void rememberSeen(uint64_t userId, uint64_t from, bool sees, uint64_t rolesAt, uint64_t channelsAt);
+
         /**
          * @brief The whole tree as last read, while treeKnown_; see wholeTree().
          *
@@ -1011,6 +1048,16 @@ namespace synapsys::controller {
          * @param wanted Decides by user id; null sends to everyone.
          */
         void broadcastWhere(const QJsonObject& payload, quint32 magic, const std::function<bool(uint64_t)>& wanted);
+
+        /**
+         * @brief As broadcastWhere(), deciding every recipient in one step.
+         * @param decide Given every recipient's account, says which are to have it.
+         */
+        void broadcastToSome(const QJsonObject& payload, quint32 magic,
+                             const std::function<QSet<uint64_t>(const std::vector<uint64_t>&)>& decide);
+
+        /** @return Which of @p userIds see @p channelId, from their sets of channels; see canView(). */
+        QSet<uint64_t> viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId);
 
         /**
          * @brief Applies one overwrite operation.

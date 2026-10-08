@@ -353,7 +353,9 @@ it is written to disk or to the log.
   counted per address and per username, and a lockout lasts until it runs out
   or the server restarts.
 - **Presence and typing.** Who is online, idle or not to be disturbed is shown
-  to every account, and who is typing to everyone who can see that channel.
+  to every account, and who is typing to everyone who has that channel open and
+  may see it. For that, each session tells the server which channel it has
+  open, and the server holds only the latest, until the session ends.
   Your client tells the server when nobody has touched your computer for five
   minutes, and again when somebody does; that is all it says of what you do.
   None of it is recorded: there is no "last seen" time and no login history.

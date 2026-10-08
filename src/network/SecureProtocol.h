@@ -80,6 +80,7 @@
 #define MAGIC_USER_LIST_DELTA           0x10060004  // server -> client, {changed, removed}: roster entries that changed, each with "online", and accounts gone
 #define MAGIC_PRESENCE_SET              0x00060003  // client -> server, {choice?, away?}; see Presence.h
 #define MAGIC_PRESENCE_CHOICE           0x10060003  // server -> every session of the account, {choice}
+#define MAGIC_VIEWING                   0x00060005  // client -> server, {channelId}: the channel this session shows, "0" for none; typing there reaches it
 
 // --- Typing indicators (0x07) ---------------------------------------------------
 #define MAGIC_TYPING_START              0x00070001  // client -> server
@@ -461,7 +462,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 4;
+    constexpr quint8 kProtocolVersion = 5;
 
     /**
      * @brief Largest body a frame may declare.

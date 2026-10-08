@@ -24,6 +24,7 @@
 #include <QString>
 #include <QVector>
 #include <optional>
+#include <atomic>
 #include <shared_mutex>
 
 namespace synapsys::services {
@@ -83,6 +84,14 @@ namespace synapsys::services {
          * @return The permission set.
          */
         quint64 serverPermissions(uint64_t userId) const;
+
+        /**
+         * @brief Moved on by every change to roles, who holds them, the owner or the overwrites.
+         *
+         * Whoever remembers a permission remembers this with it, and works it
+         * out again once it has moved on.
+         */
+        uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
 
         /**
          * @brief A user's permissions in one channel. See model::channelPermissions.
@@ -296,6 +305,27 @@ namespace synapsys::services {
 
         UserDatabase& db_;
         mutable std::shared_mutex mutex_;
+
+        /** @brief See generation(). Moved on by every WriteLock, before it lets go. */
+        std::atomic<uint64_t> generation_{0};
+
+        /**
+         * @brief The lock every change is made under: moves generation() on before letting go.
+         *
+         * Every write goes through this, failed ones too, so nothing that
+         * remembers an answer can miss a change: whoever reads the
+         * generation after a change was made sees it moved.
+         */
+        struct WriteLock {
+            explicit WriteLock(RoleService& service) : service_(service), lock_(service.mutex_) {}
+            ~WriteLock() { service_.generation_.fetch_add(1, std::memory_order_release); }
+            WriteLock(const WriteLock&) = delete;
+            WriteLock& operator=(const WriteLock&) = delete;
+
+        private:
+            RoleService& service_;
+            std::unique_lock<std::shared_mutex> lock_;
+        };
         QHash<quint64, model::RoleDef>          roles_;
         QVector<model::RoleDef>                 sorted_;     ///< roles_, highest first: every permission check reads it.
         QHash<uint64_t, QVector<quint64>>       userRoles_;

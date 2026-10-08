@@ -247,6 +247,12 @@ private:
     void handlePresenceSet(const std::string& messageStr);
 
     /**
+     * @brief Notes which channel this session shows, for the typing notices sent there.
+     * @param messageStr Decrypted request body: {channelId}, "0" for none.
+     */
+    void handleViewing(const std::string& messageStr);
+
+    /**
      * @brief Deletes this connection's account on request, then rebroadcasts the roster.
      * @param messageStr Decrypted request body.
      * @return false once the account is gone: the connection is then ended,
