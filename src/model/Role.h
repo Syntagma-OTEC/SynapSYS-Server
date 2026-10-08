@@ -135,6 +135,9 @@ namespace synapsys::model {
     /** @brief Longest role name accepted. */
     inline constexpr int kRoleNameMaxLength = 64;
 
+    /** @brief Most roles a server may have, the built-in two included. */
+    inline constexpr int kMaxRoles = 250;
+
     /**
      * @struct RoleDef
      * @brief One role as it is stored, sent and shown.

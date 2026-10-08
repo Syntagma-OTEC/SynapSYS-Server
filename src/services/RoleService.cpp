@@ -14,9 +14,6 @@ using namespace synapsys::model;
 namespace {
     QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
 
-    /** @brief Most roles a server may have, the built-in two included. */
-    constexpr int kMaxRoles = 250;
-
     bool validName(const QString& name) {
         const QString t = name.trimmed();
         return !t.isEmpty() && t.size() <= kRoleNameMaxLength && t == name && !t.startsWith(QLatin1Char('@'));
@@ -258,6 +255,73 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
 
     roles_.insert(r.id, r);
     if (newId) *newId = r.id;
+    return renumberLocked();
+}
+
+QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>* newIds) {
+    for (const RoleDef& def : defs) {
+        if (!validName(def.name)) return QStringLiteral("INVALID_NAME");
+        if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
+    }
+
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    if (roles_.size() + defs.size() > kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
+
+    // Unique as createRole() has them: regardless of case, the new ones among themselves too.
+    QSet<QString> names;
+    for (const RoleDef& r : std::as_const(roles_)) names.insert(r.name.toCaseFolded());
+    for (const RoleDef& def : defs) {
+        const QString folded = def.name.toCaseFolded();
+        if (names.contains(folded)) return QStringLiteral("NAME_TAKEN");
+        names.insert(folded);
+    }
+
+    // Past the highest position there is, lowest first, so nothing else moves.
+    int top = 0;
+    for (const RoleDef& r : std::as_const(roles_))
+        if (!r.isBuiltin()) top = std::max(top, r.position);
+
+    QVector<RoleDef> made;
+    {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral(
+            "INSERT INTO roles (role_id, name, color, position, permissions, hoist, mentionable) "
+            "VALUES (:id, :name, :color, :position, :perms, :hoist, :mentionable)"));
+        for (const RoleDef& def : defs) {
+            RoleDef r = def;
+            r.id = generateSnowflake();
+            r.position = top + 1 + made.size();
+            r.permissions &= kAllPermissions;
+
+            q.bindValue(":id", u64(r.id));
+            q.bindValue(":name", r.name);
+            q.bindValue(":color", r.color);
+            q.bindValue(":position", r.position);
+            q.bindValue(":perms", u64(r.permissions));
+            q.bindValue(":hoist", r.hoist ? 1 : 0);
+            q.bindValue(":mentionable", r.mentionable ? 1 : 0);
+            if (!q.exec()) {
+                qWarning() << "createRoles failed:" << q.lastError().text();
+                db.rollback();
+                return QStringLiteral("SERVER_ERROR");
+            }
+            made.append(r);
+        }
+
+        if (!db.commit()) {
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
+    }
+
+    for (const RoleDef& r : std::as_const(made)) {
+        roles_.insert(r.id, r);
+        if (newIds) newIds->append(r.id);
+    }
     return renumberLocked();
 }
 

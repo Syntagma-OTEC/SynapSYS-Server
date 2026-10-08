@@ -80,6 +80,7 @@ ClientController::ClientController(
     media_(context),
     events_(context),
     scheduling_(context),
+    templates_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -269,6 +270,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_SCHED_ANSWER:            return MAGIC_SCHED_ANSWER_RESPONSE;
         case MAGIC_SCHED_CLOSE:             return MAGIC_SCHED_CLOSE_RESPONSE;
         case MAGIC_SCHED_REMIND:            return MAGIC_SCHED_REMIND_RESPONSE;
+        case MAGIC_TEMPLATE_STATE:          return MAGIC_TEMPLATE_STATE_RESPONSE;
+        case MAGIC_TEMPLATE_IMPORT:         return MAGIC_TEMPLATE_IMPORT_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
         case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
@@ -446,6 +449,11 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
 
         case MAGIC_SCHED_CREATE:
             return 8 * KiB;
+
+        // A template's roles, categories and channels with every overwrite on
+        // them, at the most a plan may hold.
+        case MAGIC_TEMPLATE_IMPORT:
+            return 1024 * KiB;
 
         // Ids, a version, an index, a flag.
         case MAGIC_DOCS_LIST:
@@ -746,6 +754,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_SCHED_ANSWER:           scheduling_.handleAnswer(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_SCHED_CLOSE:            scheduling_.handleClose(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_SCHED_REMIND:           scheduling_.handleRemind(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_TEMPLATE_STATE:         templates_.handleState(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_TEMPLATE_IMPORT:        templates_.handleImport(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;

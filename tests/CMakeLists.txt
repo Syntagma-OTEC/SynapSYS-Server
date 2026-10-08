@@ -41,6 +41,7 @@ synapsys_add_test(tst_ratelimiter)        # header-only
 synapsys_add_test(tst_invitecodeservice)  # header-only
 synapsys_add_test(tst_authutils)          # header-only
 synapsys_add_test(tst_role)             # header-only
+synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 synapsys_add_test(tst_searchindex ${CMAKE_SOURCE_DIR}/src/services/SearchIndex.cpp ${CMAKE_SOURCE_DIR}/src/utils/NCCrypt.cpp)

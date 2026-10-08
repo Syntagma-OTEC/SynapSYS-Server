@@ -140,6 +140,12 @@ namespace synapsys::controller {
          */
         QJsonArray returnChannelStructure();
 
+        /** @return Whether anything was ever written in any channel. See MessageDatabase::holdsChannelContent(). */
+        bool holdsChannelContent() { return msgDb.holdsChannelContent(); }
+
+        /** @return The Rules channel, or 0 when the server has none. */
+        uint64_t rulesChannelId() { return msgDb.rulesChannel(); }
+
         /**
          * @brief The channel tree as one user sees it.
          *

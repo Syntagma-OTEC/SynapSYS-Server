@@ -129,6 +129,7 @@ namespace synapsys::model {
         inline const QString EventPollReplace  = QStringLiteral("event.poll_replace");
         // Settings
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
+        inline const QString SettingsTemplateImport = QStringLiteral("settings.template_import");
         // Server emoji and stickers
         inline const QString ExpressionAdd     = QStringLiteral("expression.add");
         inline const QString ExpressionRename  = QStringLiteral("expression.rename");
@@ -149,7 +150,7 @@ namespace synapsys::model {
             InviteCreate, InviteRevoke,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
             EventEdit, EventDelete, EventPollClose, EventPollReplace,
-            SettingsUpdate,
+            SettingsUpdate, SettingsTemplateImport,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
         };
         return all;

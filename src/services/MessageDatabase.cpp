@@ -1216,6 +1216,18 @@ QJsonArray MessageDatabase::getChannelStructure() {
     });
 }
 
+bool MessageDatabase::holdsChannelContent() {
+    return withDb(*pool_, dbName(), [&](auto db) -> bool {
+        // Conversations carry no channelId; everything said in a channel does.
+        const auto inChannel = make_document(kvp("channelId", make_document(kvp("$exists", true))));
+        if (db[collName()].find_one(inChannel.view())) return true;
+
+        for (const char* kept : { "threads", "doc_pages", "list_items", "events", "sched_polls", "rules", "cards" })
+            if (db[kept].find_one({})) return true;
+        return false;
+    });
+}
+
 QString MessageDatabase::itemName(uint64_t id, bool isCategory) {
     return withCollection(*pool_, dbName(), isCategory ? "categories" : "channels", [&](auto coll) -> QString {
         auto doc = coll.find_one(idFilter(id).view());

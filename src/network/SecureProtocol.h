@@ -336,6 +336,18 @@
                                                      //   "answer": pollId, userId, free
 #define MAGIC_SCHED_REMINDED             0x20160002  // server -> those who may answer in the channel and have not, {channelId, pollId, title, askedBy}
 
+// --- Server templates (0x17) ---------------------------------------------------
+// The owner imports a server template made in another app. The client reads
+// that app's JSON and sends what to make as a model::tmpl::Plan (Template.h):
+// roles, categories, channels and their overwrites, named by references. The
+// server checks it whole, applies it, and answers with the id each reference
+// got. Replace, which removes the categories and channels there were, is only
+// offered while no channel holds anything.
+#define MAGIC_TEMPLATE_STATE             0x00170001  // client -> server, the owner: {}
+#define MAGIC_TEMPLATE_STATE_RESPONSE    0x10170001  // server -> client, {status, replaceAllowed} or {error}
+#define MAGIC_TEMPLATE_IMPORT            0x00170002  // client -> server, the owner: a Plan
+#define MAGIC_TEMPLATE_IMPORT_RESPONSE   0x10170002  // server -> client, {status, roles, categories, channels: {ref: id}, replaced} or {error, name?, retryAfterSeconds?}
+
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create

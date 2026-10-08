@@ -313,6 +313,15 @@ namespace synapsys::services {
         QJsonArray getChannelStructure();
 
         /**
+         * @brief Whether anything was ever written in any channel.
+         *
+         * Messages and notices, threads, docs pages, list items, events,
+         * availability polls, rules and cards. A server for which this is
+         * false loses nothing when its channels go.
+         */
+        bool holdsChannelContent();
+
+        /**
          * @struct LayoutCategory
          * @brief One category of a new layout, with its channels in order.
          */

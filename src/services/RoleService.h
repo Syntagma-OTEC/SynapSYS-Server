@@ -162,6 +162,19 @@ namespace synapsys::services {
         QString createRole(const model::RoleDef& def, quint64* newId);
 
         /**
+         * @brief Creates several roles at once, above every role there is.
+         *
+         * In one transaction, all or none, and without moving any role there
+         * was: what one createRole() per role would do, without renumbering
+         * the whole table after each.
+         *
+         * @param defs The roles, lowest first; ids and positions are chosen here.
+         * @param newIds Receives their ids, in the same order.
+         * @return Empty, or NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, TOO_MANY_ROLES, SERVER_ERROR.
+         */
+        QString createRoles(const QVector<model::RoleDef>& defs, QVector<quint64>* newIds);
+
+        /**
          * @brief Changes a role's name, colour, permissions, hoist or mentionable.
          *
          * The owner role is fixed. @everyone takes only permissions, and

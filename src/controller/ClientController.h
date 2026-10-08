@@ -47,6 +47,7 @@
 #include "handlers/MediaHandler.h"
 #include "handlers/EventsHandler.h"
 #include "handlers/SchedulingHandler.h"
+#include "handlers/TemplateHandler.h"
 #include "handlers/RulesHandler.h"
 
 #include <QByteArray>
@@ -318,6 +319,7 @@ private:
     MediaHandler media_;
     EventsHandler events_;
     SchedulingHandler scheduling_;
+    TemplateHandler templates_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;
