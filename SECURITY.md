@@ -457,6 +457,18 @@ else, not even to an account with the same name and password on another
 server, and a server that has it still has to pay an Argon2 for every guess at
 the password behind it.
 
+**What a new password has to be.** At least 8 characters, an upper-case and a
+lower-case letter, a digit, a character that is neither (a space counts), not
+the username inside it, and not a commonly used password, however it is
+dressed up: capitals, digits and symbols around a common word, letters written
+as digits ("P@ssw0rd"), rows of keys and passwords of few different characters
+all count as common. The app holds every new password to this, at
+registration, in the settings, for a new owner's first password and in both
+kinds of recovery, and tells you after signing in when an older password falls
+short. Only the app can: the server never sees the password, only the
+credential made from it, so it cannot tell how long or varied it was. A
+modified app could skip the rules, which weakens only its own user's account.
+
 **Staying logged in.** A login is handed a resume token: 48 random bytes that
 log the device back in once, without the password, after a dropped connection
 or at the next start when the login is remembered. The device keeps the token
