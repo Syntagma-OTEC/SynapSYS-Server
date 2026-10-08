@@ -780,13 +780,15 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
             continue;
         }
 
-        out["newestId"]  = ctx.messageController.returnNewestMessageId(channelId);
+        const QString newest = ctx.messageController.returnNewestMessageId(channelId);
+        out["newestId"] = newest;
 
         // No position means the client has never read this channel; it only
-        // needs the newest id to start from.
+        // needs the newest id to start from. Nor is anything read for one
+        // read up to its newest message, which is most of them.
         bool more = false;
         std::vector<Message> messages;
-        if (isMessageId(after))
+        if (isMessageId(after) && !newest.isEmpty() && newest.toULongLong() > after.toULongLong())
             messages = ctx.messageController.returnMessagesAfter(channelId, after, kMaxPerChannel, more);
 
         out["messages"] = messagesToJson(ctx, messages, userId);

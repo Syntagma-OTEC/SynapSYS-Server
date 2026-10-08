@@ -158,7 +158,7 @@ namespace synapsys::services {
             auto it = entries_.find(key);
             if (it == entries_.end()) return;
 
-            auto now = QDateTime::currentDateTime();
+            auto now = QDateTime::currentDateTimeUtc();
             bool lockExpired = !it->lockedUntil.isValid() || now >= it->lockedUntil;
             bool windowExpired = !it->windowStart.isValid() || it->windowStart.secsTo(now) > windowSeconds_;
 

@@ -308,6 +308,8 @@ int Server::run(QCoreApplication& app) {
     // and the reactor is the last thing still able to.
     if (reactor_) reactor_->stop();
     workers_.waitForDone();
+    // Nothing can ask for a tree any more; the one being sent is let finish.
+    if (messageController_) messageController_->stopTreePushes();
 
     std::cout.rdbuf(oldCoutBuf);
     std::cerr.rdbuf(oldCerrBuf);

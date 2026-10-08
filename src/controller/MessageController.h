@@ -19,6 +19,8 @@
 #include <QHash>
 #include <functional>
 #include <mutex>
+#include <thread>
+#include <condition_variable>
 
 namespace synapsys::services { class RoleService; }
 
@@ -62,6 +64,20 @@ namespace synapsys::controller {
          * @param ctx Reference to the global server state.
          */
         MessageController(ServerState& ctx);
+
+        /** @brief Stops the thread that sends channel trees; see stopTreePushes(). */
+        ~MessageController();
+
+        /**
+         * @brief Stops the thread that sends channel trees, after the round it is sending.
+         *
+         * At shutdown, once no connection can ask for one any more. Asks
+         * after this are dropped. Safe to call twice.
+         */
+        void stopTreePushes();
+
+        MessageController(const MessageController&) = delete;
+        MessageController& operator=(const MessageController&) = delete;
 
         /**
          * @brief Deletes messages, and their files, whose channel is gone.
@@ -817,6 +833,11 @@ namespace synapsys::controller {
          * Called after a channel batch succeeds and after any role or
          * overwrite change, since either can change who sees what. Each
          * client gets its own tree; see structureFor().
+         *
+         * Sent from a thread of its own, kTreeFoldMs after the first ask, so
+         * the caller is not held while every client's tree is built, and the
+         * asks that come meanwhile fold into the same round: a burst of
+         * changes costs a round or two, not one each.
          */
         void broadcastChannelStructure();
 
@@ -851,6 +872,37 @@ namespace synapsys::controller {
         std::vector<QString> bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId);
 
     private:
+        /**
+         * @brief The whole channel tree, unfiltered, from memory.
+         *
+         * Read from the database when the structure has changed since the
+         * last read; see refreshChannelCache().
+         */
+        QJsonArray wholeTree();
+
+        /**
+         * @brief What a member's tree is filtered by.
+         *
+         * The roles they hold, ownership included, and whether the rules hold
+         * them back: two members with the same key see the same tree.
+         */
+        QString treeKey(uint64_t userId);
+
+        /** @brief @p whole as @p userId sees it, without threads; see structureFor(). */
+        QJsonArray filteredTree(const QJsonArray& whole, uint64_t userId);
+
+        /** @brief @p tree with @p threads under their channels; one in a channel it does not show is left out. */
+        static QJsonArray withThreads(QJsonArray tree, const std::vector<model::Thread>& threads);
+
+        /** @brief Channels whose threads are kept in their own place: forums, lists and media. */
+        std::vector<uint64_t> threadsApart();
+
+        /** @brief Sends every logged-in client its tree, once; see broadcastChannelStructure(). */
+        void pushTreesNow();
+
+        /** @brief The tree thread: waits for an ask, lets more gather for kTreeFoldMs, sends a round. */
+        void runTreePushes();
+
         /** @brief A message just written in @p channel: a thread it is in comes back to the list, a forum post's counts. */
         void noteThreadActivity(uint64_t channel, uint64_t authorId);
 
@@ -901,6 +953,29 @@ namespace synapsys::controller {
          */
         QHash<uint64_t, services::MessageDatabase::ChannelPlace> channels_;
         std::mutex channelCacheMutex_;
+
+        /**
+         * @brief The whole tree as last read, while treeKnown_; see wholeTree().
+         *
+         * treeGeneration_ moves on with every change, so a read that raced
+         * one is not kept.
+         */
+        QJsonArray tree_;
+        bool treeKnown_ = false;
+        uint64_t treeGeneration_ = 0;
+        std::mutex treeMutex_;
+
+        /** @brief Whether a round of trees is wanted, and whether the tree thread is to stop; see broadcastChannelStructure(). */
+        bool treesWanted_ = false;
+        bool treesStop_ = false;
+        std::mutex treesMutex_;
+        std::condition_variable treesAsked_;
+
+        /** @brief How long asks gather before a round of trees goes out. */
+        static constexpr int kTreeFoldMs = 100;
+
+        /** @brief Sends the trees; started last in the constructor, joined in the destructor. */
+        std::thread treePusher_;
 
         /** @brief Where the rules stand, and who agreed to what; kept with the database. */
         RulesState rules_;

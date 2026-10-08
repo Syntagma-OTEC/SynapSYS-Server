@@ -54,7 +54,7 @@ namespace synapsys::model {
          * The timestamp is set to now.
          */
         Message(const QString& username, const QString& content, QString channelId = "")
-            : username_(username), content_(content), timestamp_(QDateTime::currentDateTime()), channelId_(channelId){}
+            : username_(username), content_(content), timestamp_(QDateTime::currentDateTimeUtc()), channelId_(channelId){}
 
         /**
          * @brief Constructs a Message with a specific timestamp.
@@ -367,7 +367,7 @@ namespace synapsys::model {
         QString toFormattedString() const {
             // One call: a name holding "%3" must not pull the content into its place.
             return QString("%1 - %2: %3")
-                    .arg(username_, timestamp_.toString("dd.MM.yyyy 'at' HH:mm"), content_);
+                    .arg(username_, timestamp_.toLocalTime().toString("dd.MM.yyyy 'at' HH:mm"), content_);
         }
 
     private:

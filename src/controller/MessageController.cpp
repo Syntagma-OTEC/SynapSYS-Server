@@ -58,6 +58,22 @@ MessageController::MessageController(ServerState& ctx) : context(ctx) {
     loadRules();
     // After the purge, so what it removed is never read.
     msgDb.startIndexing();
+
+    // Last, with everything it reads in place.
+    treePusher_ = std::thread([this] { runTreePushes(); });
+}
+
+MessageController::~MessageController() {
+    stopTreePushes();
+}
+
+void MessageController::stopTreePushes() {
+    {
+        std::lock_guard<std::mutex> lock(treesMutex_);
+        treesStop_ = true;
+    }
+    treesAsked_.notify_one();
+    if (treePusher_.joinable()) treePusher_.join();
 }
 
 void MessageController::purgeOrphanedMessages() {
@@ -84,6 +100,13 @@ void MessageController::purgeOrphanedMessages() {
 }
 
 void MessageController::refreshChannelCache() {
+    // The tree is read again when next wanted, whatever is read here.
+    {
+        std::lock_guard<std::mutex> lock(treeMutex_);
+        ++treeGeneration_;
+        treeKnown_ = false;
+    }
+
     QHash<uint64_t, services::MessageDatabase::ChannelPlace> fresh = msgDb.channelPlaces();
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     channels_ = std::move(fresh);
@@ -588,23 +611,58 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
 }
 
 QJsonArray MessageController::returnChannelStructure() {
-    return msgDb.getChannelStructure();
+    return wholeTree();
+}
+
+QJsonArray MessageController::wholeTree() {
+    uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(treeMutex_);
+        if (treeKnown_) return tree_;
+        generation = treeGeneration_;
+    }
+
+    const QJsonArray fresh = msgDb.getChannelStructure();
+
+    // Kept only if the structure did not change while it was read.
+    std::lock_guard<std::mutex> lock(treeMutex_);
+    if (generation == treeGeneration_) {
+        tree_ = fresh;
+        treeKnown_ = true;
+    }
+    return fresh;
+}
+
+QString MessageController::treeKey(uint64_t userId) {
+    QVector<quint64> held = roles_ ? roles_->rolesOf(userId) : QVector<quint64>{};
+    std::sort(held.begin(), held.end());
+
+    QStringList parts;
+    parts.reserve(held.size() + 1);
+    for (quint64 role : held) parts << QString::number(role);
+    parts << (mustAgreeToRules(userId) ? QStringLiteral("held") : QStringLiteral("free"));
+    return parts.join(u',');
+}
+
+std::vector<uint64_t> MessageController::threadsApart() {
+    // A forum's posts, a list's items and a media channel's keep their threads in their own place, not in the tree.
+    std::vector<uint64_t> apart = forumChannels();
+    const std::vector<uint64_t> lists = listChannels();
+    apart.insert(apart.end(), lists.begin(), lists.end());
+    const std::vector<uint64_t> media = mediaChannels();
+    apart.insert(apart.end(), media.begin(), media.end());
+    return apart;
 }
 
 QJsonArray MessageController::structureFor(uint64_t userId) {
-    const QJsonArray whole = msgDb.getChannelStructure();
+    const QJsonArray whole = wholeTree();
     if (!roles_) return whole;
 
     // The threads the channel list shows them, under their channels; a forum's posts are in the forum.
-    QHash<uint64_t, QJsonArray> threads;
-    // A forum's posts, a list's items and a media channel's keep their threads in their own place, not in the tree.
-    std::vector<uint64_t> apart = forumChannels();
-    const std::vector<uint64_t> listsApart = listChannels();
-    apart.insert(apart.end(), listsApart.begin(), listsApart.end());
-    const std::vector<uint64_t> mediaApart = mediaChannels();
-    apart.insert(apart.end(), mediaApart.begin(), mediaApart.end());
-    for (const model::Thread& t : msgDb.threadsShownTo(userId, apart)) threads[t.channelId].append(t.toJson());
+    return withThreads(filteredTree(whole, userId), msgDb.threadsShownTo(userId, threadsApart()));
+}
 
+QJsonArray MessageController::filteredTree(const QJsonArray& whole, uint64_t userId) {
     // The overwrite tables are for whoever may change them; to everyone
     // else they are a map of who is kept out of what.
     const quint64 serverPerms = roles_->serverPermissions(userId);
@@ -625,7 +683,6 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
             if (!hasPermission(perms, ViewChannel)) continue;
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
-            if (const auto it = threads.constFind(chId); it != threads.constEnd()) ch["threads"] = *it;
             visible.append(ch);
         }
         // An empty category is shown to whoever may fill it and could see
@@ -640,6 +697,34 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
         out.append(cat);
     }
     return out;
+}
+
+QJsonArray MessageController::withThreads(QJsonArray tree, const std::vector<model::Thread>& threads) {
+    if (threads.empty()) return tree;
+
+    QHash<uint64_t, QJsonArray> byChannel;
+    for (const model::Thread& t : threads) byChannel[t.channelId].append(t.toJson());
+
+    for (qsizetype c = 0; c < tree.size(); ++c) {
+        QJsonObject cat = tree[c].toObject();
+        QJsonArray channels = cat["channels"].toArray();
+        bool changed = false;
+
+        for (qsizetype i = 0; i < channels.size(); ++i) {
+            QJsonObject ch = channels[i].toObject();
+            const auto it = byChannel.constFind(ch["id"].toString().toULongLong());
+            if (it == byChannel.constEnd()) continue;
+
+            ch["threads"] = *it;
+            channels[i] = ch;
+            changed = true;
+        }
+
+        if (!changed) continue;
+        cat["channels"] = channels;
+        tree[c] = cat;
+    }
+    return tree;
 }
 
 std::vector<Message> MessageController::returnChannelHistory(const QString& channelIdStr, const QString& before, int limit) {
@@ -723,6 +808,38 @@ void MessageController::sendChannelStructureTo(SocketType clientSocket, SecureLa
 }
 
 void MessageController::broadcastChannelStructure() {
+    {
+        std::lock_guard<std::mutex> lock(treesMutex_);
+        treesWanted_ = true;
+    }
+    treesAsked_.notify_one();
+}
+
+void MessageController::runTreePushes() {
+    std::unique_lock<std::mutex> lock(treesMutex_);
+    for (;;) {
+        treesAsked_.wait(lock, [this] { return treesWanted_ || treesStop_; });
+        if (treesStop_) return;
+
+        // Whatever else is asked for meanwhile goes out in this round.
+        treesAsked_.wait_for(lock, std::chrono::milliseconds(kTreeFoldMs), [this] { return treesStop_; });
+        if (treesStop_) return;
+        treesWanted_ = false;
+
+        // An ask during the round sets treesWanted_ again: one more round after this one.
+        lock.unlock();
+        try {
+            pushTreesNow();
+        } catch (const std::exception& e) {
+            qWarning() << "Sending the channel trees failed:" << e.what();
+        } catch (...) {
+            qWarning() << "Sending the channel trees failed";
+        }
+        lock.lock();
+    }
+}
+
+void MessageController::pushTreesNow() {
     struct Target { std::shared_ptr<model::ClientChannel> channel; uint64_t userId; };
     std::vector<Target> targets;
     {
@@ -735,9 +852,52 @@ void MessageController::broadcastChannelStructure() {
                 targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
         }
     }
+    if (targets.empty()) return;
 
-    for (const Target& t : targets)
-        sendChannelStructureTo(t.channel->socket(), t.channel->layer.get(), t.userId);
+    const QJsonArray whole = wholeTree();
+    if (!roles_) {
+        const QByteArray json = QJsonDocument(QJsonObject{ {"channels", whole} }).toJson(QJsonDocument::Compact);
+        for (const Target& t : targets)
+            if (t.channel->layer) t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_CHANNEL_STRUCTURE, 0, json);
+        return;
+    }
+
+    // Every account's threads in one read, each account's picked from it below.
+    std::vector<uint64_t> users;
+    users.reserve(targets.size());
+    for (const Target& t : targets) users.push_back(t.userId);
+    std::sort(users.begin(), users.end());
+    users.erase(std::unique(users.begin(), users.end()), users.end());
+    const std::vector<model::Thread> threads = msgDb.threadsShownToAny(users, threadsApart());
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+
+    // Filtered once per set of held roles, and serialised once per tree:
+    // members who see the same channels and threads get the same bytes.
+    QHash<QString, QJsonArray> filtered;
+    QHash<QString, QByteArray> serialised;
+
+    for (const Target& t : targets) {
+        const QString key = treeKey(t.userId);
+        auto tree = filtered.constFind(key);
+        if (tree == filtered.constEnd()) tree = filtered.insert(key, filteredTree(whole, t.userId));
+
+        std::vector<model::Thread> mine;
+        QString shown = key;
+        for (const model::Thread& thread : threads) {
+            if (!thread.shownTo(t.userId, now)) continue;
+            mine.push_back(thread);
+            shown += u'|' + QString::number(thread.id);
+            if (mine.size() == static_cast<size_t>(model::kMaxShownThreads)) break;
+        }
+
+        auto json = serialised.constFind(shown);
+        if (json == serialised.constEnd())
+            json = serialised.insert(shown, QJsonDocument(QJsonObject{ {"channels", withThreads(*tree, mine)} })
+                                                .toJson(QJsonDocument::Compact));
+
+        if (!t.channel->layer || !t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_CHANNEL_STRUCTURE, 0, *json))
+            std::cerr << "Failed sending the channel tree to socket " << t.channel->socket() << std::endl;
+    }
 }
 
 void MessageController::saveMessage(const std::string& message) {
