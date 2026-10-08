@@ -141,9 +141,11 @@ int Server::run(QCoreApplication& app) {
 
     inviteCodeService_ = std::make_unique<InviteCodeService>("invite_codes.json");
 
+    // Guessing is counted in failures and locked out: a password, an invite
+    // code, a recovery. Everything else is a budget that refills, which slows
+    // a busy member down to its rate instead of shutting them out for a while.
     loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
     inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
-    prekeyLimiter_ = std::make_unique<RateLimiter>(30, 60, 30); // 30 requests / 60s -> 30s lockout
 
     // Per address, alongside the per-username one: on its own, a limiter keyed
     // by username lets anyone lock any account by guessing at it.
@@ -156,34 +158,41 @@ int Server::run(QCoreApplication& app) {
     const int recoveriesPerTenMinutes = std::clamp(dotenv::config.get<int>("RECOVERY_RATE_LIMIT", 10), 1, 1000);
     recoveryLimiter_ = std::make_unique<RateLimiter>(recoveriesPerTenMinutes, 600, 600);  // requests / 10 min -> 10 min lockout
 
-    // Counts every upload, like the prekey limiter: sixty images in ten minutes
-    // is a busy afternoon of screenshots, and a flood is refused past it.
-    uploadLimiter_ = std::make_unique<RateLimiter>(60, 600, 300);    // 60 uploads / 10 min -> 5 min lockout
+    // Each budget: so many at once, then the same again over its window, a
+    // little at a time. Every one can be set in the .env, per its window.
+    const auto budget = [](const char* key, int fallback, int windowSeconds) {
+        return std::make_unique<RateLimiter>(
+            RateLimiter::refilling(std::clamp(dotenv::config.get<int>(key, fallback), 1, 1000000), windowSeconds));
+    };
+
+    // Prekey bundles, which hand out one-time keys: thirty a minute.
+    prekeyLimiter_ = budget("PREKEY_RATE_LIMIT", 30, 60);
+
+    // Sixty uploads in ten minutes is a busy afternoon of screenshots.
+    uploadLimiter_ = budget("UPLOAD_RATE_LIMIT", 60, 600);
 
     // A picker page is one search and one batch of previews; typing a query
     // is a search per pause. Generous for a person, short work for a script.
-    gifLimiter_ = std::make_unique<RateLimiter>(120, 60, 60);        // 120 requests / min -> 1 min lockout
+    gifLimiter_ = budget("GIF_RATE_LIMIT", 120, 60);
 
     // Messages count whether or not they were stored: what is being bounded
-    // is how often one account makes the server broadcast. Configurable,
-    // because a test needs to send a great deal in a short time.
-    const int chatPerTenSeconds = std::max(1, dotenv::config.get<int>("CHAT_RATE_LIMIT", 30));
-    chatLimiter_ = std::make_unique<RateLimiter>(chatPerTenSeconds, 10, 10);   // messages / 10 s -> 10 s lockout
-    typingLimiter_ = std::make_unique<RateLimiter>(20, 10, 10);                 // notices / 10 s -> 10 s lockout
+    // is how often one account makes the server broadcast.
+    chatLimiter_ = budget("CHAT_RATE_LIMIT", 30, 10);
+    typingLimiter_ = budget("TYPING_RATE_LIMIT", 20, 10);
 
     // Reads that cost the database and the line: a history page, an unread
     // query, a lookup, a batch of avatars, and what each kind of channel asks
     // for as it opens. Opening one is several of them, so a person going
     // through channels quickly makes a few a second; a script, a great many.
-    queryLimiter_ = std::make_unique<RateLimiter>(360, 60, 10);                 // requests / min -> 10 s lockout
+    queryLimiter_ = budget("QUERY_RATE_LIMIT", 360, 60);
 
     // Searches apart from those, as they are typed: one per pause in the
     // typing. The index answers in microseconds; this bounds a script.
-    searchLimiter_ = std::make_unique<RateLimiter>(180, 60, 10);                // queries / min -> 10 s lockout
+    searchLimiter_ = budget("SEARCH_RATE_LIMIT", 180, 60);
 
     // Attachment chunks of 256 KiB: 1,200 a minute is some 300 MB, far past
     // anyone viewing or sending files, and a bound on anyone scripting it.
-    transferLimiter_ = std::make_unique<RateLimiter>(1200, 60, 30);             // chunks / min -> 30 s lockout
+    transferLimiter_ = budget("TRANSFER_RATE_LIMIT", 1200, 60);
 
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"

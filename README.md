@@ -93,7 +93,14 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MAX_PRELOGIN_PER_ADDRESS` | `4` | The same, per address. Raise it behind a proxy or NAT that many users share. |
 | `SEND_STALL_SECS` | `15` | How long a client may take nothing at all of what is waiting for it before it is dropped (5 seconds at most before login). Sends never wait on a client: what it has not taken waits in its own queue, up to 8 MiB once logged in and 256 KiB before. |
 | `SOCKET_SEND_BUFFER_KB` | `512` | Kernel send buffer per connection. Smaller means a client that stops reading is noticed sooner. |
-| `CHAT_RATE_LIMIT` | `30` | Channel messages one account may send in ten seconds; past it, messages are refused for ten seconds. |
+| `CHAT_RATE_LIMIT` | `30` | Channel messages and other writes one account may make at once, and again every ten seconds, a few at a time: past it, a write waits for the next one to come back, about a third of a second. |
+| `TYPING_RATE_LIMIT` | `20` | Typing and presence notices per account, at once and per ten seconds; past it they are dropped. |
+| `QUERY_RATE_LIMIT` | `360` | Reads per account (history pages, unread queries, lists, pins and the like), at once and per minute. |
+| `SEARCH_RATE_LIMIT` | `180` | Searches per account, at once and per minute. |
+| `UPLOAD_RATE_LIMIT` | `60` | Uploads per account, at once and per ten minutes. |
+| `GIF_RATE_LIMIT` | `120` | GIF searches per account, at once and per minute. |
+| `TRANSFER_RATE_LIMIT` | `1200` | Attachment chunks of 256 KiB per account, at once and per minute. |
+| `PREKEY_RATE_LIMIT` | `30` | Requests for others' direct-message keys per account, at once and per minute. |
 | `RECOVERY_RATE_LIMIT` | `10` | Account-recovery requests one address may make in ten minutes; past it, recovery is refused for ten minutes. |
 | `MAX_SESSIONS_PER_ACCOUNT` | `5` | How many sessions one account may have at once, 1 to 50; a login past it is refused. |
 | `RESUME_DAYS` | `30` | How many days a device stays logged in unused, 0 to 90, after which its password is asked again; it is asked after 90 days in any case. A device logs back in with a single-use token instead of its password, so a reconnect costs no password check. 0 turns this off. |

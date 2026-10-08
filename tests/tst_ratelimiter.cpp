@@ -1,6 +1,6 @@
 /**
  * @file tst_ratelimiter.cpp
- * @brief Sliding-window lockout behaviour.
+ * @brief Sliding-window lockout behaviour, and the refilling budgets.
  *
  * RateLimiter is what stands between the login handler and offline-speed
  * credential stuffing, and between the prekey endpoints and enumeration of
@@ -27,6 +27,9 @@ private slots:
     void windowExpiryResetsTheCount();
     void aFullTableForgetsTheKeyThatFailedLongestAgo();
     void manyKeysStayWithinTheCap();
+    void aBudgetAllowsABurstThenRefuses();
+    void aBudgetRefillsStepByStepWithoutLockout();
+    void aBudgetBackToFullIsForgotten();
 };
 
 void TestRateLimiter::unseenKeyIsAllowed() {
@@ -151,6 +154,62 @@ void TestRateLimiter::manyKeysStayWithinTheCap() {
     // Every failure past the cap used to walk the whole table; this is a
     // generous bound for 200k constant-time insertions on any machine.
     QVERIFY2(clock.elapsed() < 10000, qPrintable(QStringLiteral("%1 ms").arg(clock.elapsed())));
+}
+
+void TestRateLimiter::aBudgetAllowsABurstThenRefuses() {
+    // Five at once, then five every ten seconds: one every two.
+    RateLimiter budget = RateLimiter::refilling(5, 10);
+    const QString key = QStringLiteral("busy");
+
+    for (int i = 0; i < 5; ++i) {
+        QVERIFY2(budget.isAllowed(key), qPrintable(QStringLiteral("refused at %1").arg(i + 1)));
+        budget.recordFailure(key);
+    }
+    QVERIFY(!budget.isAllowed(key));
+
+    // Told how long until the next one, not the whole window.
+    const int wait = budget.secondsUntilUnlocked(key);
+    QVERIFY2(wait >= 1 && wait <= 2, qPrintable(QString::number(wait)));
+    QCOMPARE(budget.lockouts().size(), 1);
+
+    // Others are untouched.
+    QVERIFY(budget.isAllowed(QStringLiteral("quiet")));
+}
+
+void TestRateLimiter::aBudgetRefillsStepByStepWithoutLockout() {
+    // Twenty a second: one back every fifty milliseconds.
+    RateLimiter budget = RateLimiter::refilling(20, 1);
+    const QString key = QStringLiteral("steady");
+
+    for (int i = 0; i < 20; ++i) budget.recordFailure(key);
+    QVERIFY(!budget.isAllowed(key));
+
+    // A little later, one is back: slowed to the rate, not shut out for a window.
+    QTest::qWait(120);
+    QVERIFY(budget.isAllowed(key));
+    budget.recordFailure(key);
+
+    // Spending past empty does not run up a debt.
+    for (int i = 0; i < 50; ++i) budget.recordFailure(key);
+    QTest::qWait(120);
+    QVERIFY(budget.isAllowed(key));
+}
+
+void TestRateLimiter::aBudgetBackToFullIsForgotten() {
+    RateLimiter budget = RateLimiter::refilling(10, 1);
+    budget.recordFailure(QStringLiteral("once"));
+    QCOMPARE(budget.size(), 1);
+
+    // Full again after a second; asked about, it leaves the table.
+    QTest::qWait(1100);
+    QVERIFY(budget.isAllowed(QStringLiteral("once")));
+    QCOMPARE(budget.size(), 0);
+
+    // A console unlock is recordSuccess(): full at once.
+    for (int i = 0; i < 10; ++i) budget.recordFailure(QStringLiteral("spent"));
+    QVERIFY(!budget.isAllowed(QStringLiteral("spent")));
+    budget.recordSuccess(QStringLiteral("spent"));
+    QVERIFY(budget.isAllowed(QStringLiteral("spent")));
 }
 
 QTEST_APPLESS_MAIN(TestRateLimiter)

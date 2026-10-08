@@ -105,6 +105,15 @@ namespace synapsys::model {
     }
 
     /**
+     * @return Whether a channel of kind @p t is shown as its messages, one after another: text and
+     *         announcements. A forum and a media channel hold messages too, but show them as posts
+     *         and a gallery, from requests of their own.
+     */
+    inline bool listsMessages(ChannelType t) {
+        return t == ChannelType::Text || t == ChannelType::Announcements;
+    }
+
+    /**
      * @return Whether anyone may write a message straight into a channel of kind @p t:
      *         text, and cards. An announcements channel or a forum takes posts, a media channel
      *         items; their threads take comments and replies.

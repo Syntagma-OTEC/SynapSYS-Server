@@ -3,6 +3,7 @@
 
 #include "../utils/AuthUtils.h"
 #include "../utils/SocketUtils.h"
+#include "handlers/HandlerSupport.h"
 
 #include <QByteArray>
 #include <QJsonDocument>
@@ -662,6 +663,9 @@ bool ClientController::consumeFrames() {
 }
 
 bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
+    // What a refusal names the request by, for as long as its handler runs.
+    const RequestScope naming(messageStr);
+
     // A bootstrapped account works only until it has chosen its own password.
     // Changing it, logging out and minting backup codes are the whole surface.
     if (client.user.mustChangePassword()
