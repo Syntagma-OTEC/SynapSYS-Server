@@ -288,7 +288,7 @@ is what the software does, not a promise about any particular server.
 | What | How long | What for |
 |---|---|---|
 | Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban only marks the account; nothing is removed |
-| Your profile: avatar, banner, bio and status (bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
+| Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | Server settings changed from the app, such as how many pins a channel may hold | Until changed again | Limits that outlast a restart. Every account is told the values |
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
@@ -313,7 +313,7 @@ marker of it, holding only the author's id, the channel and the time, which no
 client is ever sent. If the operator has turned on hard delete, there is no
 marker either.
 
-**Usernames, bios, statuses and recovery salts are encrypted in the database**, with
+**Usernames, display names, bios, statuses and recovery salts are encrypted in the database**, with
 XChaCha20-Poly1305 under a key from the server's `.env` (`DATA_KEY_B64`), each
 value bound to its own column and row so it cannot be moved to another
 account. Finding an account by name at login goes through a keyed hash of the
@@ -323,11 +323,21 @@ host run apart from the server. It does not hide anything from the server
 itself, which holds the key and has to read names to show them, nor from the
 operator.
 
-While it runs, the server keeps every account's name, bio and status opened in
-memory, with its avatar and banner hashes, to list members and to name the
-authors of messages without reading the database for each. Passwords, keys and
-recovery data are not among them. A copy of the running server's memory holds
-these in the clear, as it already held the key that opens them.
+While it runs, the server keeps every account's name, display name, bio and
+status opened in memory, with its avatar and banner hashes, to list members and
+to name the authors of messages without reading the database for each.
+Passwords, keys and recovery data are not among them. A copy of the running
+server's memory holds these in the clear, as it already held the key that opens
+them.
+
+**A display name can be anything, so it is never what decides who someone
+is.** The server refuses one that would pass for another account's username,
+compared after folding case, spacing, punctuation, accents and the letters of
+other scripts that look like Latin ones; and one that would read as a mention
+of everyone. Your username stays under your display name on your card and shows
+when the pointer rests on your name in a conversation. Questions about who
+someone is, such as a safety number, a changed identity or a direct message
+request, name them by username, which nobody else can take.
 
 ### Kept until delivered
 

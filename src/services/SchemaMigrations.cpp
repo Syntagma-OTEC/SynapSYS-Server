@@ -367,11 +367,25 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                23,
+                "display names",
+                {
+                    // The name an account chooses to be shown by instead of its
+                    // username. Sealed like the username, bio and custom status:
+                    // FieldCipher, bound to this column and the row's id.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS display_name TEXT DEFAULT NULL
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     23,
+            //     24,
             //     "short description",
             //     {
             //         R"SQL(

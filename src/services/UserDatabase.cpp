@@ -441,6 +441,7 @@ User UserDatabase::getUser(
                 login_salt,
                 bio,
                 custom_status,
+                display_name,
                 banner_hash
             FROM users
             WHERE user_id = :user_id
@@ -468,6 +469,7 @@ User UserDatabase::getUser(
                 login_salt,
                 bio,
                 custom_status,
+                display_name,
                 banner_hash
             FROM users
             WHERE username_index = :idx
@@ -523,6 +525,7 @@ User UserDatabase::getUser(
 
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
+    user.setDisplayName(openColumn(query, "display_name"));
 
     user.setBannerHash(query.value("banner_hash").toString());
 
@@ -552,6 +555,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
             login_salt,
             bio,
             custom_status,
+            display_name,
             banner_hash
         FROM users
         WHERE account_id = :account_id
@@ -594,6 +598,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
 
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
+    user.setDisplayName(openColumn(query, "display_name"));
 
     user.setBannerHash(query.value("banner_hash").toString());
     return user;
@@ -677,6 +682,17 @@ QHash<uint64_t, User> UserDatabase::members() {
     return readMembers(nullptr);
 }
 
+bool UserDatabase::displayNameLooksLikeSomeone(const QString& displayName, uint64_t exceptUserId) {
+    const QString key = utils::lookAlikeKey(displayName);
+    if (key.isEmpty()) return false;
+
+    // Every account, banned ones too: a name worn by nobody now may be back tomorrow.
+    const QHash<uint64_t, User> all = members();
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it)
+        if (it.key() != exceptUserId && utils::lookAlikeKey(it->username()) == key) return true;
+    return false;
+}
+
 void UserDatabase::memberChanged(uint64_t userId) {
     std::lock_guard<std::mutex> lock(membersMutex_);
     ++membersGeneration_;
@@ -706,6 +722,7 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
             is_active,
             bio,
             custom_status,
+            display_name,
             banner_hash
         FROM users
         %1
@@ -737,6 +754,7 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
         user.setProfilePictureHash(query.value("profile_picture_hash").toString());
         user.setBio(openColumn(query, "bio"));
         user.setCustomStatus(openColumn(query, "custom_status"));
+        user.setDisplayName(openColumn(query, "display_name"));
         user.setBannerHash(query.value("banner_hash").toString());
 
         result.insert(static_cast<uint64_t>(user.userId()), user);
@@ -888,7 +906,7 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     // locked in between.
     QSqlQuery select(db);
     select.prepare(R"SQL(
-        SELECT user_id, username, profile_picture, hashed_password, bio, custom_status, banner
+        SELECT user_id, username, profile_picture, hashed_password, bio, custom_status, display_name, banner
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
@@ -988,6 +1006,15 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         } else {
             fields << "custom_status = ?";
             values << cipher_->seal(*extras.customStatus, "custom_status", rowId);
+        }
+    }
+
+    if (extras.displayName && *extras.displayName != openColumn(select, "display_name")) {
+        if (extras.displayName->isEmpty()) {
+            fields << "display_name = NULL";
+        } else {
+            fields << "display_name = ?";
+            values << cipher_->seal(*extras.displayName, "display_name", rowId);
         }
     }
 
@@ -1368,6 +1395,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
             login_salt,
             bio,
             custom_status,
+            display_name,
             banner_hash
         FROM users
         WHERE user_id = :user_id
@@ -1419,6 +1447,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
 
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
+    user.setDisplayName(openColumn(query, "display_name"));
     user.setBannerHash(query.value("banner_hash").toString());
     user.setMustChangePassword(query.value("must_change_password").toBool());
     user.setLoginSalt(query.value("login_salt").toString());

@@ -50,6 +50,7 @@ namespace synapsys::services {
     struct ProfileExtras {
         std::optional<QString> bio;   ///< The new bio, if the request carried one.
         std::optional<QString> customStatus; ///< The new custom status, if the request carried one.
+        std::optional<QString> displayName;  ///< The new display name, if the request carried one; empty clears it.
         QString banner;               ///< The normalised banner, base64; empty for no change.
         bool clearBanner = false;     ///< true to remove the banner.
     };
@@ -819,6 +820,18 @@ namespace synapsys::services {
          */
         bool usernameLooksTaken(const QString& username, uint64_t exceptUserId);
 
+        /**
+         * @brief Whether a display name would pass for another account's username.
+         *
+         * Compared by lookAlikeKey(), so neither another script's letters,
+         * accents, spacing nor case make a moderator's name free to wear.
+         *
+         * @param displayName The name, as it would be stored.
+         * @param exceptUserId The account choosing it, whose own username it may look like.
+         * @return true if someone else's username looks the same.
+         */
+        bool displayNameLooksLikeSomeone(const QString& displayName, uint64_t exceptUserId);
+
     private:
         /**
          * @brief Spends one stored backup-code entry, if the account still has it.
@@ -855,7 +868,7 @@ namespace synapsys::services {
          * can log into or be shown as, which is the safe way to fail.
          *
          * @param query A query positioned on a users row that selected user_id.
-         * @param column "username", "bio" or "custom_status".
+         * @param column "username", "bio", "custom_status" or "display_name".
          * @return The plain value.
          */
         QString openColumn(const QSqlQuery& query, const char* column) const;

@@ -40,6 +40,7 @@ endfunction()
 synapsys_add_test(tst_ratelimiter)        # header-only
 synapsys_add_test(tst_invitecodeservice)  # header-only
 synapsys_add_test(tst_authutils)          # header-only
+synapsys_add_test(tst_usernamepolicy)     # header-only
 synapsys_add_test(tst_role)             # header-only
 synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only

@@ -997,6 +997,7 @@ void ChatHandler::handleTypingStatus(const std::string& message, SocketType clie
     // In the form every message has it, so it names the channel and nothing else.
     payload["channelId"] = QString::number(channelId.toULongLong());
     payload["username"]  = client.user.username();
+    payload["userId"]    = QString::number(typist);
     payload["isTyping"]  = isTyping;
     ctx.messageController.broadcastTypingStatus(payload);
 }

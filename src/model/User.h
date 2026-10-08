@@ -65,6 +65,9 @@ namespace synapsys::model {
         /** @brief Longest custom status accepted, in characters. */
         static constexpr int kStatusMaxLength = 128;
 
+        /** @brief Longest display name accepted, in characters. */
+        static constexpr int kDisplayNameMaxLength = 32;
+
         /**
          * @brief Author of messages kept from an account deleted without its metadata.
          *
@@ -150,6 +153,12 @@ namespace synapsys::model {
         /** @return The one line shown under the name in the members list; empty for none. */
         QString customStatus()       const { return customStatus_; }
 
+        /** @return The name chosen to be shown instead of the username; empty for none. */
+        QString displayName()        const { return displayName_; }
+
+        /** @return What others see this account called: its display name, or its username without one. */
+        QString shownName()          const { return displayName_.isEmpty() ? username_ : displayName_; }
+
         /**
          * @brief The presence the account chose; see Presence.h.
          *
@@ -166,6 +175,8 @@ namespace synapsys::model {
 
         /** @param v The custom status, at most kStatusMaxLength characters. */
         void setCustomStatus(const QString& v)   { customStatus_ = v; }
+        /** @param v The display name, at most kDisplayNameMaxLength characters; empty for none. */
+        void setDisplayName(const QString& v)    { displayName_ = v; }
         void setPresence(Presence v)             { presence_ = v; }
 
         /** @param v The banner's hash. */
@@ -244,6 +255,7 @@ namespace synapsys::model {
             obj["mustChangePassword"] = mustChangePassword_;
             obj["bio"]        = bio_;
             obj["customStatus"] = customStatus_;
+            obj["displayName"] = displayName_;
             obj["bannerHash"] = bannerHash_;
             // backup codes and password are excluded from transport
             return obj;
@@ -274,6 +286,7 @@ namespace synapsys::model {
             u.mustChangePassword_ = obj["mustChangePassword"].toBool(false);
             u.bio_            = obj["bio"].toString();
             u.customStatus_   = obj["customStatus"].toString();
+            u.displayName_    = obj["displayName"].toString();
             u.bannerHash_     = obj["bannerHash"].toString();
             return u;
         }
@@ -346,6 +359,9 @@ namespace synapsys::model {
 
         /** @brief One line shown under the name in the members list. */
         QString customStatus_;
+
+        /** @brief See displayName(). */
+        QString displayName_;
 
         /** @brief See presence(). */
         Presence presence_ = Presence::Online;

@@ -702,6 +702,36 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         extras.customStatus = status;
     }
 
+    if (obj.contains("displayName")) {
+        if (!obj.value("displayName").isString()) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+            return false;
+        }
+
+        // One line with nothing invisible in it, as any name is kept.
+        const QString displayName = cleanName(obj.value("displayName").toString());
+        if (displayName.size() > User::kDisplayNameMaxLength) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "DISPLAY_NAME_TOO_LONG"}});
+            return false;
+        }
+
+        // Shown wherever the account is named, so never what a mention of everyone
+        // reads as, nor anything that passes for another member's username.
+        if (!displayName.isEmpty()) {
+            const QString key = utils::lookAlikeKey(displayName);
+            if (key.isEmpty() || key == QLatin1String("everyone") || key == QLatin1String("here")) {
+                secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "DISPLAY_NAME_INVALID"}});
+                return false;
+            }
+            if (ctx.userDatabase.displayNameLooksLikeSomeone(displayName, static_cast<uint64_t>(userId))) {
+                secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "DISPLAY_NAME_TAKEN"}});
+                return false;
+            }
+        }
+
+        extras.displayName = displayName;
+    }
+
     extras.clearBanner = obj.value("clearBanner").toBool(false);
     QString banner = obj.value("banner").toString();
     if (!banner.isEmpty() && !extras.clearBanner) {
