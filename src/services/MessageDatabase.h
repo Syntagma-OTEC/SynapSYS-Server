@@ -11,11 +11,13 @@
 #include <QHash>
 #include <QSet>
 #include <QStringList>
+#include <map>
 #include <vector>
 #include <string>
 #include <memory>
 #include <atomic>
 #include <thread>
+#include <mutex>
 #include "../model/ChannelType.h"
 #include "../model/Docs.h"
 #include "../model/Events.h"
@@ -223,10 +225,27 @@ namespace synapsys::services {
 
         /**
          * @brief The id of the newest message in a channel.
+         *
+         * From memory once the channel has been asked about: kept up as
+         * messages are written, and read again after any leave it.
+         *
          * @param channelIdStr The channel.
          * @return The id, empty if the channel has no messages.
          */
         QString newestMessageId(const QString& channelIdStr);
+
+        /**
+         * @brief Threads the channel list shows any of some accounts, the most recently active first.
+         *
+         * The ones active lately and the ones any of them follows, in one
+         * read; Thread::shownTo() then picks each account's own. What one
+         * account is shown is the same as threadsShownTo() gives it.
+         *
+         * @param userIds The accounts.
+         * @param apartFrom Channels whose threads are kept in their own place, not in the tree.
+         */
+        std::vector<model::Thread> threadsShownToAny(const std::vector<uint64_t>& userIds,
+                                                     const std::vector<uint64_t>& apartFrom);
 
         /**
          * @brief Fetches messages by id, whatever channel they are in.
@@ -927,12 +946,55 @@ namespace synapsys::services {
         void anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
 
     private:
-        /** @brief How many messages a thread holds, withdrawn ones and notices left out. */
-        template <typename Db>
-        int countThreadMessages(Db& db, uint64_t id);
+        /**
+         * @brief Adds to or takes from the message counts of the threads among some channels.
+         *
+         * A thread is a channel whose id is the thread's, so each count is
+         * the thread of that id, if there is one; a channel that is no
+         * thread matches nothing. Called after the write that changed the
+         * messages, never inside it: one pool lease at a time.
+         *
+         * @param deltas Channel id, as messages store it, to the change in its count.
+         */
+        void adjustThreadCounts(const std::map<std::string, int>& deltas);
+
+        /**
+         * @brief Counts every thread's messages afresh, withdrawn ones and notices left out.
+         *
+         * At startup, before anyone connects: whatever a count may have
+         * drifted by is set right once a run.
+         */
+        void recountThreadMessages();
 
         /** @brief Creates the indexes the queries here rely on, if they are not there yet. */
         void ensureIndexes();
+
+        /** @brief A message just written to @p channel: its newest moves on, if it is known. */
+        void noteNewest(const QString& channel, int64_t id);
+
+        /** @brief Messages just left @p channel, deleted or moved: its newest is read again when next asked. */
+        void forgetNewest(const QString& channel);
+
+        /** @brief As forgetNewest(), for every channel at once. */
+        void forgetAllNewest();
+
+        /** @brief What is known of one channel's newest message. */
+        struct Newest {
+            int64_t  id = 0;       ///< The newest id; 0 for a channel with none.
+            bool     known = false;
+            uint64_t touched = 0;  ///< Moved on by every write to the channel, so a read that raced one is not kept.
+        };
+
+        /** @brief Most threads threadsShownToAny() reads: a bound on one read, however many are followed. */
+        static constexpr int kMaxThreadsRead = 20000;
+
+        /** @brief Each channel's newest message, by channel id as messages store it. */
+        QHash<QString, Newest> newest_;
+
+        /** @brief Moved on when every channel is forgotten at once, for the same reason as Newest::touched. */
+        uint64_t newestEpoch_ = 0;
+
+        std::mutex newestMutex_;
 
         /**
          * @brief Returns the configured database name.

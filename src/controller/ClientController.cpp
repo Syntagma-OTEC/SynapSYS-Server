@@ -3,6 +3,7 @@
 
 #include "../utils/AuthUtils.h"
 #include "../utils/SocketUtils.h"
+#include "handlers/HandlerSupport.h"
 
 #include <QByteArray>
 #include <QJsonDocument>
@@ -207,6 +208,7 @@ bool ClientController::consumeHandshake() {
 quint32 ClientController::responseMagicFor(quint32 requestMagic) {
     switch (requestMagic) {
         case MAGIC_LOGIN:                   return MAGIC_LOGIN_RESPONSE;
+        case MAGIC_LOGIN_RESUME:            return MAGIC_LOGIN_RESPONSE;
         case MAGIC_LOGIN_SALT:              return MAGIC_LOGIN_SALT_RESPONSE;
         case MAGIC_REGISTER:                return MAGIC_REGISTER_RESPONSE;
         case MAGIC_UPDATE:
@@ -317,6 +319,7 @@ bool ClientController::allowedBeforeLogin(quint32 magic) {
         case MAGIC_SERVER_INFO_REQUEST:
         case MAGIC_LOGIN_SALT:
         case MAGIC_LOGIN:
+        case MAGIC_LOGIN_RESUME:
         case MAGIC_REGISTER:
         case MAGIC_RECOVERY_REQUEST:
         case MAGIC_RECOVERY_VERIFY:
@@ -349,10 +352,12 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
 
-        // A channel id; a presence.
+        // A resume token; a channel id; a presence.
+        case MAGIC_LOGIN_RESUME:
         case MAGIC_TYPING_START:
         case MAGIC_TYPING_STOP:
         case MAGIC_PRESENCE_SET:
+        case MAGIC_VIEWING:
             return 4 * KiB;
 
         // kMaxChatContentLength characters, six bytes each at worst once
@@ -659,6 +664,9 @@ bool ClientController::consumeFrames() {
 }
 
 bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
+    // What a refusal names the request by, for as long as its handler runs.
+    const RequestScope naming(messageStr);
+
     // A bootstrapped account works only until it has chosen its own password.
     // Changing it, logging out and minting backup codes are the whole surface.
     if (client.user.mustChangePassword()
@@ -671,7 +679,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
 
     switch (magic) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
-        case MAGIC_LOGIN:                  handleLoginCommand(messageStr);                                                       break;
+        case MAGIC_LOGIN:                  handleLoginCommand(messageStr, false);                                                break;
+        case MAGIC_LOGIN_RESUME:           handleLoginCommand(messageStr, true);                                                 break;
         case MAGIC_LOGIN_SALT:             auth_.handleLoginSalt(messageStr, socket, peerIp, secureLayer.get());                 break;
         case MAGIC_SERVER_INFO_REQUEST:    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);                    break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
@@ -695,6 +704,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DM_MESSAGE_SEND:        dm_.handleDmMessageSend(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_DM_MAILBOX_PREF_UPDATE: dm_.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_PRESENCE_SET:           handlePresenceSet(messageStr);                                                       break;
+        case MAGIC_VIEWING:                handleViewing(messageStr);                                                           break;
         case MAGIC_DM_REQUEST:             dm_.handleDmRequest(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DM_REQUEST_ACCEPT:      dm_.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_DM_REQUEST_REJECT:      dm_.handleDmRequestReject(messageStr, socket, client, secureLayer.get());             break;
@@ -802,13 +812,14 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     return true;
 }
 
-void ClientController::handleLoginCommand(const std::string& messageStr) {
+void ClientController::handleLoginCommand(const std::string& messageStr, bool resume) {
     // The answer to a login that succeeds carries the account, the channel
     // tree and what follows it from the same handler, which is more than the
     // pre-login cap allows. So the attempt runs under the logged-in one, and
     // is put back if it fails, when all that was sent is a short refusal.
     outbound_->setLoggedIn(true);
-    const bool loggedIn = auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
+    const bool loggedIn = resume ? auth_.handleResume(messageStr, socket, peerIp, client, secureLayer.get())
+                                 : auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
 
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
     outbound_->setLoggedIn(loggedIn_.load(std::memory_order_relaxed));
@@ -884,6 +895,28 @@ void ClientController::handlePresenceSet(const std::string& messageStr) {
     if (presenceController) presenceController->refreshUserList();
 }
 
+void ClientController::handleViewing(const std::string& messageStr) {
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (userId == 0) return;
+
+    // Each one is a write under the lock every connection shares: bounded
+    // like typing, in a budget of its own. One dropped costs only typing
+    // notices, until the next.
+    const QString limiterKey = QStringLiteral("viewing:") + QString::number(userId);
+    if (!context.services.typingLimiter.isAllowed(limiterKey)) return;
+    context.services.typingLimiter.recordFailure(limiterKey);
+
+    // Anything that is not a channel id is no channel. Whether it may see the
+    // channel is asked whenever something is sent there, not here.
+    const QString channel = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr)).object().value("channelId").toString();
+    bool ok = false;
+    const uint64_t viewing = channel.size() <= 20 ? channel.toULongLong(&ok) : 0;
+
+    std::lock_guard<std::mutex> lock(context.state.mutex);
+    for (auto& c : context.state.clients)
+        if (c.socket == socket) c.viewing = ok ? viewing : 0;
+}
+
 bool ClientController::handleAccountDeleteCommand(const std::string& messageStr) {
     const bool hadAccount = client.user.userId() != 0;
     auth_.handleAccountDelete(messageStr, socket, client, secureLayer.get());
@@ -920,15 +953,9 @@ void ClientController::finish() {
     // more for nobody.
     if (outbound_) outbound_->close();
 
-    // Read from the shared record, which a choice made in another session
-    // reaches: this connection's own copy may be older.
-    bool invisible = client.user.presence() == model::Presence::Invisible;
     {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         context.state.channels.erase(socket);
-
-        for (const Client& c : context.state.clients)
-            if (c.socket == socket) invisible = c.user.presence() == model::Presence::Invisible;
 
         auto it = std::remove_if(context.state.clients.begin(), context.state.clients.end(),
             [this](const Client& c) { return c.socket == socket; });
@@ -951,19 +978,10 @@ void ClientController::finish() {
         QThreadPool::globalInstance()->start([&ctx, unlocked] { ctx.messageController.announceDocUnlocks(unlocked); });
     }
 
-    if (!client.user.username().isEmpty()) {
-        // Told from a worker, never from here: finish() runs on the reactor's
-        // own thread when a connection ends, and the announcement is a write
-        // to every other connection, any one of which may be slow to take it.
-        const QString name = client.user.username();
-        ServerContext& ctx = context;
-        PresenceController* presence = presenceController;
-        QThreadPool::globalInstance()->start([name, invisible, &ctx, presence] {
-            // Nobody was told it came, so nobody is told it went.
-            if (!invisible) ctx.messageController.handleClientLoginMessage(name.toStdString() + " has logged out.");
-            if (presence) presence->userDisconnected(name);
-        });
-    }
+    // Everyone else learns of it from the roster, built on its own thread:
+    // this only asks for one, which finish(), on the reactor's thread, may do.
+    if (!client.user.username().isEmpty() && presenceController)
+        presenceController->userDisconnected(client.user.username());
 }
 
 } // namespace synapsys::controller

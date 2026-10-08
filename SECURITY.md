@@ -157,6 +157,13 @@ random 32-byte master key:
 What you have written but not sent is kept for each channel and conversation
 in memory only, until you log out, and is never written to disk.
 
+A remembered login is kept in your operating system's credential store, not in
+these files: the resume token that logs this device back in (see
+[Your password](#your-password)) and the secret that opens the vault without
+the password. Whoever can read that store can use the account from it until
+the token is used up or ended, so leave "remember me" unticked on a machine
+you share.
+
 The indirection matters: the password wraps the master key, and the master key
 seals everything else. Changing your password rewrites only the vault file.
 
@@ -292,6 +299,7 @@ is what the software does, not a promise about any particular server.
 | Channel attachments: the encrypted file, who uploaded it, when, its size and the message it belongs to | Until the message is deleted | Channel history. The file's key travels in the message text, so the server can open a channel attachment just as it can read the message |
 | Channels, categories, roles and their permissions | Until deleted | The server's structure |
 | The audit log: what was done to the server, when, by which account (by user id) and to what: registrations, kicks, bans, role changes, channel and permission changes, invites made, moderators deleting or moving other people's messages, pins and unpins (which message, by id), the server's emoji and stickers added, renamed or removed (by name), and changes to the server's limits. Channel, category and role names as they were; never a username, an invite code, a password, an address or what a message said | 90 days, or as AUDIT_LOG_DAYS sets; an account deleted without its metadata is taken out of every entry at once | Letting those with View Audit Log see who changed what. Nothing in the protocol edits or removes an entry |
+| Resume tokens: for each device that stays logged in, a random id, the account it belongs to, digests of its current token and of the next one handed out, and when it logged in with its password and last came back | Until it goes unused for 30 days (RESUME_DAYS), 90 days after the password was typed, or until it is ended: by a password change on another device, a recovery, a kick, a ban, the account's deletion, or a used-up token presented again | Logging a device back in without its password |
 | Invite codes: the code, when it was made and when it expires, and the user id of the account that used it | 30 days after it expires; the user id is forgotten as soon as that account is deleted | So that a code works once. Who made a code is not stored, only logged (see below) |
 
 Pins and reactions in a direct conversation travel inside its encryption like
@@ -314,6 +322,12 @@ database whenever it travels without the `.env`: a dump, a backup, a database
 host run apart from the server. It does not hide anything from the server
 itself, which holds the key and has to read names to show them, nor from the
 operator.
+
+While it runs, the server keeps every account's name, bio and status opened in
+memory, with its avatar and banner hashes, to list members and to name the
+authors of messages without reading the database for each. Passwords, keys and
+recovery data are not among them. A copy of the running server's memory holds
+these in the clear, as it already held the key that opens them.
 
 ### Kept until delivered
 
@@ -339,7 +353,9 @@ it is written to disk or to the log.
   counted per address and per username, and a lockout lasts until it runs out
   or the server restarts.
 - **Presence and typing.** Who is online, idle or not to be disturbed is shown
-  to every account, and who is typing to everyone who can see that channel.
+  to every account, and who is typing to everyone who has that channel open and
+  may see it. For that, each session tells the server which channel it has
+  open, and the server holds only the latest, until the session ends.
   Your client tells the server when nobody has touched your computer for five
   minutes, and again when somebody does; that is all it says of what you do.
   None of it is recorded: there is no "last seen" time and no login history.
@@ -430,6 +446,19 @@ Because the server's key is in it, what one server is sent logs in nowhere
 else, not even to an account with the same name and password on another
 server, and a server that has it still has to pay an Argon2 for every guess at
 the password behind it.
+
+**Staying logged in.** A login is handed a resume token: 48 random bytes that
+log the device back in once, without the password, after a dropped connection
+or at the next start when the login is remembered. The device keeps the token
+instead of the credential, so it holds nothing that is worth the password.
+Each use hands out the next token, and once that one is used every token
+before it is used up. A used-up token presented again ends the device's whole
+chain of tokens and every session it opened: either the device or someone
+holding a copy used it, and the server cannot tell which. The server keeps
+only digests of the tokens. Changing the password ends every other device's
+chain; a recovery, a kick, a ban or deleting the account ends all of them. A
+device is asked for the password again after 30 days unused (RESUME_DAYS) and
+90 days after it was last typed in any case.
 
 ## Server identity and trust
 

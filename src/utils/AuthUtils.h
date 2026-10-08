@@ -37,8 +37,11 @@ namespace synapsys::auth_detail {
         /** @brief Most computations running at once: a few, whatever the core count. */
         static constexpr int kMaxConcurrent = 4;
 
-        /** @brief Longest a caller waits for a slot before it is refused. */
+        /** @brief Longest a login waits for a slot before it is refused: on a pool of its own, waiting holds nobody up. */
         static constexpr int kWaitSeconds = 10;
+
+        /** @brief Longest a logged-in member's request waits: on the pool every member shares, it answers busy instead. */
+        static constexpr int kMemberWaitSeconds = 2;
 
         /** @return The one gate for the process. */
         static HashGate& instance() {
@@ -46,13 +49,32 @@ namespace synapsys::auth_detail {
             return gate;
         }
 
+        /** @return How many computations run at once: the size the login pool is made around. */
+        static int concurrency() { return instance().limit_; }
+
+        /**
+         * @brief How long a hash on this thread waits for a slot, for as long as it lives.
+         *
+         * Set by whoever runs handlers, for the pool it runs them on.
+         */
+        class WaitScope {
+        public:
+            explicit WaitScope(int seconds) : previous_(waitSeconds()) { waitSeconds() = seconds; }
+            ~WaitScope() { waitSeconds() = previous_; }
+            WaitScope(const WaitScope&) = delete;
+            WaitScope& operator=(const WaitScope&) = delete;
+
+        private:
+            int previous_;
+        };
+
         /**
          * @brief Takes a slot, waiting for one to come free.
-         * @return false if none came free within kWaitSeconds.
+         * @return false if none came free within this thread's wait; see WaitScope.
          */
         bool acquire() {
             std::unique_lock<std::mutex> lock(mutex_);
-            if (!available_.wait_for(lock, std::chrono::seconds(kWaitSeconds), [this] { return running_ < limit_; }))
+            if (!available_.wait_for(lock, std::chrono::seconds(waitSeconds()), [this] { return running_ < limit_; }))
                 return false;
             ++running_;
             return true;
@@ -70,6 +92,12 @@ namespace synapsys::auth_detail {
     private:
         HashGate()
             : limit_(std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 2, 1, kMaxConcurrent)) {}
+
+        /** @brief This thread's wait; kWaitSeconds unless a WaitScope says otherwise. */
+        static int& waitSeconds() {
+            thread_local int seconds = kWaitSeconds;
+            return seconds;
+        }
 
         std::mutex mutex_;
         std::condition_variable available_;

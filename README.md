@@ -82,9 +82,10 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | Key | Default | Notes |
 |---|---|---|
 | `PORT` | `1644` | Listen port |
-| `WORKER_THREADS` | `16` | Threads that run request handlers. Above the core count on purpose: handlers block on Argon2 and the databases. |
+| `WORKER_THREADS` | `16` | Threads that run logged-in members' requests. Above the core count on purpose: handlers block on the databases. |
+| `LOGIN_THREADS` | password checks at once + 2 | Threads for connections that have not logged in yet, logins included. Password checks run at most half the cores at once, four at most; a crowd logging in waits on these and never in front of members who are already in. |
 | `HEADLESS` | `0` | `1` runs without the ncurses console even with a terminal. Without one it goes headless on its own. |
-| `MAX_CLIENTS` | `200` | Concurrent connections. Connections beyond it are refused with an error the client shows. |
+| `MAX_CLIENTS` | `1000` | Concurrent connections, not members: a member on two devices holds two. Connections beyond it are refused with an error the client shows. Each one needs a file descriptor, so the open-file limit has to be above it. |
 | `MAX_CONNECTIONS_PER_ADDRESS` | `32` | Connections one address may hold at once, so a single host cannot use up `MAX_CLIENTS` on its own. Raise it behind a proxy or NAT that many users share. |
 | `PRELOGIN_TIMEOUT_SECS` | `30` | A connection that has not logged in by then is dropped. Logged-in connections are never timed out; TCP keepalive finds the dead ones. |
 | `HANDSHAKE_TIMEOUT_SECS` | `5` | A connection that has not completed the handshake by then is dropped. A real client does it in one round trip. |
@@ -92,10 +93,19 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MAX_PRELOGIN_PER_ADDRESS` | `4` | The same, per address. Raise it behind a proxy or NAT that many users share. |
 | `SEND_STALL_SECS` | `15` | How long a client may take nothing at all of what is waiting for it before it is dropped (5 seconds at most before login). Sends never wait on a client: what it has not taken waits in its own queue, up to 8 MiB once logged in and 256 KiB before. |
 | `SOCKET_SEND_BUFFER_KB` | `512` | Kernel send buffer per connection. Smaller means a client that stops reading is noticed sooner. |
-| `CHAT_RATE_LIMIT` | `30` | Channel messages one account may send in ten seconds; past it, messages are refused for ten seconds. |
+| `CHAT_RATE_LIMIT` | `30` | Channel messages and other writes one account may make at once, and again every ten seconds, a few at a time: past it, a write waits for the next one to come back, about a third of a second. |
+| `TYPING_RATE_LIMIT` | `20` | Typing and presence notices per account, at once and per ten seconds; past it they are dropped. |
+| `QUERY_RATE_LIMIT` | `360` | Reads per account (history pages, unread queries, lists, pins and the like), at once and per minute. |
+| `SEARCH_RATE_LIMIT` | `180` | Searches per account, at once and per minute. |
+| `UPLOAD_RATE_LIMIT` | `60` | Uploads per account, at once and per ten minutes. |
+| `GIF_RATE_LIMIT` | `120` | GIF searches per account, at once and per minute. |
+| `TRANSFER_RATE_LIMIT` | `1200` | Attachment chunks of 256 KiB per account, at once and per minute. |
+| `PREKEY_RATE_LIMIT` | `30` | Requests for others' direct-message keys per account, at once and per minute. |
 | `RECOVERY_RATE_LIMIT` | `10` | Account-recovery requests one address may make in ten minutes; past it, recovery is refused for ten minutes. |
 | `MAX_SESSIONS_PER_ACCOUNT` | `5` | How many sessions one account may have at once, 1 to 50; a login past it is refused. |
-| `DB_POOL_SIZE` | `4` | MariaDB connections. Size alongside `MAX_CLIENTS`: every logged-in action borrows one, and clients block when the pool is exhausted. |
+| `RESUME_DAYS` | `30` | How many days a device stays logged in unused, 0 to 90, after which its password is asked again; it is asked after 90 days in any case. A device logs back in with a single-use token instead of its password, so a reconnect costs no password check. 0 turns this off. |
+| `DB_POOL_SIZE` | `WORKER_THREADS + LOGIN_THREADS + 4` | MariaDB connections. Only threads borrow them, so more than that sits unused; fewer than the two thread counts together makes threads wait. |
+| `MONGO_POOL_SIZE` | `WORKER_THREADS + LOGIN_THREADS + 4` | MongoDB connections, for each of the two pools (messages, attachments). A request that waits more than 30 seconds for one fails instead of hanging. |
 | `USR_DB_*` | — | MariaDB host, user, password, database |
 | `MSG_DB_*` | — | MongoDB URI, database, collections |
 | `MAX_ATTACHMENT_MB` | `25` | Largest file, video or image one message may carry, in MB, up to `4096`. Uploads are written to MongoDB a chunk at a time as they arrive, so this bounds disk, not memory; DM files wait there until their recipient collects them, so size the disk for it. Clients are told at login. |

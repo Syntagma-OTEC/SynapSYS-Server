@@ -156,9 +156,10 @@ bool ModerationHandler::handleUserManagementAction(
 
     if (rolesChanged) {
         syncRolesToLiveClients(ctx, targetUserId);
-        // What the target may see has changed; their tree and everyone's
-        // roster go again. The caller refreshes the roster.
-        ctx.messageController.broadcastChannelStructure();
+        // What the target may see has changed, and only that: nobody else's
+        // tree depends on their roles. Their tree goes again to each of their
+        // sessions; the caller refreshes everyone's roster.
+        ctx.messageController.sendChannelStructureToUser(targetUserId);
     }
     return true;
 }

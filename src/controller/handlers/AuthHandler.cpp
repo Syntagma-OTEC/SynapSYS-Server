@@ -203,6 +203,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     QJsonObject obj = doc.object();
     QString username = obj["username"].toString().trimmed();
     QString passwordHash = obj["password"].toString().trimmed();
+    // Whether the device wants to log back in later without the password.
+    const bool wantsResume = obj["resume"].toBool(false);
 
     if (username.isEmpty() || passwordHash.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
@@ -280,6 +282,99 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         return false;
     }
 
+    // A device that asks is handed the first of a chain of resume tokens, to
+    // log back in with instead of its password. None if resuming is off.
+    Resuming resuming;
+    if (wantsResume) {
+        resuming.token   = ctx.userDatabase.startResumeChain(userId, resuming.chain);
+        resuming.started = !resuming.chain.isEmpty();
+    }
+
+    return completeLogin(storedUser, epoch, resuming, clientSocket, client, secureLayer);
+}
+
+bool AuthHandler::handleResume(const std::string& message, SocketType clientSocket, const QString& peerIp,
+                               Client& client, SecureLayer* secureLayer) {
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (doc.isNull() || !doc.isObject()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "INVALID_JSON"}});
+        return false;
+    }
+
+    // One identity per connection, as for a login.
+    if (!client.user.username().isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "ALREADY_LOGGED_IN"}});
+        return false;
+    }
+
+    // The address's budget is the one a wrong password spends. A token cannot
+    // be guessed, but one that is refused still costs, so trying is no cheaper
+    // here than at the password.
+    if (!ctx.services.loginIpLimiter.isAllowed(peerIp)) {
+        int wait = ctx.services.loginIpLimiter.secondsUntilUnlocked(peerIp);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return false;
+    }
+
+    const auto refuse = [&] {
+        ctx.services.loginIpLimiter.recordFailure(peerIp);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "RESUME_REFUSED"}});
+        return false;
+    };
+
+    const QString token = doc.object().value("token").toString();
+    if (!synapsys::auth::isResumeToken(token)) return refuse();
+
+    // Read before the token is, as a login reads it before the password.
+    uint64_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        epoch = revocationEpochLocked();
+    }
+
+    const UserDatabase::Resumption resumption = ctx.userDatabase.resume(token);
+
+    // An old token used again: the chain is ended, and so is every session it
+    // opened, as one of them may be someone else's.
+    if (resumption.outcome == UserDatabase::Resumption::Outcome::Replayed) {
+        qWarning() << "A resume token of account" << resumption.userId
+                   << "was used again; its chain and the sessions it opened are ended";
+        disconnectResumeChain(ctx, resumption.chain, QStringLiteral("SESSION_REVOKED"));
+        return refuse();
+    }
+    // Nothing decided: the device asks again later with the same token.
+    if (resumption.outcome == UserDatabase::Resumption::Outcome::Unavailable) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+        return false;
+    }
+    if (resumption.outcome != UserDatabase::Resumption::Outcome::Resumed) return refuse();
+
+    const uint64_t userId = resumption.userId;
+    User storedUser = ctx.userDatabase.getUserAnyStatus(userId);
+
+    // A chain outlives nothing about its account: closed, it ends.
+    if (storedUser.userId() == 0 || storedUser.username().isEmpty() || !storedUser.isActive()) {
+        ctx.userDatabase.endResumeChain(resumption.chain);
+        return refuse();
+    }
+
+    // The chain stands and its next token is not handed out: the device
+    // logs back in later with the one it has.
+    if (sessionsOf(userId) >= maxSessionsPerAccount()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_SESSIONS"}});
+        return false;
+    }
+
+    Resuming resuming;
+    resuming.chain = resumption.chain;
+    resuming.token = resumption.nextToken;
+    return completeLogin(storedUser, epoch, resuming, clientSocket, client, secureLayer);
+}
+
+bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming& resuming,
+                                SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
+
     decorateWithRoles(ctx, storedUser);
     // Read before the connection counts as the account's, so an invisible
     // one is never in a roster as online, not even for an instant.
@@ -320,6 +415,9 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         };
     }
 
+    // What the device logs back in with next time, instead of its password.
+    if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;
+
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
     // The connection becomes the account only now, with everything above
@@ -328,9 +426,11 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     // Registered only if nothing was revoked meanwhile. If something was,
     // the account is read again, and the login stands only if it is still
     // active, with the same password and the same gate, and still within its
-    // sessions. Otherwise the connection goes: the answer above is not worth
-    // a session that a ban or a password change has already taken away.
+    // sessions, and its chain if it resumed one. Otherwise the connection
+    // goes: the answer above is not worth a session that a ban or a password
+    // change has already taken away.
     client.user = storedUser;
+    client.resumeChain = resuming.chain;
     bool registered = false;
     for (int attempt = 0; attempt < 3 && !registered; ++attempt) {
         {
@@ -350,21 +450,23 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         const User fresh = ctx.userDatabase.getUserAnyStatus(userId);
         if (fresh.userId() == 0 || !fresh.isActive() || fresh.hashedPassword() != storedUser.hashedPassword()
             || fresh.mustChangePassword() != storedUser.mustChangePassword()) break;
+        if (!resuming.chain.isEmpty() && !ctx.userDatabase.resumeChainStands(resuming.chain, userId)) break;
     }
 
     if (!registered) {
+        // A chain this login started goes with it: its first token was in
+        // the answer above.
+        if (resuming.started) ctx.userDatabase.endResumeChain(resuming.chain);
         client.user = User();
+        client.resumeChain.clear();
         qInfo() << "A login was withdrawn: the account changed while it was being checked";
         ::shutdown(clientSocket, SHUT_RDWR);
         return false;
     }
 
-    // The name as the account has it, not as it was typed.
+    // The name as the account has it, not as it was typed. Everyone else
+    // learns of it from the roster, which lists an invisible account as not connected.
     qInfo() << storedUser.username() << " has logged in.";
-
-    // Not announced for an account that shows as not connected.
-    if (storedUser.presence() != model::Presence::Invisible)
-        ctx.messageController.handleClientLoginMessage(storedUser.username().toStdString());
     return true;
 }
 

@@ -19,9 +19,11 @@
 #include "src/model/Role.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
 
+#include <string>
 #include <vector>
 
 using synapsys::model::ServerContext;
@@ -161,6 +163,19 @@ namespace synapsys::controller {
     int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket = -1);
 
     /**
+     * @brief Ends the sessions one chain of resume tokens opened, telling each why.
+     *
+     * Counts as a revocation, as disconnectUserSessions() does. The chain
+     * itself is ended by whoever calls this, before calling it.
+     *
+     * @param ctx The server's shared state and services.
+     * @param chain The chain's id.
+     * @param reasonCode What each session is told.
+     * @return How many connections were ended.
+     */
+    int disconnectResumeChain(ServerContext& ctx, const QString& chain, const QString& reasonCode);
+
+    /**
      * @struct AccountDeletion
      * @brief What goes with an account besides the account itself.
      *
@@ -284,9 +299,54 @@ namespace synapsys::controller {
     }
 
     /**
+     * @brief The request being handled on this thread, for refusals that name it.
+     *
+     * Set by whoever dispatches a request, for as long as its handler runs;
+     * see requestBudget().
+     */
+    class RequestScope {
+    public:
+        explicit RequestScope(const std::string& body) : previous_(current()) { current() = &body; }
+        ~RequestScope() { current() = previous_; }
+        RequestScope(const RequestScope&) = delete;
+        RequestScope& operator=(const RequestScope&) = delete;
+
+        /** @return The body of the request being handled, or nullptr outside a handler. */
+        static const std::string*& current() {
+            thread_local const std::string* body = nullptr;
+            return body;
+        }
+
+    private:
+        const std::string* previous_;
+    };
+
+    /**
+     * @brief Copies onto a refusal what names the request it refuses.
+     *
+     * Only these fields, and only short text or numbers: what the client
+     * sent, handed back so it knows which of its requests to try again. Read
+     * from the request being handled; nothing when there is none.
+     */
+    inline void nameTheRequest(QJsonObject& refusal) {
+        const std::string* body = RequestScope::current();
+        if (!body || body->empty()) return;
+
+        static const char* const kNaming[] = { "channelId", "threadId", "pageId", "itemId", "postId", "messageId",
+                                               "eventId", "pollId", "requestId", "before", "after", "around" };
+        const QJsonObject request = QJsonDocument::fromJson(QByteArray::fromStdString(*body)).object();
+        for (const char* key : kNaming) {
+            const QJsonValue v = request.value(QLatin1String(key));
+            if ((v.isString() && v.toString().size() <= 64) || v.isDouble()) refusal.insert(QLatin1String(key), v);
+        }
+    }
+
+    /**
      * @brief Whether one account may make another request of a kind now.
      *
-     * Counts the request and, past the budget, answers with how long to wait.
+     * Counts the request and, past the budget, answers with how long to wait,
+     * naming the request it refuses (see nameTheRequest()) so the client can
+     * ask again then.
      *
      * @param limiter Which budget.
      * @param key Whose: the user id, or the user id under a prefix.
@@ -296,8 +356,9 @@ namespace synapsys::controller {
     inline bool requestBudget(RateLimiter& limiter, const QString& key, SocketType clientSocket,
                               SecureLayer* secureLayer, quint32 responseMagic) {
         if (!limiter.isAllowed(key)) {
-            secureLayer->sendSecure(clientSocket, responseMagic, 1,
-                {{"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(key)}});
+            QJsonObject refusal{ {"error", "RATE_LIMITED"}, {"retryAfterSeconds", limiter.secondsUntilUnlocked(key)} };
+            nameTheRequest(refusal);
+            secureLayer->sendSecure(clientSocket, responseMagic, 1, refusal);
             return false;
         }
         limiter.recordFailure(key);

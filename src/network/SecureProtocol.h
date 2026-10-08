@@ -43,11 +43,12 @@
 #define MAGIC_SERVER_INFO               0x10000001  // server -> client, {identityKey, signature, serverName, icon}
 
 // --- Auth (0x01) ------------------------------------------------------------
-#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password}; see LoginCredential.h
+#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password, resume}; see LoginCredential.h
 #define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client
 #define MAGIC_LOGOUT                    0x00010002  // client -> server
 #define MAGIC_LOGIN_SALT                0x00010003  // client -> server, before login: {username}
 #define MAGIC_LOGIN_SALT_RESPONSE       0x10010003  // server -> client, {salt}; a name nobody has gets a salt too
+#define MAGIC_LOGIN_RESUME              0x00010004  // client -> server, {token}: logs back in with a resume token; answered by MAGIC_LOGIN_RESPONSE
 
 // --- Registration (0x02) -----------------------------------------------------
 #define MAGIC_REGISTER                  0x00020001  // client -> server
@@ -74,10 +75,12 @@
 #define MAGIC_CHANNEL_STRUCTURE         0x10050003  // server -> logged-in clients, the channel tree with keys, after it changed
 
 // --- Presence (0x06) -----------------------------------------------------------
-#define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, active/inactive users list
-#define MAGIC_USER_STATUS_UPDATE        0x10060002  // server -> client, join/leave/online/offline
+#define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, {activeUsers, inactiveUsers}: the whole roster, once per connection
+#define MAGIC_USER_STATUS_UPDATE        0x10060002  // retired in protocol 4: never sent; the roster's changes say who came and went
+#define MAGIC_USER_LIST_DELTA           0x10060004  // server -> client, {changed, removed}: roster entries that changed, each with "online", and accounts gone
 #define MAGIC_PRESENCE_SET              0x00060003  // client -> server, {choice?, away?}; see Presence.h
 #define MAGIC_PRESENCE_CHOICE           0x10060003  // server -> every session of the account, {choice}
+#define MAGIC_VIEWING                   0x00060005  // client -> server, {channelId}: the channel this session shows, "0" for none; typing there reaches it
 
 // --- Typing indicators (0x07) ---------------------------------------------------
 #define MAGIC_TYPING_START              0x00070001  // client -> server
@@ -459,7 +462,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 3;
+    constexpr quint8 kProtocolVersion = 5;
 
     /**
      * @brief Largest body a frame may declare.

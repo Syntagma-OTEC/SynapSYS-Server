@@ -1,4 +1,5 @@
 #include "MessageDatabase.h"
+#include "../utils/ThreadCounts.h"
 #include "../utils/dotenv.h"
 #include <bsoncxx/builder/basic/array.hpp>
 #include <bsoncxx/builder/basic/document.hpp>
@@ -30,6 +31,7 @@
 #include "../model/Rules.h"
 #include <QMap>
 #include <QElapsedTimer>
+#include <QTimeZone>
 #include <iostream>
 
 using synapsys::services::MessageDatabase;
@@ -98,8 +100,10 @@ namespace {
     }
 
     QDateTime getDate(const bsoncxx::document::view& doc, const char* field) {
+        // In UTC, as it is stored and as it is sent. One in local time costs a
+        // conversion under a lock the whole process shares on every send.
         if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_date)
-            return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(e.get_date().value.count()));
+            return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(e.get_date().value.count()), QTimeZone::UTC);
         return {};
     }
 
@@ -262,6 +266,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         t.createdAt = getDate(doc, "created_at");
         t.lastActivity = getDate(doc, "lastActivity");
         t.followers = getU64Array(doc, "followers");
+        t.messageCount = std::max(0, getInt(doc, "messageCount"));
         return t;
     }
 }
@@ -277,11 +282,13 @@ MessageDatabase::MessageDatabase() {
 
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
 
-    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 4);
+    // A connection for every handler thread, and a few for the threads around
+    // them; past that a request waits, and gives up rather than wait for ever.
+    const int poolSize = std::clamp(dotenv::config.get<int>("MONGO_POOL_SIZE", threads::databaseConnections()), 2, 500);
 
     uri += (uri.find('?') == std::string::npos) ? '?' : '&';
-    uri += "minPoolSize=" + std::to_string(poolSize);
-    uri += "&maxPoolSize=" + std::to_string(poolSize * 2);
+    uri += "maxPoolSize=" + std::to_string(poolSize);
+    uri += "&waitQueueTimeoutMS=30000";
 
     mongocxx::uri mongoUri{uri};
 
@@ -289,6 +296,7 @@ MessageDatabase::MessageDatabase() {
 
     initializeDefaultStructure();
     ensureIndexes();
+    recountThreadMessages();
     search_ = std::make_unique<SearchIndex>([this](uint64_t channelId) { return getChannelKey(channelId); });
 }
 
@@ -358,6 +366,35 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 void MessageDatabase::ensureIndexes() {
+    // A channel's messages, newest first: every page of history, in either
+    // direction, its newest message, and a thread's messages.
+    try {
+        withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+            mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.name("by_channel");
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("channelId", 1), kvp("_id", -1)).view(), opts);
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the index of messages by channel:" << e.what();
+    }
+
+    // The notices about a message, by the message: only notices and media
+    // items have a target, so the index holds only them.
+    try {
+        withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+            mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.name("by_target");
+            opts.sparse(true);
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("target", 1)).view(), opts);
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the index of notices by message:" << e.what();
+    }
+
     // A channel's pins are a handful among all its messages: an index over
     // just those, newest first, is what lists them and counts them.
     try {
@@ -595,6 +632,12 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         coll.insert_one(doc.view());
     });
 
+    if (!message.channelId().isEmpty()) noteNewest(message.channelId(), static_cast<int64_t>(msgId));
+
+    // One more in its thread, if the channel is one.
+    if (!message.isNotice() && !message.channelId().isEmpty())
+        adjustThreadCounts({ { message.channelId().toStdString(), 1 } });
+
     // A channel message people wrote is searched, a card by its words; a notice or a conversation's is not.
     if (!message.isNotice() && !message.channelId().isEmpty())
         search_->add(SearchIndex::Entry{ msgId, message.channelId().toULongLong(), message.userId(),
@@ -663,32 +706,55 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
     int64_t msgId = 0;
     if (!parseId(messageId, msgId)) return false;
 
-    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+    // Where it was and whether it counted, read in the same step that removes it.
+    std::string channel;
+    bool counted = false;
+
+    const bool deleted = withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        // Not one already withdrawn: deleting twice changes nothing.
         auto filter = make_document(
             kvp("_id",     asB64(msgId)),
-            kvp("user_id", asB64(authorUserId))
+            kvp("user_id", asB64(authorUserId)),
+            kvp("deleted", make_document(kvp("$ne", true)))
         );
+        const auto seen = make_document(kvp("channelId", 1), kvp("kind", 1));
 
+        std::optional<bsoncxx::document::value> was;
         if (hardDelete) {
-            auto result = coll.delete_one(filter.view());
-            const bool deleted = result && result->deleted_count() > 0;
-            if (deleted) search_->remove(static_cast<uint64_t>(msgId));
-            return deleted;
+            mongocxx::options::find_one_and_delete opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(seen.view());
+SYNAPSYS_MONGO_OPTIONS_END
+            was = coll.find_one_and_delete(filter.view(), opts);
+        } else {
+            // soft delete - wipe content, mark deleted, and no longer pinned or reacted to
+            auto update = make_document(
+                kvp("$set", make_document(
+                    kvp("deleted", true),
+                    kvp("content", std::string{})
+                )),
+                kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", "")))
+            );
+            mongocxx::options::find_one_and_update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(seen.view());
+SYNAPSYS_MONGO_OPTIONS_END
+            was = coll.find_one_and_update(filter.view(), update.view(), opts);
         }
+        if (!was) return false;
 
-        // soft delete - wipe content, mark deleted, and no longer pinned or reacted to
-        auto update = make_document(
-            kvp("$set", make_document(
-                kvp("deleted", true),
-                kvp("content", std::string{})
-            )),
-            kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", "")))
-        );
-        auto result = coll.update_one(filter.view(), update.view());
-        const bool deleted = result && result->modified_count() > 0;
-        if (deleted) search_->remove(static_cast<uint64_t>(msgId));
-        return deleted;
+        channel = getStr(was->view(), "channelId").toStdString();
+        counted = getStr(was->view(), "kind") != QLatin1String("pin");
+        return true;
     });
+
+    if (deleted) {
+        search_->remove(static_cast<uint64_t>(msgId));
+        if (counted && !channel.empty()) adjustThreadCounts({ { channel, -1 } });
+        // A withdrawn message stays, and so does the channel's newest.
+        if (hardDelete && !channel.empty()) forgetNewest(QString::fromStdString(channel));
+    }
+    return deleted;
 }
 
 MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata,
@@ -696,19 +762,23 @@ MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool 
     AuthorPurge purge;
     if (userId == 0 || (!removeMessages && !removeMetadata)) return purge;
 
+    // What each channel loses, for the counts of the threads among them.
+    std::map<std::string, int> leaving;
+
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         const auto byAuthor = make_document(kvp("user_id", asB64(userId)));
 
         // Read first, to know which messages and channels are affected.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("deleted", 1)));
+        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("deleted", 1), kvp("kind", 1)));
 SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(byAuthor.view(), opts)) {
             if (!removeMessages || getBool(doc, "deleted")) continue;
             if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
                 purge.removedIds.push_back(static_cast<uint64_t>(e.get_int64().value));
             purge.channels.insert(getStr(doc, "channelId"));
+            if (getStr(doc, "kind") != QLatin1String("pin")) leaving[getStr(doc, "channelId").toStdString()] -= 1;
         }
 
         if (removeMessages && (hardDelete || removeMetadata)) {
@@ -729,8 +799,15 @@ SYNAPSYS_MONGO_OPTIONS_END
         }
     });
 
-    if (removeMessages) search_->remove(purge.removedIds);
-    else search_->reassignAuthor(userId, anonymousId);
+    if (removeMessages) {
+        search_->remove(purge.removedIds);
+        adjustThreadCounts(leaving);
+    } else {
+        search_->reassignAuthor(userId, anonymousId);
+    }
+
+    // Whatever went, from wherever: rare enough to read every channel again.
+    forgetAllNewest();
 
     // Who reacted to what is metadata too.
     if (removeMetadata) removeReactionsBy(userId);
@@ -739,6 +816,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
     std::vector<QString> movedIds;
+    std::map<std::string, int> moved;
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         for (const auto& item : items) {
             const QString& idStr      = item.first;
@@ -756,13 +834,23 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
                 kvp("content", newContent.toStdString())
             )));
 
-            auto result = coll.update_one(filter.view(), update.view());
-            if (result && result->modified_count() > 0) {
-                movedIds.push_back(idStr);
-                search_->move(static_cast<uint64_t>(msgId), targetChannelId.toULongLong());
-            }
+            // Where it was, read in the same step that moves it.
+            mongocxx::options::find_one_and_update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(make_document(kvp("channelId", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+            const auto was = coll.find_one_and_update(filter.view(), update.view(), opts);
+            if (!was) continue;
+
+            movedIds.push_back(idStr);
+            search_->move(static_cast<uint64_t>(msgId), targetChannelId.toULongLong());
+            moved[getStr(was->view(), "channelId").toStdString()] -= 1;
+            moved[targetChannelId.toStdString()] += 1;
         }
     });
+
+    adjustThreadCounts(moved);
+    for (const auto& [channel, change] : moved) forgetNewest(QString::fromStdString(channel));
     return movedIds;
 }
 
@@ -835,7 +923,16 @@ SYNAPSYS_MONGO_OPTIONS_END
 QString MessageDatabase::newestMessageId(const QString& channelIdStr) {
     if (channelIdStr.isEmpty()) return {};
 
-    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
+    uint64_t touched = 0, epoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(newestMutex_);
+        const auto it = newest_.constFind(channelIdStr);
+        if (it != newest_.constEnd() && it->known) return it->id != 0 ? QString::number(it->id) : QString();
+        if (it != newest_.constEnd()) touched = it->touched;
+        epoch = newestEpoch_;
+    }
+
+    const QString read = withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
         auto filter = make_document(kvp("channelId", channelIdStr.toStdString()));
 
         mongocxx::options::find opts{};
@@ -847,6 +944,39 @@ SYNAPSYS_MONGO_OPTIONS_END
         auto result = coll.find_one(filter.view(), opts);
         return result ? getIdStr(result->view()) : QString();
     });
+
+    // Kept only if nothing was written to the channel meanwhile: otherwise
+    // what was read may already be behind.
+    {
+        std::lock_guard<std::mutex> lock(newestMutex_);
+        Newest& entry = newest_[channelIdStr];
+        if (entry.touched == touched && newestEpoch_ == epoch) {
+            entry.id = read.toLongLong();
+            entry.known = true;
+        }
+    }
+    return read;
+}
+
+void MessageDatabase::noteNewest(const QString& channel, int64_t id) {
+    std::lock_guard<std::mutex> lock(newestMutex_);
+    Newest& entry = newest_[channel];
+    ++entry.touched;
+    // Messages written at once can land out of order.
+    if (entry.known) entry.id = std::max(entry.id, id);
+}
+
+void MessageDatabase::forgetNewest(const QString& channel) {
+    std::lock_guard<std::mutex> lock(newestMutex_);
+    Newest& entry = newest_[channel];
+    ++entry.touched;
+    entry.known = false;
+}
+
+void MessageDatabase::forgetAllNewest() {
+    std::lock_guard<std::mutex> lock(newestMutex_);
+    ++newestEpoch_;
+    newest_.clear();
 }
 
 std::vector<Message> MessageDatabase::fetchMessagesByIds(const QVector<int64_t>& ids) {
@@ -1020,6 +1150,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 std::vector<QString> MessageDatabase::removeNoticesAbout(const QString& messageId) {
     std::vector<QString> removed;
+    QSet<QString> channels;
     if (messageId.isEmpty()) return removed;
 
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
@@ -1028,11 +1159,16 @@ std::vector<QString> MessageDatabase::removeNoticesAbout(const QString& messageI
 
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1)));
+        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : coll.find(filter.view(), opts)) removed.push_back(getIdStr(doc));
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            removed.push_back(getIdStr(doc));
+            channels.insert(getStr(doc, "channelId"));
+        }
         if (!removed.empty()) coll.delete_many(filter.view());
     });
+
+    for (const QString& channel : channels) forgetNewest(channel);
     return removed;
 }
 
@@ -1185,6 +1321,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         coll.delete_many(filter.view());
     });
     search_->remove(removed);
+    for (uint64_t id : channelIds) forgetNewest(QString::number(id));
     return removed;
 }
 
@@ -1370,11 +1507,51 @@ QString MessageDatabase::getChannelIdForMessage(const QString& messageId) {
 
 // --- Threads ---
 
-template <typename Db>
-int MessageDatabase::countThreadMessages(Db& db, uint64_t id) {
-    auto filter = make_document(kvp("channelId", std::to_string(id)), kvp("deleted", make_document(kvp("$ne", true))),
-                                kvp("kind", notANotice()));
-    return static_cast<int>(db[collName()].count_documents(filter.view()));
+void MessageDatabase::adjustThreadCounts(const std::map<std::string, int>& deltas) {
+    withCollection(*pool_, dbName(), "threads", [&](auto coll) {
+        for (const auto& [channel, delta] : deltas) {
+            int64_t id = 0;
+            if (delta == 0 || !parseId(QString::fromStdString(channel), id)) continue;
+            coll.update_one(idFilter(static_cast<uint64_t>(id)).view(),
+                            make_document(kvp("$inc", make_document(kvp("messageCount", delta)))).view());
+        }
+    });
+}
+
+void MessageDatabase::recountThreadMessages() {
+    withDb(*pool_, dbName(), [&](auto db) {
+        // Every thread, by the id its messages give as their channel.
+        bsoncxx::builder::basic::array ids;
+        std::vector<uint64_t> threads;
+        mongocxx::options::find onlyIds{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        onlyIds.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& doc : db["threads"].find({}, onlyIds)) {
+            threads.push_back(getU64(doc, "_id"));
+            ids.append(std::to_string(threads.back()));
+        }
+        if (threads.empty()) return;
+
+        // Counted in one pass over their messages, by channel.
+        mongocxx::pipeline pipeline;
+        pipeline.match(make_document(kvp("channelId", make_document(kvp("$in", ids))),
+                                     kvp("deleted", make_document(kvp("$ne", true))), kvp("kind", notANotice())));
+        pipeline.group(make_document(kvp("_id", "$channelId"), kvp("n", make_document(kvp("$sum", 1)))));
+
+        std::map<uint64_t, int> counts;
+        for (const auto& doc : db[collName()].aggregate(pipeline)) {
+            int64_t id = 0;
+            if (parseId(getStr(doc, "_id"), id)) counts[static_cast<uint64_t>(id)] = getInt(doc, "n");
+        }
+
+        for (uint64_t thread : threads) {
+            const auto it = counts.find(thread);
+            const int n = it == counts.end() ? 0 : it->second;
+            db["threads"].update_one(idFilter(thread).view(),
+                                     make_document(kvp("$set", make_document(kvp("messageCount", n)))).view());
+        }
+    });
 }
 
 MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId,
@@ -1411,6 +1588,7 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
         doc.append(kvp("createdBy", asB64(by)));
         doc.append(kvp("created_at", now()));
         doc.append(kvp("lastActivity", now()));
+        doc.append(kvp("messageCount", 0));
         bsoncxx::builder::basic::array followers;
         followers.append(asB64(by));
         doc.append(kvp("followers", followers));
@@ -1435,7 +1613,6 @@ std::optional<synapsys::model::Thread> MessageDatabase::thread(uint64_t id) {
         auto doc = db["threads"].find_one(idFilter(id).view());
         if (!doc) return std::nullopt;
         model::Thread t = threadFromDoc(doc->view());
-        t.messageCount = countThreadMessages(db, id);
         return t;
     });
 }
@@ -1467,7 +1644,6 @@ SYNAPSYS_MONGO_OPTIONS_END
         std::vector<model::Thread> out;
         for (const auto& doc : db["threads"].find(make_document(kvp("channelId", asB64(channelId))).view(), opts)) {
             out.push_back(threadFromDoc(doc));
-            out.back().messageCount = countThreadMessages(db, out.back().id);
         }
 
         if (more) *more = static_cast<int>(out.size()) > limit;
@@ -1489,7 +1665,6 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsByIds(uint64_t chan
         const auto filter = make_document(kvp("channelId", asB64(channelId)), kvp("_id", make_document(kvp("$in", in))));
         for (const auto& doc : db["threads"].find(filter.view())) {
             out.push_back(threadFromDoc(doc));
-            out.back().messageCount = countThreadMessages(db, out.back().id);
         }
         return out;
     });
@@ -1516,8 +1691,40 @@ SYNAPSYS_MONGO_OPTIONS_END
         const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart))));
         for (const auto& doc : db["threads"].find(filter.view(), opts)) {
             out.push_back(threadFromDoc(doc));
-            out.back().messageCount = countThreadMessages(db, out.back().id);
         }
+        return out;
+    });
+}
+
+std::vector<synapsys::model::Thread> MessageDatabase::threadsShownToAny(const std::vector<uint64_t>& userIds,
+                                                                        const std::vector<uint64_t>& apartFrom) {
+    return withDb(*pool_, dbName(), [&](auto db) {
+        const QDateTime since = QDateTime::currentDateTimeUtc().addSecs(-model::kThreadActiveSeconds);
+
+        bsoncxx::builder::basic::array followers;
+        for (uint64_t user : userIds) followers.append(asB64(user));
+
+        bsoncxx::builder::basic::array either;
+        either.append(make_document(kvp("lastActivity", make_document(kvp("$gte", dateOf(since))))));
+        either.append(make_document(kvp("followers", make_document(kvp("$in", followers)))));
+
+        bsoncxx::builder::basic::array apart;
+        for (uint64_t channel : apartFrom) apart.append(asB64(channel));
+
+        // In the order each account's own read would have them, so that taking
+        // an account's first kMaxShownThreads gives it the same threads.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("lastActivity", -1), kvp("_id", -1)));
+        opts.limit(static_cast<int64_t>(kMaxThreadsRead));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<model::Thread> out;
+        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart))));
+        for (const auto& doc : db["threads"].find(filter.view(), opts)) out.push_back(threadFromDoc(doc));
+
+        if (out.size() >= static_cast<size_t>(kMaxThreadsRead))
+            qWarning() << "The channel tree read" << kMaxThreadsRead << "threads; the oldest followed ones are left out of it";
         return out;
     });
 }

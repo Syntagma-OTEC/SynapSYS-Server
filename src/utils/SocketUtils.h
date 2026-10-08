@@ -86,9 +86,11 @@ namespace SocketUtils {
      *
      * Keepalive, so a peer that vanished without a FIN is noticed by the
      * kernel within a couple of minutes instead of holding its slot until
-     * something is sent to it. And a bounded send buffer, so a peer that
-     * stops reading fills it quickly and is dropped by the send path's stall
-     * budget, rather than absorbing megabytes first.
+     * something is sent to it. No Nagle: every frame is written whole in one
+     * send, and a small one (a typing notice, a reaction) must not wait for
+     * the peer's delayed acknowledgement. And a bounded send buffer, so a
+     * peer that stops reading fills it quickly and is dropped by the send
+     * path's stall budget, rather than absorbing megabytes first.
      *
      * @param sock The accepted socket.
      * @param sendBufferBytes Size to ask the kernel for; 0 leaves its default.
@@ -96,6 +98,7 @@ namespace SocketUtils {
     inline void tuneAcceptedSocket(SocketType sock, int sendBufferBytes) {
         int on = 1;
         setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+        setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
 
 #ifdef TCP_KEEPIDLE
         int idle = 60, interval = 15, count = 4;

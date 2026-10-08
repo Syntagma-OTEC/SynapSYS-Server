@@ -1,6 +1,12 @@
 /**
  * @file RateLimiter.h
- * @brief Simple sliding-window attempt limiter with lockout, keyed by an arbitrary string (username, IP, etc.). Thread-safe.
+ * @brief Attempt limiter keyed by an arbitrary string (username, IP, etc.). Thread-safe.
+ *
+ * Two kinds. A failure counter with lockout, for guessing: so many failures
+ * in a window lock the key out for a while. And a refilling budget, for
+ * requests (see refilling()): a burst of them, then a steady rate, with no
+ * lockout, so a busy member is slowed down to the rate rather than shut out.
+ *
  * @author SashexSRB
  */
 
@@ -11,6 +17,9 @@
 #include <QDateTime>
 #include <QVector>
 #include <QPair>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <map>
 #include <mutex>
 
@@ -34,6 +43,24 @@ namespace synapsys::services {
         }
 
         /**
+         * @brief A refilling budget: @p perWindow requests at once, then @p perWindow every @p windowSeconds.
+         *
+         * Each key holds up to @p perWindow requests and gets them back
+         * steadily, one every windowSeconds / perWindow seconds. Asking past
+         * an empty budget is refused until the next one is back; nothing
+         * locks the key out. recordFailure() spends one request.
+         */
+        static RateLimiter refilling(int perWindow, int windowSeconds) {
+            RateLimiter limiter(std::max(1, perWindow), std::max(1, windowSeconds), 0);
+            limiter.refilling_ = true;
+            return limiter;
+        }
+
+        RateLimiter(RateLimiter&& other) noexcept
+            : maxAttempts_(other.maxAttempts_), windowSeconds_(other.windowSeconds_), lockoutSeconds_(other.lockoutSeconds_),
+              maxEntries_(other.maxEntries_), refilling_(other.refilling_) {}
+
+        /**
          * @return true if `key` is currently allowed to attempt (not locked out).
          */
         bool isAllowed(const QString& key) {
@@ -42,6 +69,11 @@ namespace synapsys::services {
 
             auto it = entries_.find(key);
             if (it == entries_.end()) return true;
+
+            if (refilling_) {
+                refill(*it);
+                return it->tokens >= 1.0;
+            }
 
             if (it->lockedUntil.isValid() && QDateTime::currentDateTimeUtc() < it->lockedUntil)
                 return false;
@@ -70,6 +102,17 @@ namespace synapsys::services {
             order_.emplace(it->seq, key);
 
             Entry& entry = *it;
+
+            // A budget spends one request; a new key starts full.
+            if (refilling_) {
+                if (!entry.refilled) {
+                    entry.tokens = maxAttempts_;
+                    entry.refilled = steadyMs();
+                }
+                refill(entry);
+                entry.tokens = std::max(0.0, entry.tokens - 1.0);
+                return;
+            }
 
             // Reset the window if it's expired since the first failure
             if (!entry.windowStart.isValid() || entry.windowStart.secsTo(now) > windowSeconds_) {
@@ -103,7 +146,9 @@ namespace synapsys::services {
         int secondsUntilUnlocked(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
             auto it = entries_.find(key);
-            if (it == entries_.end() || !it->lockedUntil.isValid()) return 0;
+            if (it == entries_.end()) return 0;
+            if (refilling_) return secondsUntilNext(*it);
+            if (!it->lockedUntil.isValid()) return 0;
 
             auto now = QDateTime::currentDateTimeUtc();
             if (now >= it->lockedUntil) return 0;
@@ -117,6 +162,14 @@ namespace synapsys::services {
         QVector<QPair<QString, int>> lockouts() {
             std::lock_guard<std::mutex> lock(mutex_);
             QVector<QPair<QString, int>> out;
+            if (refilling_) {
+                for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+                    refill(*it);
+                    if (it->tokens < 1.0) out.append({ it.key(), secondsUntilNext(*it) });
+                }
+                return out;
+            }
+
             const auto now = QDateTime::currentDateTimeUtc();
             for (auto it = entries_.cbegin(); it != entries_.cend(); ++it) {
                 if (it->lockedUntil.isValid() && now < it->lockedUntil)
@@ -134,7 +187,36 @@ namespace synapsys::services {
             int       failureCount = 0;
             QDateTime lockedUntil;
             quint64   seq = 0;      ///< When it last failed, as a position in order_.
+            double    tokens = 0;   ///< A budget's requests left; see refilling().
+            qint64    refilled = 0; ///< When they were last counted, in steady milliseconds; 0 before the first.
         };
+
+        /** @return Milliseconds on a clock that only goes forward. */
+        static qint64 steadyMs() {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        /** @return Requests a budget gets back in a second. */
+        double perSecond() const { return static_cast<double>(maxAttempts_) / windowSeconds_; }
+
+        /** @brief Gives a budget back what the time since it was last counted is worth, up to full. */
+        void refill(Entry& entry) const {
+            const qint64 now = steadyMs();
+            if (entry.refilled == 0) {
+                entry.tokens = maxAttempts_;
+            } else {
+                entry.tokens = std::min<double>(maxAttempts_, entry.tokens + (now - entry.refilled) / 1000.0 * perSecond());
+            }
+            entry.refilled = now;
+        }
+
+        /** @return Whole seconds until a budget has a request again; 0 if it has one now. */
+        int secondsUntilNext(Entry& entry) const {
+            refill(entry);
+            if (entry.tokens >= 1.0) return 0;
+            return std::max(1, static_cast<int>(std::ceil((1.0 - entry.tokens) / perSecond())));
+        }
 
         /**
          * @brief Forgets one entry and its place in the age order. Caller holds the lock.
@@ -158,7 +240,14 @@ namespace synapsys::services {
             auto it = entries_.find(key);
             if (it == entries_.end()) return;
 
-            auto now = QDateTime::currentDateTime();
+            // A budget back to full holds nothing worth keeping.
+            if (refilling_) {
+                refill(*it);
+                if (it->tokens >= maxAttempts_) eraseLocked(it);
+                return;
+            }
+
+            auto now = QDateTime::currentDateTimeUtc();
             bool lockExpired = !it->lockedUntil.isValid() || now >= it->lockedUntil;
             bool windowExpired = !it->windowStart.isValid() || it->windowStart.secsTo(now) > windowSeconds_;
 
@@ -173,6 +262,9 @@ namespace synapsys::services {
 
         /** @brief See the constructor. */
         qsizetype maxEntries_;
+
+        /** @brief A refilling budget rather than a failure counter; see refilling(). */
+        bool refilling_ = false;
 
         QHash<QString, Entry> entries_;
 

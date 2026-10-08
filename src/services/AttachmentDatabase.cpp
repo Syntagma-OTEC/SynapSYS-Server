@@ -1,4 +1,5 @@
 #include "AttachmentDatabase.h"
+#include "../utils/ThreadCounts.h"
 #include "../utils/dotenv.h"
 
 #include <bsoncxx/builder/basic/array.hpp>
@@ -65,9 +66,11 @@ AttachmentDatabase::AttachmentDatabase() {
     // first: there may only be one per process.
     dbName_ = dotenv::config.get<std::string>("MSG_DB_NAME", "nervchat");
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
-    const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", 4);
+    // Sized as MessageDatabase's: a connection per handler thread and a few
+    // more, and a wait for one that gives up rather than hang.
+    const int poolSize = std::clamp(dotenv::config.get<int>("MONGO_POOL_SIZE", threads::databaseConnections()), 2, 500);
     uri += (uri.find('?') == std::string::npos) ? '?' : '&';
-    uri += "minPoolSize=1&maxPoolSize=" + std::to_string(poolSize * 2);
+    uri += "maxPoolSize=" + std::to_string(poolSize) + "&waitQueueTimeoutMS=30000";
 
     pool_ = std::make_unique<mongocxx::pool>(mongocxx::uri{uri});
     ensureIndexes();

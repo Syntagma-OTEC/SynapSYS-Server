@@ -369,6 +369,19 @@ namespace synapsys::network {
          *         take it or ended; true once it is written or queued.
          */
         bool sendSecure(SocketType sock, quint32 magic, quint8 status, const QJsonObject& payload) {
+            // Serialised before the lock: only sealing and writing need it.
+            return sendSecureJson(sock, magic, status, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        }
+
+        /**
+         * @brief Encrypts a payload serialised already and sends it as one frame.
+         *
+         * For a broadcast, which serialises its payload once for every
+         * recipient instead of once each. Otherwise as sendSecure().
+         *
+         * @param json The payload as compact JSON.
+         */
+        bool sendSecureJson(SocketType sock, quint32 magic, quint8 status, const QByteArray& json) {
             // Seal and write, or seal and queue, as one unit. Several threads
             // send to one connection (its own handler, the roster broadcaster,
             // relays from other users), and a frame sealed with sequence N that
@@ -378,7 +391,7 @@ namespace synapsys::network {
 
             QByteArray packet;
             try {
-                packet = sealFrameUnlocked(magic, status, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                packet = sealFrameUnlocked(magic, status, json);
             } catch (const std::exception& e) {
                 qWarning() << "Secure send on socket" << sock << "refused:" << e.what();
                 return false;

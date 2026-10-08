@@ -12,6 +12,8 @@
 #include <QtTest>
 #include "src/utils/AuthUtils.h"
 
+#include <thread>
+
 class TestAuthUtils : public QObject {
     Q_OBJECT
 
@@ -24,6 +26,7 @@ private slots:
     void hashIsArgon2id();
     void validateRejectsGarbageStoredHash_data();
     void validateRejectsGarbageStoredHash();
+    void aFullGateRefusesWithinTheThreadsWait();
 };
 
 void TestAuthUtils::hashThenValidateSucceeds_data() {
@@ -82,6 +85,47 @@ void TestAuthUtils::validateRejectsGarbageStoredHash_data() {
 void TestAuthUtils::validateRejectsGarbageStoredHash() {
     QFETCH(QByteArray, stored);
     QVERIFY(!validateUser("whatever", stored.toStdString()));
+}
+
+void TestAuthUtils::aFullGateRefusesWithinTheThreadsWait() {
+    using synapsys::auth_detail::HashGate;
+    using synapsys::auth_detail::HashGateBusy;
+    using synapsys::auth_detail::HashSlot;
+
+    // Every slot taken.
+    const int taken = HashGate::concurrency();
+    QVERIFY(taken >= 1);
+    for (int i = 0; i < taken; ++i) QVERIFY(HashGate::instance().acquire());
+
+    // A thread told not to wait is refused at once, not after the login wait.
+    {
+        const HashGate::WaitScope noWait(0);
+        QElapsedTimer clock;
+        clock.start();
+        bool busy = false;
+        try { HashSlot slot; } catch (const HashGateBusy&) { busy = true; }
+        QVERIFY(busy);
+        QVERIFY2(clock.elapsed() < 1000, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // One that may wait takes the slot that comes free meanwhile.
+    {
+        const HashGate::WaitScope wait(HashGate::kMemberWaitSeconds);
+        std::thread freeOne([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            HashGate::instance().release();
+        });
+        bool busy = false;
+        try { HashSlot slot; } catch (const HashGateBusy&) { busy = true; }
+        freeOne.join();
+        QVERIFY(!busy);
+    }
+
+    for (int i = 1; i < taken; ++i) HashGate::instance().release();
+
+    // Out of the scopes, a hash waits as before and runs.
+    const std::string stored = hashPassword("after the gate");
+    QVERIFY(validateUser("after the gate", stored));
 }
 
 QTEST_APPLESS_MAIN(TestAuthUtils)

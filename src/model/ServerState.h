@@ -36,6 +36,8 @@ namespace synapsys::model {
         SocketType socket;  ///< Socket descriptor for communication.
         User user;          ///< User information for this client.
         bool away = false;  ///< Whether this session says its device has been left alone; see Presence.h.
+        QString resumeChain; ///< The chain of resume tokens this session logged in on, or empty; see UserDatabase::resume().
+        uint64_t viewing = 0; ///< The channel this session shows, as it last said (MAGIC_VIEWING); 0 for none. Typing there reaches it.
 
         /**
          * @brief Constructs a Client object.
