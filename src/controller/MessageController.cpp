@@ -706,6 +706,9 @@ QString MessageController::treeKey(uint64_t userId) {
 
     // Someone a category or channel names as a member sees a tree of their own.
     if (roles_ && roles_->hasMemberOverwrites(userId)) parts << QStringLiteral("member:") + QString::number(userId);
+
+    // And someone timed out, whose permissions everywhere are cut down to reading.
+    if (roles_ && roles_->isTimedOut(userId)) parts << QStringLiteral("out");
     return parts.join(u',');
 }
 
@@ -749,6 +752,11 @@ QJsonArray MessageController::filteredTree(const QJsonArray& whole, uint64_t use
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
             if (manages) ch["synced"] = roles_->synced(chId);
+
+            // Slow mode and a lock, for everyone who sees the channel: their
+            // client says why it waits or why it cannot write.
+            const QJsonObject moderation = roles_->moderationJson(chId);
+            for (auto it = moderation.constBegin(); it != moderation.constEnd(); ++it) ch.insert(it.key(), it.value());
             visible.append(ch);
         }
         // An empty category is shown to whoever may fill it and could see

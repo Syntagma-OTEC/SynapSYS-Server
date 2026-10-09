@@ -21,6 +21,8 @@
 
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
+#include <QPair>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QString>
@@ -357,6 +359,98 @@ namespace synapsys::services {
          */
         void forgetUser(uint64_t userId);
 
+        // --- Time-outs, slow mode and locks ---------------------------------
+        //
+        // What stops someone writing for a while. Kept here, with the roles,
+        // because they change what a member may do: serverPermissions() and
+        // channelPermissions() apply them (model::restricted), so every
+        // handler and the channel tree the client draws from agree. Each
+        // check compares with the clock; nothing depends on a timer firing.
+
+        /** @brief A channel's slow mode and lock, as set. */
+        struct ChannelModeration {
+            int slowSeconds = 0;       ///< 0 is off.
+            bool locked = false;       ///< Set by hand or by a reflex.
+            qint64 lockUntilMs = 0;    ///< When it lifts by itself; 0 is not until it is lifted.
+            uint64_t lockedBy = 0;     ///< Who set it.
+            QVector<quint64> exempt;   ///< The roles it leaves the channel open to.
+
+            /** @return Whether the lock holds at a moment. */
+            bool lockActive(qint64 nowMs) const { return locked && (lockUntilMs == 0 || lockUntilMs > nowMs); }
+        };
+
+        /**
+         * @brief Until when an account is timed out.
+         * @param userId The account.
+         * @return Milliseconds since the epoch, or 0 when it is not timed out now.
+         */
+        qint64 timedOutUntil(uint64_t userId) const;
+
+        /** @return Whether an account is timed out now. */
+        bool isTimedOut(uint64_t userId) const { return timedOutUntil(userId) != 0; }
+
+        /**
+         * @brief A channel's slow mode and lock.
+         * @param channelId The channel; a thread's own id is not looked through to its channel.
+         * @return What is set, all off for a channel with nothing set.
+         */
+        ChannelModeration moderation(uint64_t channelId) const;
+
+        /**
+         * @brief Whether a lock keeps someone from writing in a channel now.
+         * @return false when there is no lock, it has lifted, they hold an exempt role, or they are the owner or an administrator.
+         */
+        bool lockedOut(uint64_t userId, uint64_t channelId) const;
+
+        /**
+         * @brief The channel tree's view of a channel's slow mode and lock.
+         * @return {slowSeconds} while slow mode is on and {lock: {until, by, exempt}} while the lock holds; empty otherwise.
+         */
+        QJsonObject moderationJson(uint64_t channelId) const;
+
+        /**
+         * @brief Times an account out, or changes when its time-out ends.
+         * @param untilMs When it ends, in milliseconds since the epoch; must lie ahead.
+         * @param setBy Who did it, for the record.
+         * @return An error code, empty on success.
+         */
+        QString setTimeout(uint64_t userId, qint64 untilMs, uint64_t setBy);
+
+        /**
+         * @brief Lifts a time-out.
+         * @param onlyIfUntil Lift it only if it still ends at this moment: an expiry that raced a new time-out leaves the new one.
+         * @return true if one was lifted.
+         */
+        bool clearTimeout(uint64_t userId, std::optional<qint64> onlyIfUntil = std::nullopt);
+
+        /**
+         * @brief Sets a channel's slow mode.
+         * @param seconds One of model::isSlowModeChoice's lengths; 0 turns it off.
+         * @return An error code, empty on success.
+         */
+        QString setSlowMode(uint64_t channelId, int seconds);
+
+        /**
+         * @brief Locks or unlocks a channel.
+         * @param untilMs When it lifts by itself, 0 for not until it is lifted; ignored when unlocking.
+         * @param exempt Roles it leaves the channel open to: existing, not @everyone, not dividers, at most model::kLockMaxExempt.
+         * @return An error code, empty on success.
+         */
+        QString setLock(uint64_t channelId, bool locked, qint64 untilMs, uint64_t by, const QVector<quint64>& exempt);
+
+        /**
+         * @brief Lifts a lock whose time has come.
+         * @param onlyIfUntil Only if it still ends then: a lock changed since stays.
+         * @return true if one was lifted.
+         */
+        bool liftExpiredLock(uint64_t channelId, qint64 onlyIfUntil);
+
+        /** @return Every time-out in force and when it ends, to set the timers by at start. */
+        QVector<QPair<uint64_t, qint64>> timeoutDeadlines() const;
+
+        /** @return Every lock with an end and when that is, to set the timers by at start. */
+        QVector<QPair<uint64_t, qint64>> lockDeadlines() const;
+
     private:
         /** @brief Reads the tables into memory. Caller holds the write lock. */
         void load();
@@ -424,6 +518,15 @@ namespace synapsys::services {
          */
         bool ownsLocked(uint64_t userId) const { return owner_ != 0 && owner_ == userId; }
 
+        /** @brief timedOutUntil() under a lock already held. */
+        qint64 timedOutUntilLocked(uint64_t userId, qint64 nowMs) const;
+
+        /** @brief lockedOut() under a lock already held, before the owner and Administrator are set apart. */
+        bool lockedOutLocked(uint64_t userId, uint64_t channelId, qint64 nowMs) const;
+
+        /** @brief Writes a channel's moderation row and exempt roles, or removes them when nothing is set. */
+        bool writeModerationLocked(uint64_t channelId, const ChannelModeration& m);
+
         UserDatabase& db_;
         mutable std::shared_mutex mutex_;
 
@@ -453,6 +556,8 @@ namespace synapsys::services {
         QHash<quint64, QVector<model::Overwrite>> overwrites_;  ///< By targetKey(); roles and members alike.
         QSet<uint64_t>                          ownSets_;      ///< Channels holding a set of their own; every other one is synced.
         QHash<uint64_t, int>                    memberOverwriteCount_; ///< Per account, how many entries are about them.
+        QHash<uint64_t, qint64>                 timeouts_;     ///< Account to when its time-out ends; past ones may linger until cleared.
+        QHash<uint64_t, ChannelModeration>      moderation_;   ///< Channels with a slow mode or a lock set.
         uint64_t owner_ = 0;
     };
 

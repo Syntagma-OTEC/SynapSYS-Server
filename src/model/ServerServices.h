@@ -13,6 +13,8 @@
 #include "../network/ServerIcon.h"
 #include "../services/GifSearch.h"
 #include "../services/ServerSettings.h"
+#include "../services/ModerationState.h"
+#include "../services/Scheduler.h"
 
 using synapsys::network::ServerIdentity;
 using synapsys::services::InviteCodeService;
@@ -90,6 +92,15 @@ namespace synapsys::model {
          * holds, would otherwise keep those slots for itself.
          */
         RateLimiter& loginAttemptLimiter;
+
+        /** @brief Runs what ends by itself at its time: time-outs, locks, the invite pause. */
+        services::Scheduler& scheduler;
+
+        /** @brief Whether invites register accounts right now. */
+        services::InvitePause& invitePause;
+
+        /** @brief When each member last wrote in each slow channel. */
+        services::SlowModeTracker& slowMode;
     };
 }
 

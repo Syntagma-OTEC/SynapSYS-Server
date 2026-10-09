@@ -79,6 +79,11 @@
 // another category keeps what applied to it unless sync names it.
 // The tree gives managers each category's "overwrites" and each channel's
 // "synced" and own "overwrites"; see Role.h.
+// Moderation operations, Manage Channels in the channel:
+//   set_slowmode {id, seconds}: 0 or one of model::isSlowModeChoice's lengths
+//   set_lock     {id, locked, minutes, exempt: [roleId]}: minutes 0 lasts until unlocked, else at most a day
+// Every channel in the tree carries "slowSeconds" while slow mode is on and
+// "lock" {until (0: until unlocked), by, exempt} while a lock holds.
 #define MAGIC_CHANNEL_UPDATE            0x00050001  // client -> server
 #define MAGIC_CHANNEL_UNREAD_QUERY      0x00050002  // client -> server, per channel: what arrived after a given message. Nothing is stored
 #define MAGIC_CHANNEL_RESPONSE          0x10050001  // server -> client
@@ -138,6 +143,11 @@
 #define MAGIC_INVITE_CREATE_RESPONSE     0x100B0003  // server -> client, {code, expiresAt} or {error}
 #define MAGIC_AUDIT_LOG_REQUEST          0x000B0004  // client -> server, {ref?, before?, limit?, group?, action?, actorId?}; View Audit Log only
 #define MAGIC_AUDIT_LOG_RESPONSE         0x100B0004  // server -> client, {ref, entries: [...], hasMore} or {ref, error}
+#define MAGIC_INVITE_PAUSE               0x000B0005  // client -> server, Ban Members: {action: pause, minutes: 0 = until resumed, else at most a day} or {action: resume}
+#define MAGIC_INVITE_PAUSE_RESPONSE      0x100B0005  // server -> client, {status, paused, until, indefinite, by} or {error}
+#define MAGIC_INVITE_PAUSE_CHANGED       0x200B0005  // server -> holders of Create Invites or Ban Members, {paused, until, indefinite, by}
+#define MAGIC_INVITE_PAUSE_GET           0x000B0006  // client -> server, Create Invites or Ban Members: {}
+#define MAGIC_INVITE_PAUSE_GET_RESPONSE  0x100B0006  // server -> client, {status, paused, until, indefinite, by} or {error}
 
 // --- Server settings (0x0C) ------------------------------------------------------
 #define MAGIC_SETTINGS_REQUEST           0x000C0001  // client -> server, administrators: {}
@@ -411,7 +421,7 @@
 #define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, {status} or {error}
 
 // --- User management, admin only (0xDD) -----------------------------------------------
-#define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, kick/ban/unban/delete/add_role/remove_role, {action, userId, roleId?}
+#define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, kick/ban/unban/delete/add_role/remove_role/timeout/end_timeout, {action, userId, roleId?, seconds?, reason?}
 #define MAGIC_USER_MGMT_ACTION_RESPONSE  0x10DD0001  // server -> acting admin
 
 // --- DM / E2E crypto (0xEE) --------------------------------------------------------
@@ -475,7 +485,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 8;
+    constexpr quint8 kProtocolVersion = 9;
 
     /**
      * @brief Largest body a frame may declare.

@@ -313,6 +313,70 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
     });
 }
 
+void RoleHandler::handleInvitePause(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_PAUSE_RESPONSE)) return;
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_RESPONSE, 1, {{"error", error}});
+    };
+
+    // Stopping registration is a raid measure: for whoever may ban.
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!hasServerPermission(ctx, actorId, BanMembers)) { fail("FORBIDDEN"); return; }
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_RESPONSE)) return;
+
+    const QJsonObject obj = parse(message);
+    const QString action = obj["action"].toString();
+
+    if (action == QLatin1String("resume")) {
+        if (!ctx.services.invitePause.resume()) { fail("NOT_PAUSED"); return; }
+
+        ctx.services.scheduler.cancel(QStringLiteral("invite-pause"));
+        recordAudit(ctx, actorId, audit::InviteResume, AuditTarget::None, 0, {});
+    } else if (action == QLatin1String("pause")) {
+        // A whole number of minutes: 0 lasts until someone resumes, else up to a day.
+        const QJsonValue minutesValue = obj["minutes"];
+        const double minutes = minutesValue.toDouble(-1);
+        if (!minutesValue.isDouble() || minutes != static_cast<double>(static_cast<int>(minutes))
+            || minutes < 0 || minutes > kLockMaxMinutes) {
+            fail("INVALID_DURATION");
+            return;
+        }
+
+        const bool indefinite = minutes == 0;
+        const qint64 until = indefinite ? 0 : QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(minutes) * 60 * 1000;
+        const QString result = ctx.services.invitePause.pause(until, indefinite, actorId);
+        if (!result.isEmpty()) { fail(result.toLatin1().constData()); return; }
+
+        if (indefinite) ctx.services.scheduler.cancel(QStringLiteral("invite-pause"));
+        else scheduleInvitePauseEnd(ctx, until);
+        recordAudit(ctx, actorId, audit::InvitePause, AuditTarget::None, 0,
+                    { {"minutes", static_cast<int>(minutes)}, {"until", QString::number(until)} });
+    } else {
+        fail("INVALID_FORMAT");
+        return;
+    }
+
+    QJsonObject res = ctx.services.invitePause.json();
+    res["status"] = "success";
+    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_RESPONSE, 0, res);
+    broadcastInvitePause(ctx);
+}
+
+void RoleHandler::handleInvitePauseGet(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_PAUSE_GET_RESPONSE)) return;
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!hasServerPermission(ctx, actorId, CreateInvites) && !hasServerPermission(ctx, actorId, BanMembers)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_GET_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_GET_RESPONSE)) return;
+
+    QJsonObject res = ctx.services.invitePause.json();
+    res["status"] = "success";
+    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_PAUSE_GET_RESPONSE, 0, res);
+}
+
 void RoleHandler::handleExpressionAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     auto fail = [&](const char* error, QJsonObject extra = {}) {

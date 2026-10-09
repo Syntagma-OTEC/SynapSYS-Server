@@ -439,6 +439,59 @@ namespace synapsys::controller {
      */
     uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId);
 
+    // --- Time-outs, locks, slow mode and the invite pause ---------------------
+
+    /**
+     * @brief Why someone may not add to a channel now, though they may see it.
+     *
+     * Most writes need a bit a time-out or a lock takes away, and are refused
+     * by the permission check. This is for what only needs ViewChannel and
+     * still reaches others: reactions, retagging or renaming one's own post or
+     * thread.
+     *
+     * @return "TIMED_OUT", "CHANNEL_LOCKED", or empty when nothing stands in the way.
+     */
+    QString interactionRefusal(ServerContext& ctx, uint64_t userId, const QString& channelId);
+
+    /** @return "TIMED_OUT" while the account is timed out, else empty. For what is not in a channel. */
+    QString timeoutRefusal(ServerContext& ctx, uint64_t userId);
+
+    /**
+     * @brief Takes someone's turn to write under a channel's slow mode.
+     *
+     * A thread writes under its channel's. Manage Messages and Manage Channels
+     * there are not slowed. Call it once everything else about the write has
+     * passed: the turn is used up.
+     *
+     * @param perms Their permissions in the channel, as checked.
+     * @return 0 if they may write now, else the seconds left to wait.
+     */
+    int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms);
+
+    /**
+     * @brief Sends one frame to every session of an account.
+     * @return How many sessions it went to; 0 when the account is not connected.
+     */
+    int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body);
+
+    /** @brief Tells the clients a time-out began, changed or ended: the account's tree, and everyone's roster. */
+    void announceTimeoutChange(ServerContext& ctx, uint64_t userId);
+
+    /** @brief Ends a time-out at its time, if it is still the same one then. */
+    void scheduleTimeoutEnd(ServerContext& ctx, uint64_t userId, qint64 untilMs);
+
+    /** @brief Lifts a channel's lock at its time, if it is still the same one then. */
+    void scheduleLockEnd(ServerContext& ctx, uint64_t channelId, qint64 untilMs);
+
+    /** @brief Ends the invite pause at its time, if it is still the same one then. */
+    void scheduleInvitePauseEnd(ServerContext& ctx, qint64 untilMs);
+
+    /** @brief Sends the invite pause to everyone who may see the Invites page: Create Invites or Ban Members. */
+    void broadcastInvitePause(ServerContext& ctx);
+
+    /** @brief At start: a timer for every time-out, lock and pause in force, and the slow-mode sweep. */
+    void scheduleModerationTimers(ServerContext& ctx);
+
     /**
      * @return What deleting someone else's message of @p kind takes: an announcement's,
      *         a forum post's or a media item's kind's Manage permission; Manage Messages for any other.

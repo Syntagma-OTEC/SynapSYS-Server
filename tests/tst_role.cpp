@@ -324,6 +324,50 @@ private slots:
         QCOMPARE(dividerNameFrom(QStringLiteral("──────| MISC. |──────")), QStringLiteral("MISC"));
         QCOMPARE(dividerNameFrom(QStringLiteral("==  Two   words  ==")), QStringLiteral("Two words"));
     }
+
+    // --- Time-outs and locks (Phase 11a) ---
+
+    void aTimeOutLeavesOnlyReading() {
+        const quint64 everything = kAllPermissions & ~quint64(Administrator);
+        const quint64 left = restricted(everything, false, true, false);
+        QCOMPARE(left, quint64(ViewChannel | ViewAccountIds | ViewAuditLog));
+
+        // Nothing a timed-out moderator could still do to others.
+        for (const Permission p : { ManageRoles, ManageChannels, ManagePermissions, CreateInvites, KickMembers, BanMembers,
+                                    DeleteAccounts, ManageExpressions, TimeoutMembers, ManageMessages, PinMessages, SendMessages })
+            QVERIFY2(!(left & p), qPrintable(permissionKey(p)));
+    }
+
+    void aLockTakesOnlyWhatAdds() {
+        const quint64 member = ViewChannel | SendMessages | AttachFiles | MentionEveryone | CreateForumPosts | ManageMessages;
+        const quint64 left = restricted(member, false, false, true);
+        QCOMPARE(left, quint64(ViewChannel | ManageMessages));
+        QCOMPARE(restricted(member, false, false, false), member);
+    }
+
+    void neitherBindsTheOwnerOrAnAdministrator() {
+        QCOMPARE(restricted(kAllPermissions, true, true, true), kAllPermissions);
+        QCOMPARE(restricted(Administrator | SendMessages, false, true, true), quint64(Administrator | SendMessages));
+    }
+
+    void timeOutMembersIsAServerWidePermission() {
+        QVERIFY(kAllPermissions & TimeoutMembers);
+        QVERIFY(!(kChannelPermissions & TimeoutMembers));
+        QVERIFY(kNeverOnEveryone & TimeoutMembers);
+        QVERIFY(allPermissions().contains(TimeoutMembers));
+        QCOMPARE(permissionFromKey(QStringLiteral("timeout_members")), quint64(TimeoutMembers));
+
+        QCOMPARE(permissionFor(userActionFromString(QStringLiteral("timeout"))), quint64(TimeoutMembers));
+        QCOMPARE(permissionFor(userActionFromString(QStringLiteral("end_timeout"))), quint64(TimeoutMembers));
+        QVERIFY(actionNeedsRank(UserAction::Timeout));
+        QVERIFY(actionNeedsRank(UserAction::EndTimeout));
+        QVERIFY(isSelfLockoutAction(UserAction::Timeout));
+    }
+
+    void slowModeTakesOnlyTheOfferedLengths() {
+        for (int s : { 0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600 }) QVERIFY(isSlowModeChoice(s));
+        for (int s : { -5, 1, 7, 45, 21601, 86400 }) QVERIFY(!isSlowModeChoice(s));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestRole)

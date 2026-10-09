@@ -162,6 +162,9 @@ private:
         std::unique_ptr<RateLimiter> searchLimiter_;
     std::unique_ptr<synapsys::services::GifSearch> gifSearch_;
     std::unique_ptr<synapsys::services::ServerSettings> serverSettings_;
+    std::unique_ptr<synapsys::services::Scheduler> scheduler_;
+    std::unique_ptr<synapsys::services::InvitePause> invitePause_;
+    std::unique_ptr<synapsys::services::SlowModeTracker> slowMode_;
 
     std::unique_ptr<ServerIcon> serverIcon_;
 

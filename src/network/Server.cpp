@@ -9,6 +9,7 @@
 #include "src/utils/ImageUtils.h"
 #include "src/utils/LoginCredential.h"
 #include "src/network/IdentityFingerprint.h"
+#include "src/controller/handlers/HandlerSupport.h"
 
 #include <sodium.h>
 #include <sys/resource.h>
@@ -210,6 +211,14 @@ int Server::run(QCoreApplication& app) {
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
 
     serverSettings_ = std::make_unique<synapsys::services::ServerSettings>(userDatabase_);
+    try {
+        invitePause_ = std::make_unique<synapsys::services::InvitePause>(userDatabase_);
+    } catch (const std::exception& e) {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return -1;
+    }
+    slowMode_ = std::make_unique<synapsys::services::SlowModeTracker>();
+    scheduler_ = std::make_unique<synapsys::services::Scheduler>();
 
     serverIcon_ = std::make_unique<ServerIcon>();
     if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
@@ -234,7 +243,10 @@ int Server::run(QCoreApplication& app) {
         *transferLimiter_,
         *searchLimiter_,
         *serverSettings_,
-        *loginAttemptLimiter_
+        *loginAttemptLimiter_,
+        *scheduler_,
+        *invitePause_,
+        *slowMode_
     });
 
     serverSocket_ = SocketUtils::createSocket();
@@ -266,6 +278,10 @@ int Server::run(QCoreApplication& app) {
 
     presenceController_ = new PresenceController(*serverContext_);
     serverContext_->presence = presenceController_;
+
+    // What ends by itself: time-outs, locks and the invite pause that were in
+    // force when the server stopped, and those that ended meanwhile, at once.
+    synapsys::controller::scheduleModerationTimers(*serverContext_);
 
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
@@ -341,6 +357,8 @@ int Server::run(QCoreApplication& app) {
     if (reactor_) reactor_->stop();
     loginWorkers_.waitForDone();
     workers_.waitForDone();
+    // Its jobs reach the message controller and the roster; nothing schedules any more.
+    if (scheduler_) scheduler_->stop();
     // Nothing can ask for a tree any more; the one being sent is let finish.
     if (messageController_) messageController_->stopTreePushes();
 

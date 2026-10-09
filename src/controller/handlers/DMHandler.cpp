@@ -496,6 +496,13 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     // Someone who is there to answer: not a banned account, not an id nobody has.
     if (ctx.userDatabase.getUser(toUserId).userId() == 0) return;
 
+    // A timed-out member starts no new conversations; ones already accepted
+    // go on, end to end, between the two of them.
+    if (!timeoutRefusal(ctx, fromUserId).isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "TIMED_OUT"}});
+        return;
+    }
+
     if (!ctx.userDatabase.upsertDmSessionRequest(fromUserId, toUserId)) {
         qWarning() << "Could not record a DM request from" << fromUserId << "to" << toUserId;
         return;

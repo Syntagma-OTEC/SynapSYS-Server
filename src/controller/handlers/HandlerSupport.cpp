@@ -1,4 +1,5 @@
 #include "HandlerSupport.h"
+#include "../PresenceController.h"
 
 #include "../../model/Card.h"
 #include "../../model/ChannelType.h"
@@ -352,5 +353,120 @@ namespace synapsys::controller {
     uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId) {
         const uint64_t parent = ctx.messageController.parentOf(channelId);
         return parent != 0 ? parent : channelId;
+    }
+
+    // --- Time-outs, locks, slow mode and the invite pause ---
+
+    QString timeoutRefusal(ServerContext& ctx, uint64_t userId) {
+        return ctx.roles.isTimedOut(userId) && !ctx.roles.isOwner(userId)
+                   && !model::hasPermission(ctx.roles.serverPermissions(userId), model::Administrator)
+                   ? QStringLiteral("TIMED_OUT") : QString();
+    }
+
+    QString interactionRefusal(ServerContext& ctx, uint64_t userId, const QString& channelId) {
+        const QString timedOut = timeoutRefusal(ctx, userId);
+        if (!timedOut.isEmpty()) return timedOut;
+
+        bool ok = false;
+        const uint64_t id = channelId.toULongLong(&ok);
+        if (!ok || id == 0) return {};
+        return ctx.roles.lockedOut(userId, ctx.messageController.permissionsFrom(id)) ? QStringLiteral("CHANNEL_LOCKED") : QString();
+    }
+
+    int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms) {
+        if (model::hasPermission(perms, model::ManageMessages) || model::hasPermission(perms, model::ManageChannels)) return 0;
+
+        bool ok = false;
+        const uint64_t id = channelId.toULongLong(&ok);
+        if (!ok || id == 0) return 0;
+
+        const uint64_t channel = ctx.messageController.permissionsFrom(id);
+        const int seconds = ctx.roles.moderation(channel).slowSeconds;
+        return ctx.services.slowMode.take(channel, userId, seconds, QDateTime::currentMSecsSinceEpoch());
+    }
+
+    int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body) {
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& client : ctx.state.clients) {
+                if (static_cast<uint64_t>(client.user.userId()) != userId) continue;
+                auto it = ctx.state.channels.find(client.socket);
+                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
+            }
+        }
+
+        int sent = 0;
+        for (const auto& channel : targets)
+            if (channel->layer && channel->layer->sendSecure(channel->socket(), magic, 0, body)) ++sent;
+        return sent;
+    }
+
+    void announceTimeoutChange(ServerContext& ctx, uint64_t userId) {
+        // Their channels' permissions, from which their client draws what it
+        // offers, and the badge everyone sees on them.
+        ctx.messageController.sendChannelStructureToUser(userId);
+        if (ctx.presence) ctx.presence->refreshUserList();
+    }
+
+    void scheduleTimeoutEnd(ServerContext& ctx, uint64_t userId, qint64 untilMs) {
+        ctx.services.scheduler.at(untilMs, QStringLiteral("timeout:") + QString::number(userId), [&ctx, userId, untilMs] {
+            if (ctx.roles.clearTimeout(userId, untilMs)) announceTimeoutChange(ctx, userId);
+        });
+    }
+
+    void scheduleLockEnd(ServerContext& ctx, uint64_t channelId, qint64 untilMs) {
+        ctx.services.scheduler.at(untilMs, QStringLiteral("lock:") + QString::number(channelId), [&ctx, channelId, untilMs] {
+            if (ctx.roles.liftExpiredLock(channelId, untilMs)) ctx.messageController.broadcastChannelStructure();
+        });
+    }
+
+    void scheduleInvitePauseEnd(ServerContext& ctx, qint64 untilMs) {
+        ctx.services.scheduler.at(untilMs, QStringLiteral("invite-pause"), [&ctx, untilMs] {
+            if (ctx.services.invitePause.resume(untilMs)) broadcastInvitePause(ctx);
+        });
+    }
+
+    void broadcastInvitePause(ServerContext& ctx) {
+        std::vector<std::pair<std::shared_ptr<model::ClientChannel>, uint64_t>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& client : ctx.state.clients) {
+                auto it = ctx.state.channels.find(client.socket);
+                if (it == ctx.state.channels.end() || !it->second || !it->second->usable()) continue;
+                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
+            }
+        }
+
+        // Asked after the lock is dropped, as the roster does.
+        const QJsonObject body = ctx.services.invitePause.json();
+        for (const auto& [channel, userId] : targets) {
+            const quint64 perms = ctx.roles.serverPermissions(userId);
+            if (!model::hasPermission(perms, model::CreateInvites) && !model::hasPermission(perms, model::BanMembers)) continue;
+            if (channel->layer) channel->layer->sendSecure(channel->socket(), MAGIC_INVITE_PAUSE_CHANGED, 0, body);
+        }
+    }
+
+    namespace {
+        /** @brief Every slow mode's writes are forgotten after the longest one, six hours, and a margin. */
+        constexpr qint64 kSlowSweepEveryMs = 10 * 60 * 1000;
+        constexpr qint64 kSlowForgetAfterMs = 6 * 3600 * 1000 + 60 * 1000;
+
+        void scheduleSlowModeSweep(ServerContext& ctx) {
+            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSlowSweepEveryMs, QStringLiteral("slow-sweep"), [&ctx] {
+                ctx.services.slowMode.sweep(QDateTime::currentMSecsSinceEpoch(), kSlowForgetAfterMs);
+                scheduleSlowModeSweep(ctx);
+            });
+        }
+    }
+
+    void scheduleModerationTimers(ServerContext& ctx) {
+        for (const auto& [userId, until] : ctx.roles.timeoutDeadlines()) scheduleTimeoutEnd(ctx, userId, until);
+        for (const auto& [channelId, until] : ctx.roles.lockDeadlines()) scheduleLockEnd(ctx, channelId, until);
+
+        const auto pause = ctx.services.invitePause.state();
+        if (!pause.indefinite && pause.untilMs != 0) scheduleInvitePauseEnd(ctx, pause.untilMs);
+
+        scheduleSlowModeSweep(ctx);
     }
 }

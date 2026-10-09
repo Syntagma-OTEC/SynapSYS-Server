@@ -48,6 +48,18 @@ namespace synapsys::controller {
          */
         void handleInviteCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /**
+         * @brief Pauses or resumes invites, for whoever may ban members.
+         *
+         * While paused no invite registers an account; see InvitePause.
+         * Answers on MAGIC_INVITE_PAUSE_RESPONSE and tells everyone who sees
+         * the Invites page.
+         */
+        void handleInvitePause(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Whether invites are paused, for whoever may create invites or ban members. */
+        void handleInvitePauseGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief Sends the server settings, with their ranges and defaults, to an administrator. */
         void handleSettingsRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 

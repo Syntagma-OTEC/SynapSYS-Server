@@ -7,6 +7,7 @@
 
 #include <sys/socket.h>
 #include <mutex>
+#include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -69,6 +70,7 @@ bool ModerationHandler::handleUserManagementAction(
     bool success = false;
     bool shouldDisconnectTarget = false;
     bool rolesChanged = false;
+    bool timeoutChanged = false;
     QString reasonCode;
     QString audited;
     QJsonObject auditDetails;
@@ -130,6 +132,46 @@ bool ModerationHandler::handleUserManagementAction(
             audited = audit::MemberDelete;
             break;
 
+        case UserAction::Timeout: {
+            // Nobody stops an administrator writing: they could lift it
+            // themselves, and the permission check never applies it to them.
+            if (ctx.roles.isOwner(targetUserId) || hasPermission(ctx.roles.serverPermissions(targetUserId), Administrator))
+                return refuse("CANNOT_TIME_OUT_ADMIN");
+            if (!target.isActive()) return refuse("USER_NOT_FOUND");
+
+            // value(), not []: on a QJsonObject that is not const, [] adds the key it looks for.
+            const QJsonValue secondsValue = obj.value("seconds");
+            const double seconds = secondsValue.toDouble(-1);
+            if (!secondsValue.isDouble() || seconds != static_cast<double>(static_cast<int>(seconds))
+                || seconds < kTimeoutMinSeconds || seconds > kTimeoutMaxSeconds)
+                return refuse("INVALID_DURATION");
+
+            // One line, nothing invisible: it is shown in the audit log.
+            const QJsonValue reasonValue = obj.value("reason");
+            if (!reasonValue.isUndefined() && !reasonValue.isString()) return refuse("INVALID_REASON");
+            const QString reason = cleanName(reasonValue.toString());
+            if (reason.size() > kTimeoutReasonMaxLength) return refuse("INVALID_REASON");
+
+            const qint64 until = QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(seconds) * 1000;
+            const QString result = ctx.roles.setTimeout(targetUserId, until, actorId);
+            if (!result.isEmpty()) return refuse(result.toLatin1().constData());
+
+            scheduleTimeoutEnd(ctx, targetUserId, until);
+            success = timeoutChanged = true;
+            audited = audit::MemberTimeout;
+            auditDetails["until"] = QString::number(until);
+            auditDetails["seconds"] = static_cast<int>(seconds);
+            if (!reason.isEmpty()) auditDetails["reason"] = reason;
+            break;
+        }
+
+        case UserAction::EndTimeout:
+            if (!ctx.roles.clearTimeout(targetUserId)) return refuse("NOT_TIMED_OUT");
+            ctx.services.scheduler.cancel(QStringLiteral("timeout:") + QString::number(targetUserId));
+            success = timeoutChanged = true;
+            audited = audit::MemberTimeoutEnd;
+            break;
+
         case UserAction::Unknown:
             break; // unreachable, filtered above
     }
@@ -149,6 +191,9 @@ bool ModerationHandler::handleUserManagementAction(
     res["action"] = actionStr;
     res["userId"] = targetUserIdStr;
     secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 0, res);
+
+    // Their client offers only what is left, and everyone's roster shows the badge.
+    if (timeoutChanged) announceTimeoutChange(ctx, targetUserId);
 
     if (rolesChanged) {
         syncRolesToLiveClients(ctx, targetUserId);

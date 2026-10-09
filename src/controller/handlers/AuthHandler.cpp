@@ -545,6 +545,13 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
+    // Paused by a moderator, often against a raid: refused before the invite
+    // is looked at, so it is neither spent nor counted as a wrong guess.
+    if (ctx.services.invitePause.paused()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "INVITES_PAUSED"}});
+        return;
+    }
+
     // Chosen before the invite is spent, so the invite records the account by
     // id: a name is personal data, and the invite file is not sealed.
     const uint64_t userId = generateSnowflake();
@@ -678,6 +685,19 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     QString currentPwd = obj.value("current").toString();
     QString newPwd = obj.value("new").toString();
     QString avatar = obj.value("avatar").toString();
+
+    // What everyone sees of an account is writing too: a timed-out member
+    // changes none of it until the time-out ends. Their password, and
+    // clearing what they had, stay possible.
+    if (!timeoutRefusal(ctx, static_cast<uint64_t>(userId)).isEmpty()) {
+        const auto setsText = [&](const char* key) { return !obj.value(key).toString().isEmpty(); };
+        const bool renames = !username.isEmpty() && username != client.user.username();
+        if (renames || !avatar.isEmpty() || setsText("banner") || setsText("bio") || setsText("customStatus")
+            || setsText("displayName")) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "TIMED_OUT"}});
+            return false;
+        }
+    }
 
     // An account that still has to choose its password does that first.
     if (client.user.mustChangePassword() && newPwd.isEmpty()) {

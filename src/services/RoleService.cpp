@@ -2,6 +2,7 @@
 #include "../utils/CoreUtils.h"
 #include "../utils/UsernamePolicy.h"
 
+#include <QDateTime>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
@@ -14,6 +15,8 @@ using namespace synapsys::model;
 
 namespace {
     QVariant u64(quint64 v) { return QVariant::fromValue<quint64>(v); }
+
+    qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
     /** @brief A divider as it is kept: its name and place, and nothing it could give. */
     RoleDef asDivider(RoleDef r) {
@@ -61,6 +64,8 @@ void RoleService::load() {
     userRoles_.clear();
     overwrites_.clear();
     ownSets_.clear();
+    timeouts_.clear();
+    moderation_.clear();
     owner_ = 0;
 
     auto guard = db_.acquire();
@@ -129,6 +134,35 @@ void RoleService::load() {
 
     while (q.next()) ownSets_.insert(q.value(0).toULongLong());
 
+    // Time-outs that ended while the server was down are left for the
+    // timers set at start to clear; the clock check ignores them meanwhile.
+    if (!q.exec(QStringLiteral("SELECT user_id, until_ms FROM member_timeouts")))
+        throw std::runtime_error("RoleService: cannot read time-outs: " + q.lastError().text().toStdString());
+
+    while (q.next()) timeouts_.insert(q.value(0).toULongLong(), q.value(1).toLongLong());
+
+    if (!q.exec(QStringLiteral("SELECT channel_id, slow_seconds, locked, lock_until_ms, locked_by FROM channel_moderation")))
+        throw std::runtime_error("RoleService: cannot read channel moderation: " + q.lastError().text().toStdString());
+
+    while (q.next()) {
+        ChannelModeration m;
+        m.slowSeconds = model::isSlowModeChoice(q.value(1).toInt()) ? q.value(1).toInt() : 0;
+        m.locked      = q.value(2).toBool();
+        m.lockUntilMs = std::max<qint64>(0, q.value(3).toLongLong());
+        m.lockedBy    = q.value(4).toULongLong();
+        moderation_.insert(q.value(0).toULongLong(), m);
+    }
+
+    if (!q.exec(QStringLiteral("SELECT channel_id, role_id FROM channel_lock_exempt")))
+        throw std::runtime_error("RoleService: cannot read lock exemptions: " + q.lastError().text().toStdString());
+
+    while (q.next()) {
+        const quint64 role = q.value(1).toULongLong();
+        auto it = moderation_.find(q.value(0).toULongLong());
+        if (it == moderation_.end() || !roles_.contains(role) || roles_.value(role).divider || role == kEveryoneRoleId) continue;
+        it->exempt.append(role);
+    }
+
     resortLocked();
     recountMembersLocked();
 }
@@ -190,7 +224,9 @@ bool RoleService::isOwner(uint64_t userId) const {
 
 quint64 RoleService::serverPermissions(uint64_t userId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return model::serverPermissions(sortedLocked(), userRoles_.value(userId), ownsLocked(userId));
+    const bool owner = ownsLocked(userId);
+    return model::restricted(model::serverPermissions(sortedLocked(), userRoles_.value(userId), owner), owner,
+                             timedOutUntilLocked(userId, nowMs()) != 0, false);
 }
 
 QVector<Overwrite> RoleService::effectiveLocked(uint64_t channelId, uint64_t categoryId) const {
@@ -201,8 +237,13 @@ QVector<Overwrite> RoleService::effectiveLocked(uint64_t channelId, uint64_t cat
 
 quint64 RoleService::channelPermissions(uint64_t userId, uint64_t channelId, uint64_t categoryId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return model::channelPermissions(sortedLocked(), userRoles_.value(userId), ownsLocked(userId), userId,
-                                     effectiveLocked(channelId, categoryId));
+    const bool owner = ownsLocked(userId);
+    const quint64 perms = model::channelPermissions(sortedLocked(), userRoles_.value(userId), owner, userId,
+                                                    effectiveLocked(channelId, categoryId));
+
+    const qint64 now = nowMs();
+    return model::restricted(perms, owner, timedOutUntilLocked(userId, now) != 0,
+                             channelId != 0 && lockedOutLocked(userId, channelId, now));
 }
 
 bool RoleService::hasMemberOverwrites(uint64_t userId) const {
@@ -506,6 +547,7 @@ QString RoleService::deleteRole(quint64 id) {
 
     roles_.erase(it);
     for (auto& held : userRoles_) held.removeAll(id);
+    for (auto& m : moderation_) m.exempt.removeAll(id);
     for (auto& list : overwrites_)
         list.erase(std::remove_if(list.begin(), list.end(), [id](const Overwrite& w) { return !w.member && w.id == id; }), list.end());
     return renumberLocked();
@@ -555,6 +597,17 @@ QString RoleService::toDivider(quint64 id, const QString& name, QVector<uint64_t
     RoleDef r = asDivider(*it);
     r.name = name;
     *it = r;
+
+    // A divider leaves no channel open to anyone; its rows go with the
+    // memory, and are skipped by the next load if this delete fails.
+    for (auto& m : moderation_) m.exempt.removeAll(id);
+    {
+        auto guard = db_.acquire();
+        QSqlQuery q(guard.db());
+        q.prepare(QStringLiteral("DELETE FROM channel_lock_exempt WHERE role_id = :id"));
+        q.bindValue(":id", u64(id));
+        if (!q.exec()) qWarning() << "toDivider: lock exemptions not cleared:" << q.lastError().text();
+    }
 
     for (auto held = userRoles_.begin(); held != userRoles_.end();) {
         if (held->removeAll(id) > 0 && formerHolders) formerHolders->append(held.key());
@@ -858,7 +911,11 @@ void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
 
     QStringList statements{ QStringLiteral("DELETE FROM permission_overwrites WHERE target_id = :t AND target_kind = :k"),
                             QStringLiteral("DELETE FROM member_overwrites WHERE target_id = :t AND target_kind = :k") };
-    if (!category) statements << QStringLiteral("DELETE FROM channel_own_permissions WHERE channel_id = :t");
+    if (!category) {
+        statements << QStringLiteral("DELETE FROM channel_own_permissions WHERE channel_id = :t")
+                   << QStringLiteral("DELETE FROM channel_moderation WHERE channel_id = :t")
+                   << QStringLiteral("DELETE FROM channel_lock_exempt WHERE channel_id = :t");
+    }
 
     for (const QString& statement : statements) {
         QSqlQuery q(db);
@@ -869,7 +926,10 @@ void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
     }
 
     overwrites_.remove(targetKey(targetId, category));
-    if (!category) ownSets_.remove(targetId);
+    if (!category) {
+        ownSets_.remove(targetId);
+        moderation_.remove(targetId);
+    }
     recountMembersLocked();
 }
 
@@ -950,6 +1010,7 @@ void RoleService::foldPendingChannels(const std::function<uint64_t(uint64_t)>& c
 void RoleService::forgetUser(uint64_t userId) {
     WriteLock lock(*this);
     userRoles_.remove(userId);
+    timeouts_.remove(userId);
     if (ownsLocked(userId)) owner_ = 0;
 
     // Whatever was said about them as a member went with the account, through the foreign key.
@@ -959,4 +1020,218 @@ void RoleService::forgetUser(uint64_t userId) {
         it = it->isEmpty() ? overwrites_.erase(it) : std::next(it);
     }
     memberOverwriteCount_.remove(userId);
+}
+
+// --- Time-outs, slow mode and locks ---
+
+qint64 RoleService::timedOutUntilLocked(uint64_t userId, qint64 now) const {
+    const auto it = timeouts_.constFind(userId);
+    return it != timeouts_.constEnd() && *it > now ? *it : 0;
+}
+
+bool RoleService::lockedOutLocked(uint64_t userId, uint64_t channelId, qint64 now) const {
+    const auto it = moderation_.constFind(channelId);
+    if (it == moderation_.constEnd() || !it->lockActive(now)) return false;
+
+    const QVector<quint64> held = userRoles_.value(userId);
+    for (quint64 role : it->exempt)
+        if (held.contains(role)) return false;
+    return true;
+}
+
+qint64 RoleService::timedOutUntil(uint64_t userId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return timedOutUntilLocked(userId, nowMs());
+}
+
+RoleService::ChannelModeration RoleService::moderation(uint64_t channelId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return moderation_.value(channelId);
+}
+
+bool RoleService::lockedOut(uint64_t userId, uint64_t channelId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    if (ownsLocked(userId)) return false;
+    if (model::serverPermissions(sortedLocked(), userRoles_.value(userId), false) & Administrator) return false;
+    return lockedOutLocked(userId, channelId, nowMs());
+}
+
+QJsonObject RoleService::moderationJson(uint64_t channelId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto it = moderation_.constFind(channelId);
+    if (it == moderation_.constEnd()) return {};
+
+    QJsonObject out;
+    if (it->slowSeconds > 0) out["slowSeconds"] = it->slowSeconds;
+
+    if (it->lockActive(nowMs())) {
+        QJsonArray exempt;
+        for (quint64 role : it->exempt) exempt.append(QString::number(role));
+        out["lock"] = QJsonObject{ {"until", QString::number(it->lockUntilMs)},
+                                   {"by", QString::number(it->lockedBy)},
+                                   {"exempt", exempt} };
+    }
+    return out;
+}
+
+QString RoleService::setTimeout(uint64_t userId, qint64 untilMs, uint64_t setBy) {
+    if (userId == 0 || untilMs <= nowMs()) return QStringLiteral("INVALID_DURATION");
+
+    WriteLock lock(*this);
+    auto guard = db_.acquire();
+    QSqlQuery q(guard.db());
+    q.prepare(QStringLiteral("INSERT INTO member_timeouts (user_id, until_ms, set_by) VALUES (:u, :until, :by) "
+                             "ON DUPLICATE KEY UPDATE until_ms = VALUES(until_ms), set_by = VALUES(set_by)"));
+    q.bindValue(":u", u64(userId));
+    q.bindValue(":until", untilMs);
+    q.bindValue(":by", u64(setBy));
+    if (!q.exec()) {
+        qWarning() << "setTimeout failed:" << q.lastError().text();
+        return QStringLiteral("SERVER_ERROR");
+    }
+
+    timeouts_.insert(userId, untilMs);
+    return {};
+}
+
+bool RoleService::clearTimeout(uint64_t userId, std::optional<qint64> onlyIfUntil) {
+    WriteLock lock(*this);
+    const auto it = timeouts_.constFind(userId);
+    if (it == timeouts_.constEnd()) return false;
+    if (onlyIfUntil && *it != *onlyIfUntil) return false;
+
+    auto guard = db_.acquire();
+    QSqlQuery q(guard.db());
+    q.prepare(QStringLiteral("DELETE FROM member_timeouts WHERE user_id = :u AND until_ms = :until"));
+    q.bindValue(":u", u64(userId));
+    q.bindValue(":until", *it);
+    if (!q.exec()) {
+        // Left in memory too: a time-out that stays is safer than one that
+        // ends here and comes back at the next start.
+        qWarning() << "clearTimeout failed:" << q.lastError().text();
+        return false;
+    }
+
+    timeouts_.remove(userId);
+    return true;
+}
+
+bool RoleService::writeModerationLocked(uint64_t channelId, const ChannelModeration& m) {
+    auto guard = db_.acquire();
+    QSqlDatabase& db = guard.db();
+    if (!db.transaction()) return false;
+
+    QSqlQuery dropExempt(db);
+    dropExempt.prepare(QStringLiteral("DELETE FROM channel_lock_exempt WHERE channel_id = :c"));
+    dropExempt.bindValue(":c", u64(channelId));
+    bool ok = dropExempt.exec();
+
+    const bool empty = m.slowSeconds == 0 && !m.locked;
+    QSqlQuery row(db);
+    if (empty) {
+        row.prepare(QStringLiteral("DELETE FROM channel_moderation WHERE channel_id = :c"));
+    } else {
+        row.prepare(QStringLiteral(
+            "INSERT INTO channel_moderation (channel_id, slow_seconds, locked, lock_until_ms, locked_by) "
+            "VALUES (:c, :slow, :locked, :until, :by) "
+            "ON DUPLICATE KEY UPDATE slow_seconds = VALUES(slow_seconds), locked = VALUES(locked), "
+            "lock_until_ms = VALUES(lock_until_ms), locked_by = VALUES(locked_by)"));
+        row.bindValue(":slow", m.slowSeconds);
+        row.bindValue(":locked", m.locked ? 1 : 0);
+        row.bindValue(":until", m.lockUntilMs);
+        row.bindValue(":by", u64(m.lockedBy));
+    }
+    row.bindValue(":c", u64(channelId));
+    ok = ok && row.exec();
+
+    for (quint64 role : m.exempt) {
+        if (!ok) break;
+        QSqlQuery add(db);
+        add.prepare(QStringLiteral("INSERT IGNORE INTO channel_lock_exempt (channel_id, role_id) VALUES (:c, :r)"));
+        add.bindValue(":c", u64(channelId));
+        add.bindValue(":r", u64(role));
+        ok = add.exec();
+    }
+
+    if (!ok || !db.commit()) {
+        qWarning() << "channel moderation not saved:" << row.lastError().text() << dropExempt.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return true;
+}
+
+QString RoleService::setSlowMode(uint64_t channelId, int seconds) {
+    if (channelId == 0) return QStringLiteral("CHANNEL_NOT_FOUND");
+    if (!model::isSlowModeChoice(seconds)) return QStringLiteral("INVALID_SLOW_MODE");
+
+    WriteLock lock(*this);
+    ChannelModeration m = moderation_.value(channelId);
+    m.slowSeconds = seconds;
+    if (!writeModerationLocked(channelId, m)) return QStringLiteral("SERVER_ERROR");
+
+    if (m.slowSeconds == 0 && !m.locked) moderation_.remove(channelId);
+    else moderation_.insert(channelId, m);
+    return {};
+}
+
+QString RoleService::setLock(uint64_t channelId, bool locked, qint64 untilMs, uint64_t by, const QVector<quint64>& exempt) {
+    if (channelId == 0) return QStringLiteral("CHANNEL_NOT_FOUND");
+    if (locked && untilMs != 0 && untilMs <= nowMs()) return QStringLiteral("INVALID_DURATION");
+    if (exempt.size() > model::kLockMaxExempt) return QStringLiteral("TOO_MANY_ROLES");
+
+    WriteLock lock(*this);
+    QVector<quint64> roles;
+    if (locked) {
+        for (quint64 role : exempt) {
+            const auto it = roles_.constFind(role);
+            if (it == roles_.constEnd() || it->divider) return QStringLiteral("ROLE_NOT_FOUND");
+            if (it->isEveryone()) return QStringLiteral("BUILTIN");
+            if (!roles.contains(role)) roles.append(role);
+        }
+    }
+
+    ChannelModeration m = moderation_.value(channelId);
+    m.locked      = locked;
+    m.lockUntilMs = locked ? untilMs : 0;
+    m.lockedBy    = locked ? by : 0;
+    m.exempt      = roles;
+    if (!writeModerationLocked(channelId, m)) return QStringLiteral("SERVER_ERROR");
+
+    if (m.slowSeconds == 0 && !m.locked) moderation_.remove(channelId);
+    else moderation_.insert(channelId, m);
+    return {};
+}
+
+bool RoleService::liftExpiredLock(uint64_t channelId, qint64 onlyIfUntil) {
+    WriteLock lock(*this);
+    const auto it = moderation_.constFind(channelId);
+    if (it == moderation_.constEnd() || !it->locked || it->lockUntilMs != onlyIfUntil || it->lockActive(nowMs())) return false;
+
+    ChannelModeration m = *it;
+    m.locked = false;
+    m.lockUntilMs = 0;
+    m.lockedBy = 0;
+    m.exempt.clear();
+    if (!writeModerationLocked(channelId, m)) return false;
+
+    if (m.slowSeconds == 0) moderation_.remove(channelId);
+    else moderation_.insert(channelId, m);
+    return true;
+}
+
+QVector<QPair<uint64_t, qint64>> RoleService::timeoutDeadlines() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    QVector<QPair<uint64_t, qint64>> out;
+    out.reserve(timeouts_.size());
+    for (auto it = timeouts_.constBegin(); it != timeouts_.constEnd(); ++it) out.append({ it.key(), it.value() });
+    return out;
+}
+
+QVector<QPair<uint64_t, qint64>> RoleService::lockDeadlines() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    QVector<QPair<uint64_t, qint64>> out;
+    for (auto it = moderation_.constBegin(); it != moderation_.constEnd(); ++it)
+        if (it->locked && it->lockUntilMs != 0) out.append({ it.key(), it->lockUntilMs });
+    return out;
 }

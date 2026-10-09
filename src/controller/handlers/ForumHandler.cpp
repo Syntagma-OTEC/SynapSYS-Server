@@ -183,6 +183,12 @@ void ForumHandler::handleSolve(const std::string& message, SocketType clientSock
     // Its author, who knows what solved it; or whoever manages messages there.
     if (post->authorId != actorId && !hasPermission(perms, ManageForumPosts)) { fail("FORBIDDEN"); return; }
 
+    // Settling one's own post changes what everyone reads: not while timed out or locked out.
+    if (!hasPermission(perms, ManageForumPosts)) {
+        const QString held = interactionRefusal(ctx, actorId, QString::number(post->channelId));
+        if (!held.isEmpty()) { fail(held.toLatin1().constData()); return; }
+    }
+
     uint64_t solvedBy = 0;
     if (!reopen) {
         // A reply to it, there now: not a message of somewhere else, nor a notice.
@@ -224,6 +230,12 @@ void ForumHandler::handleTags(const std::string& message, SocketType clientSocke
     if (!post || !hasPermission(perms, ViewChannel)) { fail("POST_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(actorId)) { fail("RULES_NOT_AGREED"); return; }
     if (post->authorId != actorId && !hasPermission(perms, ManageForumPosts)) { fail("FORBIDDEN"); return; }
+
+    // Retagging one's own post changes what everyone reads: not while timed out or locked out.
+    if (!hasPermission(perms, ManageForumPosts)) {
+        const QString held = interactionRefusal(ctx, actorId, QString::number(post->channelId));
+        if (!held.isEmpty()) { fail(held.toLatin1().constData()); return; }
+    }
 
     // Tags the forum has, at least one of them when it has any.
     const QStringList offered = offeredTags(ctx, post->channelId);

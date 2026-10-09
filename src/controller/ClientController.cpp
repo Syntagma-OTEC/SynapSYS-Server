@@ -234,6 +234,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_GIF_SEARCH:              return MAGIC_GIF_SEARCH_RESPONSE;
         case MAGIC_ROLE_MANAGE:             return MAGIC_ROLE_MANAGE_RESPONSE;
         case MAGIC_INVITE_CREATE:           return MAGIC_INVITE_CREATE_RESPONSE;
+        case MAGIC_INVITE_PAUSE:            return MAGIC_INVITE_PAUSE_RESPONSE;
+        case MAGIC_INVITE_PAUSE_GET:        return MAGIC_INVITE_PAUSE_GET_RESPONSE;
         case MAGIC_AUDIT_LOG_REQUEST:       return MAGIC_AUDIT_LOG_RESPONSE;
         case MAGIC_SETTINGS_REQUEST:        return MAGIC_SETTINGS_RESPONSE;
         case MAGIC_SETTINGS_UPDATE:         return MAGIC_SETTINGS_UPDATE_RESPONSE;
@@ -353,7 +355,9 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
 
-        // A resume token; a channel id; a presence.
+        // A resume token; a channel id; a presence; an invite pause.
+        case MAGIC_INVITE_PAUSE:
+        case MAGIC_INVITE_PAUSE_GET:
         case MAGIC_LOGIN_RESUME:
         case MAGIC_TYPING_START:
         case MAGIC_TYPING_STOP:
@@ -733,6 +737,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_GIF_SEARCH:             gifs_.handleSearch(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_ROLE_MANAGE:            roleHandler_.handleManage(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_INVITE_CREATE:          roleHandler_.handleInviteCreate(messageStr, socket, client, secureLayer.get());       break;
+        case MAGIC_INVITE_PAUSE:           roleHandler_.handleInvitePause(messageStr, socket, client, secureLayer.get());        break;
+        case MAGIC_INVITE_PAUSE_GET:       roleHandler_.handleInvitePauseGet(messageStr, socket, client, secureLayer.get());     break;
         case MAGIC_SETTINGS_REQUEST:       roleHandler_.handleSettingsRequest(messageStr, socket, client, secureLayer.get());    break;
         case MAGIC_SETTINGS_UPDATE:        roleHandler_.handleSettingsUpdate(messageStr, socket, client, secureLayer.get());     break;
         case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;

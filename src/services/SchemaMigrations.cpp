@@ -424,11 +424,80 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                25,
+                "time-outs, slow mode, channel locks and the invite pause",
+                {
+                    // Who may not write until when. Goes with the account; a
+                    // row whose time has passed means nothing and is removed
+                    // when it is next looked at or at the next start.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS member_timeouts (
+                            user_id   BIGINT UNSIGNED NOT NULL,
+                            until_ms  BIGINT          NOT NULL,
+                            set_by    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (user_id),
+                            CONSTRAINT fk_member_timeouts_user
+                                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // A channel's slow mode and lock. Channels live in MongoDB,
+                    // so a deleted channel's row is removed by RoleService,
+                    // as channel_own_permissions' is. lock_until_ms 0 is a
+                    // lock that lasts until it is lifted.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS channel_moderation (
+                            channel_id     BIGINT UNSIGNED NOT NULL,
+                            slow_seconds   INT             NOT NULL DEFAULT 0,
+                            locked         TINYINT(1)      NOT NULL DEFAULT 0,
+                            lock_until_ms  BIGINT          NOT NULL DEFAULT 0,
+                            locked_by      BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The roles a lock leaves a channel open to. Goes with the role.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS channel_lock_exempt (
+                            channel_id  BIGINT UNSIGNED NOT NULL,
+                            role_id     BIGINT UNSIGNED NOT NULL,
+                            PRIMARY KEY (channel_id, role_id),
+                            KEY idx_channel_lock_exempt_role (role_id),
+                            CONSTRAINT fk_channel_lock_exempt_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The seeded Moderator, who may kick, may time members out too
+                    // (bit 11). Only while it still kicks: a role 4 the owner made
+                    // into something else gains nothing.
+                    R"SQL(
+                        UPDATE roles SET permissions = permissions | 2048 WHERE role_id = 4 AND (permissions & 32) <> 0
+                    )SQL",
+                    // At most one row: while it says so, no invite registers an account.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS invite_pause (
+                            id         TINYINT         NOT NULL,
+                            until_ms   BIGINT          NOT NULL DEFAULT 0,
+                            indefinite TINYINT(1)      NOT NULL DEFAULT 0,
+                            paused_by  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     25,
+            //     26,
             //     "short description",
             //     {
             //         R"SQL(
