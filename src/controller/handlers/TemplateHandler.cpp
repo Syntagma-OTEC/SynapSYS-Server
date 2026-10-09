@@ -307,10 +307,28 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
         ops.append(QJsonObject{ {"type", "create_category"}, {"client_id", clientId(c.ref)}, {"name", c.name} });
         appendOverwrites(ops, c.ref, true, c.overwrites, roleIds);
     }
+    QHash<QString, QVector<tmpl::PlanOverwrite>> categorySets;
+    for (const tmpl::PlanCategory& c : std::as_const(plan.categories)) categorySets.insert(c.ref, c.overwrites);
+
     for (const tmpl::PlanChannel& c : std::as_const(plan.channels)) {
+        // Made synced with its category, which is all a synced one needs.
         ops.append(QJsonObject{ {"type", "create_channel"}, {"client_id", clientId(c.ref)}, {"name", c.name},
                                 {"category_id", clientId(c.category)}, {"channel_type", channelTypeKey(c.type)} });
-        appendOverwrites(ops, c.ref, false, c.overwrites, roleIds, permissionsIn(c.type, kChannelPermissions));
+        if (c.synced) continue;
+
+        // A set of its own: the category's copy, less what the channel does not say, with what it does.
+        const quint64 meaningful = permissionsIn(c.type, kChannelPermissions);
+        ops.append(QJsonObject{ {"type", "detach_permissions"}, {"client_id", clientId(c.ref)} });
+        for (const tmpl::PlanOverwrite& inherited : categorySets.value(c.category)) {
+            const auto said = std::find_if(c.overwrites.cbegin(), c.overwrites.cend(),
+                                           [&](const tmpl::PlanOverwrite& w) { return w.role == inherited.role; });
+            if (said != c.overwrites.cend() && ((said->allow | said->deny) & meaningful) != 0) continue;
+
+            const quint64 roleId = inherited.role == tmpl::everyoneRef() ? kEveryoneRoleId : roleIds.value(inherited.role);
+            ops.append(QJsonObject{ {"type", "clear_permissions"}, {"kind", "channel"}, {"client_id", clientId(c.ref)},
+                                    {"roleId", QString::number(roleId)} });
+        }
+        appendOverwrites(ops, c.ref, false, c.overwrites, roleIds, meaningful);
     }
 
     // One entry for the whole import, not one for each of its hundreds of steps.

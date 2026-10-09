@@ -79,12 +79,12 @@ private slots:
             { 12, ViewChannel, 0 },
         };
 
-        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, {}, channel), ViewChannel));
-        QVERIFY(!hasPermission(channelPermissions(roster(), {11}, false, {}, channel), ViewChannel));
-        QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, {}, channel), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, 0, channel), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {11}, false, 0, channel), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, 0, channel), ViewChannel));
 
         // Still able to send, since only viewing was touched.
-        QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, {}, channel), SendMessages));
+        QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, 0, channel), SendMessages));
     }
 
     void aRoleAllowBeatsAnEveryoneDeny_andRoleDenyBeatsRoleAllow() {
@@ -94,25 +94,65 @@ private slots:
             { 12, 0, SendMessages },
         };
 
-        QVERIFY(hasPermission(channelPermissions(roster(), {11}, false, {}, channel), SendMessages));
+        QVERIFY(hasPermission(channelPermissions(roster(), {11}, false, 0, channel), SendMessages));
 
         // Both roles: the deny among role overwrites is applied before the allow, so allow wins.
-        QVERIFY(hasPermission(channelPermissions(roster(), {11, 12}, false, {}, channel), SendMessages));
-        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, {}, channel), SendMessages));
-        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, {}, channel), SendMessages));
+        QVERIFY(hasPermission(channelPermissions(roster(), {11, 12}, false, 0, channel), SendMessages));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, 0, channel), SendMessages));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, 0, channel), SendMessages));
     }
 
-    void theChannelOverwriteAppliesOverTheCategorys() {
-        const QVector<Overwrite> category = { { kEveryoneRoleId, 0, ViewChannel } };
-        const QVector<Overwrite> channel  = { { kEveryoneRoleId, ViewChannel, 0 } };
+    void aMembersOwnEntryWinsOverEveryRole() {
+        const quint64 misato = 500;
+        Overwrite keptOut{ misato, 0, ViewChannel };
+        keptOut.member = true;
+        Overwrite letIn{ misato, ViewChannel, 0 };
+        letIn.member = true;
 
-        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, category, {}), ViewChannel));
-        QVERIFY(hasPermission(channelPermissions(roster(), {}, false, category, channel), ViewChannel));
+        // Crew may view; Misato, holding Crew, is kept out by name.
+        const QVector<Overwrite> closed = { { kEveryoneRoleId, 0, ViewChannel }, { 12, ViewChannel, 0 }, keptOut };
+        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, misato, closed), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, 501, closed), ViewChannel));
+
+        // Nobody may view but Misato, by name.
+        const QVector<Overwrite> open = { { kEveryoneRoleId, 0, ViewChannel }, letIn };
+        QVERIFY(hasPermission(channelPermissions(roster(), {}, false, misato, open), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, 501, open), ViewChannel));
+
+        // An entry about a member never applies when no member is asked about.
+        QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, 0, open), ViewChannel));
+    }
+
+    void anAllowOnOneHeldRoleBeatsADenyOnAnother_whateverTheirOrder() {
+        // Mod (20) denies, Crew (10) allows: holding both, the allow stands either way round.
+        const QVector<Overwrite> denyFirst = { { 11, 0, ViewChannel }, { 12, ViewChannel, 0 } };
+        const QVector<Overwrite> allowFirst = { { 12, ViewChannel, 0 }, { 11, 0, ViewChannel } };
+        QVERIFY(hasPermission(channelPermissions(roster(), {11, 12}, false, 0, denyFirst), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {11, 12}, false, 0, allowFirst), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {11}, false, 0, denyFirst), ViewChannel));
+    }
+
+    void entriesAreFoundAndReplacedBySubject() {
+        Overwrite member{ 12, ViewChannel, 0 };
+        member.member = true;
+        const QVector<Overwrite> set = { { 12, 0, SendMessages }, member };
+
+        // A role and a member of the same id are two subjects.
+        QCOMPARE(entryFor(set, Overwrite{ 12, 0, 0 }).deny, quint64(SendMessages));
+        QCOMPARE(entryFor(set, member).allow, quint64(ViewChannel));
+
+        const QVector<Overwrite> replaced = withEntry(set, Overwrite{ 12, PinMessages, 0 });
+        QCOMPARE(replaced.size(), 2);
+        QCOMPARE(entryFor(replaced, Overwrite{ 12, 0, 0 }).allow, quint64(PinMessages));
+        QCOMPARE(entryFor(replaced, member).allow, quint64(ViewChannel));
+
+        // Nothing allowed or denied takes the entry out.
+        QCOMPARE(withEntry(set, Overwrite{ 12, 0, 0 }).size(), 1);
     }
 
     void overwritesNeverTouchServerPermissions() {
         const QVector<Overwrite> channel = { { kEveryoneRoleId, kAllPermissions, 0 } };
-        const quint64 p = channelPermissions(roster(), {}, false, {}, channel);
+        const quint64 p = channelPermissions(roster(), {}, false, 0, channel);
 
         QVERIFY(!hasPermission(p, KickMembers));
         QVERIFY(!hasPermission(p, Administrator));
@@ -121,8 +161,8 @@ private slots:
 
     void overwritesDoNotApplyToAdministratorsOrTheOwner() {
         const QVector<Overwrite> channel = { { kEveryoneRoleId, 0, kChannelPermissions }, { 10, 0, kChannelPermissions } };
-        QVERIFY(hasPermission(channelPermissions(roster(), {10}, false, {}, channel), ViewChannel));
-        QVERIFY(hasPermission(channelPermissions(roster(), {}, true, {}, channel), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {10}, false, 0, channel), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {}, true, 0, channel), ViewChannel));
     }
 
     void hierarchyIsStrict() {
@@ -220,9 +260,19 @@ private slots:
 
         Overwrite w{ 12, ViewChannel | KickMembers, SendMessages };
         const Overwrite wb = Overwrite::fromJson(w.toJson());
-        QCOMPARE(wb.roleId, quint64(12));
+        QCOMPARE(wb.id, quint64(12));
+        QVERIFY(!wb.member);
         QCOMPARE(wb.allow, quint64(ViewChannel));   // a server bit does not survive
         QCOMPARE(wb.deny, quint64(SendMessages));
+
+        // A member by "userId", and never both allowed and denied.
+        Overwrite m{ 700, ViewChannel, ViewChannel | SendMessages };
+        m.member = true;
+        QVERIFY(m.toJson().contains("userId") && !m.toJson().contains("roleId"));
+        const Overwrite mb = Overwrite::fromJson(m.toJson());
+        QVERIFY(mb.member);
+        QCOMPARE(mb.id, quint64(700));
+        QCOMPARE(mb.deny, quint64(SendMessages));
     }
 
     void aDividerHoldsNothingAndOutranksNobody() {

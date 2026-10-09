@@ -3157,8 +3157,16 @@ bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
     target.bindValue(":kind", static_cast<int>(synapsys::model::AuditTarget::User));
     target.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    if (!actor.exec() || !target.exec()) {
-        qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text();
+    // What a category or channel said about them as a member names them in its details.
+    QSqlQuery member(db);
+    member.prepare(R"SQL(
+        UPDATE audit_log SET details = JSON_REPLACE(details, '$.member', JSON_OBJECT('forgotten', true))
+        WHERE action LIKE 'overwrite.%' AND JSON_VALUE(details, '$.member.id') = :user_id
+    )SQL");
+    member.bindValue(":user_id", QString::number(userId));
+
+    if (!actor.exec() || !target.exec() || !member.exec()) {
+        qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text() << member.lastError().text();
         return false;
     }
     return true;

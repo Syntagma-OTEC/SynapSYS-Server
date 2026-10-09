@@ -44,6 +44,8 @@ namespace synapsys::controller {
         DeleteItem,
         SetPermissions,
         ClearPermissions,
+        SyncPermissions,
+        DetachPermissions,
         SetLayout,
         Unknown
     };
@@ -97,9 +99,13 @@ namespace synapsys::controller {
          * Channel visibility, per-channel permissions in the tree and the
          * overwrite operations all need it; nothing here works without it.
          *
+         * Channels whose overwrites still wait to have their category's
+         * folded in, from before channels were synced, get it here: this is
+         * where both the roles and the channels are known.
+         *
          * @param roles The service. Must outlive this.
          */
-        void setRoles(services::RoleService& roles) { roles_ = &roles; }
+        void setRoles(services::RoleService& roles);
 
         /**
          * @brief Stores and broadcasts a chat message.
@@ -924,8 +930,9 @@ namespace synapsys::controller {
         /**
          * @brief What a member's tree is filtered by.
          *
-         * The roles they hold, ownership included, and whether the rules hold
-         * them back: two members with the same key see the same tree.
+         * The roles they hold, ownership included, whether the rules hold them
+         * back, and who they are when a target says something about them as a
+         * member: two members with the same key see the same tree.
          */
         QString treeKey(uint64_t userId);
 
@@ -1111,15 +1118,38 @@ namespace synapsys::controller {
         QSet<uint64_t> viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId);
 
         /**
+         * @brief Where channels made or moved earlier in a batch are, before the cache knows: channel to category.
+         */
+        using BatchPlaces = QHash<uint64_t, uint64_t>;
+
+        /** @return The category @p channelId is in, as far as the batch so far has put it. */
+        uint64_t categoryInBatch(uint64_t channelId, const BatchPlaces& placed);
+
+        /**
          * @brief Applies one overwrite operation.
-         * @param op Operation JSON object: id or client_id, kind, roleId, allow, deny.
+         * @param op Operation JSON object: id or client_id, kind, roleId or userId, allow, deny.
          * @param mappings Temporary-to-real ID mapping.
+         * @param placed Where channels made or moved earlier in the batch are.
          * @param clear true to remove the overwrite rather than set it.
          * @param error Output error message if the operation fails.
          * @param done Where an audit entry goes once it has taken effect.
          * @return false on failure.
          */
-        bool applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error, std::vector<model::AuditEntry>& done);
+        bool applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, const BatchPlaces& placed, bool clear,
+                               QString& error, std::vector<model::AuditEntry>& done);
+
+        /**
+         * @brief Syncs a channel with its category, or gives it a copy of the category's set to hold as its own.
+         * @param op Operation JSON object: id or client_id of a channel.
+         * @param mappings Temporary-to-real ID mapping.
+         * @param placed Where channels made or moved earlier in the batch are.
+         * @param sync true to sync, false to detach.
+         * @param error Output error message if the operation fails.
+         * @param done Where an audit entry goes once it has taken effect.
+         * @return false on failure.
+         */
+        bool applySyncOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, const BatchPlaces& placed, bool sync,
+                         QString& error, std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Converts a string operation type into a ChannelOpType enum.
@@ -1136,6 +1166,8 @@ namespace synapsys::controller {
                 { "delete_channel",         ChannelOpType::DeleteItem       },
                 { "set_permissions",        ChannelOpType::SetPermissions   },
                 { "clear_permissions",      ChannelOpType::ClearPermissions },
+                { "sync_permissions",       ChannelOpType::SyncPermissions  },
+                { "detach_permissions",     ChannelOpType::DetachPermissions },
                 { "set_layout",             ChannelOpType::SetLayout        },
             };
 
@@ -1180,7 +1212,8 @@ namespace synapsys::controller {
          * @retval true Success.
          * @retval false Failure.
          */
-        bool applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
+        bool applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, BatchPlaces& placed, QString& error,
+                                std::vector<model::AuditEntry>& done);
 
         /**
          * @brief Handles updating a channel or category.
@@ -1209,13 +1242,18 @@ namespace synapsys::controller {
          *
          * Who may move what is decided before the batch runs; this checks the
          * shape and that every id is real. See MessageDatabase::applyLayout().
+         * A channel moved to another category keeps what applied to it, as a
+         * set of its own, unless the operation's sync list names it: then it
+         * follows the category it went to.
          *
-         * @param op Operation JSON object: layout, an array of {category, channels}.
+         * @param op Operation JSON object: layout, an array of {category, channels}, and sync, the channels to sync.
          * @param mappings Temporary-to-real ID mapping, for items made earlier in the batch.
+         * @param placed Where channels are moved to is noted here.
          * @param error Output error message if the operation fails.
          * @param done Where an audit entry goes once it has taken effect.
          * @return false on failure, with nothing moved.
          */
-        bool applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error, std::vector<model::AuditEntry>& done);
+        bool applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, BatchPlaces& placed, QString& error,
+                            std::vector<model::AuditEntry>& done);
     };
 }

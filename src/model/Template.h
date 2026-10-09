@@ -86,13 +86,19 @@ namespace synapsys::model::tmpl {
         QVector<PlanOverwrite> overwrites;
     };
 
-    /** @brief A channel to make, in one of the plan's categories. */
+    /**
+     * @brief A channel to make, in one of the plan's categories.
+     *
+     * Synced with its category, or holding exactly the overwrites listed as
+     * a set of its own: none listed then means none apply there.
+     */
     struct PlanChannel {
         QString ref;
         QString category;          ///< The category's reference.
         QString name;
         ChannelType type = ChannelType::Text;
         QVector<PlanOverwrite> overwrites;
+        bool synced = true;        ///< Follows its category's overwrites; then it lists none.
     };
 
     /**
@@ -140,7 +146,8 @@ namespace synapsys::model::tmpl {
             QJsonArray channelList;
             for (const PlanChannel& c : channels)
                 channelList.append(QJsonObject{ {"ref", c.ref}, {"category", c.category}, {"name", c.name},
-                                                {"type", channelTypeKey(c.type)}, {"overwrites", overwritesJson(c.overwrites)} });
+                                                {"type", channelTypeKey(c.type)}, {"synced", c.synced},
+                                                {"overwrites", overwritesJson(c.overwrites)} });
 
             QJsonObject o{ {"name", name}, {"mode", mode == Mode::Replace ? QStringLiteral("replace") : QStringLiteral("add")},
                            {"roles", roleList}, {"categories", categoryList}, {"channels", channelList} };
@@ -305,6 +312,11 @@ namespace synapsys::model::tmpl {
                 }
 
                 if (!overwritesOf(c["overwrites"], channel.overwrites)) return std::nullopt;
+
+                // Synced, and so listing nothing, or a set of its own; unsaid, whichever its list says.
+                if (c.contains("synced") && !c["synced"].isBool()) return std::nullopt;
+                channel.synced = c.contains("synced") ? c["synced"].toBool() : channel.overwrites.isEmpty();
+                if (channel.synced && !channel.overwrites.isEmpty()) return std::nullopt;
 
                 refs.insert(channel.ref);
                 plan.channels.append(channel);

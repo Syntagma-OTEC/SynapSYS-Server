@@ -109,6 +109,8 @@ namespace synapsys::model {
         inline const QString ThreadDelete    = QStringLiteral("thread.delete");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
         inline const QString OverwriteClear  = QStringLiteral("overwrite.clear");
+        inline const QString OverwriteSync   = QStringLiteral("overwrite.sync");
+        inline const QString OverwriteDetach = QStringLiteral("overwrite.detach");
         // Invites
         inline const QString InviteCreate = QStringLiteral("invite.create");
         inline const QString InviteRevoke = QStringLiteral("invite.revoke");
@@ -150,7 +152,7 @@ namespace synapsys::model {
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
             ChannelRules, ChannelForum, ChannelList, ThreadRename, ThreadDelete,
-            OverwriteSet, OverwriteClear,
+            OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
             MessageReactionClear, MessageForumSolve, MessageForumTags, MessageItemEdit,

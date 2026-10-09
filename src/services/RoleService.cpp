@@ -60,6 +60,7 @@ void RoleService::load() {
     roles_.clear();
     userRoles_.clear();
     overwrites_.clear();
+    ownSets_.clear();
     owner_ = 0;
 
     auto guard = db_.acquire();
@@ -103,14 +104,40 @@ void RoleService::load() {
 
     while (q.next()) {
         Overwrite w;
-        w.roleId = q.value(2).toULongLong();
-        w.allow  = q.value(3).toULongLong() & kChannelPermissions;
-        w.deny   = q.value(4).toULongLong() & kChannelPermissions;
-        if (!roles_.contains(w.roleId) || roles_.value(w.roleId).divider) continue;
+        w.id    = q.value(2).toULongLong();
+        w.allow = q.value(3).toULongLong() & kChannelPermissions;
+        w.deny  = q.value(4).toULongLong() & kChannelPermissions & ~w.allow;
+        if (!roles_.contains(w.id) || roles_.value(w.id).divider) continue;
         overwrites_[targetKey(q.value(0).toULongLong(), q.value(1).toInt() == 1)].append(w);
     }
 
+    if (!q.exec(QStringLiteral("SELECT target_id, target_kind, user_id, allow_bits, deny_bits FROM member_overwrites")))
+        throw std::runtime_error("RoleService: cannot read member overwrites: " + q.lastError().text().toStdString());
+
+    while (q.next()) {
+        Overwrite w;
+        w.member = true;
+        w.id     = q.value(2).toULongLong();
+        w.allow  = q.value(3).toULongLong() & kChannelPermissions;
+        w.deny   = q.value(4).toULongLong() & kChannelPermissions & ~w.allow;
+        if (w.id == 0) continue;
+        overwrites_[targetKey(q.value(0).toULongLong(), q.value(1).toInt() == 1)].append(w);
+    }
+
+    if (!q.exec(QStringLiteral("SELECT channel_id FROM channel_own_permissions")))
+        throw std::runtime_error("RoleService: cannot read channel sets: " + q.lastError().text().toStdString());
+
+    while (q.next()) ownSets_.insert(q.value(0).toULongLong());
+
     resortLocked();
+    recountMembersLocked();
+}
+
+void RoleService::recountMembersLocked() {
+    memberOverwriteCount_.clear();
+    for (const auto& set : std::as_const(overwrites_))
+        for (const Overwrite& w : set)
+            if (w.member) ++memberOverwriteCount_[w.id];
 }
 
 // --- Reads ---
@@ -166,11 +193,21 @@ quint64 RoleService::serverPermissions(uint64_t userId) const {
     return model::serverPermissions(sortedLocked(), userRoles_.value(userId), ownsLocked(userId));
 }
 
+QVector<Overwrite> RoleService::effectiveLocked(uint64_t channelId, uint64_t categoryId) const {
+    if (channelId != 0 && (ownSets_.contains(channelId) || categoryId == 0))
+        return overwrites_.value(targetKey(channelId, false));
+    return categoryId != 0 ? overwrites_.value(targetKey(categoryId, true)) : QVector<Overwrite>{};
+}
+
 quint64 RoleService::channelPermissions(uint64_t userId, uint64_t channelId, uint64_t categoryId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return model::channelPermissions(sortedLocked(), userRoles_.value(userId), ownsLocked(userId),
-                                     categoryId ? overwrites_.value(targetKey(categoryId, true)) : QVector<Overwrite>{},
-                                     overwrites_.value(targetKey(channelId, false)));
+    return model::channelPermissions(sortedLocked(), userRoles_.value(userId), ownsLocked(userId), userId,
+                                     effectiveLocked(channelId, categoryId));
+}
+
+bool RoleService::hasMemberOverwrites(uint64_t userId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return memberOverwriteCount_.value(userId) > 0;
 }
 
 int RoleService::topPosition(uint64_t userId) const {
@@ -192,7 +229,18 @@ bool RoleService::canTarget(uint64_t actorId, uint64_t targetId) const {
 
 QVector<Overwrite> RoleService::overwrites(uint64_t targetId, bool category) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
+    if (!category && !ownSets_.contains(targetId)) return {};
     return overwrites_.value(targetKey(targetId, category));
+}
+
+bool RoleService::synced(uint64_t channelId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return !ownSets_.contains(channelId);
+}
+
+QVector<Overwrite> RoleService::effectiveOverwrites(uint64_t channelId, uint64_t categoryId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return effectiveLocked(channelId, categoryId);
 }
 
 QVector<RoleService::RoleOverwrite> RoleService::overwritesForRole(quint64 roleId) const {
@@ -202,8 +250,10 @@ QVector<RoleService::RoleOverwrite> RoleService::overwritesForRole(quint64 roleI
         // The key is targetKey()'s: the id, and a low bit for a category.
         const bool category = (it.key() & 1u) != 0;
         const uint64_t target = static_cast<uint64_t>(it.key() >> 1);
+        // A synced channel's leftovers, if any, apply nowhere.
+        if (!category && !ownSets_.contains(target)) continue;
         for (const Overwrite& w : *it)
-            if (w.roleId == roleId) out.append({ target, category, w });
+            if (!w.member && w.id == roleId) out.append({ target, category, w });
     }
     return out;
 }
@@ -457,7 +507,7 @@ QString RoleService::deleteRole(quint64 id) {
     roles_.erase(it);
     for (auto& held : userRoles_) held.removeAll(id);
     for (auto& list : overwrites_)
-        list.erase(std::remove_if(list.begin(), list.end(), [id](const Overwrite& w) { return w.roleId == id; }), list.end());
+        list.erase(std::remove_if(list.begin(), list.end(), [id](const Overwrite& w) { return !w.member && w.id == id; }), list.end());
     return renumberLocked();
 }
 
@@ -475,7 +525,7 @@ QString RoleService::toDivider(quint64 id, const QString& name, QVector<uint64_t
     if (it->permissions != 0) return QStringLiteral("HAS_PERMISSIONS");
     for (const auto& list : std::as_const(overwrites_))
         for (const Overwrite& w : list)
-            if (w.roleId == id) return QStringLiteral("HAS_PERMISSIONS");
+            if (!w.member && w.id == id) return QStringLiteral("HAS_PERMISSIONS");
 
     if (name != it->name && nameTakenBy(id, name)) return QStringLiteral("NAME_TAKEN");
 
@@ -611,76 +661,302 @@ QString RoleService::setOwner(uint64_t userId) {
     return {};
 }
 
-QString RoleService::setOverwrite(uint64_t targetId, bool category, const Overwrite& overwrite) {
+bool RoleService::writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const Overwrite& entry) {
+    const QString table = entry.member ? QStringLiteral("member_overwrites") : QStringLiteral("permission_overwrites");
+    const QString subject = entry.member ? QStringLiteral("user_id") : QStringLiteral("role_id");
+
+    QSqlQuery q(db);
+    if (entry.allow == 0 && entry.deny == 0) {
+        q.prepare(QStringLiteral("DELETE FROM %1 WHERE target_id = :t AND target_kind = :k AND %2 = :s").arg(table, subject));
+    } else {
+        q.prepare(QStringLiteral("INSERT INTO %1 (target_id, target_kind, %2, allow_bits, deny_bits) VALUES (:t, :k, :s, :a, :d) "
+                                 "ON DUPLICATE KEY UPDATE allow_bits = :a2, deny_bits = :d2").arg(table, subject));
+        q.bindValue(":a", u64(entry.allow));
+        q.bindValue(":d", u64(entry.deny));
+        q.bindValue(":a2", u64(entry.allow));
+        q.bindValue(":d2", u64(entry.deny));
+    }
+    q.bindValue(":t", u64(targetId));
+    q.bindValue(":k", category ? 1 : 0);
+    q.bindValue(":s", u64(entry.id));
+
+    if (!q.exec()) {
+        qWarning() << "Writing an overwrite failed:" << q.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool RoleService::writeCopyLocked(QSqlDatabase& db, uint64_t channelId, uint64_t categoryId) {
+    // Whatever a synced channel had left behind goes first: the copy is all it holds.
+    for (const QString& table : { QStringLiteral("permission_overwrites"), QStringLiteral("member_overwrites") }) {
+        QSqlQuery clear(db);
+        clear.prepare(QStringLiteral("DELETE FROM %1 WHERE target_id = :t AND target_kind = 0").arg(table));
+        clear.bindValue(":t", u64(channelId));
+        if (!clear.exec()) {
+            qWarning() << "Copying a category's set failed:" << clear.lastError().text();
+            return false;
+        }
+    }
+
+    QSqlQuery own(db);
+    own.prepare(QStringLiteral("INSERT IGNORE INTO channel_own_permissions (channel_id, pending_fold) VALUES (:c, 0)"));
+    own.bindValue(":c", u64(channelId));
+    if (!own.exec()) {
+        qWarning() << "Copying a category's set failed:" << own.lastError().text();
+        return false;
+    }
+
+    for (const Overwrite& w : overwrites_.value(targetKey(categoryId, true)))
+        if (!writeEntry(db, channelId, false, w)) return false;
+    return true;
+}
+
+QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool category, const Overwrite& overwrite,
+                                  bool memberExists) {
     Overwrite w = overwrite;
     w.allow &= kChannelPermissions;
     w.deny  &= kChannelPermissions;
     w.deny  &= ~w.allow;   // one or the other, never both
 
-    if (w.allow == 0 && w.deny == 0) return clearOverwrite(targetId, category, w.roleId);
+    if (w.allow == 0 && w.deny == 0) return clearOverwrite(targetId, categoryId, category, w);
 
     WriteLock lock(*this);
-    if (!roles_.contains(w.roleId)) return QStringLiteral("ROLE_NOT_FOUND");
-    if (roles_.value(w.roleId).divider) return QStringLiteral("DIVIDER");
-
-    auto guard = db_.acquire();
-    QSqlQuery q(guard.db());
-    q.prepare(QStringLiteral(
-        "INSERT INTO permission_overwrites (target_id, target_kind, role_id, allow_bits, deny_bits) "
-        "VALUES (:t, :k, :r, :a, :d) ON DUPLICATE KEY UPDATE allow_bits = :a2, deny_bits = :d2"));
-    q.bindValue(":t", u64(targetId));
-    q.bindValue(":k", category ? 1 : 0);
-    q.bindValue(":r", u64(w.roleId));
-    q.bindValue(":a", u64(w.allow));
-    q.bindValue(":d", u64(w.deny));
-    q.bindValue(":a2", u64(w.allow));
-    q.bindValue(":d2", u64(w.deny));
-    if (!q.exec()) {
-        qWarning() << "setOverwrite failed:" << q.lastError().text();
-        return QStringLiteral("SERVER_ERROR");
+    if (w.member) {
+        if (w.id == 0 || !memberExists) return QStringLiteral("USER_NOT_FOUND");
+    } else {
+        if (!roles_.contains(w.id)) return QStringLiteral("ROLE_NOT_FOUND");
+        if (roles_.value(w.id).divider) return QStringLiteral("DIVIDER");
     }
 
-    QVector<Overwrite>& list = overwrites_[targetKey(targetId, category)];
-    for (Overwrite& existing : list)
-        if (existing.roleId == w.roleId) { existing = w; return {}; }
-    list.append(w);
+    // A synced channel's first change: it takes its category's set, and this on top.
+    const bool copying = !category && !ownSets_.contains(targetId);
+    const QVector<Overwrite> before = copying ? overwrites_.value(targetKey(categoryId, true))
+                                              : overwrites_.value(targetKey(targetId, category));
+
+    // Members are not as few as roles: a target says something about a bounded number of them.
+    if (w.member) {
+        int members = 0;
+        for (const Overwrite& other : before)
+            if (other.member && !other.sameSubject(w)) ++members;
+        if (members >= kMaxMemberOverwrites) return QStringLiteral("TOO_MANY_OVERWRITES");
+    }
+
+    {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+
+        const bool written = (!copying || writeCopyLocked(db, targetId, categoryId)) && writeEntry(db, targetId, category, w);
+        if (!written || !db.commit()) {
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
+    }
+
+    if (copying) ownSets_.insert(targetId);
+    overwrites_.insert(targetKey(targetId, category), withEntry(before, w));
+    if (w.member) recountMembersLocked();
     return {};
 }
 
-QString RoleService::clearOverwrite(uint64_t targetId, bool category, quint64 roleId) {
+QString RoleService::clearOverwrite(uint64_t targetId, uint64_t categoryId, bool category, const Overwrite& subject) {
     WriteLock lock(*this);
-    auto guard = db_.acquire();
-    QSqlQuery q(guard.db());
-    q.prepare(QStringLiteral("DELETE FROM permission_overwrites WHERE target_id = :t AND target_kind = :k AND role_id = :r"));
-    q.bindValue(":t", u64(targetId));
-    q.bindValue(":k", category ? 1 : 0);
-    q.bindValue(":r", u64(roleId));
-    if (!q.exec()) {
-        qWarning() << "clearOverwrite failed:" << q.lastError().text();
-        return QStringLiteral("SERVER_ERROR");
+
+    const bool copying = !category && !ownSets_.contains(targetId);
+    const QVector<Overwrite> before = copying ? overwrites_.value(targetKey(categoryId, true))
+                                              : overwrites_.value(targetKey(targetId, category));
+
+    // Nothing said about them is nothing to take away; a synced channel stays synced.
+    const bool present = std::any_of(before.cbegin(), before.cend(), [&](const Overwrite& w) { return w.sameSubject(subject); });
+    if (!present) return {};
+
+    Overwrite none;
+    none.id = subject.id;
+    none.member = subject.member;
+
+    {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+
+        const bool written = (!copying || writeCopyLocked(db, targetId, categoryId)) && writeEntry(db, targetId, category, none);
+        if (!written || !db.commit()) {
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
     }
 
-    auto it = overwrites_.find(targetKey(targetId, category));
-    if (it != overwrites_.end()) {
-        it->erase(std::remove_if(it->begin(), it->end(), [roleId](const Overwrite& w) { return w.roleId == roleId; }), it->end());
-        if (it->isEmpty()) overwrites_.erase(it);
+    if (copying) ownSets_.insert(targetId);
+    const QVector<Overwrite> after = withEntry(before, none);
+    if (after.isEmpty()) overwrites_.remove(targetKey(targetId, category));
+    else overwrites_.insert(targetKey(targetId, category), after);
+    if (none.member) recountMembersLocked();
+    return {};
+}
+
+QString RoleService::detach(uint64_t channelId, uint64_t categoryId) {
+    WriteLock lock(*this);
+    if (ownSets_.contains(channelId)) return {};
+
+    {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        if (!writeCopyLocked(db, channelId, categoryId) || !db.commit()) {
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
     }
+
+    ownSets_.insert(channelId);
+    const QVector<Overwrite> copy = overwrites_.value(targetKey(categoryId, true));
+    if (copy.isEmpty()) overwrites_.remove(targetKey(channelId, false));
+    else overwrites_.insert(targetKey(channelId, false), copy);
+    recountMembersLocked();
+    return {};
+}
+
+QString RoleService::sync(uint64_t channelId) {
+    WriteLock lock(*this);
+    if (!ownSets_.contains(channelId)) return {};
+
+    {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+
+        bool written = true;
+        for (const QString& statement : { QStringLiteral("DELETE FROM permission_overwrites WHERE target_id = :t AND target_kind = 0"),
+                                          QStringLiteral("DELETE FROM member_overwrites WHERE target_id = :t AND target_kind = 0"),
+                                          QStringLiteral("DELETE FROM channel_own_permissions WHERE channel_id = :t") }) {
+            QSqlQuery q(db);
+            q.prepare(statement);
+            q.bindValue(":t", u64(channelId));
+            if (!q.exec()) {
+                qWarning() << "Syncing a channel failed:" << q.lastError().text();
+                written = false;
+                break;
+            }
+        }
+        if (!written || !db.commit()) {
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
+    }
+
+    ownSets_.remove(channelId);
+    overwrites_.remove(targetKey(channelId, false));
+    recountMembersLocked();
     return {};
 }
 
 void RoleService::removeOverwritesFor(uint64_t targetId, bool category) {
     WriteLock lock(*this);
     auto guard = db_.acquire();
-    QSqlQuery q(guard.db());
-    q.prepare(QStringLiteral("DELETE FROM permission_overwrites WHERE target_id = :t AND target_kind = :k"));
-    q.bindValue(":t", u64(targetId));
-    q.bindValue(":k", category ? 1 : 0);
-    if (!q.exec()) qWarning() << "removeOverwritesFor failed:" << q.lastError().text();
+    QSqlDatabase& db = guard.db();
+
+    QStringList statements{ QStringLiteral("DELETE FROM permission_overwrites WHERE target_id = :t AND target_kind = :k"),
+                            QStringLiteral("DELETE FROM member_overwrites WHERE target_id = :t AND target_kind = :k") };
+    if (!category) statements << QStringLiteral("DELETE FROM channel_own_permissions WHERE channel_id = :t");
+
+    for (const QString& statement : statements) {
+        QSqlQuery q(db);
+        q.prepare(statement);
+        q.bindValue(":t", u64(targetId));
+        if (statement.contains(QLatin1String(":k"))) q.bindValue(":k", category ? 1 : 0);
+        if (!q.exec()) qWarning() << "removeOverwritesFor failed:" << q.lastError().text();
+    }
+
     overwrites_.remove(targetKey(targetId, category));
+    if (!category) ownSets_.remove(targetId);
+    recountMembersLocked();
+}
+
+void RoleService::foldPendingChannels(const std::function<uint64_t(uint64_t)>& categoryOf) {
+    // Which channels wait, and where each is, before the lock: the lookup takes the channel cache's.
+    QVector<uint64_t> pending;
+    {
+        auto guard = db_.acquire();
+        QSqlQuery q(guard.db());
+        if (!q.exec(QStringLiteral("SELECT channel_id FROM channel_own_permissions WHERE pending_fold = 1"))) {
+            qWarning() << "Reading the channels to fold failed:" << q.lastError().text();
+            return;
+        }
+        while (q.next()) pending.append(q.value(0).toULongLong());
+    }
+    if (pending.isEmpty()) return;
+
+    QHash<uint64_t, uint64_t> placed;
+    for (uint64_t channel : pending) {
+        // Not known now, say with the channels unread: left for the next start, as it is.
+        const uint64_t category = categoryOf(channel);
+        if (category != 0) placed.insert(channel, category);
+    }
+    if (placed.isEmpty()) return;
+
+    WriteLock lock(*this);
+    QHash<uint64_t, QVector<Overwrite>> folded;
+    {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return;
+
+        bool written = true;
+        for (auto it = placed.constBegin(); it != placed.constEnd() && written; ++it) {
+            const QVector<Overwrite> onCategory = overwrites_.value(targetKey(it.value(), true));
+            const QVector<Overwrite> onChannel = overwrites_.value(targetKey(it.key(), false));
+
+            // The category's entry with the channel's laid over it, bit by bit, as the two applied before.
+            // A bit the channel's @everyone entry set was set for everyone, whatever the category's roles said.
+            const Overwrite channelEveryone = entryFor(onChannel, Overwrite{ kEveryoneRoleId, 0, 0 });
+            const quint64 shadowed = channelEveryone.allow | channelEveryone.deny;
+
+            QVector<Overwrite> merged = onChannel;
+            for (Overwrite below : onCategory) {
+                if (!below.isEveryone()) {
+                    below.allow &= ~shadowed;
+                    below.deny &= ~shadowed;
+                }
+                const Overwrite above = entryFor(onChannel, below);
+                Overwrite w = below;
+                w.allow = (below.allow & ~above.deny) | above.allow;
+                w.deny  = ((below.deny & ~above.allow) | above.deny) & ~w.allow;
+                merged = withEntry(merged, w);
+                written = written && writeEntry(db, it.key(), false, w);
+            }
+
+            QSqlQuery done(db);
+            done.prepare(QStringLiteral("UPDATE channel_own_permissions SET pending_fold = 0 WHERE channel_id = :c"));
+            done.bindValue(":c", u64(it.key()));
+            written = written && done.exec();
+            folded.insert(it.key(), merged);
+        }
+
+        if (!written || !db.commit()) {
+            qWarning() << "Folding categories into their channels failed; tried again at the next start.";
+            db.rollback();
+            return;
+        }
+    }
+
+    for (auto it = folded.constBegin(); it != folded.constEnd(); ++it) {
+        if (it->isEmpty()) overwrites_.remove(targetKey(it.key(), false));
+        else overwrites_.insert(targetKey(it.key(), false), *it);
+    }
+    recountMembersLocked();
 }
 
 void RoleService::forgetUser(uint64_t userId) {
     WriteLock lock(*this);
     userRoles_.remove(userId);
     if (ownsLocked(userId)) owner_ = 0;
+
+    // Whatever was said about them as a member went with the account, through the foreign key.
+    if (memberOverwriteCount_.value(userId) == 0) return;
+    for (auto it = overwrites_.begin(); it != overwrites_.end();) {
+        it->erase(std::remove_if(it->begin(), it->end(), [userId](const Overwrite& w) { return w.member && w.id == userId; }), it->end());
+        it = it->isEmpty() ? overwrites_.erase(it) : std::next(it);
+    }
+    memberOverwriteCount_.remove(userId);
 }

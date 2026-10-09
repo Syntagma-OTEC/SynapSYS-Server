@@ -199,6 +199,7 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
     for (const AuditEntry& e : entries) {
         if (e.actorId > kAuditConsole) userIds.insert(e.actorId);
         if (e.targetKind == AuditTarget::User && e.targetId != 0) userIds.insert(e.targetId);
+        if (const uint64_t member = e.details["member"].toObject()["id"].toString().toULongLong(); member != 0) userIds.insert(member);
     }
 
     const QHash<uint64_t, User> users = ctx.userDatabase.getUsersByIds(userIds);
@@ -231,8 +232,12 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
         QJsonObject details = readableDetails(e.details, sight);
         // Who was let in or kept out, and of what, is for those who could
         // read the overwrite tables themselves.
-        if ((e.action == audit::OverwriteSet || e.action == audit::OverwriteClear) && !sight.managesPermissions()) {
-            for (const char* key : { "role", "allow", "deny", "allowBefore", "denyBefore" }) details.remove(QLatin1String(key));
+        if (e.action.startsWith(QLatin1String("overwrite.")) && !sight.managesPermissions()) {
+            for (const char* key : { "role", "member", "allow", "deny", "allowBefore", "denyBefore", "detached" })
+                details.remove(QLatin1String(key));
+        } else if (details["member"].isObject() && !details["member"].toObject()["forgotten"].toBool()) {
+            // A member by their name now, as an actor is.
+            details["member"] = person(details["member"].toObject()["id"].toString().toULongLong(), 0);
         }
 
         switch (e.targetKind) {

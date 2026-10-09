@@ -316,16 +316,15 @@ namespace synapsys::controller {
     QJsonArray rolesAllowedIn(ServerContext& ctx, uint64_t channel, model::Permission wanted) {
         using namespace synapsys::model;
 
-        const uint64_t category = ctx.messageController.categoryOf(channel);
-        const QVector<Overwrite> onCategory = category != 0 ? ctx.roles.overwrites(category, true) : QVector<Overwrite>();
-        const QVector<Overwrite> onChannel = ctx.roles.overwrites(channel, false);
+        const QVector<Overwrite> applying = ctx.roles.effectiveOverwrites(channel, ctx.messageController.categoryOf(channel));
         const QVector<RoleDef> roles = ctx.roles.roles();
 
         QJsonArray allowed;
         for (const RoleDef& role : roles) {
             const QVector<quint64> held = role.id == kEveryoneRoleId ? QVector<quint64>{ role.id }
                                                                      : QVector<quint64>{ kEveryoneRoleId, role.id };
-            const quint64 perms = model::channelPermissions(roles, held, role.id == kOwnerRoleId, onCategory, onChannel);
+            // As a role, not as anyone in particular: what is said about members is not a role's.
+            const quint64 perms = model::channelPermissions(roles, held, role.id == kOwnerRoleId, 0, applying);
             if (hasPermission(perms, wanted)) allowed.append(QString::number(role.id));
         }
         return allowed;

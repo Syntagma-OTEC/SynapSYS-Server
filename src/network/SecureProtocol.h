@@ -68,6 +68,17 @@
 #define MAGIC_CHANNEL_HISTORY           0x10040003  // server -> client, message history for a channel
 
 // --- Channels (0x05) ----------------------------------------------------------
+// MAGIC_CHANNEL_UPDATE carries {ops: [...]}, applied in order. Besides making,
+// renaming and deleting, the permission operations are:
+//   set_permissions   {kind: channel|category, id|client_id, roleId|userId, allow, deny}
+//   clear_permissions {kind, id|client_id, roleId|userId}
+//   sync_permissions  {id|client_id}: a channel follows its category's set again
+//   detach_permissions {id|client_id}: a channel takes a copy of its category's set to hold as its own
+// A synced channel that is changed takes that copy first. set_layout is
+// {layout: [{category, channels}], sync?: [channel]}: a channel moved to
+// another category keeps what applied to it unless sync names it.
+// The tree gives managers each category's "overwrites" and each channel's
+// "synced" and own "overwrites"; see Role.h.
 #define MAGIC_CHANNEL_UPDATE            0x00050001  // client -> server
 #define MAGIC_CHANNEL_UNREAD_QUERY      0x00050002  // client -> server, per channel: what arrived after a given message. Nothing is stored
 #define MAGIC_CHANNEL_RESPONSE          0x10050001  // server -> client
@@ -464,7 +475,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 7;
+    constexpr quint8 kProtocolVersion = 8;
 
     /**
      * @brief Largest body a frame may declare.

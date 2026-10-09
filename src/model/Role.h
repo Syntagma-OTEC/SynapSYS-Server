@@ -14,10 +14,15 @@
  *  - Every role carries a set of permissions and a position. A user's
  *    server-wide permissions are the union of their roles' permissions and
  *    the @everyone role's, which every user holds.
- *  - A channel, or the category it is in, may overwrite the channel-scoped
- *    permissions per role: allow some, deny some. Category overwrites apply
- *    first, the channel's on top. The @everyone overwrite applies before the
- *    others, and among the others every deny is applied before every allow.
+ *  - A category may overwrite the channel-scoped permissions per role or
+ *    per member: allow some, deny some. Its channels are synced with it and
+ *    follow its overwrites, or hold a set of their own instead: a channel
+ *    that is changed takes a copy of its category's set first. One set
+ *    applies to a channel, never two on top of each other.
+ *  - Within the set: @everyone's deny, then its allow, then every held
+ *    role's deny, then every held role's allow, then the member's own deny
+ *    and allow. An allow on one held role beats a deny on another, whatever
+ *    their order; the member's own entry beats both.
  *  - Administrator grants everything and is not subject to overwrites.
  *  - The owner holds everything, outranks every role, and can be neither
  *    targeted nor assigned: there is exactly one, made when the server first
@@ -40,6 +45,8 @@
 #include <QString>
 #include <QVector>
 #include <QtGlobal>
+
+#include <algorithm>
 
 namespace synapsys::model {
 
@@ -201,31 +208,70 @@ namespace synapsys::model {
         }
     };
 
+    /** @brief Most members one category or channel may say something about. */
+    inline constexpr int kMaxMemberOverwrites = 100;
+
     /**
      * @struct Overwrite
-     * @brief What a channel or category says about one role, on top of the role itself.
+     * @brief What a channel or category says about one role or one member, on top of the roles.
      */
     struct Overwrite {
-        quint64 roleId = 0;   ///< The role it applies to.
-        quint64 allow = 0;    ///< Channel permissions granted here whatever the role says.
-        quint64 deny = 0;     ///< Channel permissions taken away here whatever the role says.
+        quint64 id = 0;         ///< The role, or the member's account when member is set.
+        quint64 allow = 0;      ///< Channel permissions granted here whatever the roles say.
+        quint64 deny = 0;       ///< Channel permissions taken away here whatever the roles say.
+        bool    member = false; ///< Whether id names a member rather than a role. Last, so { role, allow, deny } still reads as before.
 
-        /** @brief Serialises the overwrite. */
+        /** @return Whether this is about @everyone. */
+        bool isEveryone() const { return !member && id == kEveryoneRoleId; }
+
+        /** @return Whether this and @p other are about the same role or member. */
+        bool sameSubject(const Overwrite& other) const { return member == other.member && id == other.id; }
+
+        /** @brief Serialises the overwrite: a role by "roleId", a member by "userId". */
         QJsonObject toJson() const {
-            return QJsonObject{ {"roleId", QString::number(roleId)},
+            return QJsonObject{ {member ? "userId" : "roleId", QString::number(id)},
                                 {"allow", QString::number(allow)},
                                 {"deny",  QString::number(deny)} };
         }
 
-        /** @brief Rebuilds an overwrite from what toJson wrote. */
+        /** @brief Rebuilds an overwrite from what toJson wrote; one naming neither yields id 0. */
         static Overwrite fromJson(const QJsonObject& o) {
             Overwrite w;
-            w.roleId = o["roleId"].toString().toULongLong();
+            w.member = o.contains("userId");
+            w.id     = o[w.member ? "userId" : "roleId"].toString().toULongLong();
             w.allow  = o["allow"].toString().toULongLong() & kChannelPermissions;
-            w.deny   = o["deny"].toString().toULongLong() & kChannelPermissions;
+            w.deny   = o["deny"].toString().toULongLong() & kChannelPermissions & ~w.allow;
             return w;
         }
     };
+
+    /**
+     * @brief The entry a set holds about one role or member.
+     * @param set The overwrites.
+     * @param subject Any overwrite about the role or member wanted.
+     * @return The entry, or an empty one about the same subject.
+     */
+    inline Overwrite entryFor(const QVector<Overwrite>& set, const Overwrite& subject) {
+        for (const Overwrite& w : set)
+            if (w.sameSubject(subject)) return w;
+
+        Overwrite none;
+        none.id = subject.id;
+        none.member = subject.member;
+        return none;
+    }
+
+    /**
+     * @brief A set with one entry put in, replacing what it said about the same subject.
+     * @param set The overwrites.
+     * @param entry The new entry; with nothing allowed or denied, the subject's entry goes.
+     * @return The changed set.
+     */
+    inline QVector<Overwrite> withEntry(QVector<Overwrite> set, const Overwrite& entry) {
+        set.erase(std::remove_if(set.begin(), set.end(), [&](const Overwrite& w) { return w.sameSubject(entry); }), set.end());
+        if (entry.allow != 0 || entry.deny != 0) set.append(entry);
+        return set;
+    }
 
     /**
      * @brief Whether a permission set includes one permission.
@@ -260,45 +306,51 @@ namespace synapsys::model {
     }
 
     /**
-     * @brief The permissions a user holds in one channel.
+     * @brief The permissions a user holds in one channel, or in a category.
      *
      * Starts from the server-wide set. Administrators and the owner keep it
-     * whole: overwrites do not apply to them. For everyone else the
-     * category's overwrites are applied and then the channel's, each in the
-     * order @everyone deny, @everyone allow, every held role's deny, every
-     * held role's allow. Only channel-scoped bits are ever changed.
+     * whole: overwrites do not apply to them. For everyone else the one set
+     * that applies there is laid on in a single pass: @everyone's deny, its
+     * allow, the denies of every held role together, their allows together,
+     * and last the user's own deny and allow. Only channel-scoped bits are
+     * ever changed.
      *
      * @param roles Every role there is.
      * @param held Ids of the roles the user holds.
      * @param owner Whether the user is the owner.
-     * @param category The overwrites on the channel's category, if any.
-     * @param channel The overwrites on the channel itself, if any.
-     * @return The permission set in that channel.
+     * @param userId The user, for an entry about them as a member; 0 for none.
+     * @param overwrites The set that applies: the category's for a synced channel, else the channel's own.
+     * @return The permission set there.
      */
     inline quint64 channelPermissions(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner,
-                                      const QVector<Overwrite>& category, const QVector<Overwrite>& channel) {
+                                      quint64 userId, const QVector<Overwrite>& overwrites) {
         const quint64 base = serverPermissions(roles, held, owner);
         if (base & Administrator) return base;
 
-        quint64 out = base;
-        for (const QVector<Overwrite>* layer : { &category, &channel }) {
-            quint64 allow = 0, deny = 0;
-
-            for (const Overwrite& w : *layer) {
-                if (w.roleId != kEveryoneRoleId) continue;
-                out &= ~(w.deny & kChannelPermissions);
-                out |= (w.allow & kChannelPermissions);
+        quint64 everyoneAllow = 0, everyoneDeny = 0;
+        quint64 rolesAllow = 0, rolesDeny = 0;
+        quint64 ownAllow = 0, ownDeny = 0;
+        for (const Overwrite& w : overwrites) {
+            if (w.member) {
+                if (userId != 0 && w.id == userId) { ownAllow = w.allow; ownDeny = w.deny; }
+            } else if (w.id == kEveryoneRoleId) {
+                everyoneAllow = w.allow;
+                everyoneDeny = w.deny;
+            } else if (held.contains(w.id)) {
+                rolesAllow |= w.allow;
+                rolesDeny  |= w.deny;
             }
-
-            for (const Overwrite& w : *layer) {
-                if (w.roleId == kEveryoneRoleId || !held.contains(w.roleId)) continue;
-                deny  |= w.deny;
-                allow |= w.allow;
-            }
-
-            out &= ~(deny & kChannelPermissions);
-            out |= (allow & kChannelPermissions);
         }
+
+        quint64 out = base;
+        out &= ~(everyoneDeny & kChannelPermissions);
+        out |=  (everyoneAllow & kChannelPermissions);
+
+        out &= ~(rolesDeny & kChannelPermissions);
+        out |=  (rolesAllow & kChannelPermissions);
+
+        out &= ~(ownDeny & kChannelPermissions);
+        out |=  (ownAllow & kChannelPermissions);
         return out;
     }
 

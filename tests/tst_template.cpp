@@ -29,7 +29,7 @@ namespace {
         plan.channels = {
             { QStringLiteral("c1"), QStringLiteral("k1"), QStringLiteral("general"), ChannelType::Text, {} },
             { QStringLiteral("c2"), QStringLiteral("k1"), QStringLiteral("help"), ChannelType::Forum,
-              { { QStringLiteral("r2"), ManageForumPosts, 0 } } },
+              { { QStringLiteral("r2"), ManageForumPosts, 0 } }, false },
         };
         return plan.toJson();
     }
@@ -115,29 +115,29 @@ private slots:
 
     void overwritesCarryOnlyChannelPermissions() {
         const QJsonArray server{ overwrite(tmpl::everyoneRef(), ManageRoles, 0) };
-        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", server)));
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 1, "overwrites", server)));
 
         const QJsonArray admin{ overwrite("r1", Administrator, 0) };
-        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", admin)));
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 1, "overwrites", admin)));
     }
 
     void anOverwriteSaysSomethingAndNeverBothWays() {
         const QJsonArray both{ overwrite("r1", SendMessages, SendMessages) };
-        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", both)));
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 1, "overwrites", both)));
 
         const QJsonArray nothing{ overwrite("r1", 0, 0) };
-        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", nothing)));
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 1, "overwrites", nothing)));
     }
 
     void anOverwriteNamesAKnownRoleOnce() {
         const QJsonArray unknown{ overwrite("r9", SendMessages, 0) };
-        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", unknown)));
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 1, "overwrites", unknown)));
 
         const QJsonArray category{ overwrite("k1", SendMessages, 0) };
-        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", category)));
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 1, "overwrites", category)));
 
         const QJsonArray twice{ overwrite("r1", SendMessages, 0), overwrite("r1", 0, AttachFiles) };
-        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", twice)));
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 1, "overwrites", twice)));
     }
 
     void aDividerIsANameAndNothingElse() {
@@ -162,7 +162,39 @@ private slots:
 
         // And no overwrite may name it.
         const QJsonArray naming{ overwrite("r1", SendMessages, 0) };
-        QVERIFY(!tmpl::Plan::fromJson(with(plan, "channels", 0, "overwrites", naming)));
+        QVERIFY(!tmpl::Plan::fromJson(with(plan, "channels", 1, "overwrites", naming)));
+    }
+
+    void aChannelIsSyncedOrHoldsExactlyWhatItLists() {
+        const auto plan = tmpl::Plan::fromJson(goodPlan());
+        QVERIFY(plan);
+        QVERIFY(plan->channels[0].synced);
+        QVERIFY(!plan->channels[1].synced);
+
+        // Synced lists nothing: the category's set is what applies.
+        const QJsonArray some{ overwrite("r1", SendMessages, 0) };
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "overwrites", some)));
+
+        // A set of its own may be empty: then nothing is said there at all.
+        const auto own = tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "synced", false));
+        QVERIFY(own);
+        QVERIFY(!own->channels[0].synced);
+        QVERIFY(own->channels[0].overwrites.isEmpty());
+
+        // Unsaid, a list means its own set and none means synced; anything but a flag is refused.
+        QJsonObject unsaid = goodPlan();
+        QJsonArray channels = unsaid["channels"].toArray();
+        for (qsizetype i = 0; i < channels.size(); ++i) {
+            QJsonObject c = channels[i].toObject();
+            c.remove("synced");
+            channels[i] = c;
+        }
+        unsaid["channels"] = channels;
+        const auto read = tmpl::Plan::fromJson(unsaid);
+        QVERIFY(read);
+        QVERIFY(read->channels[0].synced);
+        QVERIFY(!read->channels[1].synced);
+        QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "channels", 0, "synced", "yes")));
     }
 
     void referencesAreShortUniqueAndPlain() {

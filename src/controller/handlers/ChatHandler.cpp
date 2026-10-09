@@ -40,7 +40,8 @@ namespace {
 
     /** @brief Whether a channel batch operation changes the tree rather than its permissions. */
     bool isStructureOp(const QString& type) {
-        return type != QLatin1String("set_permissions") && type != QLatin1String("clear_permissions");
+        return type != QLatin1String("set_permissions") && type != QLatin1String("clear_permissions")
+            && type != QLatin1String("sync_permissions") && type != QLatin1String("detach_permissions");
     }
 
     /**
@@ -148,9 +149,14 @@ namespace {
             const QString kind = op["kind"].toString();
             if (kind != QLatin1String("channel") && kind != QLatin1String("category")) return invalid;
             out["kind"] = kind;
-            uint64_t roleId = 0;
-            if (!positiveId(op["roleId"], roleId)) return invalid;
-            out["roleId"] = QString::number(roleId);
+
+            // About a role or about a member: one of them, never both.
+            if (op.contains("roleId") == op.contains("userId")) return invalid;
+            const char* subject = op.contains("userId") ? "userId" : "roleId";
+            uint64_t subjectId = 0;
+            if (!positiveId(op[subject], subjectId)) return invalid;
+            out[subject] = QString::number(subjectId);
+
             if (!target(kind == QLatin1String("category") ? made.categories : made.channels, true)) return invalid;
             if (type == QLatin1String("set_permissions")) {
                 uint64_t allow = 0, deny = 0;
@@ -163,9 +169,13 @@ namespace {
                 out["allow"] = QString::number(allow & kChannelPermissions);
                 out["deny"] = QString::number(deny & kChannelPermissions);
             }
+        } else if (type == QLatin1String("sync_permissions") || type == QLatin1String("detach_permissions")) {
+            // Only a channel follows a category or stops following it.
+            if (!target(made.channels, true)) return invalid;
         } else if (type == QLatin1String("set_layout")) {
             // Its own shape, checked in full by checkLayout() and the batch.
-            out = op;
+            out["layout"] = op["layout"];
+            if (op.contains("sync")) out["sync"] = op["sync"];
         } else {
             return invalid;
         }
@@ -206,31 +216,196 @@ namespace {
         return {};
     }
 
-    /** @brief The overwrites a batch leaves on categories, by id or client id, up to the operation being checked. */
-    using PendingOverwrites = QHash<QString, QVector<Overwrite>>;
+    /**
+     * @class PermissionDraft
+     * @brief The permission sets as a batch leaves them, operation by operation, for checking the ones after.
+     *
+     * Each operation is checked against what the batch has done before it,
+     * as the batch then applies it: a channel made in a category follows it,
+     * a synced channel takes a copy of its category's set when changed, a
+     * moved channel keeps its set or follows where it went. Categories and
+     * channels are named by id or by client id; what the batch has not
+     * touched is read from the server as it is.
+     */
+    class PermissionDraft {
+    public:
+        PermissionDraft(ServerContext& ctx, uint64_t actorId)
+            : ctx_(ctx), actorId_(actorId), roles_(ctx.roles.roles()), actorHeld_(ctx.roles.rolesOf(actorId)),
+              actorOwner_(ctx.roles.isOwner(actorId)) {}
+
+        /** @return The set a category holds. */
+        QVector<Overwrite> categorySet(const QString& key) {
+            const auto it = categories_.constFind(key);
+            if (it != categories_.constEnd()) return *it;
+            return isNew(key) ? QVector<Overwrite>() : ctx_.roles.overwrites(key.toULongLong(), true);
+        }
+
+        /** @return The category a channel is in; empty for one that is not there. */
+        QString categoryOf(const QString& channelKey) { return channel(channelKey).category; }
+
+        /** @return Whether a channel follows its category. */
+        bool synced(const QString& channelKey) { return channel(channelKey).synced; }
+
+        /** @return The set that applies in a channel. */
+        QVector<Overwrite> effective(const QString& channelKey) {
+            const Channel& c = channel(channelKey);
+            return c.synced ? categorySet(c.category) : c.own;
+        }
+
+        /** @return The channel-scoped bits that mean something in a channel of this kind. */
+        quint64 meaningful(const QString& channelKey) { return permissionsIn(channel(channelKey).type, kChannelPermissions); }
+
+        /** @return What the actor holds in a category, or in a channel, with @p set applying there. */
+        quint64 actorWith(const QVector<Overwrite>& set, const QString& channelKey = QString()) {
+            const quint64 perms = model::channelPermissions(roles_, actorHeld_, actorOwner_, actorId_, set);
+            if (channelKey.isEmpty()) return perms;
+            return ctx_.messageController.gatedByRules(actorId_, permissionsIn(channel(channelKey).type, perms));
+        }
+
+        void createCategory(const QString& key) { categories_.insert(key, {}); }
+
+        void createChannel(const QString& key, const QString& categoryKey, ChannelType type) {
+            channels_.insert(key, Channel{ categoryKey, true, {}, type });
+        }
+
+        /** @brief Puts an entry in, or takes one out with nothing allowed or denied, as the batch will. */
+        void setEntry(const QString& key, bool category, const Overwrite& entry) {
+            if (category) {
+                categories_.insert(key, withEntry(categorySet(key), entry));
+                return;
+            }
+
+            Channel& c = channel(key);
+            const bool clearing = entry.allow == 0 && entry.deny == 0;
+            if (c.synced) {
+                // A clear of nothing leaves a synced channel synced.
+                const QVector<Overwrite> from = categorySet(c.category);
+                if (clearing && !std::any_of(from.cbegin(), from.cend(), [&](const Overwrite& w) { return w.sameSubject(entry); })) return;
+                c.own = from;
+                c.synced = false;
+            }
+            c.own = withEntry(c.own, entry);
+        }
+
+        void sync(const QString& key) {
+            Channel& c = channel(key);
+            c.synced = true;
+            c.own.clear();
+        }
+
+        void detach(const QString& key) {
+            Channel& c = channel(key);
+            if (!c.synced) return;
+            c.own = categorySet(c.category);
+            c.synced = false;
+        }
+
+        void move(const QString& key, const QString& toCategory, bool follow) {
+            if (follow) sync(key);
+            else detach(key);
+            channel(key).category = toCategory;
+        }
+
+    private:
+        struct Channel {
+            QString category;            ///< Its key; empty for a channel that is not there.
+            bool synced = true;
+            QVector<Overwrite> own;
+            ChannelType type = ChannelType::Text;
+        };
+
+        static bool isNew(const QString& key) { return key.startsWith(QLatin1String("temp-")); }
+
+        Channel& channel(const QString& key) {
+            auto it = channels_.find(key);
+            if (it != channels_.end()) return *it;
+
+            Channel c;
+            if (!isNew(key)) {
+                const uint64_t id = key.toULongLong();
+                const uint64_t category = ctx_.messageController.categoryOf(id);
+                if (category != 0) c.category = QString::number(category);
+                c.synced = ctx_.roles.synced(id);
+                c.own = ctx_.roles.overwrites(id, false);
+                c.type = ctx_.messageController.channelType(id);
+            }
+            return *channels_.insert(key, c);
+        }
+
+        ServerContext& ctx_;
+        const uint64_t actorId_;
+        const QVector<RoleDef> roles_;
+        const QVector<quint64> actorHeld_;
+        const bool actorOwner_;
+        QHash<QString, QVector<Overwrite>> categories_;
+        QHash<QString, Channel> channels_;
+    };
+
+    /**
+     * @brief Whether an actor may put one set where another applied.
+     *
+     * Every role or member whose entry changes in a bit that means something
+     * there must be within the actor's reach: a role below their own top, or
+     * @everyone; a member they outrank. And every such bit must be one the
+     * actor holds, @p bound being what they hold there.
+     *
+     * @param ctx The server.
+     * @param actorId Who changes it.
+     * @param was The set that applied.
+     * @param will The set that is to apply.
+     * @param bound What the actor holds there; for a change of the whole set, both before and after.
+     * @param meaningful The bits that mean something there.
+     * @return Empty when allowed, FORBIDDEN or CANNOT_GRANT.
+     */
+    QString checkReplace(ServerContext& ctx, uint64_t actorId, const QVector<Overwrite>& was, const QVector<Overwrite>& will,
+                         quint64 bound, quint64 meaningful) {
+        const int actorTop = ctx.roles.topPosition(actorId);
+        const bool actorOwner = ctx.roles.isOwner(actorId);
+
+        QVector<Overwrite> subjects = was;
+        for (const Overwrite& w : will)
+            if (std::none_of(subjects.cbegin(), subjects.cend(), [&](const Overwrite& s) { return s.sameSubject(w); })) subjects.append(w);
+
+        quint64 changed = 0;
+        for (const Overwrite& subject : subjects) {
+            const Overwrite a = entryFor(was, subject);
+            const Overwrite b = entryFor(will, subject);
+            const quint64 flipped = ((a.allow ^ b.allow) | (a.deny ^ b.deny)) & meaningful;
+            if (flipped == 0) continue;
+
+            if (subject.member) {
+                if (!ctx.roles.canTarget(actorId, subject.id)) return QStringLiteral("FORBIDDEN");
+            } else {
+                // An entry for a role that is gone applies to nobody.
+                const auto role = ctx.roles.role(subject.id);
+                if (role && !role->isEveryone() && !canManageRole(actorTop, actorOwner, *role)) return QStringLiteral("FORBIDDEN");
+            }
+            changed |= flipped;
+        }
+        return canGrant(bound, changed) ? QString() : QStringLiteral("CANNOT_GRANT");
+    }
 
     /**
      * @brief Whether an actor may arrange the tree as one set_layout operation says.
      *
      * Reordering asks for nothing beyond ManageChannels, which the caller has
-     * checked, and sight of every category and channel named. Moving a channel to another
-     * category swaps the category overwrites it inherits, a permission change
-     * in all but name, so it is held to what making that change by hand
-     * would be: ManagePermissions, sight of the channel and of where it
-     * goes, a role below the actor's for every overwrite that differs, and
-     * only bits the actor holds in the channel both before and after.
+     * checked, and sight of every category and channel named. A channel moved
+     * to another category keeps what applied to it, as a set of its own:
+     * nobody's permissions change, so that is a move like any other. One the
+     * operation's sync list names follows the category it goes to instead, a
+     * permission change in all but name, so it is held to what making that
+     * change by hand would be: ManagePermissions, sight of the channel and of
+     * where it goes, and every changed entry within reach, flipping only bits
+     * the actor holds in the channel both before and after.
      *
      * @param ctx The server.
      * @param op The set_layout operation.
      * @param actorId Who sent it.
      * @param actorPerms Their server-wide permissions.
-     * @param actorTop The position of their highest role.
-     * @param actorOwner Whether they own the server.
-     * @param pending Category overwrites set earlier in the same batch.
+     * @param draft The sets as the batch leaves them so far; the moves are made in it.
      * @return An error code for the client, empty when allowed.
      */
-    QString checkLayout(ServerContext& ctx, const QJsonObject& op, uint64_t actorId, quint64 actorPerms,
-                        int actorTop, bool actorOwner, const PendingOverwrites& pending) {
+    QString checkLayout(ServerContext& ctx, const QJsonObject& op, uint64_t actorId, quint64 actorPerms, PermissionDraft& draft) {
         // A tree far larger than any server has, and each entry is a write.
         static constexpr int kMaxLayoutCategories = 500;
         static constexpr int kMaxLayoutChannels = 2000;
@@ -240,6 +415,20 @@ namespace {
         if (!op["layout"].isArray()) return invalid;
         const QJsonArray layout = op["layout"].toArray();
         if (layout.size() > kMaxLayoutCategories) return invalid;
+
+        // The moved channels that are to follow where they go, each a channel the layout moves.
+        if (op.contains("sync") && !op["sync"].isArray()) return invalid;
+        QSet<QString> following;
+        for (const QJsonValue& v : op["sync"].toArray()) {
+            uint64_t id = 0;
+            if (!(v.isString() && v.toString().startsWith(QLatin1String("temp-"))) && !positiveId(v, id)) return invalid;
+            following.insert(id != 0 ? QString::number(id) : v.toString());
+        }
+        if (following.size() > kMaxLayoutChannels) return invalid;
+
+        struct Move { QString channel, to; };
+        QVector<Move> moves;
+        QSet<QString> listedChannels;
 
         int listed = 0;
         for (const QJsonValue& entryVal : layout) {
@@ -264,56 +453,50 @@ namespace {
             if (listed > kMaxLayoutChannels) return invalid;
             for (const QJsonValue& chVal : channels) {
                 if (!chVal.isString()) return invalid;
-                // One made in this same batch has nothing said in it and
-                // nothing to inherit yet; it was made with ManageChannels.
-                if (chVal.toString().startsWith(QLatin1String("temp-"))) continue;
 
-                bool ok = false;
-                const uint64_t channel = chVal.toString().toULongLong(&ok);
-                if (!ok || channel == 0) return invalid;
-                const uint64_t from = ctx.messageController.categoryOf(channel);
-                if (from == 0) return invalid;
+                const bool channelNew = chVal.toString().startsWith(QLatin1String("temp-"));
+                uint64_t channel = 0;
+                if (!channelNew) {
+                    bool ok = false;
+                    channel = chVal.toString().toULongLong(&ok);
+                    if (!ok || channel == 0) return invalid;
+                }
+                const QString channelKey = channelNew ? chVal.toString() : QString::number(channel);
+                if (listedChannels.contains(channelKey)) return invalid;
+                listedChannels.insert(channelKey);
 
-                // Nobody arranges what they cannot see.
-                const quint64 before = ctx.roles.channelPermissions(actorId, channel, from);
-                if (!hasPermission(before, ViewChannel)) return forbidden;
-                if (!targetNew && target == from) continue;
+                const QString from = draft.categoryOf(channelKey);
+                if (from.isEmpty()) return invalid;
 
+                // Nobody arranges what they cannot see. One made in this same
+                // batch is the actor's own, made with ManageChannels.
+                const QVector<Overwrite> was = draft.effective(channelKey);
+                const quint64 before = draft.actorWith(was, channelKey);
+                if (!channelNew && !hasPermission(before, ViewChannel)) return forbidden;
+
+                if (from == targetKey) {
+                    if (following.contains(channelKey)) return invalid;
+                    continue;
+                }
+                moves.append({ channelKey, targetKey });
+                if (!following.contains(channelKey)) continue;
+
+                // Following where it goes: a change of what applies there.
                 if (!hasPermission(actorPerms, ManagePermissions)) return forbidden;
+                if (!targetNew && !hasPermission(draft.actorWith(draft.categorySet(targetKey)), ViewChannel)) return forbidden;
 
-                // Where it goes, as for an overwrite on a category not made yet.
-                quint64 after = actorPerms;
-                if (!targetNew) {
-                    if (!hasPermission(ctx.roles.channelPermissions(actorId, 0, target), ViewChannel)) return forbidden;
-                    after = ctx.roles.channelPermissions(actorId, channel, target);
-                }
-
-                const QString fromKey = QString::number(from);
-                const QVector<Overwrite> was = pending.contains(fromKey) ? pending.value(fromKey)
-                                                                         : ctx.roles.overwrites(from, true);
-                const QVector<Overwrite> will = pending.contains(targetKey) ? pending.value(targetKey)
-                                              : targetNew ? QVector<Overwrite>() : ctx.roles.overwrites(target, true);
-
-                QSet<quint64> roleIds;
-                for (const Overwrite& w : was) roleIds.insert(w.roleId);
-                for (const Overwrite& w : will) roleIds.insert(w.roleId);
-
-                quint64 changed = 0;
-                for (quint64 roleId : roleIds) {
-                    Overwrite a, b;
-                    for (const Overwrite& w : was) if (w.roleId == roleId) a = w;
-                    for (const Overwrite& w : will) if (w.roleId == roleId) b = w;
-                    const quint64 flipped = (a.allow ^ b.allow) | (a.deny ^ b.deny);
-                    if (flipped == 0) continue;
-                    const auto role = ctx.roles.role(roleId);
-                    // An overwrite for a role that is gone applies to nobody.
-                    if (!role) continue;
-                    if (!role->isEveryone() && !canManageRole(actorTop, actorOwner, *role)) return forbidden;
-                    changed |= flipped;
-                }
-                if (!canGrant(before & after, changed)) return QStringLiteral("CANNOT_GRANT");
+                const QVector<Overwrite> will = draft.categorySet(targetKey);
+                const quint64 after = draft.actorWith(will, channelKey);
+                const QString refusal = checkReplace(ctx, actorId, was, will, before & after, draft.meaningful(channelKey));
+                if (!refusal.isEmpty()) return refusal;
             }
         }
+
+        // Every channel to follow is one this layout moves.
+        for (const QString& channel : following)
+            if (std::none_of(moves.cbegin(), moves.cend(), [&](const Move& m) { return m.channel == channel; })) return invalid;
+
+        for (const Move& m : moves) draft.move(m.channel, m.to, following.contains(m.channel));
         return {};
     }
 }
@@ -513,8 +696,8 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
     // The client only shows channel management to those who may use it.
     // Enforced here, per operation, because the client is not where the
     // structure is protected: the tree needs ManageChannels, an overwrite
-    // needs ManagePermissions and a role below the actor, and may only
-    // allow what the actor could do there anyway.
+    // needs ManagePermissions and a role below the actor or a member they
+    // outrank, and may only allow what the actor could do there anyway.
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     const quint64 actorPerms = serverPermissions(ctx, actorId);
     const bool actorOwner = ctx.roles.isOwner(actorId);
@@ -541,7 +724,7 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
 
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
 
-    PendingOverwrites pending;
+    PermissionDraft draft(ctx, actorId);
     bool laidOut = false;
     MadeInBatch made;
     QJsonArray canonical;
@@ -578,13 +761,18 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
             if (type == QLatin1String("set_layout")) {
                 // One per batch: a second would be checked against where the
                 // first had not yet put anything.
-                const QString refusal = laidOut ? QStringLiteral("INVALID_FORMAT")
-                                                : checkLayout(ctx, op, actorId, actorPerms, actorTop, actorOwner, pending);
+                const QString refusal = laidOut ? QStringLiteral("INVALID_FORMAT") : checkLayout(ctx, op, actorId, actorPerms, draft);
                 laidOut = true;
                 if (!refusal.isEmpty()) {
                     secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", refusal}});
                     return;
                 }
+            } else if (type == QLatin1String("create_category")) {
+                draft.createCategory(op["client_id"].toString());
+            } else if (type == QLatin1String("create_channel")) {
+                // Made synced with the category it is made in.
+                draft.createChannel(op["client_id"].toString(), op["category_id"].toString(),
+                                    model::storedChannelType(op["channel_type"].toString()));
             }
             continue;
         }
@@ -594,71 +782,80 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
             return;
         }
 
-        const auto role = ctx.roles.role(op["roleId"].toString().toULongLong());
-        if (!role || (!role->isEveryone() && !canManageRole(actorTop, actorOwner, *role))) {
-            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-            return;
-        }
+        const auto refuse = [&](const QString& error) {
+            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", error}});
+        };
 
-        // What the actor may hand out is bounded by what they hold where the
-        // overwrite lands: in the channel, or in the category, or server-wide
-        // for one that does not exist yet. Somewhere they cannot see is off
-        // limits altogether. Every bit the change flips, allowed or denied,
-        // set or cleared, is one the actor must hold: taking a permission
-        // away from a role above one's own is as much a change as granting.
-        const QString kind = op["kind"].toString();
-        const bool category = kind == QLatin1String("category");
+        // Only somewhere that is there and that the actor sees: a category by
+        // the same rule as the tree's, a channel and never a thread, whose
+        // overwrites nothing reads. One made earlier in the batch is theirs.
+        const bool category = op["kind"].toString() == QLatin1String("category");
         const bool existing = op.contains("id");
-        quint64 held = actorPerms;
-        QVector<Overwrite> current;
+        const QString key = existing ? op["id"].toString() : op["client_id"].toString();
         if (existing) {
-            const uint64_t id = op["id"].toString().toULongLong();
-
-            // Only somewhere that is there and that the actor sees: a category
-            // by the same rule as the tree's, a channel and never a thread,
-            // whose overwrites nothing reads.
+            const uint64_t id = key.toULongLong();
             const bool there = category
                 ? !ctx.messageController.itemName(id, true).isEmpty() && ctx.messageController.showsCategory(actorId, id)
                 : ctx.messageController.channelExists(id) && ctx.messageController.parentOf(id) == 0;
-            if (!there) {
-                secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-                return;
-            }
-
-            held = category ? ctx.roles.channelPermissions(actorId, 0, id)
-                            : channelPermissions(ctx, actorId, op["id"].toString());
-            if (!hasPermission(held, ViewChannel)) {
-                secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
-                return;
-            }
-            current = ctx.roles.overwrites(id, category);
+            if (!there) return refuse(QStringLiteral("FORBIDDEN"));
         }
 
-        quint64 oldAllow = 0, oldDeny = 0;
-        for (const Overwrite& w : current)
-            if (w.roleId == role->id) { oldAllow = w.allow; oldDeny = w.deny; }
+        // What applies there now, and what the actor holds with it; somewhere
+        // they cannot see is off limits altogether.
+        const QVector<Overwrite> was = category ? draft.categorySet(key) : draft.effective(key);
+        const quint64 held = category ? draft.actorWith(was) : draft.actorWith(was, key);
+        if (existing && !hasPermission(held, ViewChannel)) return refuse(QStringLiteral("FORBIDDEN"));
+        const quint64 meaningful = category ? kChannelPermissions : draft.meaningful(key);
 
-        quint64 changed = oldAllow | oldDeny;
+        if (type == QLatin1String("sync_permissions") || type == QLatin1String("detach_permissions")) {
+            if (type == QLatin1String("detach_permissions")) {
+                // A copy of what applies: nobody's permissions change.
+                draft.detach(key);
+                continue;
+            }
+
+            // Following the category again changes what applies to everyone
+            // the two sets differ on: bounded as a move that follows is.
+            const QVector<Overwrite> will = draft.categorySet(draft.categoryOf(key));
+            const QString refusal = checkReplace(ctx, actorId, was, will, held & draft.actorWith(will, key), meaningful);
+            if (!refusal.isEmpty()) return refuse(refusal);
+            draft.sync(key);
+            continue;
+        }
+
+        // About whom: a role below the actor's own, or @everyone; or a member
+        // they outrank, whose account is there.
+        Overwrite entry;
+        entry.member = op.contains("userId");
+        entry.id = op[entry.member ? "userId" : "roleId"].toString().toULongLong();
+        if (entry.member) {
+            if (ctx.userDatabase.getUserAnyStatus(entry.id).userId() == 0) return refuse(QStringLiteral("USER_NOT_FOUND"));
+            if (!ctx.roles.canTarget(actorId, entry.id)) return refuse(QStringLiteral("FORBIDDEN"));
+        } else {
+            const auto role = ctx.roles.role(entry.id);
+            if (!role || role->divider || (!role->isEveryone() && !canManageRole(actorTop, actorOwner, *role)))
+                return refuse(QStringLiteral("FORBIDDEN"));
+        }
+
         if (type == QLatin1String("set_permissions")) {
-            const quint64 allow = op["allow"].toString().toULongLong() & kChannelPermissions;
-            const quint64 deny  = op["deny"].toString().toULongLong() & kChannelPermissions;
-            changed = (oldAllow ^ allow) | (oldDeny ^ deny);
-        }
-        if (!canGrant(held, changed)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "CANNOT_GRANT"}});
-            return;
+            entry.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
+            entry.deny  = op["deny"].toString().toULongLong() & kChannelPermissions & ~entry.allow;
         }
 
-        // What this leaves on a category, for a move later in the batch to be checked against.
-        if (category) {
-            const QString key = existing ? QString::number(op["id"].toString().toULongLong()) : op["client_id"].toString();
-            QVector<Overwrite> after = pending.contains(key) ? pending.value(key) : current;
-            after.erase(std::remove_if(after.begin(), after.end(), [&](const Overwrite& w) { return w.roleId == role->id; }), after.end());
-            if (type == QLatin1String("set_permissions"))
-                after.append({ role->id, op["allow"].toString().toULongLong() & kChannelPermissions,
-                               op["deny"].toString().toULongLong() & kChannelPermissions });
-            pending.insert(key, after);
-        }
+        // What the actor may hand out is bounded by what they hold where the
+        // overwrite lands. Every bit the change flips, allowed or denied, set
+        // or cleared, is one the actor must hold: taking a permission away
+        // from a role above one's own is as much a change as granting.
+        const QVector<Overwrite> will = withEntry(was, entry);
+        const QString refusal = checkReplace(ctx, actorId, was, will, held, meaningful);
+        if (!refusal.isEmpty()) return refuse(refusal);
+
+        // A target says something about a bounded number of members.
+        if (entry.member && (entry.allow != 0 || entry.deny != 0)
+            && std::count_if(will.cbegin(), will.cend(), [](const Overwrite& w) { return w.member; }) > kMaxMemberOverwrites)
+            return refuse(QStringLiteral("TOO_MANY_OVERWRITES"));
+
+        draft.setEntry(key, category, entry);
     }
 
     QHash<QString, uint64_t> tempToReal;

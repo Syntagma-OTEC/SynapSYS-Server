@@ -118,6 +118,11 @@ void MessageController::refreshChannelCache() {
     channelsGeneration_.fetch_add(1, std::memory_order_release);
 }
 
+void MessageController::setRoles(services::RoleService& roles) {
+    roles_ = &roles;
+    roles_->foldPendingChannels([this](uint64_t channel) { return categoryOf(channel); });
+}
+
 uint64_t MessageController::categoryOf(uint64_t channelId) {
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     return channels_.value(channelId).category;
@@ -237,6 +242,7 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
     outError.clear();
     std::vector<model::AuditEntry> local;
     std::vector<model::AuditEntry>& done = applied ? *applied : local;
+    BatchPlaces placed;
 
     try {
         for (const QJsonValue& v : ops) {
@@ -255,7 +261,7 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
                 break;
 
             case ChannelOpType::CreateChannel:
-                if (!applyCreateChannel(op, outTempToReal, outError, done)) {
+                if (!applyCreateChannel(op, outTempToReal, placed, outError, done)) {
                     return false;
                 }
                 break;
@@ -274,13 +280,20 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
 
             case ChannelOpType::SetPermissions:
             case ChannelOpType::ClearPermissions:
-                if (!applyPermissionOp(op, outTempToReal, opType == ChannelOpType::ClearPermissions, outError, done)) {
+                if (!applyPermissionOp(op, outTempToReal, placed, opType == ChannelOpType::ClearPermissions, outError, done)) {
+                    return false;
+                }
+                break;
+
+            case ChannelOpType::SyncPermissions:
+            case ChannelOpType::DetachPermissions:
+                if (!applySyncOp(op, outTempToReal, placed, opType == ChannelOpType::SyncPermissions, outError, done)) {
                     return false;
                 }
                 break;
 
             case ChannelOpType::SetLayout:
-                if (!applySetLayout(op, outTempToReal, outError, done)) {
+                if (!applySetLayout(op, outTempToReal, placed, outError, done)) {
                     return false;
                 }
                 break;
@@ -303,24 +316,17 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
     }
 }
 
-bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, bool clear, QString& error,
-                                          std::vector<model::AuditEntry>& done) {
+uint64_t MessageController::categoryInBatch(uint64_t channelId, const BatchPlaces& placed) {
+    const auto it = placed.constFind(channelId);
+    return it != placed.constEnd() ? *it : categoryOf(channelId);
+}
+
+bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, const BatchPlaces& placed,
+                                          bool clear, QString& error, std::vector<model::AuditEntry>& done) {
     if (!roles_) { error = "Roles are not available"; return false; }
 
-    QString idStr    = op["id"].toString();
-    QString clientId = op["client_id"].toString();
-    uint64_t id = 0;
-    if (!clientId.isEmpty()) {
-        if (!mappings.contains(clientId)) {
-            error = QString("Cannot set permissions: client_id %1 not resolved").arg(clientId);
-            return false;
-        }
-        id = mappings[clientId];
-    } else {
-        bool ok = false;
-        id = idStr.toULongLong(&ok);
-        if (!ok || id == 0) { error = "Invalid or zero id in permission operation"; return false; }
-    }
+    const uint64_t id = resolveItemId(op["client_id"].toString().isEmpty() ? op["id"].toString() : op["client_id"].toString(), mappings);
+    if (id == 0) { error = "Unknown or unresolved id in permission operation"; return false; }
 
     const QString kind = op["kind"].toString();
     if (kind != QLatin1String("channel") && kind != QLatin1String("category")) {
@@ -328,39 +334,70 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
         return false;
     }
     const bool category = kind == QLatin1String("category");
+    const uint64_t categoryId = category ? 0 : categoryInBatch(id, placed);
+    if (!category && categoryId == 0) { error = "Permission operation on a channel in no category"; return false; }
 
+    // A role or a member: exactly one, checked before the batch ran.
+    Overwrite subject;
+    subject.member = op.contains("userId");
     bool ok = false;
-    const quint64 roleId = op["roleId"].toString().toULongLong(&ok);
-    if (!ok || roleId == 0) { error = "Invalid roleId in permission operation"; return false; }
+    subject.id = op[subject.member ? "userId" : "roleId"].toString().toULongLong(&ok);
+    if (!ok || subject.id == 0) { error = "Invalid subject in permission operation"; return false; }
 
-    // What it was, for the entry: from what to what.
-    quint64 beforeAllow = 0, beforeDeny = 0;
-    for (const Overwrite& w : roles_->overwrites(id, category))
-        if (w.roleId == roleId) { beforeAllow = w.allow; beforeDeny = w.deny; }
+    // What it was, for the entry: from what to what, and whether a synced channel took its own copy.
+    const bool detaching = !category && roles_->synced(id);
+    const Overwrite before = entryFor(roles_->effectiveOverwrites(category ? 0 : id, category ? id : categoryId), subject);
 
     QString result;
-    quint64 afterAllow = 0, afterDeny = 0;
+    Overwrite after = subject;
     if (clear) {
-        result = roles_->clearOverwrite(id, category, roleId);
+        result = roles_->clearOverwrite(id, categoryId, category, subject);
     } else {
-        Overwrite w;
-        w.roleId = roleId;
-        w.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
-        w.deny  = op["deny"].toString().toULongLong() & kChannelPermissions;
-        afterAllow = w.allow;
-        afterDeny = w.deny;
-        result = roles_->setOverwrite(id, category, w);
+        after.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
+        after.deny  = op["deny"].toString().toULongLong() & kChannelPermissions & ~after.allow;
+        // The account was there when the batch was checked; the database's key holds it to that.
+        result = roles_->setOverwrite(id, categoryId, category, after, subject.member);
     }
-    if (!result.isEmpty()) { error = QString("Permission operation failed: %1").arg(result); return false; }
+    if (!result.isEmpty()) { error = result; return false; }
 
-    const auto role = roles_->role(roleId);
+    // A clear of nothing on a synced channel leaves it synced and is not an entry.
+    if (clear && before.allow == 0 && before.deny == 0) return true;
+
+    QJsonObject details{
+        {"name", msgDb.itemName(id, category)},
+        {"allowBefore", QString::number(before.allow)}, {"denyBefore", QString::number(before.deny)},
+        {"allow", QString::number(after.allow)}, {"deny", QString::number(after.deny)},
+    };
+    if (subject.member) {
+        // Ids only: an account's name is sealed where it is kept, and the log is not to hold it in the clear.
+        details["member"] = QJsonObject{ {"id", QString::number(subject.id)} };
+    } else {
+        const auto role = roles_->role(subject.id);
+        details["role"] = QJsonObject{ {"id", QString::number(subject.id)}, {"name", role ? role->name : QString()} };
+    }
+    if (detaching && !roles_->synced(id)) details["detached"] = true;
+
     note(done, clear ? model::audit::OverwriteClear : model::audit::OverwriteSet,
-         category ? model::AuditTarget::Category : model::AuditTarget::Channel, id, {
-             {"name", msgDb.itemName(id, category)},
-             {"role", QJsonObject{ {"id", QString::number(roleId)}, {"name", role ? role->name : QString()} }},
-             {"allowBefore", QString::number(beforeAllow)}, {"denyBefore", QString::number(beforeDeny)},
-             {"allow", QString::number(afterAllow)}, {"deny", QString::number(afterDeny)},
-         });
+         category ? model::AuditTarget::Category : model::AuditTarget::Channel, id, details);
+    return true;
+}
+
+bool MessageController::applySyncOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, const BatchPlaces& placed,
+                                    bool sync, QString& error, std::vector<model::AuditEntry>& done) {
+    if (!roles_) { error = "Roles are not available"; return false; }
+
+    const uint64_t id = resolveItemId(op["client_id"].toString().isEmpty() ? op["id"].toString() : op["client_id"].toString(), mappings);
+    const uint64_t categoryId = id != 0 ? categoryInBatch(id, placed) : 0;
+    if (id == 0 || categoryId == 0) { error = "Unknown channel, or one in no category, to sync"; return false; }
+
+    // Already as asked: nothing changes, and nothing is written in the log.
+    if (roles_->synced(id) == sync) return true;
+
+    const QString result = sync ? roles_->sync(id) : roles_->detach(id, categoryId);
+    if (!result.isEmpty()) { error = result; return false; }
+
+    note(done, sync ? model::audit::OverwriteSync : model::audit::OverwriteDetach, model::AuditTarget::Channel, id,
+         { {"name", msgDb.itemName(id, false)}, {"inCategory", itemRef(categoryId, msgDb.itemName(categoryId, true))} });
     return true;
 }
 
@@ -386,8 +423,8 @@ bool MessageController::applyCreateCategory(const QJsonObject& op, QHash<QString
     return true;
 }
 
-bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, QString& error,
-                                           std::vector<model::AuditEntry>& done) {
+bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString, uint64_t>& mappings, BatchPlaces& placed,
+                                           QString& error, std::vector<model::AuditEntry>& done) {
     QString name     = cleanName(op["name"].toString());
     QString clientId = op["client_id"].toString();
     QString catIdStr = op["category_id"].toString();
@@ -425,8 +462,10 @@ bool MessageController::applyCreateChannel(const QJsonObject& op, QHash<QString,
         return false;
     }
 
+    // Synced with its category from the start: nothing to write for that.
     uint64_t newId = msgDb.createChannel(catId, name.toStdString(), type);
     mappings[clientId] = newId;
+    placed.insert(newId, catId);
     note(done, model::audit::ChannelCreate, model::AuditTarget::Channel, newId,
          { {"name", name}, {"type", model::channelTypeKey(type)},
            {"inCategory", itemRef(catId, msgDb.itemName(catId, true))} });
@@ -563,11 +602,22 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     return true;
 }
 
-bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, QString& error,
-                                       std::vector<model::AuditEntry>& done) {
-    if (!op["layout"].isArray()) {
+bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, BatchPlaces& placed,
+                                       QString& error, std::vector<model::AuditEntry>& done) {
+    if (!op["layout"].isArray() || (op.contains("sync") && !op["sync"].isArray())) {
         error = "Missing layout in set_layout";
         return false;
+    }
+
+    // The moved channels that are to follow where they go; every other moved one keeps what applied to it.
+    QSet<uint64_t> following;
+    for (const QJsonValue& v : op["sync"].toArray()) {
+        const uint64_t id = resolveItemId(v.toString(), mappings);
+        if (id == 0) {
+            error = "Layout syncs a channel that is not known";
+            return false;
+        }
+        following.insert(id);
     }
 
     std::vector<services::MessageDatabase::LayoutCategory> layout;
@@ -594,15 +644,29 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
     bool reordered = false;
     if (!msgDb.applyLayout(layout, error, &moves, &reordered)) return false;
 
-    // A move between categories is a change of who may see the channel, so
-    // each has an entry of its own. A plain reorder is one entry, and only
-    // when nothing moved: the moves already say what happened.
-    for (const auto& move : moves)
+    // A moved channel keeps what applied to it, as its own copy of where it
+    // was, or follows where it went: as it was asked. Each move has an entry
+    // of its own. A plain reorder is one entry, and only when nothing moved:
+    // the moves already say what happened.
+    for (const auto& move : moves) {
+        placed.insert(move.channel, move.to);
+
+        const bool follows = following.contains(move.channel);
+        const QString result = !roles_ ? QString() : follows ? roles_->sync(move.channel) : roles_->detach(move.channel, move.from);
+        if (!result.isEmpty()) {
+            // Moved, but its permissions not settled: kept out of sight until someone sees to it.
+            qWarning() << "A moved channel's permissions could not be settled:" << result;
+            error = result;
+            return false;
+        }
+
         note(done, model::audit::ChannelMove, model::AuditTarget::Channel, move.channel, {
             {"name", msgDb.itemName(move.channel, false)},
             {"fromCategory", itemRef(move.from, msgDb.itemName(move.from, true))},
             {"toCategory", itemRef(move.to, msgDb.itemName(move.to, true))},
+            {"permissions", follows ? QStringLiteral("synced") : QStringLiteral("kept")},
         });
+    }
     if (reordered && moves.empty())
         note(done, model::audit::ChannelReorder, model::AuditTarget::None, 0, {});
     return true;
@@ -636,9 +700,12 @@ QString MessageController::treeKey(uint64_t userId) {
     std::sort(held.begin(), held.end());
 
     QStringList parts;
-    parts.reserve(held.size() + 1);
+    parts.reserve(held.size() + 2);
     for (quint64 role : held) parts << QString::number(role);
     parts << (mustAgreeToRules(userId) ? QStringLiteral("held") : QStringLiteral("free"));
+
+    // Someone a category or channel names as a member sees a tree of their own.
+    if (roles_ && roles_->hasMemberOverwrites(userId)) parts << QStringLiteral("member:") + QString::number(userId);
     return parts.join(u',');
 }
 
@@ -681,6 +748,7 @@ QJsonArray MessageController::filteredTree(const QJsonArray& whole, uint64_t use
             if (!hasPermission(perms, ViewChannel)) continue;
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
+            if (manages) ch["synced"] = roles_->synced(chId);
             visible.append(ch);
         }
         // An empty category is shown to whoever may fill it and could see

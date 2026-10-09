@@ -21,8 +21,11 @@
 
 #include <QHash>
 #include <QJsonArray>
+#include <QSet>
+#include <QSqlDatabase>
 #include <QString>
 #include <QVector>
+#include <functional>
 #include <optional>
 #include <atomic>
 #include <shared_mutex>
@@ -94,13 +97,23 @@ namespace synapsys::services {
         uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
 
         /**
-         * @brief A user's permissions in one channel. See model::channelPermissions.
+         * @brief A user's permissions in one channel, or in a category. See model::channelPermissions.
          * @param userId The account.
-         * @param channelId The channel.
-         * @param categoryId The channel's category, 0 for none.
+         * @param channelId The channel; 0 for the category itself.
+         * @param categoryId The channel's category.
          * @return The permission set there.
          */
         quint64 channelPermissions(uint64_t userId, uint64_t channelId, uint64_t categoryId) const;
+
+        /**
+         * @brief Whether any category or channel says something about an account as a member.
+         *
+         * Members with the same roles see the same channels unless this is
+         * true of one of them.
+         *
+         * @param userId The account.
+         */
+        bool hasMemberOverwrites(uint64_t userId) const;
 
         /**
          * @brief The position of a user's highest role.
@@ -125,12 +138,26 @@ namespace synapsys::services {
         bool canTarget(uint64_t actorId, uint64_t targetId) const;
 
         /**
-         * @brief The overwrites on a channel or category.
+         * @brief The overwrites a channel or category holds itself.
          * @param targetId The channel or category.
          * @param category true for a category.
-         * @return The overwrites, possibly empty.
+         * @return The overwrites, possibly empty; empty for a synced channel.
          */
         QVector<model::Overwrite> overwrites(uint64_t targetId, bool category) const;
+
+        /**
+         * @brief Whether a channel follows its category's overwrites rather than holding its own.
+         * @param channelId The channel.
+         * @return true unless it holds a set of its own; true for one never changed.
+         */
+        bool synced(uint64_t channelId) const;
+
+        /**
+         * @brief The overwrites that apply in a channel: its category's while synced, else its own.
+         * @param channelId The channel; 0 for the category itself.
+         * @param categoryId The channel's category.
+         */
+        QVector<model::Overwrite> effectiveOverwrites(uint64_t channelId, uint64_t categoryId) const;
 
         /**
          * @struct RoleOverwrite
@@ -143,7 +170,7 @@ namespace synapsys::services {
         };
 
         /**
-         * @brief Every overwrite that names one role, wherever it is.
+         * @brief Every overwrite that names one role, wherever it is; never one about a member.
          * @param roleId The role.
          * @return The overwrites, in no particular order.
          */
@@ -256,22 +283,53 @@ namespace synapsys::services {
         QString setOwner(uint64_t userId);
 
         /**
-         * @brief Sets what a channel or category says about one role.
+         * @brief Sets what a channel or category says about one role or member.
+         *
+         * A synced channel takes a copy of its category's set first, in the
+         * same transaction, and holds its own from then on.
+         *
          * @param targetId The channel or category.
+         * @param categoryId For a channel, its category; ignored for a category.
          * @param category true for a category.
-         * @param overwrite The role and its allow and deny bits; both empty clears it.
-         * @return Empty, or ROLE_NOT_FOUND, DIVIDER, SERVER_ERROR.
+         * @param overwrite The role or member and its allow and deny bits; both empty clears it.
+         * @param memberExists Whether the account a member overwrite names is there; the caller looked it up.
+         * @return Empty, or ROLE_NOT_FOUND, DIVIDER, USER_NOT_FOUND, TOO_MANY_OVERWRITES, SERVER_ERROR.
          */
-        QString setOverwrite(uint64_t targetId, bool category, const model::Overwrite& overwrite);
+        QString setOverwrite(uint64_t targetId, uint64_t categoryId, bool category, const model::Overwrite& overwrite,
+                             bool memberExists = false);
 
         /**
-         * @brief Removes one role's overwrite from a target.
+         * @brief Removes what a target says about one role or member.
+         *
+         * A synced channel whose category says something about them takes a
+         * copy first, as for setOverwrite(), and the copy loses that entry.
+         *
          * @param targetId The channel or category.
+         * @param categoryId For a channel, its category; ignored for a category.
          * @param category true for a category.
-         * @param roleId The role.
+         * @param subject Any overwrite about the role or member.
          * @return Empty, or SERVER_ERROR. Nothing to remove is not an error.
          */
-        QString clearOverwrite(uint64_t targetId, bool category, quint64 roleId);
+        QString clearOverwrite(uint64_t targetId, uint64_t categoryId, bool category, const model::Overwrite& subject);
+
+        /**
+         * @brief Gives a synced channel a copy of its category's set, to hold as its own.
+         *
+         * What anyone may do there does not change; later changes to the
+         * category no longer reach it.
+         *
+         * @param channelId The channel.
+         * @param categoryId Its category.
+         * @return Empty, or SERVER_ERROR. A channel holding its own already is not an error.
+         */
+        QString detach(uint64_t channelId, uint64_t categoryId);
+
+        /**
+         * @brief Drops a channel's own set: it follows its category again.
+         * @param channelId The channel.
+         * @return Empty, or SERVER_ERROR. A synced channel is not an error.
+         */
+        QString sync(uint64_t channelId);
 
         /**
          * @brief Drops every overwrite on a target that no longer exists.
@@ -281,7 +339,20 @@ namespace synapsys::services {
         void removeOverwritesFor(uint64_t targetId, bool category);
 
         /**
-         * @brief Forgets a deleted account. The database cascades; this keeps up.
+         * @brief Folds a category's set into each channel that held overwrites before channels were synced.
+         *
+         * Once, after the upgrade that brought syncing: until then a
+         * channel's overwrites applied on top of its category's, and now one
+         * set applies. Each such channel gets the category's set with its
+         * own entries laid over it, bit by bit, so nobody gains or loses
+         * sight of anything. Run at startup; does nothing once done.
+         *
+         * @param categoryOf The category each channel is in; 0 for a channel that is gone.
+         */
+        void foldPendingChannels(const std::function<uint64_t(uint64_t)>& categoryOf);
+
+        /**
+         * @brief Forgets a deleted account, and what any target said about it. The database cascades; this keeps up.
          * @param userId The account that is gone.
          */
         void forgetUser(uint64_t userId);
@@ -312,6 +383,29 @@ namespace synapsys::services {
         static quint64 targetKey(uint64_t targetId, bool category) {
             return (static_cast<quint64>(targetId) << 1) | (category ? 1u : 0u);
         }
+
+        /**
+         * @brief The set that applies in a channel or category. Caller holds a lock.
+         * @param channelId The channel; 0 for the category itself.
+         * @param categoryId The channel's category.
+         */
+        QVector<model::Overwrite> effectiveLocked(uint64_t channelId, uint64_t categoryId) const;
+
+        /**
+         * @brief Writes a channel's copy of its category's set, inside the caller's transaction.
+         *
+         * Caller holds the write lock and has started a transaction; the
+         * memory is updated by the caller once it commits.
+         *
+         * @return Whether every row was written.
+         */
+        bool writeCopyLocked(QSqlDatabase& db, uint64_t channelId, uint64_t categoryId);
+
+        /** @brief Writes one entry, or deletes it when it allows and denies nothing. Inside the caller's transaction. */
+        static bool writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const model::Overwrite& entry);
+
+        /** @brief Counts the member overwrites again, after any change to them. Caller holds the write lock. */
+        void recountMembersLocked();
 
         /** @brief Every role sorted highest first: kept, not sorted per call. Caller holds a lock. */
         const QVector<model::RoleDef>& sortedLocked() const { return sorted_; }
@@ -356,7 +450,9 @@ namespace synapsys::services {
         QHash<quint64, model::RoleDef>          roles_;
         QVector<model::RoleDef>                 sorted_;     ///< roles_, highest first: every permission check reads it.
         QHash<uint64_t, QVector<quint64>>       userRoles_;
-        QHash<quint64, QVector<model::Overwrite>> overwrites_;
+        QHash<quint64, QVector<model::Overwrite>> overwrites_;  ///< By targetKey(); roles and members alike.
+        QSet<uint64_t>                          ownSets_;      ///< Channels holding a set of their own; every other one is synced.
+        QHash<uint64_t, int>                    memberOverwriteCount_; ///< Per account, how many entries are about them.
         uint64_t owner_ = 0;
     };
 

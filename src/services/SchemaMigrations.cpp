@@ -381,11 +381,54 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                24,
+                "member overwrites and synced channels",
+                {
+                    // What a category or channel says about one member, as
+                    // permission_overwrites does about a role. Goes with the account.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS member_overwrites (
+                            target_id    BIGINT UNSIGNED NOT NULL,
+                            target_kind  TINYINT         NOT NULL,
+                            user_id      BIGINT UNSIGNED NOT NULL,
+                            allow_bits   BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            deny_bits    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (target_id, target_kind, user_id),
+                            KEY idx_member_overwrites_user (user_id),
+                            CONSTRAINT fk_member_overwrites_user
+                                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The channels holding a set of their own; every other
+                    // channel follows its category's. pending_fold marks the
+                    // ones whose overwrites applied on top of their category's
+                    // until now: RoleService folds the category's set into
+                    // each at the next start, where it knows which category
+                    // that is, and clears the mark.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS channel_own_permissions (
+                            channel_id    BIGINT UNSIGNED NOT NULL,
+                            pending_fold  TINYINT(1)      NOT NULL DEFAULT 0,
+                            PRIMARY KEY (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    R"SQL(
+                        INSERT IGNORE INTO channel_own_permissions (channel_id, pending_fold)
+                        SELECT DISTINCT target_id, 1 FROM permission_overwrites WHERE target_kind = 0
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     24,
+            //     25,
             //     "short description",
             //     {
             //         R"SQL(
