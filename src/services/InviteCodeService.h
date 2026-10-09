@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QFile>
+#include <QSaveFile>
 #include <QDateTime>
 #include <sodium.h>
 #include <mutex>
@@ -221,12 +222,14 @@ namespace synapsys::services {
                 arr.append(o);
             }
 
-            QFile f(path);
-            if (f.open(QIODevice::WriteOnly)) {
-                f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
-                // Unused codes are credentials: nobody else on the host reads them.
-                f.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-            }
+            // Unused codes are credentials: nobody else on the host reads them,
+            // from the first byte. Written whole and then put in place, so a
+            // crash part way never leaves a file with every code gone.
+            QSaveFile f(path);
+            if (!f.open(QIODevice::WriteOnly)) return;
+            f.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+            f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+            if (!f.commit()) qWarning() << "Could not save the invite codes to" << path;
         }
 
         /**

@@ -145,6 +145,9 @@ int Server::run(QCoreApplication& app) {
     // code, a recovery. Everything else is a budget that refills, which slows
     // a busy member down to its rate instead of shutting them out for a while.
     loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
+    // Doubling each time up to an hour: a name kept under guessing yields a
+    // few guesses an hour instead of a guess a minute for ever.
+    loginLimiter_->escalateUpTo(60 * 60);
     inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
 
     // Per address, alongside the per-username one: on its own, a limiter keyed
@@ -194,6 +197,14 @@ int Server::run(QCoreApplication& app) {
     // anyone viewing or sending files, and a bound on anyone scripting it.
     transferLimiter_ = budget("TRANSFER_RATE_LIMIT", 1200, 60);
 
+    // Sixty connections in ten seconds from one address is many households
+    // behind one router reconnecting at once; a churning script needs more.
+    acceptLimiter_ = budget("ACCEPT_RATE_LIMIT", 60, 10);
+
+    // Thirty password logins in five minutes from one address, passed or
+    // failed: a household's devices, not a loop holding the hash slots.
+    loginAttemptLimiter_ = budget("LOGIN_RATE_LIMIT", 30, 300);
+
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
@@ -222,14 +233,16 @@ int Server::run(QCoreApplication& app) {
         *queryLimiter_,
         *transferLimiter_,
         *searchLimiter_,
-        *serverSettings_
+        *serverSettings_,
+        *loginAttemptLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();
     if (serverSocket_ == -1) return -1;
 
     if (!SocketUtils::setReuseAddr(serverSocket_)) return -1;
-    if (!SocketUtils::bindSocket(serverSocket_, port_)) return -2;
+    // Every interface unless the .env names one, such as the loopback behind a proxy.
+    if (!SocketUtils::bindSocket(serverSocket_, port_, dotenv::config.get<std::string>("BIND_ADDRESS", ""))) return -2;
     if (!SocketUtils::listenSocket(serverSocket_)) return -3;
 
     try {
@@ -439,6 +452,15 @@ void Server::acceptClients() {
         }
 
         const std::string peerAddress = SocketUtils::peerAddressText(clientAddr);
+
+        // Opening connections as fast as it can is not something a client does.
+        const QString acceptKey = QString::fromStdString(peerAddress);
+        if (!acceptLimiter_->isAllowed(acceptKey)) {
+            rejectAtCapacity(clientSocket);
+            continue;
+        }
+        acceptLimiter_->recordFailure(acceptKey);
+
         bool overAddressCap = false;
         {
             std::lock_guard<std::mutex> lock(context_.mutex);

@@ -54,6 +54,9 @@ namespace synapsys::model::expressions {
     /** @brief The most kinds of reaction one message may have. */
     inline constexpr int kMaxReactionsPerMessage = 20;
 
+    /** @brief Different reactions one member may put on one message: half the room, so one cannot take it all. */
+    inline constexpr int kMaxOwnReactionsPerMessage = 10;
+
     /** @return The largest edge of @p kind. */
     inline int edgeOf(Kind kind) { return kind == Kind::Emoji ? kEmojiEdge : kStickerEdge; }
     /** @return The largest picture of @p kind, in bytes. */
@@ -145,6 +148,10 @@ namespace synapsys::model::expressions {
      * symbols and arrows that have emoji forms, skin tones, flags and tags,
      * joined by zero-width joiners and variation selectors. Digits, # and *
      * only as keycaps. Nothing that is a letter, a space or a control.
+     *
+     * Tag characters only where a flag of a region takes them: straight
+     * after the black flag, lower-case letters and digits, ended by the
+     * cancel tag. Anywhere else they are invisible text riding along.
      */
     inline bool isEmojiReaction(const QString& key) {
         if (key.isEmpty() || key.size() > 64) return false;
@@ -152,8 +159,28 @@ namespace synapsys::model::expressions {
         if (points.size() > 16) return false;
 
         bool picture = false, keycap = false, ascii = false;
+        uint previous = 0;
+        int tags = 0;   // tags since the black flag, while a flag's are being read
         for (const uint c : points) {
-            const bool joiner = c == 0x200D || c == 0xFE0E || c == 0xFE0F || (c >= 0xE0020 && c <= 0xE007F);
+            const bool tag = c >= 0xE0020 && c <= 0xE007F;
+            if (tag) {
+                const bool flagTag = (c >= 0xE0061 && c <= 0xE007A) || (c >= 0xE0030 && c <= 0xE0039);
+                const bool opens = previous == 0x1F3F4 && flagTag;
+                if (c == 0xE007F) {
+                    if (tags == 0) return false;
+                    tags = 0;
+                } else if (opens || (tags > 0 && flagTag && tags < 7)) {
+                    ++tags;
+                } else {
+                    return false;
+                }
+                previous = c;
+                continue;
+            }
+            if (tags > 0) return false;   // a flag's tags not ended
+            previous = c;
+
+            const bool joiner = c == 0x200D || c == 0xFE0E || c == 0xFE0F;
             if (c == 0x20E3) { keycap = true; continue; }
             if (joiner) continue;
             if ((c >= '0' && c <= '9') || c == '#' || c == '*') { ascii = true; continue; }
@@ -172,6 +199,7 @@ namespace synapsys::model::expressions {
             picture = true;
         }
 
+        if (tags > 0) return false;
         if (ascii) return keycap;
         return picture;
     }

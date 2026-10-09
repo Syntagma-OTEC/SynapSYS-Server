@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QRegularExpression>
 #include <QString>
+#include <QVector>
 
 namespace synapsys::utils {
 
@@ -68,10 +69,15 @@ namespace synapsys::utils {
     }
 
     /**
-     * @brief The Latin letter another script's letter passes for, if any.
+     * @brief The Latin letter another letter passes for, if any.
      *
-     * Cyrillic and Greek letters drawn the same as Latin ones in most fonts.
-     * Lower case only: callers lower the case first.
+     * Cyrillic, Greek and Armenian letters drawn the same as Latin ones in
+     * most fonts; Latin's own variants that look like plain letters, such as
+     * the dotless i and the small capitals; and the strokes that pass for an
+     * l. Lower case only: callers lower the case first.
+     *
+     * Kept byte-identical in the client, which compares names it is told
+     * against the ones it has pinned.
      *
      * @param c A lower-case character.
      * @return Its Latin look-alike, or @p c itself.
@@ -87,9 +93,46 @@ namespace synapsys::utils {
             { 0x03B1, 'a' }, { 0x03B2, 'b' }, { 0x03B5, 'e' }, { 0x03B9, 'i' }, { 0x03BA, 'k' }, { 0x03BD, 'v' },
             { 0x03BF, 'o' }, { 0x03C1, 'p' }, { 0x03C4, 't' }, { 0x03C5, 'u' }, { 0x03C7, 'x' }, { 0x03C9, 'w' },
             { 0x03B7, 'n' }, { 0x03BC, 'u' },
+            // Armenian
+            { 0x0585, 'o' }, { 0x057D, 'u' }, { 0x0570, 'h' }, { 0x0578, 'n' }, { 0x0581, 'g' }, { 0x0566, 'q' },
+            // Latin variants: alpha, dotless i and j, script g, iota, long s
+            { 0x0251, 'a' }, { 0x0131, 'i' }, { 0x0237, 'j' }, { 0x0261, 'g' }, { 0x0269, 'i' }, { 0x017F, 'f' },
+            // Small capitals
+            { 0x1D00, 'a' }, { 0x0299, 'b' }, { 0x1D04, 'c' }, { 0x1D05, 'd' }, { 0x1D07, 'e' }, { 0xA730, 'f' },
+            { 0x0262, 'g' }, { 0x029C, 'h' }, { 0x026A, 'i' }, { 0x1D0A, 'j' }, { 0x1D0B, 'k' }, { 0x029F, 'l' },
+            { 0x1D0D, 'm' }, { 0x0274, 'n' }, { 0x1D0F, 'o' }, { 0x1D18, 'p' }, { 0x0280, 'r' }, { 0xA731, 's' },
+            { 0x1D1B, 't' }, { 0x1D1C, 'u' }, { 0x1D20, 'v' }, { 0x1D21, 'w' }, { 0x028F, 'y' }, { 0x1D22, 'z' },
+            // Strokes that pass for an l
+            { '|', 'l' }, { 0x2223, 'l' }, { 0x01C0, 'l' }, { 0xFFE8, 'l' }, { 0x05C0, 'l' },
         };
         const auto it = table.constFind(c.unicode());
         return it == table.constEnd() ? c : QChar(*it);
+    }
+
+    /**
+     * @brief Whether a name mixes Latin letters with letters of a script that has Latin look-alikes.
+     *
+     * A name written in one script is a name; one that puts a Cyrillic,
+     * Greek, Armenian or Cherokee letter among Latin ones is nearly always
+     * pretending to be a Latin name it is not.
+     *
+     * @param name Any name.
+     * @return true if it mixes them.
+     */
+    inline bool mixesLookAlikeScripts(const QString& name) {
+        bool latin = false, other = false;
+        const QVector<uint> points = name.toUcs4();
+        for (const uint c : points) {
+            switch (QChar::script(c)) {
+                case QChar::Script_Latin:    latin = true; break;
+                case QChar::Script_Cyrillic:
+                case QChar::Script_Greek:
+                case QChar::Script_Armenian:
+                case QChar::Script_Cherokee: other = true; break;
+                default: break;
+            }
+        }
+        return latin && other;
     }
 
     /**
@@ -111,8 +154,9 @@ namespace synapsys::utils {
         QString out;
         out.reserve(unfolded.size());
         for (const QChar c : unfolded) {
-            if (c.isMark() || !c.isLetterOrNumber()) continue;
-            out += latinLookAlike(c.toLower());
+            const QChar folded = latinLookAlike(c.toLower());
+            if (folded.isMark() || !folded.isLetterOrNumber()) continue;
+            out += folded;
         }
 
         return usernameSkeleton(out);

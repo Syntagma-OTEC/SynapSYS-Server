@@ -30,4 +30,19 @@ set(CPACK_STRIP_FILES TRUE)
 
 set(CPACK_GENERATOR "TGZ")
 
+# A source package is what the repository holds, never what a working copy
+# picked up beside it: an operator's .env, a build tree, a log, the invite
+# codes and the console's secrets would otherwise go out with the sources.
+set(CPACK_SOURCE_IGNORE_FILES
+    "/\\.git/"
+    "/\\.idea/"
+    "/build/"
+    "/cmake-build-[^/]*/"
+    "/\\.env$"
+    "\\.log(\\.[0-9]+)?$"
+    "/invite_codes\\.json$"
+    "/console-secrets\\.txt$"
+    "/synapsys_credentials\\.txt$"
+)
+
 include(CPack)

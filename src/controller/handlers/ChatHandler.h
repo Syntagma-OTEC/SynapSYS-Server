@@ -126,6 +126,15 @@ namespace synapsys::controller {
          */
         void handleReactionSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /**
+         * @brief Takes one reaction off a message for everyone, for a moderator.
+         * @param messageId The message, already checked for shape.
+         * @param key The reaction.
+         * @param actorId Who asks; needs Manage Messages where the message is.
+         */
+        void handleReactionClear(const QString& messageId, const QString& key, uint64_t actorId,
+                                 SocketType clientSocket, SecureLayer* secureLayer);
+
     private:
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;

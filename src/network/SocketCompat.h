@@ -123,11 +123,16 @@ namespace synapsys::network {
 
     /**
      * @brief Whether the last send() failed only because it timed out.
+     *
+     * On Windows a socket Qt has made non-blocking says WSAEWOULDBLOCK
+     * where a blocking one would have waited: no room yet, not an error.
+     *
      * @return true if the peer simply is not reading.
      */
     inline bool sendTimedOut() {
 #ifdef _WIN32
-        return WSAGetLastError() == WSAETIMEDOUT;
+        const int error = WSAGetLastError();
+        return error == WSAETIMEDOUT || error == WSAEWOULDBLOCK;
 #else
         return errno == EAGAIN || errno == EWOULDBLOCK;
 #endif

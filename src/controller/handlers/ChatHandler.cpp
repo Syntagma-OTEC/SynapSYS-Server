@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <cmath>
 #include <optional>
 #include <QDateTime>
 #include <QHash>
@@ -31,19 +32,6 @@ using namespace synapsys::model;
 namespace synapsys::controller {
 
 namespace {
-
-    /**
-     * @brief Whether a moderator may act on a message by its author.
-     *
-     * Their own always. Someone else's only when they outrank its author,
-     * the rule every other moderation action follows; an author whose
-     * account is gone has nobody left to outrank.
-     */
-    bool mayModerateAuthor(ServerContext& ctx, uint64_t actorId, uint64_t authorId) {
-        if (authorId == actorId) return true;
-        if (authorId == 0 || authorId == static_cast<uint64_t>(User::kDeletedUserId)) return true;
-        return ctx.roles.canTarget(actorId, authorId);
-    }
 
     bool isMessageId(const QString& s) {
         bool ok = false;
@@ -539,6 +527,18 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "TOO_MANY_OPS"}});
         return;
     }
+
+    // An empty batch changes nothing and would still reload the channels and
+    // send everyone a tree; and nobody who may change neither spends a write.
+    if (opsArray.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+    if (!hasPermission(actorPerms, ManageChannels) && !hasPermission(actorPerms, ManagePermissions)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CHANNEL_RESPONSE)) return;
 
     PendingOverwrites pending;
@@ -613,6 +613,18 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         QVector<Overwrite> current;
         if (existing) {
             const uint64_t id = op["id"].toString().toULongLong();
+
+            // Only somewhere that is there and that the actor sees: a category
+            // by the same rule as the tree's, a channel and never a thread,
+            // whose overwrites nothing reads.
+            const bool there = category
+                ? !ctx.messageController.itemName(id, true).isEmpty() && ctx.messageController.showsCategory(actorId, id)
+                : ctx.messageController.channelExists(id) && ctx.messageController.parentOf(id) == 0;
+            if (!there) {
+                secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+                return;
+            }
+
             held = category ? ctx.roles.channelPermissions(actorId, 0, id)
                             : channelPermissions(ctx, actorId, op["id"].toString());
             if (!hasPermission(held, ViewChannel)) {
@@ -745,6 +757,12 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
     static constexpr int kMaxChannels   = 200;
     static constexpr int kMaxPerChannel = 100;
 
+    // The whole answer is bounded too, in messages and in bytes, well under
+    // what a frame can carry: a channel cut short says "more", as one past
+    // kMaxPerChannel does, and the client asks again from there.
+    static constexpr int kMaxMessages = 1000;
+    static constexpr qsizetype kMaxAnswerBytes = network::kMaxFrameBody / 2;
+
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject() || !doc.object()["channels"].isArray()) {
         secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
@@ -761,11 +779,18 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_UNREAD_RESPONSE)) return;
 
     QJsonArray result;
+    QSet<QString> answered;
+    int messagesLeft = kMaxMessages;
+    qsizetype bytesLeft = kMaxAnswerBytes;
     for (const QJsonValue& v : requested) {
         const QJsonObject entry = v.toObject();
         const QString channelId = entry["channelId"].toString();
         const QString after     = entry["after"].toString();
         if (!isMessageId(channelId)) continue;
+
+        // Once each: the same channel two hundred times is not two hundred answers.
+        if (answered.contains(channelId)) continue;
+        answered.insert(channelId);
 
         QJsonObject out;
         out["channelId"] = channelId;
@@ -788,10 +813,23 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
         // read up to its newest message, which is most of them.
         bool more = false;
         std::vector<Message> messages;
-        if (isMessageId(after) && !newest.isEmpty() && newest.toULongLong() > after.toULongLong())
-            messages = ctx.messageController.returnMessagesAfter(channelId, after, kMaxPerChannel, more);
+        const bool behind = isMessageId(after) && !newest.isEmpty() && newest.toULongLong() > after.toULongLong();
+        if (behind && messagesLeft > 0)
+            messages = ctx.messageController.returnMessagesAfter(channelId, after, std::min(kMaxPerChannel, messagesLeft), more);
+        else if (behind)
+            more = true;   // nothing read for want of room
 
-        out["messages"] = messagesToJson(ctx, messages, userId);
+        QJsonArray asJson = messagesToJson(ctx, messages, userId);
+        const qsizetype bytes = QJsonDocument(asJson).toJson(QJsonDocument::Compact).size();
+        if (bytes > bytesLeft) {
+            asJson = QJsonArray();
+            more = true;
+        } else {
+            bytesLeft -= bytes;
+            messagesLeft -= static_cast<int>(messages.size());
+        }
+
+        out["messages"] = asJson;
         out["more"]     = more;
         result.append(out);
     }
@@ -826,14 +864,15 @@ void ChatHandler::handleMessageLookup(const std::string& message, SocketType cli
     }
 
     // A message in a channel the asker may not view is reported missing,
-    // which is what it is to them.
+    // which is what it is to them; so is a deleted one, whose marker says
+    // whose it was and is sent to nobody.
     const uint64_t userId = userIdOn(ctx, clientSocket);
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_MSG_LOOKUP_RESPONSE)) return;
 
     auto all = ctx.messageController.returnMessagesByIds(ids);
     std::vector<Message> messages;
     for (auto& msg : all) {
-        if (!ctx.messageController.canView(userId, msg.channelId().toULongLong())) continue;
+        if (msg.deleted() || !ctx.messageController.canView(userId, msg.channelId().toULongLong())) continue;
         wanted.remove(msg.id());
         messages.push_back(std::move(msg));
     }
@@ -889,11 +928,22 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
     }
 
     // Only the author edits (the database checks that); and only somewhere
-    // they may still see and write.
+    // they may still see and write. A post, a forum post or a media item
+    // only while they may still make one there: rewriting an announcement
+    // is announcing.
     const quint64 perms = channelPermissions(ctx, requesterUserId, actualChannel);
     if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
         return;
+    }
+
+    const QString kind = ctx.messageController.getMessageKind(messageId);
+    if (kind == QLatin1String("post") || kind == QLatin1String("forum") || kind == QLatin1String("media")) {
+        const quint64 creates = createPermission(ctx.messageController.channelType(actualChannel.toULongLong()));
+        if (creates != 0 && (perms & creates) != creates) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
+            return;
+        }
     }
 
     if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
@@ -959,10 +1009,12 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     }
 
     // Someone else's is moderation; one's own is nobody's business.
-    if (!isOwnMessage)
+    if (!isOwnMessage) {
+        const uint64_t place = auditPlaceOf(ctx, actualChannel.toULongLong());
         recordAudit(ctx, requesterUserId, model::audit::MessageDelete, model::AuditTarget::User, authorUserId,
-              { {"inChannel", QJsonObject{ {"id", actualChannel},
-                                           {"name", ctx.messageController.itemName(actualChannel.toULongLong(), false)} }} });
+              { {"inChannel", QJsonObject{ {"id", QString::number(place)},
+                                           {"name", ctx.messageController.itemName(place, false)} }} });
+    }
 
     QJsonObject broadcast;
     broadcast["messageId"] = messageId;
@@ -1054,9 +1106,9 @@ void ChatHandler::handlePinSet(const std::string& message, SocketType clientSock
     if (pin) ctx.messageController.postPinNotice(channelId, actorId, client.user.username(), messageId);
 
     // Which message, never what it says.
+    const uint64_t place = auditPlaceOf(ctx, channelId.toULongLong());
     recordAudit(ctx, actorId, pin ? model::audit::MessagePin : model::audit::MessageUnpin, model::AuditTarget::Channel,
-                channelId.toULongLong(),
-                { {"name", ctx.messageController.itemName(channelId.toULongLong(), false)}, {"messageId", messageId} });
+                place, { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId} });
 }
 
 void ChatHandler::handlePinList(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
@@ -1121,10 +1173,18 @@ void ChatHandler::handleReactionSet(const std::string& message, SocketType clien
     };
     if (!isMessageId(messageId) || !obj.value("on").isBool()) { fail("MISSING_FIELDS"); return; }
     const bool on = obj.value("on").toBool();
-    if (!ex::isReactionKey(key)) { fail("BAD_KEY"); return; }
+    const bool everyones = obj.value("all").toBool(false);
+    // Taking one off for everyone needs no more than that it is there to take:
+    // an emoji a reaction was made with may be one no longer allowed.
+    if (everyones ? (on || key.isEmpty() || key.size() > 64) : !ex::isReactionKey(key)) { fail("BAD_KEY"); return; }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_REACTION_SET_RESPONSE)) return;
+
+    if (everyones) {
+        handleReactionClear(messageId, key, userId, clientSocket, secureLayer);
+        return;
+    }
     // Reacting is writing: not before agreeing to the rules.
     if (on && ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
 
@@ -1146,9 +1206,11 @@ void ChatHandler::handleReactionSet(const std::string& message, SocketType clien
 
     QString where;
     using Result = services::MessageDatabase::ReactionResult;
-    const Result result = ctx.messageController.setReaction(messageId, key, userId, on, ex::kMaxReactionsPerMessage, &where);
+    const Result result = ctx.messageController.setReaction(messageId, key, userId, on, ex::kMaxReactionsPerMessage,
+                                                            ex::kMaxOwnReactionsPerMessage, &where);
     if (result == Result::NotFound) { fail("MESSAGE_NOT_FOUND"); return; }
     if (result == Result::Full) { fail("REACTION_LIMIT", QJsonObject{ {"max", ex::kMaxReactionsPerMessage} }); return; }
+    if (result == Result::OwnFull) { fail("TOO_MANY_OWN_REACTIONS", QJsonObject{ {"max", ex::kMaxOwnReactionsPerMessage} }); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 0, { {"messageId", messageId}, {"status", "success"} });
     if (result == Result::Unchanged) return;
@@ -1156,6 +1218,36 @@ void ChatHandler::handleReactionSet(const std::string& message, SocketType clien
     ctx.messageController.broadcastToChannel(QJsonObject{
         {"channelId", where}, {"messageId", messageId}, {"key", key},
         {"userId", QString::number(userId)}, {"on", on} }, MAGIC_REACTION_BROADCAST, where.toULongLong());
+}
+
+void ChatHandler::handleReactionClear(const QString& messageId, const QString& key, uint64_t actorId,
+                                      SocketType clientSocket, SecureLayer* secureLayer) {
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 1, {{"messageId", messageId}, {"error", error}});
+    };
+
+    // A moderator's, in the message's own channel; one they cannot see is not there.
+    const QString channelId = ctx.messageController.getChannelIdForMessage(messageId);
+    const quint64 perms = channelId.isEmpty() ? 0 : channelPermissions(ctx, actorId, channelId);
+    if (!hasPermission(perms, ViewChannel)) { fail("MESSAGE_NOT_FOUND"); return; }
+    if (!hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
+
+    QString where;
+    using Result = services::MessageDatabase::ReactionResult;
+    const Result result = ctx.messageController.clearReaction(messageId, key, &where);
+    if (result == Result::NotFound) { fail("MESSAGE_NOT_FOUND"); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_REACTION_SET_RESPONSE, 0, { {"messageId", messageId}, {"status", "success"} });
+    if (result == Result::Unchanged) return;
+
+    ctx.messageController.broadcastToChannel(QJsonObject{
+        {"channelId", where}, {"messageId", messageId}, {"key", key}, {"cleared", true} },
+        MAGIC_REACTION_BROADCAST, where.toULongLong());
+
+    // Other people's reactions, taken off: on the record, as other moderation is.
+    const uint64_t place = auditPlaceOf(ctx, where.toULongLong());
+    recordAudit(ctx, actorId, model::audit::MessageReactionClear, model::AuditTarget::Channel, place,
+                { {"name", ctx.messageController.itemName(place, false)}, {"messageId", messageId}, {"key", key} });
 }
 
 void ChatHandler::handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
@@ -1199,8 +1291,16 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
     query.has = static_cast<uint8_t>(obj.value("has").toInt() & (search::HasLink | search::HasImage
                                                                   | search::HasFile | search::HasVideo));
     if (obj.value("pinned").isBool()) query.pinned = obj.value("pinned").toBool();
-    if (obj.value("after").isDouble())  query.afterMs  = static_cast<int64_t>(obj.value("after").toDouble());
-    if (obj.value("before").isDouble()) query.beforeMs = static_cast<int64_t>(obj.value("before").toDouble());
+    // Milliseconds since the epoch, within what a date can be: anything wider
+    // does not fit the integer it becomes.
+    const auto millis = [](const QJsonValue& v) -> std::optional<int64_t> {
+        if (!v.isDouble()) return std::nullopt;
+        const double d = v.toDouble();
+        if (!std::isfinite(d) || d < 0 || d > 1e15) return std::nullopt;
+        return static_cast<int64_t>(d);
+    };
+    if (const auto after = millis(obj.value("after")))   query.afterMs  = *after;
+    if (const auto before = millis(obj.value("before"))) query.beforeMs = *before;
     const QString olderThan = obj.value("olderThan").toString();
     if (isMessageId(olderThan)) query.olderThan = olderThan.toULongLong();
     query.limit = search::kPageSize;
@@ -1325,9 +1425,11 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
     }
 
     // One entry per channel, for the messages that were not the requester's own.
-    for (auto it = othersDeleted.constBegin(); it != othersDeleted.constEnd(); ++it)
-        recordAudit(ctx, requesterUserId, model::audit::MessageBulkDelete, model::AuditTarget::Channel, it.key().toULongLong(),
-              { {"name", ctx.messageController.itemName(it.key().toULongLong(), false)}, {"count", it.value()} });
+    for (auto it = othersDeleted.constBegin(); it != othersDeleted.constEnd(); ++it) {
+        const uint64_t place = auditPlaceOf(ctx, it.key().toULongLong());
+        recordAudit(ctx, requesterUserId, model::audit::MessageBulkDelete, model::AuditTarget::Channel, place,
+              { {"name", ctx.messageController.itemName(place, false)}, {"count", it.value()} });
+    }
 
     for (const QString& channel : touched) {
         QJsonObject broadcast;
@@ -1441,10 +1543,12 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     auto movedIds = ctx.messageController.bulkMoveMessages(items, targetChannelId);
     if (movedIds.empty()) return;
 
-    recordAudit(ctx, requesterUserId, model::audit::MessageBulkMove, model::AuditTarget::Channel, sourceChannelId.toULongLong(), {
-        {"name", ctx.messageController.itemName(sourceChannelId.toULongLong(), false)},
-        {"toChannel", QJsonObject{ {"id", targetChannelId},
-                                   {"name", ctx.messageController.itemName(targetChannelId.toULongLong(), false)} }},
+    const uint64_t fromPlace = auditPlaceOf(ctx, sourceChannelId.toULongLong());
+    const uint64_t toPlace = auditPlaceOf(ctx, targetChannelId.toULongLong());
+    recordAudit(ctx, requesterUserId, model::audit::MessageBulkMove, model::AuditTarget::Channel, fromPlace, {
+        {"name", ctx.messageController.itemName(fromPlace, false)},
+        {"toChannel", QJsonObject{ {"id", QString::number(toPlace)},
+                                   {"name", ctx.messageController.itemName(toPlace, false)} }},
         {"count", static_cast<int>(movedIds.size())},
     });
 

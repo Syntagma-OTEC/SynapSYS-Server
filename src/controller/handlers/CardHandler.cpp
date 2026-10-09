@@ -149,6 +149,8 @@ void CardHandler::handleClose(const std::string& message, SocketType clientSocke
     if (!card || !hasPermission(perms, ViewChannel)) { fail("MESSAGE_NOT_FOUND"); return; }
     const uint64_t author = ctx.messageController.getMessageAuthorUserId(QString::number(id));
     if (author != actorId && !hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
+    // Someone else's only below the moderator, as deleting it would be.
+    if (!mayModerateAuthor(ctx, actorId, author)) { fail("INSUFFICIENT_RANK"); return; }
     if (card->closed(QDateTime::currentDateTimeUtc()) || !ctx.messageController.closeCard(id)) { fail("CARD_CLOSED"); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_CARD_CLOSE_RESPONSE, 0, {{"status", "success"}, {"messageId", QString::number(id)}});

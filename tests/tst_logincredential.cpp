@@ -137,8 +137,9 @@ void TestLoginCredential::theRecoveryMessageNamesEverythingItIsFor() {
     const QString cred(64, u'a');
     const QByteArray m = recoveryMessage(id, account, challenge, kSalt, cred);
 
-    QVERIFY(m.startsWith(QByteArray("SynapSYS-recovery-v1", 21)));
-    QCOMPARE(m.size(), 21 + 32 + 32 + 32 + 16 + 32);
+    // Under its domain, every part framed with its length.
+    QVERIFY(m.startsWith(QByteArrayLiteral("SynapSYS-recovery-v2")));
+    QCOMPARE(m.size(), 20 + 5 * 4 + 32 + 32 + 32 + 16 + 32);
 
     // Each part changes it: the signature is good for this recovery alone.
     QVERIFY(recoveryMessage(identity('\x06'), account, challenge, kSalt, cred) != m);

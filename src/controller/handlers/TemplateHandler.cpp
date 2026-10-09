@@ -116,14 +116,24 @@ namespace {
         return {};
     }
 
-    /** @brief The set_permissions operations for one category's or channel's overwrites. */
+    /**
+     * @brief The set_permissions operations for one category's or channel's overwrites.
+     *
+     * @param meaningful The bits that mean something where they land: a
+     *        channel's kind ignores some, and an overwrite holding those could
+     *        never be changed or cleared again by hand.
+     */
     void appendOverwrites(QJsonArray& ops, const QString& ref, bool category, const QVector<tmpl::PlanOverwrite>& overwrites,
-                          const QHash<QString, quint64>& roleIds) {
+                          const QHash<QString, quint64>& roleIds, quint64 meaningful = kChannelPermissions) {
         for (const tmpl::PlanOverwrite& w : overwrites) {
             const quint64 roleId = w.role == tmpl::everyoneRef() ? kEveryoneRoleId : roleIds.value(w.role);
+            const quint64 allow = w.allow & meaningful;
+            const quint64 deny = w.deny & meaningful;
+            if (allow == 0 && deny == 0) continue;
+
             ops.append(QJsonObject{ {"type", "set_permissions"}, {"kind", category ? "category" : "channel"},
                                     {"client_id", clientId(ref)}, {"roleId", QString::number(roleId)},
-                                    {"allow", QString::number(w.allow)}, {"deny", QString::number(w.deny)} });
+                                    {"allow", QString::number(allow)}, {"deny", QString::number(deny)} });
         }
     }
 
@@ -300,7 +310,7 @@ void TemplateHandler::handleImport(const std::string& message, SocketType client
     for (const tmpl::PlanChannel& c : std::as_const(plan.channels)) {
         ops.append(QJsonObject{ {"type", "create_channel"}, {"client_id", clientId(c.ref)}, {"name", c.name},
                                 {"category_id", clientId(c.category)}, {"channel_type", channelTypeKey(c.type)} });
-        appendOverwrites(ops, c.ref, false, c.overwrites, roleIds);
+        appendOverwrites(ops, c.ref, false, c.overwrites, roleIds, permissionsIn(c.type, kChannelPermissions));
     }
 
     // One entry for the whole import, not one for each of its hundreds of steps.

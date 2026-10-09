@@ -444,7 +444,8 @@ namespace synapsys::controller {
             NotHeld,           ///< Saved without holding the page.
             Locked,            ///< Somebody else is editing it.
             HoldLimit,         ///< This connection holds as many pages as it may.
-            VersionChanged     ///< It changed since the writer started from it.
+            VersionChanged,    ///< It changed since the writer started from it.
+            NotOwned           ///< Pages inside it are somebody else's.
         };
 
         /** @return A docs channel's pages, each with who is editing it. */
@@ -505,8 +506,14 @@ namespace synapsys::controller {
         /**
          * @brief Deletes a page, the pages inside it and their files, and tells whoever sees the channel.
          * @param removed Set to how many pages went.
+         * @param onlyBy Deletes only if every page that would go was made by this
+         *        account, and is refused with NotOwned otherwise; nothing for no check.
+         * @param others Set to whether any page that went was made by someone
+         *        other than @p actor.
+         * @param actor Who is deleting, for @p others.
          */
-        DocsResult deleteDocPage(uint64_t pageId, int* removed);
+        DocsResult deleteDocPage(uint64_t pageId, int* removed, std::optional<uint64_t> onlyBy = std::nullopt,
+                                 bool* others = nullptr, uint64_t actor = 0);
 
         // --- Lists (model/Lists.h) ---
 
@@ -555,7 +562,7 @@ namespace synapsys::controller {
         ListResult checkListItem(uint64_t id, int index, bool done, uint64_t by);
 
         /** @brief Gives or takes back @p userId's vote for an item. */
-        ListResult voteListItem(uint64_t id, uint64_t userId, bool on);
+        ListResult voteListItem(uint64_t id, uint64_t userId, bool on, int* count = nullptr);
 
         /** @brief Deletes an item with its comments. */
         ListResult deleteListItem(uint64_t id);
@@ -749,8 +756,13 @@ namespace synapsys::controller {
 
         /** @brief Adds or takes back a reaction; see MessageDatabase::setReaction(). */
         services::MessageDatabase::ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId,
-                                                              bool on, int maxKinds, QString* channelId) {
-            return msgDb.setReaction(messageId, key, userId, on, maxKinds, channelId);
+                                                              bool on, int maxKinds, int maxOwn, QString* channelId) {
+            return msgDb.setReaction(messageId, key, userId, on, maxKinds, maxOwn, channelId);
+        }
+
+        /** @brief Takes a reaction off a message for everyone; see MessageDatabase::clearReaction(). */
+        services::MessageDatabase::ReactionResult clearReaction(const QString& messageId, const QString& key, QString* channelId) {
+            return msgDb.clearReaction(messageId, key, channelId);
         }
 
         /** @brief Takes every reaction with @p key off every message. */
@@ -960,6 +972,13 @@ namespace synapsys::controller {
          */
         QHash<uint64_t, services::MessageDatabase::ChannelPlace> channels_;
         std::mutex channelCacheMutex_;
+
+        /**
+         * @brief Held across a reload's read and its swap, and across a thread's
+         *        write and its entry, so a slower reload never installs a picture
+         *        older than one already in place. Taken before channelCacheMutex_.
+         */
+        std::mutex channelRefreshMutex_;
 
         /** @brief Moved on, under channelCacheMutex_, with every change to the channels (threads apart) in channels_. */
         std::atomic<uint64_t> channelsGeneration_{0};

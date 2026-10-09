@@ -17,10 +17,11 @@
 namespace dotenv {
     /**
      * @class Config
-     * @brief Loads and manages environment variables from an .env file.
+     * @brief Loads and manages the settings in an .env file.
      *
-     * Supports string retrieval, type conversion, default fallbacks, and sets OS environment variables
-     * for compatibility with standard getenv() calls.
+     * Supports string retrieval, type conversion and default fallbacks. The
+     * values stay in here: none is put into the process environment, which
+     * other processes of the same user can read.
      */
     class Config {
         /**
@@ -60,13 +61,12 @@ namespace dotenv {
 
     public:
         /**
-         * @brief Loads a .env file and sets environment variables.
+         * @brief Loads a .env file.
          * @param path Path to the .env file (default is ".env").
          * @retval true File successfully loaded.
          * @retval false File loading unsuccessful.
          *
          * @note Lines starting with '#' are ignored. Surrounding quotes on values are removed.
-         * @note Each variable is also set as an OS environment variable for compatibility.
          */
         bool load(const std::string& path = ".env") {
             std::ifstream file(path);

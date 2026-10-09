@@ -78,6 +78,14 @@ namespace {
             QJsonObject out{ {"id", QString::number(id)} };
             const QHash<uint64_t, QString>& names = category ? tree_.categories : tree_.channels;
             const auto it = names.constFind(id);
+
+            // A thread, which the tree does not list: told as its channel is,
+            // so one in a channel the reader cannot see stays hidden.
+            if (!category && it == names.constEnd()) {
+                const uint64_t parent = ctx_.messageController.parentOf(id);
+                if (parent != 0) return ref(false, parent, QString());
+            }
+
             if (it == names.constEnd()) {
                 out["deleted"] = true;
                 if (admin_ && !storedName.isEmpty()) out["name"] = storedName;

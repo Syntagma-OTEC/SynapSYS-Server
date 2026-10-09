@@ -176,6 +176,12 @@ namespace synapsys::network {
             /** @brief The peer went away, or a handler asked to drop it. */
             bool closing = false;
 
+            /**
+             * @brief Evicted: whatever it sent and has not been handled yet is
+             *        dropped, not worked through on the way down.
+             */
+            bool dropInput = false;
+
             /** @brief When the socket was adopted, for the pre-login timeout. */
             std::chrono::steady_clock::time_point adoptedAt;
         };

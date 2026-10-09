@@ -49,16 +49,22 @@ namespace SocketUtils {
     }
 
     /**
-     * @brief Binds a socket to all interfaces on the specified port.
+     * @brief Binds a socket to the specified port, on one address or on all of them.
      * @param sock The socket descriptor.
      * @param port The TCP port number to bind.
-     * @return true on success, false on failure.
+     * @param address An IPv4 address to listen on only, such as 127.0.0.1
+     *        behind a proxy; empty for every interface.
+     * @return true on success, false on failure, a malformed address included.
      */
-    inline bool bindSocket(SocketType sock, int port) {
+    inline bool bindSocket(SocketType sock, int port, const std::string& address = {}) {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(port);
         addr.sin_addr.s_addr = INADDR_ANY;
+        if (!address.empty() && inet_pton(AF_INET, address.c_str(), &addr.sin_addr) != 1) {
+            std::cerr << "BIND_ADDRESS is not an IPv4 address: " << address << "\n";
+            return false;
+        }
 
         if (bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == -1) {
             std::cerr << "Error binding socket!\n";

@@ -162,17 +162,26 @@ namespace synapsys::services {
         int pinnedCount(const QString& channelIdStr);
 
         /** @brief What adding or taking back a reaction came to. */
-        enum class ReactionResult { Done, Unchanged, NotFound, Full };
+        enum class ReactionResult { Done, Unchanged, NotFound, Full, OwnFull };
 
         /**
          * @brief Adds or takes back one person's reaction to a channel message.
          * @param key What they react with, already checked.
          * @param maxKinds How many different reactions a message may have.
+         * @param maxOwn How many different ones one person may put on it.
          * @param channelId Receives the message's channel when it is found.
-         * @return Full when it would be one kind too many.
+         * @return Full when it would be one kind too many; OwnFull when they
+         *         already have @p maxOwn other ones on it.
          */
         ReactionResult setReaction(const QString& messageId, const QString& key, uint64_t userId, bool on,
-                                   int maxKinds, QString* channelId);
+                                   int maxKinds, int maxOwn, QString* channelId);
+
+        /**
+         * @brief Takes one reaction off a channel message, whoever put it there.
+         * @param channelId Receives the message's channel when it is found.
+         * @return Done, Unchanged when nobody had it on, NotFound.
+         */
+        ReactionResult clearReaction(const QString& messageId, const QString& key, QString* channelId);
 
         /** @brief Takes every reaction with @p key off every message: its emoji is gone. */
         void removeReactionKey(const QString& key);
@@ -858,6 +867,15 @@ namespace synapsys::services {
 
         /** @brief Pages and versions written by @p userId no longer name them. */
         void anonymizeDocs(uint64_t userId, uint64_t anonymousId);
+
+        /**
+         * @brief Everything else that names @p userId no longer does.
+         *
+         * Who pinned a message, who started or follows a thread, who marked a
+         * forum answer and who changed the rules: metadata, which goes with
+         * an account deleted with its metadata.
+         */
+        void anonymizeMetadata(uint64_t userId, uint64_t anonymousId);
 
         // --- Lists (model/Lists.h) ---
 

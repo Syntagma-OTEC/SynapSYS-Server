@@ -170,9 +170,10 @@ namespace synapsys::services {
         /**
          * @brief How many DM files are parked for one recipient.
          * @param recipient The account they are for.
+         * @param sender Only those from this account; 0 for everyone's.
          * @return The count.
          */
-        int parkedCountForRecipient(uint64_t recipient);
+        int parkedCountForRecipient(uint64_t recipient, uint64_t sender = 0);
 
     private:
         /** @brief Creates the TTL and lookup indexes; harmless when they exist. */

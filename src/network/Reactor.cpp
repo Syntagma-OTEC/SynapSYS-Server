@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <unordered_map>
 #include <cerrno>
 #include <cstring>
 
@@ -243,53 +244,82 @@ void Reactor::adoptNow(SocketType socket, const std::string& peerAddress) {
 
 void Reactor::admitPreLogin(const std::string& address) {
     /**
-     * @brief The connection to evict within one scope: the oldest idle one,
-     *        or failing that the oldest of all.
+     * @brief The connection to evict within one scope: the oldest idle one
+     *        that has not finished its handshake, then the oldest idle one,
+     *        then the oldest of all.
      *
      * Idle first, because one with a worker on it is more likely a real
-     * client in the middle of its login than a socket held for nothing.
+     * client in the middle of its login than a socket held for nothing; and
+     * one that never even finished the handshake before one that did, which
+     * costs whoever holds it something.
      */
     struct Candidate {
-        std::shared_ptr<Connection> idle;   ///< Oldest with nothing running on it.
-        std::shared_ptr<Connection> any;    ///< Oldest of all.
+        int count = 0;                          ///< Connections in this scope.
+        std::shared_ptr<Connection> bare;       ///< Oldest idle one with no handshake.
+        std::shared_ptr<Connection> idle;       ///< Oldest with nothing running on it.
+        std::shared_ptr<Connection> any;        ///< Oldest of all.
 
         /** @brief Weighs one more connection. */
         void consider(const std::shared_ptr<Connection>& c, bool busy) {
+            ++count;
             if (!any || c->adoptedAt < any->adoptedAt) any = c;
-            if (!busy && (!idle || c->adoptedAt < idle->adoptedAt)) idle = c;
+            if (busy) return;
+            if (!idle || c->adoptedAt < idle->adoptedAt) idle = c;
+            if (!c->controller->handshaken() && (!bare || c->adoptedAt < bare->adoptedAt)) bare = c;
         }
 
         /** @brief The one to evict. */
-        std::shared_ptr<Connection> pick() const { return idle ? idle : any; }
+        std::shared_ptr<Connection> pick() const { return bare ? bare : idle ? idle : any; }
     };
 
-    int total = 0, here = 0;
-    Candidate overall, local;
+    // Evicted ones still count while a worker finishes with them: they hold
+    // a slot until they are gone, and leaving them out would let the waiting
+    // crowd grow past the cap.
+    int total = 0;
+    std::unordered_map<std::string, Candidate> byAddress;
     for (auto& [socket, conn] : connections_) {
-        if (conn->evicted || conn->controller->loggedIn()) continue;
+        if (conn->controller->loggedIn()) continue;
+        ++total;
+        if (conn->evicted) continue;
+
         bool busy = false;
         {
             std::lock_guard<std::mutex> lock(conn->mutex);
             busy = conn->inFlight;
         }
-
-        ++total;
-        overall.consider(conn, busy);
-        if (conn->address == address) {
-            ++here;
-            local.consider(conn, busy);
-        }
+        byAddress[conn->address].consider(conn, busy);
     }
 
-    if (maxPreLoginPerAddress_ > 0 && here >= maxPreLoginPerAddress_)
-        evict(local.pick(), "too many from one address waiting to log in");
-    else if (maxPreLogin_ > 0 && total >= maxPreLogin_)
-        evict(overall.pick(), "too many waiting to log in");
+    const auto here = byAddress.find(address);
+    if (maxPreLoginPerAddress_ > 0 && here != byAddress.end() && here->second.count >= maxPreLoginPerAddress_) {
+        evict(here->second.pick(), "too many from one address waiting to log in");
+        return;
+    }
+    if (maxPreLogin_ <= 0 || total < maxPreLogin_) return;
+
+    // At the overall cap, room is made at the address holding the most: one
+    // that spreads its sockets over many addresses holds the most at each,
+    // and a client waiting on its own password check is not the one to go.
+    const Candidate* crowd = nullptr;
+    for (const auto& [where, candidate] : byAddress) {
+        if (!crowd || candidate.count > crowd->count
+            || (candidate.count == crowd->count && candidate.any->adoptedAt < crowd->any->adoptedAt))
+            crowd = &candidate;
+    }
+    if (crowd) evict(crowd->pick(), "too many waiting to log in");
 }
 
 void Reactor::evict(const std::shared_ptr<Connection>& conn, const char* why) {
     if (!conn) return;
     conn->evicted = true;
+
+    // Nothing more of it is worked on: a login it queued would otherwise
+    // still take its turn at the password check.
+    {
+        std::lock_guard<std::mutex> lock(conn->mutex);
+        conn->dropInput = true;
+        conn->pending.clear();
+    }
 
     // Summarised: whoever is causing evictions can cause them as fast as it
     // can open sockets, and one line each would bury everything else.
@@ -473,6 +503,7 @@ void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginP
             std::lock_guard<std::mutex> lock(conn->mutex);
             chunk.swap(conn->pending);
             closing = conn->closing;
+            if (conn->dropInput) chunk.clear();
 
             if (chunk.isEmpty()) {
                 conn->inFlight = false;

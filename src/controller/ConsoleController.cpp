@@ -339,7 +339,10 @@ void ConsoleController::processKey(int ch) {
         historyPos_ = history_.size();
         historyDraft_.clear();
 
-        log("[CMD] " + raw);
+        // The whole line on the screen, only the command's name in the file:
+        // its arguments can be addresses and names, which the log never keeps.
+        logSensitive("[CMD] " + raw);
+        synapsys::utils::FileLogger::instance().write("[CMD] " + raw.substr(0, raw.find(' ')));
 
         QString line = QString::fromStdString(raw).trimmed();
         if (!line.startsWith('/')) {
@@ -985,7 +988,7 @@ void ConsoleController::unlockKey(const QStringList& args) {
     for (const auto& [name, limiter] : everyLimiter(ctx_.services))
         for (const QString& k : std::as_const(keys)) limiter->recordSuccess(k);
 
-    log("[INFO] Cleared " + key.toStdString() + " from every rate limiter");
+    logSensitive("[INFO] Cleared " + key.toStdString() + " from every rate limiter");
 }
 
 void ConsoleController::listChannels() {

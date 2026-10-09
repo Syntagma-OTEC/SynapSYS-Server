@@ -48,6 +48,29 @@ private slots:
         QCOMPARE(lookAlikeKey(QString::fromUcs4(U"\U0001D41A\U0001D41D\U0001D426\U0001D422\U0001D427")), admin);
     }
 
+    void latinVariantsAndStrokesAreCaughtToo() {
+        const QString admin = lookAlikeKey(QStringLiteral("admin"));
+        const QString alice = lookAlikeKey(QStringLiteral("alice"));
+
+        // Latin alpha and dotless i, small capitals, Armenian o.
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"\u0251dm\u0131n")), admin);
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"\u1D00\u1D05\u1D0D\u026A\u0274")), admin);
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"b\u0585b")), lookAlikeKey(QStringLiteral("bob")));
+
+        // A stroke standing in for an l.
+        QCOMPARE(lookAlikeKey(QStringLiteral("a|ice")), alice);
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"a\u2223ice")), alice);
+    }
+
+    void namesMixingLookAlikeScriptsAreTold() {
+        QVERIFY(mixesLookAlikeScripts(QStringLiteral("аdmin")));                          // Cyrillic а among Latin
+        QVERIFY(mixesLookAlikeScripts(QString::fromUcs4(U"b\u0585b")));                    // Armenian o among Latin
+        QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Misato Katsuragi")));
+        QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Иван Петров")));
+        QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Ζωή")));
+        QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Mika 日本")));
+    }
+
     void differentNamesStayDifferent() {
         QVERIFY(lookAlikeKey(QStringLiteral("admin")) != lookAlikeKey(QStringLiteral("admins")));
         QVERIFY(lookAlikeKey(QStringLiteral("Misato Katsuragi")) != lookAlikeKey(QStringLiteral("misato")));

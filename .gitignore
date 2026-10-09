@@ -3,3 +3,8 @@ build/
 .idea/
 .env
 tools/idKeygen
+cmake-build-*/
+*.log
+*.log.[0-9]
+invite_codes.json
+console-secrets.txt

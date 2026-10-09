@@ -28,18 +28,6 @@ inline QByteArray imageToBase64(const QImage& image, const char* format = "PNG")
 }
 
 /**
- * @brief Decodes a Base64-encoded QByteArray into a QImage.
- * @param base64Data The Base64-encoded image data.
- * @return The decoded QImage. If decoding fails, the returned image is null.
- */
-inline QImage base64ToImage(const QByteArray& base64Data) {
-    QByteArray imageData = QByteArray::fromBase64(base64Data);
-    QImage image;
-    image.loadFromData(imageData);
-    return image;
-}
-
-/**
  * @brief Loads an image from a file and converts it to Base64.
  * @param filePath Path to the image file.
  * @param format Optional image format for encoding (inferred from file extension if null)
@@ -61,31 +49,6 @@ inline QByteArray imageFileToBase64(const QString& filePath, const char* format 
     }
 
     return imageToBase64(image, inferredFormat);
-}
-
-/**
- * @brief Saves a Base64-encoded image to a file.
- * @param base64Data The Base64-encoded image data.
- * @param outputPath Path where the image file will be saved.
- * @param format Optional image format for saving (inferred from file extension if null).
- * @retval true Image was saved successfully.
- * @retval false Image saving failed.
- */
-inline bool base64ToImageFile(const QByteArray& base64Data, const QString& outputPath, const char* format = nullptr) {
-    QImage image = base64ToImage(base64Data);
-    if (image.isNull()) return false;
-
-    // Infer format from output extension if not explicitly set
-    const char* inferredFormat = format;
-    if (!inferredFormat) {
-        QString ext = QFileInfo(outputPath).suffix().toLower();
-        if (ext == "jpg" || ext == "jpeg") inferredFormat = "JPEG";
-        else if (ext == "png") inferredFormat = "PNG";
-        else if (ext == "webp") inferredFormat = "WEBP";
-        else inferredFormat = "PNG"; // fallback
-    }
-
-    return image.save(outputPath, inferredFormat);
 }
 
 /** @brief Longest edge an uploaded avatar may have before it is refused outright. */

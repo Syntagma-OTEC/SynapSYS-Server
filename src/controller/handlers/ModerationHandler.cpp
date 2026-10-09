@@ -76,6 +76,7 @@ bool ModerationHandler::handleUserManagementAction(
     switch (action) {
         case UserAction::AddRole:
         case UserAction::RemoveRole: {
+            const uint64_t checkedAt = ctx.roles.generation();
             const quint64 roleId = obj["roleId"].toString().toULongLong();
             const auto role = ctx.roles.role(roleId);
             if (!role) return refuse("ROLE_NOT_FOUND");
@@ -86,20 +87,15 @@ bool ModerationHandler::handleUserManagementAction(
             // actor holds, however low the role sits.
             if (action == UserAction::AddRole && !canGrant(actorPerms, role->permissions)) return refuse("CANNOT_GRANT");
 
-            // And what its overwrites allow in channels and categories: each
-            // bounded by what the actor holds where it lands, as an overwrite
-            // set by hand would be.
-            if (action == UserAction::AddRole) {
-                for (const auto& placed : ctx.roles.overwritesForRole(roleId)) {
-                    const quint64 held = placed.category
-                        ? ctx.roles.channelPermissions(actorId, 0, placed.targetId)
-                        : ctx.roles.channelPermissions(actorId, placed.targetId, ctx.messageController.categoryOf(placed.targetId));
-                    if (!canGrant(held, placed.overwrite.allow)) return refuse("CANNOT_GRANT");
-                }
-            }
+            // And what its overwrites allow in channels and categories, or,
+            // taken away, what they deny: each bounded by what the actor
+            // holds where it lands, as an overwrite set by hand would be.
+            // One's own roles included: dropping a role that keeps one out
+            // of a channel is letting oneself in.
+            if (!mayApplyOverwritesOf(ctx, actorId, roleId, action == UserAction::AddRole)) return refuse("CANNOT_GRANT");
 
-            const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId)
-                                                                  : ctx.roles.unassign(targetUserId, roleId);
+            const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId, checkedAt)
+                                                                  : ctx.roles.unassign(targetUserId, roleId, checkedAt);
             if (!result.isEmpty()) return refuse(result.toLatin1().constData());
 
             success = rolesChanged = true;

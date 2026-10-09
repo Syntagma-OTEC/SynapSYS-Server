@@ -265,6 +265,54 @@ restarts on crash), that's on you to wire up with whatever your host
 already uses: systemd, runit, supervisord, tmux, a container entrypoint.
 Point it at this directory and run `SynapSYS-Server` from inside it.
 
+Run it as a user of its own, never as root: it reads pictures and
+everything else that anyone sends it, and whatever goes wrong in that
+should have as little of the machine as possible to go wrong in. It refuses
+to start as root unless `SYNAPSYS_ALLOW_ROOT=1` is set, for a container
+that is itself the boundary. The directory should be that user's and
+writable by nobody else; the server refuses a `.env` that is not.
+
+An example systemd unit, with the directory in `/opt/synapsys` owned by a
+`synapsys` user (`useradd --system --home /opt/synapsys synapsys`):
+
+```ini
+[Unit]
+Description=SynapSYS server
+After=network-online.target mariadb.service mongod.service
+Wants=network-online.target
+
+[Service]
+User=synapsys
+Group=synapsys
+WorkingDirectory=/opt/synapsys
+ExecStart=/opt/synapsys/SynapSYS-Server
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/synapsys
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+The default port (1644) needs no privileges. To listen on one address only,
+such as the loopback behind a proxy, set `BIND_ADDRESS` in `.env`.
+
 ### Uninstalling
 
 ```bash

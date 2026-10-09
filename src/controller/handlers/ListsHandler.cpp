@@ -271,6 +271,12 @@ void ListsHandler::handleEdit(const std::string& message, SocketType clientSocke
     if (result != ListResult::Done) { fail(errorFor(result)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_LIST_EDIT_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
+
+    // Somebody else's words, rewritten by a manager: on the record. Moving
+    // and ticking items is a board's daily work and is not.
+    if (access.item->info.createdBy != userId && access.item->info.assignee != userId)
+        recordAudit(ctx, userId, audit::MessageItemEdit, AuditTarget::Channel, access.item->channelId,
+                    { {"name", ctx.messageController.itemName(access.item->channelId, false)}, {"itemId", QString::number(itemId)} });
 }
 
 void ListsHandler::handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -344,10 +350,14 @@ void ListsHandler::handleVote(const std::string& message, SocketType clientSocke
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
 
-    const ListResult result = ctx.messageController.voteListItem(itemId, userId, obj["on"].toBool());
+    const bool on = obj["on"].toBool();
+    int votes = 0;
+    const ListResult result = ctx.messageController.voteListItem(itemId, userId, on, &votes);
     if (result != ListResult::Done) { fail(errorFor(result)); return; }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LIST_VOTE_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
+    secureLayer->sendSecure(clientSocket, MAGIC_LIST_VOTE_RESPONSE, 0, {
+        {"status", "success"}, {"itemId", QString::number(itemId)}, {"votes", votes}, {"on", on}
+    });
 }
 
 void ListsHandler::handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

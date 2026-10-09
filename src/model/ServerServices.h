@@ -81,6 +81,15 @@ namespace synapsys::model {
 
         /** @brief The limits the owner can change while the server runs. */
         services::ServerSettings& settings;
+
+        /**
+         * @brief Password logins per source address, a budget that refills, counted whether they pass or fail.
+         *
+         * Each costs a full password hash, which only a few may run at once:
+         * an address that logs in correctly over and over, to accounts it
+         * holds, would otherwise keep those slots for itself.
+         */
+        RateLimiter& loginAttemptLimiter;
     };
 }
 

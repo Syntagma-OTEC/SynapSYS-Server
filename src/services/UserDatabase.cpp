@@ -64,10 +64,19 @@ UserDatabase::UserDatabase() {
     const int poolSize = dotenv::config.get<int>("DB_POOL_SIZE", threads::databaseConnections());
 
     const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
-    const auto user = dotenv::config.get<std::string>("USR_DB_USER", "localuser");
-    const auto pass = dotenv::config.get<std::string>("USR_DB_PASS", "localpass");
-    const auto dbName = dotenv::config.get<std::string>("USR_DB_NAME", "localdb");
+    const auto user = dotenv::config.get<std::string>("USR_DB_USER", "");
+    const auto pass = dotenv::config.get<std::string>("USR_DB_PASS", "");
+    const auto dbName = dotenv::config.get<std::string>("USR_DB_NAME", "");
     const int dbPort = dotenv::config.get<int>("USR_DB_PORT", 3306);
+
+    // Passed to the driver as they are: how a database on another host is
+    // reached over TLS, for one. See .env.example.
+    const auto connectOptions = dotenv::config.get<std::string>("USR_DB_CONNECT_OPTIONS", "");
+
+    // No account and no database made up for a .env that names none: a
+    // server should not start against whatever happens to answer to defaults.
+    if (user.empty() || dbName.empty())
+        throw std::runtime_error("UserDatabase: USR_DB_USER and USR_DB_NAME must be set in .env");
 
     if (poolSize <= 0)
         throw std::runtime_error("UserDatabase: DB_POOL_SIZE must be greater than zero");
@@ -102,6 +111,7 @@ UserDatabase::UserDatabase() {
         conn->setUserName(QString::fromStdString(user));
         conn->setPassword(QString::fromStdString(pass));
         conn->setDatabaseName(QString::fromStdString(dbName));
+        if (!connectOptions.empty()) conn->setConnectOptions(QString::fromStdString(connectOptions));
 
         if (!conn->open()) {
             const std::string error =
@@ -686,10 +696,26 @@ bool UserDatabase::displayNameLooksLikeSomeone(const QString& displayName, uint6
     const QString key = utils::lookAlikeKey(displayName);
     if (key.isEmpty()) return false;
 
-    // Every account, banned ones too: a name worn by nobody now may be back tomorrow.
+    // Every account, banned ones too: a name worn by nobody now may be back
+    // tomorrow. Nor another member's display name: two people shown alike
+    // are as confusing as a display name passing for a username.
+    const QHash<uint64_t, User> all = members();
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.key() == exceptUserId) continue;
+        if (utils::lookAlikeKey(it->username()) == key) return true;
+        if (!it->displayName().isEmpty() && utils::lookAlikeKey(it->displayName()) == key) return true;
+    }
+    return false;
+}
+
+bool UserDatabase::usernameLooksLikeADisplayName(const QString& username, uint64_t exceptUserId) {
+    const QString key = utils::lookAlikeKey(username);
+    if (key.isEmpty()) return false;
+
     const QHash<uint64_t, User> all = members();
     for (auto it = all.constBegin(); it != all.constEnd(); ++it)
-        if (it.key() != exceptUserId && utils::lookAlikeKey(it->username()) == key) return true;
+        if (it.key() != exceptUserId && !it->displayName().isEmpty() && utils::lookAlikeKey(it->displayName()) == key)
+            return true;
     return false;
 }
 
@@ -1280,13 +1306,17 @@ bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, cons
         UPDATE users
         SET hashed_password = :new_hash,
             login_salt = :salt,
-            must_change_password = 0
+            must_change_password = 0,
+            recovery_public_key = NULL,
+            recovery_salt = NULL,
+            backup_codes = :no_codes
         WHERE user_id = :user_id
           AND is_active = 1
     )SQL");
 
     update.bindValue(":new_hash", newHash);
     update.bindValue(":salt", saltHex.toLower());
+    update.bindValue(":no_codes", codesJson({}));
     update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
     if (!update.exec()) {
@@ -1326,6 +1356,22 @@ bool UserDatabase::storeRecoveryKey(
     }
 
     return query.numRowsAffected() > 0;
+}
+
+bool UserDatabase::hasRecoveryKey(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        SELECT recovery_public_key IS NOT NULL
+        FROM users
+        WHERE user_id = :user_id
+        LIMIT 1
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    // Unread, it is taken as there: nothing is asked of the client on a failed read.
+    if (!query.exec() || !query.next()) return true;
+    return query.value(0).toBool();
 }
 
 QString UserDatabase::getRecoveryKey(
@@ -1656,7 +1702,7 @@ UserDatabase::DmIdentityKeys UserDatabase::getDmIdentityKeys(
 
 UserDatabase::DmBundle
 UserDatabase::fetchDmBundleAndConsumeOpk(
-    uint64_t targetUserId) {
+    uint64_t targetUserId, bool withOpk) {
     DmBundle result;
 
     auto guard = acquire();
@@ -1728,17 +1774,20 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
     result.spkPublicKey = spkQuery.value("current_public_key").toString();
     result.spkSignature = spkQuery.value("current_signature").toString();
 
-    // Picks one one-time prekey and locks it until it is deleted.
+    // Picks one one-time prekey and locks it until it is deleted; or, for a
+    // bundle without one, picks none.
     QSqlQuery opkSelect(db);
 
     opkSelect.prepare(R"SQL(
         SELECT key_id, public_key
         FROM dm_one_time_prekeys
         WHERE user_id = :user_id
+          AND :with_opk = 1
         ORDER BY key_id ASC
         LIMIT 1
         FOR UPDATE
     )SQL");
+    opkSelect.bindValue(":with_opk", withOpk ? 1 : 0);
 
     opkSelect.bindValue(
         ":user_id",
@@ -1837,17 +1886,39 @@ bool UserDatabase::queueDmControl(
         }
     }
 
-    // Bounded per recipient, like the message mailbox.
+    // Edits are the one kind a single sender can pile up: bounded per sender
+    // too, so one partner cannot crowd out everyone else's requests.
+    if (kind == QLatin1String("EDIT")) {
+        QSqlQuery mine(db);
+        mine.prepare(R"SQL(
+            SELECT COUNT(*)
+            FROM dm_control_mailbox
+            WHERE to_user_id = :to
+              AND from_user_id = :from
+              AND kind = :kind
+        )SQL");
+        mine.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+        mine.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+        mine.bindValue(":kind", kind);
+        if (!mine.exec() || !mine.next() || mine.value(0).toInt() >= kMaxDmEditsPerSender) {
+            db.rollback();
+            return false;
+        }
+    }
+
+    // Bounded per recipient, like the message mailbox, in rows and in bytes:
+    // everything held is read in one go at their next login.
     QSqlQuery count(db);
     count.prepare(R"SQL(
-        SELECT COUNT(*)
+        SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0)
         FROM dm_control_mailbox
         WHERE to_user_id = :to
     )SQL");
 
     count.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
 
-    if (!count.exec() || !count.next() || count.value(0).toInt() >= kMaxDmControlPerUser) {
+    if (!count.exec() || !count.next() || count.value(0).toInt() >= kMaxDmControlPerUser
+        || count.value(1).toLongLong() + payloadJson.toUtf8().size() > kMaxDmControlBytesPerUser) {
         db.rollback();
         return false;
     }
@@ -2169,7 +2240,9 @@ synapsys::model::Presence UserDatabase::presenceOf(uint64_t userId) {
 
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    if (!query.exec() || !query.next()) return model::Presence::Online;
+    // Unread, it is the one that shows nothing: an invisible account must not
+    // come online because a read failed.
+    if (!query.exec() || !query.next()) return model::Presence::Invisible;
     return model::presenceFromStored(query.value(0).toInt());
 }
 

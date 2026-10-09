@@ -326,7 +326,10 @@ namespace synapsys::services {
          * @brief Sets a new credential, as a recovery does.
          *
          * Also clears a pending password change: a recovered account has
-         * just chosen its password.
+         * just chosen its password. And voids the recovery key and every
+         * backup code: whoever forced the recovery may have set their own
+         * up first, and the account is not its holder's again while they work.
+         * The client sets up new ones at the next login; see hasRecoveryKey().
          *
          * @param userId The account.
          * @param newHash Argon2 over the credential.
@@ -343,6 +346,12 @@ namespace synapsys::services {
          * @return false if the row was not updated.
          */
         bool storeRecoveryKey(uint64_t userId, const QString& publicKeyHex, const QString& saltHex);
+
+        /**
+         * @return Whether the account has a recovery key; true when it cannot be read.
+         * @param userId The account.
+         */
+        bool hasRecoveryKey(uint64_t userId);
 
 
         /**
@@ -526,9 +535,10 @@ namespace synapsys::services {
          * so two callers never receive the same one.
          *
          * @param targetUserId The user whose bundle is wanted.
+         * @param withOpk false for a bundle without one, which spends nothing.
          * @return The bundle, with found false if they have uploaded no keys.
          */
-        DmBundle fetchDmBundleAndConsumeOpk(uint64_t targetUserId);
+        DmBundle fetchDmBundleAndConsumeOpk(uint64_t targetUserId, bool withOpk = true);
 
         /**
          * @struct DmIdentityKeys
@@ -828,9 +838,21 @@ namespace synapsys::services {
          *
          * @param displayName The name, as it would be stored.
          * @param exceptUserId The account choosing it, whose own username it may look like.
-         * @return true if someone else's username looks the same.
+         * @return true if someone else's username or display name looks the same.
          */
         bool displayNameLooksLikeSomeone(const QString& displayName, uint64_t exceptUserId);
+
+        /**
+         * @brief Whether a username passes for another member's display name.
+         *
+         * The other way round from displayNameLooksLikeSomeone(): a name
+         * registered or taken later must not become the one people were told
+         * to trust under someone else's display name.
+         *
+         * @param username The username being claimed.
+         * @param exceptUserId The account claiming it, 0 for a new one.
+         */
+        bool usernameLooksLikeADisplayName(const QString& username, uint64_t exceptUserId);
 
     private:
         /**
@@ -970,6 +992,12 @@ namespace synapsys::services {
 
         /** @brief Most held control messages for one recipient. */
         static constexpr int kMaxDmControlPerUser = 2000;
+
+        /** @brief Most edits one sender may have waiting for one recipient: a tenth of the room, so one cannot take it all. */
+        static constexpr int kMaxDmEditsPerSender = 200;
+
+        /** @brief Most bytes of control messages held for one recipient, all of which a login reads at once. */
+        static constexpr qint64 kMaxDmControlBytesPerUser = 32 * 1024 * 1024;
 
         /** @brief Largest control payload held for a recipient; a request or an ending is a few hundred bytes. */
         static constexpr int kMaxDmControlPayloadBytes = 128 * 1024;

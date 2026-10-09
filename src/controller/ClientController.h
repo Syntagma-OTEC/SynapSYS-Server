@@ -261,6 +261,16 @@ private:
     bool handleAccountDeleteCommand(const std::string& messageStr);
 
     /**
+     * @brief Logs the session out: ends the chain of resume tokens it logged in on.
+     *
+     * A device that signs out holds nothing worth stealing afterwards: the
+     * token it kept would otherwise let whoever copied it in for weeks.
+     *
+     * @return false: the connection ends with the session.
+     */
+    bool handleLogoutCommand();
+
+    /**
      * @brief Applies a moderation action, then rebroadcasts the roster.
      * @param messageStr Decrypted request body.
      */

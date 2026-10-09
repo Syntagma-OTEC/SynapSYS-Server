@@ -106,7 +106,11 @@ namespace synapsys::controller {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
         for (auto& c : ctx.state.clients) {
             if (static_cast<uint64_t>(c.user.userId()) == userId) {
+                // The presence chosen is not in a record read from the
+                // database; kept, or an invisible account would show online.
+                const model::Presence presence = c.user.presence();
                 c.user = user;
+                c.user.setPresence(presence);
                 ++updated;
             }
         }
@@ -325,5 +329,29 @@ namespace synapsys::controller {
             if (hasPermission(perms, wanted)) allowed.append(QString::number(role.id));
         }
         return allowed;
+    }
+
+    bool mayApplyOverwritesOf(ServerContext& ctx, uint64_t actorId, quint64 roleId, bool giving) {
+        for (const auto& placed : ctx.roles.overwritesForRole(roleId)) {
+            const quint64 bits = giving ? placed.overwrite.allow : placed.overwrite.deny;
+            if (bits == 0) continue;
+
+            const quint64 held = placed.category
+                ? ctx.roles.channelPermissions(actorId, 0, placed.targetId)
+                : ctx.roles.channelPermissions(actorId, placed.targetId, ctx.messageController.categoryOf(placed.targetId));
+            if (!model::canGrant(held, bits)) return false;
+        }
+        return true;
+    }
+
+    bool mayModerateAuthor(ServerContext& ctx, uint64_t actorId, uint64_t authorId) {
+        if (authorId == actorId) return true;
+        if (authorId == 0 || authorId == static_cast<uint64_t>(model::User::kDeletedUserId)) return true;
+        return ctx.roles.canTarget(actorId, authorId);
+    }
+
+    uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId) {
+        const uint64_t parent = ctx.messageController.parentOf(channelId);
+        return parent != 0 ? parent : channelId;
     }
 }

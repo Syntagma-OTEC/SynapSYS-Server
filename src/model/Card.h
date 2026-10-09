@@ -132,7 +132,8 @@ namespace synapsys::model::cards {
             PollSpec s;
             const bool shaped = o["options"].isDouble() && o["multiple"].isBool() && o["showVoters"].isBool();
             const double n = o["options"].toDouble();
-            s.options = shaped && n == std::floor(n) ? static_cast<int>(n) : 0;
+            // In range before it is made an int: a huge number does not fit one.
+            s.options = shaped && n == std::floor(n) && n >= kMinPollOptions && n <= kMaxPollOptions ? static_cast<int>(n) : 0;
             s.multiple = o["multiple"].toBool();
             s.showVoters = o["showVoters"].toBool();
 
@@ -252,8 +253,9 @@ namespace synapsys::model::cards {
         for (const QJsonValue& v : picks) {
             if (!good) break;
             const double d = v.toDouble(-1);
-            const int i = static_cast<int>(d);
-            good = v.isDouble() && d == std::floor(d) && i >= 0 && i < spec.options && !out.contains(i);
+            const bool inRange = v.isDouble() && d == std::floor(d) && d >= 0 && d < spec.options;
+            const int i = inRange ? static_cast<int>(d) : -1;
+            good = inRange && !out.contains(i);
             out.append(i);
         }
 
@@ -314,9 +316,9 @@ namespace synapsys::model::cards {
                     QSet<int> chosen;
                     for (const QJsonValue& p : picks) {
                         const double d = p.toDouble(-1);
+                        if (!p.isDouble() || d != std::floor(d) || d < 0 || d >= question.choices) return fail("INVALID_FORMAT");
                         const int i = static_cast<int>(d);
-                        if (!p.isDouble() || d != std::floor(d) || i < 0 || i >= question.choices || chosen.contains(i))
-                            return fail("INVALID_FORMAT");
+                        if (chosen.contains(i)) return fail("INVALID_FORMAT");
                         chosen.insert(i);
                     }
                     break;

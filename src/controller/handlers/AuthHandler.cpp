@@ -104,6 +104,17 @@ namespace {
         bool held_ = false;
     };
 
+    /**
+     * @brief Held from a name's last check to its write.
+     *
+     * Two accounts claiming names that pass for each other at the same moment
+     * would otherwise both find the other's not there yet.
+     */
+    std::mutex& nameClaims() {
+        static std::mutex claims;
+        return claims;
+    }
+
     /** @brief Most sessions one account may have at once, from MAX_SESSIONS_PER_ACCOUNT (5 by default). */
     int maxSessionsPerAccount() {
         static const int cap = std::clamp(dotenv::config.get<int>("MAX_SESSIONS_PER_ACCOUNT", 5), 1, 50);
@@ -225,6 +236,14 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         return false;
     }
 
+    // Every password check costs a hash, passed or failed.
+    if (!ctx.services.loginAttemptLimiter.isAllowed(peerIp)) {
+        const int wait = ctx.services.loginAttemptLimiter.secondsUntilUnlocked(peerIp);
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+        return false;
+    }
+    ctx.services.loginAttemptLimiter.recordFailure(peerIp);
+
     const QString limiterKey = limiterKeyFor(username);
 
     // By name only. Naming the account by id as well would let the limiter's
@@ -259,8 +278,17 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         storedUser = ctx.userDatabase.getUser(0, username.toStdString());
         const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
         static const std::string decoyHash = hashPassword(std::string());
-        const bool valid = validateUser(passwordHash.toStdString(),
-                                        known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
+
+        // Waiting too long for a turn at the hash counts against the address
+        // as a failure would: otherwise it is a way to hold a worker for free.
+        bool valid = false;
+        try {
+            valid = validateUser(passwordHash.toStdString(),
+                                 known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
+        } catch (const synapsys::auth_detail::HashGateBusy&) {
+            ctx.services.loginIpLimiter.recordFailure(peerIp);
+            throw;
+        }
         if (!valid) {
             ctx.services.loginLimiter.recordFailure(limiterKey);
             ctx.services.loginIpLimiter.recordFailure(peerIp);
@@ -415,6 +443,10 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         };
     }
 
+    // An account with no way back in, such as one just recovered: the client
+    // makes a new seed phrase and backup codes and shows them.
+    if (!ctx.userDatabase.hasRecoveryKey(userId)) payload["recoveryUnset"] = true;
+
     // What the device logs back in with next time, instead of its password.
     if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;
 
@@ -535,7 +567,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     // valid code is not a way to probe names for free.
     // A name that passes for one already taken counts as taken.
     if (ctx.userDatabase.getUser(0, username.toStdString()).userId() != 0
-        || ctx.userDatabase.usernameLooksTaken(username, 0)) {
+        || ctx.userDatabase.usernameLooksTaken(username, 0) || ctx.userDatabase.usernameLooksLikeADisplayName(username, 0)) {
         ctx.services.invites.release(inviteCode);
         ctx.services.inviteLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
@@ -582,7 +614,15 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     );
     user.setLoginSalt(loginSalt);
 
-    if (ctx.userDatabase.insertUser(user)) {
+    // Checked again, now that nothing else can claim a name in between.
+    std::unique_lock<std::mutex> claim(nameClaims());
+    const bool nameFree = ctx.userDatabase.getUser(0, username.toStdString()).userId() == 0
+                          && !ctx.userDatabase.usernameLooksTaken(username, 0)
+                          && !ctx.userDatabase.usernameLooksLikeADisplayName(username, 0);
+    const bool inserted = nameFree && ctx.userDatabase.insertUser(user);
+    claim.unlock();
+
+    if (inserted) {
         // Store recovery public key
         // 32 bytes of Ed25519 public key as 64 hex characters, or nothing:
         // anything else could never verify and would only mislead later.
@@ -649,7 +689,8 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         return false;
     }
     // Nor a name that passes for somebody else's.
-    if (!username.isEmpty() && ctx.userDatabase.usernameLooksTaken(username, static_cast<uint64_t>(userId))) {
+    if (!username.isEmpty() && (ctx.userDatabase.usernameLooksTaken(username, static_cast<uint64_t>(userId))
+                                || ctx.userDatabase.usernameLooksLikeADisplayName(username, static_cast<uint64_t>(userId)))) {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "USER_EXISTS"}});
         return false;
     }
@@ -719,7 +760,8 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         // reads as, nor anything that passes for another member's username.
         if (!displayName.isEmpty()) {
             const QString key = utils::lookAlikeKey(displayName);
-            if (key.isEmpty() || key == QLatin1String("everyone") || key == QLatin1String("here")) {
+            if (key.isEmpty() || key == QLatin1String("everyone") || key == QLatin1String("here")
+                || utils::mixesLookAlikeScripts(displayName)) {
                 secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "DISPLAY_NAME_INVALID"}});
                 return false;
             }
@@ -752,6 +794,19 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     // by trying, and a stranger locking the name out at the door cannot stop
     // its holder changing the password from inside.
     const QString limiterKey = sessionLimiterKeyFor(client);
+
+    // One guess at a time per account, as verifyCurrentPassword() has it:
+    // otherwise every session the account holds could each have one in
+    // flight before the first failure counted.
+    std::optional<OneCheckAtATime> oneAtATime;
+    if (!newPwd.isEmpty()) {
+        oneAtATime.emplace(limiterKey);
+        if (!oneAtATime->held()) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+            return false;
+        }
+    }
+
     if (!newPwd.isEmpty() && !ctx.services.loginLimiter.isAllowed(limiterKey)) {
         secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
             {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginLimiter.secondsUntilUnlocked(limiterKey)}});
@@ -770,6 +825,23 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         }
     }
 
+    // A new name is checked again and written with nothing claiming one in between.
+    std::unique_lock<std::mutex> claim(nameClaims(), std::defer_lock);
+    if (!username.isEmpty() || extras.displayName) {
+        claim.lock();
+
+        const uint64_t self = static_cast<uint64_t>(userId);
+        const bool usernameTaken = !username.isEmpty() && (ctx.userDatabase.usernameLooksTaken(username, self)
+                                                           || ctx.userDatabase.usernameLooksLikeADisplayName(username, self));
+        const bool displayNameTaken = extras.displayName && !extras.displayName->isEmpty()
+                                      && ctx.userDatabase.displayNameLooksLikeSomeone(*extras.displayName, self);
+        if (usernameTaken || displayNameTaken) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
+                {{"error", usernameTaken ? "USER_EXISTS" : "DISPLAY_NAME_TAKEN"}});
+            return false;
+        }
+    }
+
     const UserDatabase::UpdateResult result = ctx.userDatabase.updateUser(
        userId,
        currentPwd.toStdString(),
@@ -781,8 +853,10 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     );
 
     switch (result) {
-        case UserDatabase::UpdateResult::Updated:
+        case UserDatabase::UpdateResult::Updated: {
+            const model::Presence presence = client.user.presence();
             client.user = ctx.userDatabase.getUser(userId);
+            client.user.setPresence(presence);
             decorateWithRoles(ctx, client.user);
             // ServerState holds a separate copy per login, and that is what
             // the roster is built from, so it has to be updated too.
@@ -796,6 +870,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
                 disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket);
             }
             return true;
+        }
 
         case UserDatabase::UpdateResult::NoChange:
             // Nothing to persist and nothing wrong - report the record we

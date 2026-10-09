@@ -1,5 +1,6 @@
 #include "RoleService.h"
 #include "../utils/CoreUtils.h"
+#include "../utils/UsernamePolicy.h"
 
 #include <QSqlError>
 #include <QSqlQuery>
@@ -28,6 +29,26 @@ namespace {
         const QString t = name.trimmed();
         return !t.isEmpty() && t.size() <= kRoleNameMaxLength && t == name && !t.startsWith(QLatin1Char('@'));
     }
+
+    /**
+     * @brief Whether two role names pass for each other on screen.
+     *
+     * The same regardless of case, or the same look-alike key: a role named
+     * like the owner's in another script would show the same pill. Names of
+     * symbols only have no key and are told apart as written.
+     */
+    bool namesLookAlike(const QString& a, const QString& b) {
+        if (a.compare(b, Qt::CaseInsensitive) == 0) return true;
+
+        const QString key = synapsys::utils::lookAlikeKey(a);
+        return !key.isEmpty() && key == synapsys::utils::lookAlikeKey(b);
+    }
+}
+
+bool RoleService::nameTakenBy(quint64 exceptId, const QString& name) const {
+    for (const RoleDef& other : roles_)
+        if (other.id != exceptId && namesLookAlike(other.name, name)) return true;
+    return false;
 }
 
 RoleService::RoleService(UserDatabase& db) : db_(db) {
@@ -256,7 +277,7 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
     // to everyone: a server does not need hundreds of roles.
     if (roles_.size() >= kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
     for (const RoleDef& r : roles_)
-        if (r.name.compare(def.name, Qt::CaseInsensitive) == 0) return QStringLiteral("NAME_TAKEN");
+        if (namesLookAlike(r.name, def.name)) return QStringLiteral("NAME_TAKEN");
 
     RoleDef r = def.divider ? asDivider(def) : def;
     r.id = generateSnowflake();
@@ -356,10 +377,16 @@ QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>*
     return renumberLocked();
 }
 
-QString RoleService::updateRole(const RoleDef& def) {
+QString RoleService::updateRole(const RoleDef& def, const RoleDef* expected) {
     WriteLock lock(*this);
     auto it = roles_.find(def.id);
     if (it == roles_.end()) return QStringLiteral("ROLE_NOT_FOUND");
+
+    // Checked against what the caller read: a change that landed since
+    // would otherwise be written back over, and a permission an administrator
+    // just took away handed back by someone not allowed to grant it.
+    if (expected && (it->permissions != expected->permissions || it->position != expected->position))
+        return QStringLiteral("ROLE_CHANGED");
     if ((def.permissions & ~kAllPermissions) != 0) return QStringLiteral("INVALID_PERMISSIONS");
 
     RoleDef r = *it;
@@ -367,8 +394,7 @@ QString RoleService::updateRole(const RoleDef& def) {
         // The owner role keeps its permissions, position and holder; only
         // what it is called and what colour it shows can change.
         if (!validName(def.name)) return QStringLiteral("INVALID_NAME");
-        for (const RoleDef& other : roles_)
-            if (other.id != def.id && other.name.compare(def.name, Qt::CaseInsensitive) == 0) return QStringLiteral("NAME_TAKEN");
+        if (def.name != it->name && nameTakenBy(def.id, def.name)) return QStringLiteral("NAME_TAKEN");
         r.name = def.name;
         r.color = def.color;
     } else if (it->isEveryone()) {
@@ -377,13 +403,11 @@ QString RoleService::updateRole(const RoleDef& def) {
     } else if (it->divider) {
         // A divider is only its name: whatever else came is not a divider's to have.
         if (!validName(def.name)) return QStringLiteral("INVALID_NAME");
-        for (const RoleDef& other : roles_)
-            if (other.id != def.id && other.name.compare(def.name, Qt::CaseInsensitive) == 0) return QStringLiteral("NAME_TAKEN");
+        if (def.name != it->name && nameTakenBy(def.id, def.name)) return QStringLiteral("NAME_TAKEN");
         r.name = def.name;
     } else {
         if (!validName(def.name)) return QStringLiteral("INVALID_NAME");
-        for (const RoleDef& other : roles_)
-            if (other.id != def.id && other.name.compare(def.name, Qt::CaseInsensitive) == 0) return QStringLiteral("NAME_TAKEN");
+        if (def.name != it->name && nameTakenBy(def.id, def.name)) return QStringLiteral("NAME_TAKEN");
         r.name = def.name;
         r.color = def.color;
         r.permissions = def.permissions;
@@ -453,8 +477,7 @@ QString RoleService::toDivider(quint64 id, const QString& name, QVector<uint64_t
         for (const Overwrite& w : list)
             if (w.roleId == id) return QStringLiteral("HAS_PERMISSIONS");
 
-    for (const RoleDef& other : std::as_const(roles_))
-        if (other.id != id && other.name.compare(name, Qt::CaseInsensitive) == 0) return QStringLiteral("NAME_TAKEN");
+    if (name != it->name && nameTakenBy(id, name)) return QStringLiteral("NAME_TAKEN");
 
     {
         auto guard = db_.acquire();
@@ -510,8 +533,11 @@ QString RoleService::reorder(const QVector<quint64>& idsHighToLow) {
     return renumberLocked();
 }
 
-QString RoleService::assign(uint64_t userId, quint64 roleId) {
+QString RoleService::assign(uint64_t userId, quint64 roleId, std::optional<uint64_t> checkedAt) {
     WriteLock lock(*this);
+    // Whatever was checked against may have moved since: the role's
+    // permissions, its overwrites, the actor's own roles.
+    if (checkedAt && generation_.load(std::memory_order_acquire) != *checkedAt) return QStringLiteral("ROLE_CHANGED");
     auto it = roles_.constFind(roleId);
     if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
     if (it->isBuiltin()) return QStringLiteral("BUILTIN");
@@ -532,8 +558,11 @@ QString RoleService::assign(uint64_t userId, quint64 roleId) {
     return {};
 }
 
-QString RoleService::unassign(uint64_t userId, quint64 roleId) {
+QString RoleService::unassign(uint64_t userId, quint64 roleId, std::optional<uint64_t> checkedAt) {
     WriteLock lock(*this);
+    // Whatever was checked against may have moved since: the role's
+    // permissions, its overwrites, the actor's own roles.
+    if (checkedAt && generation_.load(std::memory_order_acquire) != *checkedAt) return QStringLiteral("ROLE_CHANGED");
     auto it = roles_.constFind(roleId);
     if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
     if (it->isBuiltin()) return QStringLiteral("BUILTIN");

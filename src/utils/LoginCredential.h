@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include "../network/SecureProtocol.h"
+
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
@@ -242,8 +244,9 @@ namespace synapsys::auth {
      * @brief What the recovery key signs to prove a seed-phrase recovery.
      *
      * Under its own domain, and naming the server, the account, the
-     * challenge and the credential being set, so that a signature is good
-     * for this one recovery and nothing else the key might ever sign.
+     * challenge and the credential being set, each framed with its length,
+     * so that a signature is good for this one recovery and nothing else the
+     * key might ever sign.
      *
      * @param serverIdentityKey The server's identity key.
      * @param accountId The account being recovered.
@@ -254,12 +257,14 @@ namespace synapsys::auth {
     inline QByteArray recoveryMessage(const QByteArray& serverIdentityKey, const QString& accountId,
                                       const QByteArray& challenge, const QString& newSaltHex,
                                       const QString& newCredentialHex) {
-        QByteArray message("SynapSYS-recovery-v1", 21);   // with its terminating zero
-        message += serverIdentityKey;
-        message += accountId.toUpper().toLatin1();
-        message += challenge;
-        message += QByteArray::fromHex(newSaltHex.toLatin1());
-        message += QByteArray::fromHex(newCredentialHex.toLatin1());
+        using synapsys::network::appendFramed;
+
+        QByteArray message = QByteArrayLiteral("SynapSYS-recovery-v2");
+        appendFramed(message, serverIdentityKey);
+        appendFramed(message, accountId.toUpper().toLatin1());
+        appendFramed(message, challenge);
+        appendFramed(message, QByteArray::fromHex(newSaltHex.toLatin1()));
+        appendFramed(message, QByteArray::fromHex(newCredentialHex.toLatin1()));
         return message;
     }
 

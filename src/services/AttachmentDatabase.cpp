@@ -334,12 +334,13 @@ int AttachmentDatabase::pendingCountForOwner(uint64_t owner) {
     return static_cast<int>(coll.count_documents(filter.view()));
 }
 
-int AttachmentDatabase::parkedCountForRecipient(uint64_t recipient) {
+int AttachmentDatabase::parkedCountForRecipient(uint64_t recipient, uint64_t sender) {
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kFiles];
 
-    auto filter = make_document(
-        kvp("recipient", asB64(recipient)),
-        kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
+    bsoncxx::builder::basic::document filter;
+    filter.append(kvp("recipient", asB64(recipient)));
+    if (sender != 0) filter.append(kvp("owner", asB64(sender)));
+    filter.append(kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
     return static_cast<int>(coll.count_documents(filter.view()));
 }

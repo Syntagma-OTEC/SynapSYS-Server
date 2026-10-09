@@ -462,7 +462,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 6;
+    constexpr quint8 kProtocolVersion = 7;
 
     /**
      * @brief Largest body a frame may declare.
@@ -518,6 +518,69 @@ namespace synapsys::network {
         appendFramed(out, serverPublicKey);
         appendFramed(out, serverName);
         appendFramed(out, iconHash);
+        return out;
+    }
+
+    /**
+     * @brief The bytes the server signs when it hands out someone's DM identity keys.
+     *
+     * Under its own domain and framed field by field, so nothing else the
+     * identity key signs, the handshake included, can be read as one of these.
+     *
+     * @param userId The account the keys belong to, as its decimal id.
+     * @param dhPublicKey Their X25519 identity key.
+     * @param signPublicKey Their Ed25519 identity key.
+     * @param timestampMs When the server signed it.
+     * @return The transcript to sign or verify.
+     */
+    inline QByteArray dmIdentityTranscript(const QByteArray& userId,
+                                           const QByteArray& dhPublicKey,
+                                           const QByteArray& signPublicKey,
+                                           qint64 timestampMs) {
+        QByteArray out = QByteArrayLiteral("SynapSYS-dm-identity-v1");
+        appendFramed(out, userId);
+        appendFramed(out, dhPublicKey);
+        appendFramed(out, signPublicKey);
+        appendFramed(out, QByteArray::number(timestampMs));
+        return out;
+    }
+
+    /**
+     * @brief The bytes the server signs when it hands out someone's prekey bundle.
+     *
+     * As dmIdentityTranscript(), under a domain of its own; a bundle without a
+     * one-time key frames two empty fields in its place.
+     *
+     * @param userId The account the bundle belongs to, as its decimal id.
+     * @param dhPublicKey Their X25519 identity key.
+     * @param signPublicKey Their Ed25519 identity key.
+     * @param spkPublicKey Their signed prekey.
+     * @param spkSignature Their signature over it.
+     * @param spkKeyId The signed prekey's id.
+     * @param opkPublicKey The one-time prekey, empty for none.
+     * @param opkKeyId The one-time prekey's id, ignored when there is none.
+     * @param timestampMs When the server signed it.
+     * @return The transcript to sign or verify.
+     */
+    inline QByteArray dmBundleTranscript(const QByteArray& userId,
+                                         const QByteArray& dhPublicKey,
+                                         const QByteArray& signPublicKey,
+                                         const QByteArray& spkPublicKey,
+                                         const QByteArray& spkSignature,
+                                         qint64 spkKeyId,
+                                         const QByteArray& opkPublicKey,
+                                         qint64 opkKeyId,
+                                         qint64 timestampMs) {
+        QByteArray out = QByteArrayLiteral("SynapSYS-dm-bundle-v1");
+        appendFramed(out, userId);
+        appendFramed(out, dhPublicKey);
+        appendFramed(out, signPublicKey);
+        appendFramed(out, spkPublicKey);
+        appendFramed(out, spkSignature);
+        appendFramed(out, QByteArray::number(spkKeyId));
+        appendFramed(out, opkPublicKey);
+        appendFramed(out, opkPublicKey.isEmpty() ? QByteArray() : QByteArray::number(opkKeyId));
+        appendFramed(out, QByteArray::number(timestampMs));
         return out;
     }
 

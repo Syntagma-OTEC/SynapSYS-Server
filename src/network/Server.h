@@ -106,6 +106,15 @@ private:
     QThreadPool      loginWorkers_;
     int              maxClients_ = 0;
     int              maxPerAddress_ = 0;
+
+    /**
+     * @brief New connections per address, a budget that refills: ACCEPT_RATE_LIMIT per ten seconds.
+     *
+     * The caps above bound how many one address holds at once; this bounds
+     * how fast it can open and close them, which is what churning through
+     * the pre-login slots to push other people out takes.
+     */
+    std::unique_ptr<RateLimiter> acceptLimiter_;
     int              sendBufferBytes_ = 0;
     std::atomic<int> activeConnections_{0};
 
@@ -142,6 +151,7 @@ private:
     std::unique_ptr<RateLimiter> inviteLimiter_;
     std::unique_ptr<RateLimiter> prekeyLimiter_;
     std::unique_ptr<RateLimiter> loginIpLimiter_;
+    std::unique_ptr<RateLimiter> loginAttemptLimiter_;
     std::unique_ptr<RateLimiter> recoveryLimiter_;
     std::unique_ptr<RateLimiter> uploadLimiter_;
     std::unique_ptr<RateLimiter> gifLimiter_;

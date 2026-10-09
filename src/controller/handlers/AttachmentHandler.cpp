@@ -24,6 +24,9 @@ namespace {
     /** @brief Most DM files parked for one recipient. */
     constexpr int kMaxParkedPerRecipient = 200;
 
+    /** @brief Of those, most from one sender: a fifth, so one partner cannot block everyone else's files. */
+    constexpr int kMaxParkedPerSender = 40;
+
     /**
      * @brief Most one user may have announced and not finished, across connections.
      *
@@ -185,7 +188,8 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
         if (!ctx.userDatabase.dmSessionAccepted(userId, to)) return refuse("NO_DM_SESSION");
         if (!isOnline(to) && !ctx.userDatabase.getDmMailboxPreference(to))
             return refuse("RECIPIENT_OFFLINE_NO_MAILBOX");
-        if (ctx.messageController.attachments().parkedCountForRecipient(to) >= kMaxParkedPerRecipient)
+        if (ctx.messageController.attachments().parkedCountForRecipient(to) >= kMaxParkedPerRecipient
+            || ctx.messageController.attachments().parkedCountForRecipient(to, userId) >= kMaxParkedPerSender)
             return refuse("MAILBOX_FULL");
 
         upload.dm = true;

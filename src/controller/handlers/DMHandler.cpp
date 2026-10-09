@@ -18,6 +18,19 @@ namespace synapsys::controller {
 
 namespace {
     /**
+     * @brief Spends one write from the account's budget, quietly.
+     *
+     * For the uploads nothing answers: each is a database write, and one
+     * past the budget is dropped as a malformed one would be.
+     */
+    bool quietWriteBudget(ServerContext& ctx, const Client& client) {
+        const QString key = QString::number(client.user.userId());
+        if (!ctx.services.chatLimiter.isAllowed(key)) return false;
+        ctx.services.chatLimiter.recordFailure(key);
+        return true;
+    }
+
+    /**
      * @brief Sends a frame to every session one account has open.
      *
      * Looked up under the lock, sent outside it: a send can block on a slow
@@ -121,6 +134,7 @@ DMHandler::DMHandler(ServerContext& context)
 
 void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!quietWriteBudget(ctx, client)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) return;
@@ -137,6 +151,7 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
 
 void DMHandler::handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!quietWriteBudget(ctx, client)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) return;
@@ -209,11 +224,11 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
 
     qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
 
-    QByteArray payload;
-    payload += userIdStr.toUtf8();
-    payload += QByteArray::fromHex(identity.dhPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(identity.signPublicKey.toLatin1());
-    payload += QByteArray::number(timestampMs);
+    const QByteArray payload = synapsys::network::dmIdentityTranscript(
+        userIdStr.toUtf8(),
+        QByteArray::fromHex(identity.dhPublicKey.toLatin1()),
+        QByteArray::fromBase64(identity.signPublicKey.toLatin1()),
+        timestampMs);
     QByteArray signature = ctx.services.identity.sign(payload);
 
     QJsonObject out;
@@ -254,16 +269,15 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
     }
 
     // Bounded for the target as well: each answer spends one of their
-    // one-time keys, and a pool anyone could drain would be no pool.
+    // one-time keys, and a pool anyone could drain would be no pool. Past
+    // that, the bundle comes without one rather than not at all: refused,
+    // one member asking over and over would keep everyone else from
+    // reaching the target.
     const QString targetKey = QStringLiteral("target:") + QString::number(targetUserId);
-    if (!ctx.services.prekeyLimiter.isAllowed(targetKey)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1,
-            {{"error", "RATE_LIMITED"}, {"retryAfter", ctx.services.prekeyLimiter.secondsUntilUnlocked(targetKey)}});
-        return;
-    }
-    ctx.services.prekeyLimiter.recordFailure(targetKey);
+    const bool spendsOpk = ctx.services.prekeyLimiter.isAllowed(targetKey);
+    if (spendsOpk) ctx.services.prekeyLimiter.recordFailure(targetKey);
 
-    auto bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId);
+    auto bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId, spendsOpk);
     if (!bundle.found) {
         secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}});
         return;
@@ -271,18 +285,16 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
 
     qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
 
-    QByteArray payload;
-    payload += userIdStr.toUtf8();
-    payload += QByteArray::fromHex(bundle.dhPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(bundle.signPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(bundle.spkPublicKey.toLatin1());
-    payload += QByteArray::fromBase64(bundle.spkSignature.toLatin1());
-    payload += QByteArray::number(bundle.spkKeyId);
-    if (bundle.hasOpk) {
-        payload += QByteArray::fromBase64(bundle.opkPublicKey.toLatin1());
-        payload += QByteArray::number(bundle.opkKeyId);
-    }
-    payload += QByteArray::number(timestampMs);
+    const QByteArray payload = synapsys::network::dmBundleTranscript(
+        userIdStr.toUtf8(),
+        QByteArray::fromHex(bundle.dhPublicKey.toLatin1()),
+        QByteArray::fromBase64(bundle.signPublicKey.toLatin1()),
+        QByteArray::fromBase64(bundle.spkPublicKey.toLatin1()),
+        QByteArray::fromBase64(bundle.spkSignature.toLatin1()),
+        bundle.spkKeyId,
+        bundle.hasOpk ? QByteArray::fromBase64(bundle.opkPublicKey.toLatin1()) : QByteArray(),
+        bundle.opkKeyId,
+        timestampMs);
     QByteArray signature = ctx.services.identity.sign(payload);
 
     QJsonObject spkOut;
@@ -404,6 +416,7 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
 
 void DMHandler::handleDmMailboxPrefUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+    if (!quietWriteBudget(ctx, client)) return;
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) return;
@@ -451,6 +464,11 @@ void DMHandler::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
 {
     // Same as the message path: every session the recipient has open.
     const bool delivered = deliverToSessions(ctx, toUserId, liveMagic, relayPayload);
+
+    // An edit is a message: held only for someone who has the mailbox on,
+    // like the message it changes. Nothing waits for one who has it off.
+    if (!delivered && kind == QLatin1String("EDIT") && !ctx.userDatabase.getDmMailboxPreference(toUserId)) return;
+
     if (!delivered && !ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload)) {
         qWarning() << "Could not hold a DM" << kind << "for" << toUserId << "from" << fromUserId;
     }

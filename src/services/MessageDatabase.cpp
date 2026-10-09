@@ -1031,7 +1031,7 @@ MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, 
 }
 
 MessageDatabase::ReactionResult MessageDatabase::setReaction(const QString& messageId, const QString& key, uint64_t userId,
-                                                             bool on, int maxKinds, QString* channelId) {
+                                                             bool on, int maxKinds, int maxOwn, QString* channelId) {
     int64_t msgId = 0;
     if (!parseId(messageId, msgId) || key.isEmpty() || userId == 0) return ReactionResult::NotFound;
     const std::string k = key.toStdString();
@@ -1066,6 +1066,20 @@ MessageDatabase::ReactionResult MessageDatabase::setReaction(const QString& mess
             return ReactionResult::Done;
         }
 
+        // So many of one person's at most, leaving room for everyone else's.
+        int own = 0;
+        if (auto list = found->view()["reactions"]; list && list.type() == bsoncxx::type::k_array) {
+            for (const auto& r : list.get_array().value) {
+                if (r.type() != bsoncxx::type::k_document) continue;
+                const auto reaction = r.get_document().value;
+                if (getStr(reaction, "k").toStdString() == k) continue;
+                if (const auto users = reaction["u"]; users && users.type() == bsoncxx::type::k_array)
+                    for (const auto& u : users.get_array().value)
+                        if (u.type() == bsoncxx::type::k_int64 && static_cast<uint64_t>(u.get_int64().value) == userId) ++own;
+            }
+        }
+        if (own >= maxOwn) return ReactionResult::OwnFull;
+
         // Joining a reaction that is there; each update is atomic, and a race
         // to start the same one is settled by trying to join it again.
         auto join = [&]() -> std::optional<ReactionResult> {
@@ -1089,6 +1103,25 @@ MessageDatabase::ReactionResult MessageDatabase::setReaction(const QString& mess
         if (result && result->modified_count() > 0) return ReactionResult::Done;
         if (auto joined = join()) return *joined;
         return ReactionResult::Full;
+    });
+}
+
+MessageDatabase::ReactionResult MessageDatabase::clearReaction(const QString& messageId, const QString& key, QString* channelId) {
+    int64_t msgId = 0;
+    if (!parseId(messageId, msgId) || key.isEmpty()) return ReactionResult::NotFound;
+    const std::string k = key.toStdString();
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> ReactionResult {
+        const auto filter = make_document(kvp("_id", asB64(static_cast<uint64_t>(msgId))),
+                                          kvp("channelId", make_document(kvp("$exists", true))),
+                                          kvp("deleted", make_document(kvp("$ne", true))));
+        const auto found = coll.find_one(filter.view());
+        if (!found) return ReactionResult::NotFound;
+        if (channelId) *channelId = getStr(found->view(), "channelId");
+
+        auto result = coll.update_one(filter.view(),
+            make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("k", k)))))).view());
+        return result && result->modified_count() > 0 ? ReactionResult::Done : ReactionResult::Unchanged;
     });
 }
 
@@ -2679,6 +2712,51 @@ void MessageDatabase::anonymizeDocs(uint64_t userId, uint64_t anonymousId) {
         db["doc_versions"].update_many(make_document(kvp("editedBy", asB64(userId))).view(),
                                        make_document(kvp("$set", make_document(kvp("editedBy", asB64(anonymousId))))).view());
     });
+}
+
+void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
+    if (userId == 0) return;
+
+    const auto renamed = [&](const std::string& field) {
+        return std::make_pair(make_document(kvp(field, asB64(userId))),
+                              make_document(kvp("$set", make_document(kvp(field, asB64(anonymousId))))));
+    };
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        const auto pinned = renamed("pinnedBy");
+        db[collName()].update_many(pinned.first.view(), pinned.second.view());
+
+        const auto started = renamed("createdBy");
+        db["threads"].update_many(started.first.view(), started.second.view());
+        db["threads"].update_many(make_document(kvp("followers", asB64(userId))).view(),
+                                  make_document(kvp("$pull", make_document(kvp("followers", asB64(userId))))).view());
+
+        const auto solved = renamed("solvedBy");
+        db["forum_posts"].update_many(solved.first.view(), solved.second.view());
+
+        const auto rulesBy = renamed("updatedBy");
+        db["rules"].update_many(rulesBy.first.view(), rulesBy.second.view());
+    });
+
+    // The rules' history is kept as one piece of text: read, changed and put back.
+    if (auto r = rules()) {
+        bool changed = false;
+        const QString who = QString::number(userId);
+        for (qsizetype i = 0; i < r->history.size(); ++i) {
+            QJsonObject entry = r->history.at(i).toObject();
+            if (entry.value("by").toString() != who) continue;
+            entry["by"] = QString::number(anonymousId);
+            r->history[i] = entry;
+            changed = true;
+        }
+
+        if (changed) {
+            withCollection(*pool_, dbName(), "rules", [&](auto coll) {
+                coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
+                    kvp("history", QJsonDocument(r->history).toJson(QJsonDocument::Compact).toStdString())))).view());
+            });
+        }
+    }
 }
 
 // --- Lists ---

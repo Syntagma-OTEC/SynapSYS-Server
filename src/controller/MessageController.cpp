@@ -107,7 +107,12 @@ void MessageController::refreshChannelCache() {
         treeKnown_ = false;
     }
 
+    // Read and installed under one lock: two reloads on two workers would
+    // otherwise be able to install in the wrong order, and a channel moved
+    // out of a category would keep that category's audience.
+    std::lock_guard<std::mutex> refresh(channelRefreshMutex_);
     QHash<uint64_t, services::MessageDatabase::ChannelPlace> fresh = msgDb.channelPlaces();
+
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     channels_ = std::move(fresh);
     channelsGeneration_.fetch_add(1, std::memory_order_release);
@@ -1004,6 +1009,8 @@ uint64_t MessageController::parentOf(uint64_t channelId) {
 
 services::MessageDatabase::ThreadStart MessageController::createThread(uint64_t channelId, const QString& name,
                                                                        uint64_t starterMessageId, uint64_t by, model::Thread* made) {
+    // Written and entered as one step against reloads; see channelRefreshMutex_.
+    std::lock_guard<std::mutex> refresh(channelRefreshMutex_);
     const auto started = msgDb.createThread(channelId, name, starterMessageId, by, made);
     if (started == services::MessageDatabase::ThreadStart::Done) {
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
@@ -1014,10 +1021,13 @@ services::MessageDatabase::ThreadStart MessageController::createThread(uint64_t 
 }
 
 std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
-    const auto gone = msgDb.deleteThread(id);
-    if (!gone) return gone;
-
+    std::optional<model::Thread> gone;
     {
+        // Removed and forgotten as one step against reloads; see channelRefreshMutex_.
+        std::lock_guard<std::mutex> refresh(channelRefreshMutex_);
+        gone = msgDb.deleteThread(id);
+        if (!gone) return gone;
+
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
         channels_.remove(id);
     }
@@ -1068,6 +1078,9 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
 
     // Pages are everyone's work and stay; they no longer say who wrote them.
     if (removeMetadata) msgDb.anonymizeDocs(userId, anonymous);
+
+    // Nor who pinned, started, followed, solved or changed the rules.
+    if (removeMetadata) msgDb.anonymizeMetadata(userId, anonymous);
 
     // Nothing in a list is theirs to do any more; with their metadata, nothing names them or counts their votes.
     msgDb.anonymizeLists(userId, anonymous, removeMetadata);
@@ -1153,11 +1166,25 @@ void MessageController::broadcastBulkDelete(const QJsonObject& payload) {
 }
 
 void MessageController::broadcastBulkMove(const QJsonObject& payload) {
-    // Both ends of the move: whoever sees either channel has history to reload.
+    // Both ends of the move: whoever sees either channel has history to
+    // reload. Each is told only the ends they see: moving messages into a
+    // hidden channel does not name it to the readers of the other.
     const uint64_t from = payload["sourceChannelId"].toString().toULongLong();
     const uint64_t to   = payload["targetChannelId"].toString().toULongLong();
+
+    QJsonObject onlyFrom = payload;
+    onlyFrom.remove(QStringLiteral("targetChannelId"));
+    QJsonObject onlyTo = payload;
+    onlyTo.remove(QStringLiteral("sourceChannelId"));
+
     broadcastWhere(payload, MAGIC_MSG_BULK_MOVE_BROADCAST, [this, from, to](uint64_t userId) {
-        return canView(userId, from) || canView(userId, to);
+        return canView(userId, from) && canView(userId, to);
+    });
+    broadcastWhere(onlyFrom, MAGIC_MSG_BULK_MOVE_BROADCAST, [this, from, to](uint64_t userId) {
+        return canView(userId, from) && !canView(userId, to);
+    });
+    broadcastWhere(onlyTo, MAGIC_MSG_BULK_MOVE_BROADCAST, [this, from, to](uint64_t userId) {
+        return !canView(userId, from) && canView(userId, to);
     });
 }
 
@@ -1695,7 +1722,8 @@ MessageController::DocsResult MessageController::moveDocPage(uint64_t pageId, ui
     return DocsResult::Done;
 }
 
-MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, int* removed) {
+MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, int* removed, std::optional<uint64_t> onlyBy,
+                                                               bool* others, uint64_t actor) {
     std::unique_lock<std::mutex> lock(docsMutex_);
 
     const uint64_t channelId = msgDb.docPageChannel(pageId);
@@ -1703,6 +1731,16 @@ MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, 
 
     const DocTree tree(msgDb.docPages(channelId));
     const std::vector<uint64_t> gone = tree.subtree(pageId);
+
+    // Whose work goes with it, worked out under the same lock as the delete:
+    // a page moved in meanwhile is counted.
+    bool someoneElses = false;
+    for (uint64_t id : gone) {
+        const uint64_t by = tree.pages.value(id).createdBy;
+        if (onlyBy && by != *onlyBy) return DocsResult::NotOwned;
+        someoneElses = someoneElses || by != actor;
+    }
+    if (others) *others = someoneElses;
 
     msgDb.removeDocPages(gone);
     attachmentDb.removeForMessages(QVector<uint64_t>(gone.begin(), gone.end()));
@@ -1904,16 +1942,18 @@ MessageController::ListResult MessageController::checkListItem(uint64_t id, int 
     return ListResult::Done;
 }
 
-MessageController::ListResult MessageController::voteListItem(uint64_t id, uint64_t userId, bool on) {
+MessageController::ListResult MessageController::voteListItem(uint64_t id, uint64_t userId, bool on, int* count) {
     const auto item = msgDb.listItem(id, false);
     if (!item) return ListResult::NotFound;
 
     const auto votes = msgDb.setListVote(id, userId, on);
     if (!votes) return ListResult::NotFound;
     const uint64_t channelId = item->channelId;
+    if (count) *count = *votes;
 
-    broadcastList(channelId, QStringLiteral("vote"), QJsonObject{ {"itemId", QString::number(id)}, {"votes", *votes},
-                                                                  {"userId", QString::number(userId)}, {"on", on} });
+    // The count, not who: whether each reader voted is theirs to know, and
+    // the voter learns theirs from the answer.
+    broadcastList(channelId, QStringLiteral("vote"), QJsonObject{ {"itemId", QString::number(id)}, {"votes", *votes} });
     return ListResult::Done;
 }
 

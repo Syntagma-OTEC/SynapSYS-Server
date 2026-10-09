@@ -58,7 +58,18 @@ namespace synapsys::services {
 
         RateLimiter(RateLimiter&& other) noexcept
             : maxAttempts_(other.maxAttempts_), windowSeconds_(other.windowSeconds_), lockoutSeconds_(other.lockoutSeconds_),
-              maxEntries_(other.maxEntries_), refilling_(other.refilling_) {}
+              maxEntries_(other.maxEntries_), refilling_(other.refilling_), maxLockoutSeconds_(other.maxLockoutSeconds_) {}
+
+        /**
+         * @brief Makes each lockout twice the one before, up to @p maxLockoutSeconds.
+         *
+         * For guessing that never stops: without it, a key yields a guess
+         * every lockout for ever. The count is forgotten a day after the
+         * last lockout, or at a success. Call before the limiter is shared.
+         */
+        void escalateUpTo(int maxLockoutSeconds) {
+            maxLockoutSeconds_ = std::max(lockoutSeconds_, maxLockoutSeconds);
+        }
 
         /**
          * @return true if `key` is currently allowed to attempt (not locked out).
@@ -123,7 +134,10 @@ namespace synapsys::services {
             entry.failureCount++;
 
             if (entry.failureCount >= maxAttempts_) {
-                entry.lockedUntil = now.addSecs(lockoutSeconds_);
+                const qint64 doubled = static_cast<qint64>(lockoutSeconds_) << std::min(entry.lockouts, 20);
+                entry.lockedUntil = now.addSecs(std::min<qint64>(doubled, maxLockoutSeconds_));
+                ++entry.lockouts;
+                entry.lastLockout = now;
             }
         }
 
@@ -189,7 +203,12 @@ namespace synapsys::services {
             quint64   seq = 0;      ///< When it last failed, as a position in order_.
             double    tokens = 0;   ///< A budget's requests left; see refilling().
             qint64    refilled = 0; ///< When they were last counted, in steady milliseconds; 0 before the first.
+            int       lockouts = 0; ///< Lockouts in a row, for escalateUpTo().
+            QDateTime lastLockout;
         };
+
+        /** @brief How long after its last lockout a key's count of them is forgotten. */
+        static constexpr qint64 kForgetLockoutsAfterSeconds = 24 * 60 * 60;
 
         /** @return Milliseconds on a clock that only goes forward. */
         static qint64 steadyMs() {
@@ -251,7 +270,11 @@ namespace synapsys::services {
             bool lockExpired = !it->lockedUntil.isValid() || now >= it->lockedUntil;
             bool windowExpired = !it->windowStart.isValid() || it->windowStart.secsTo(now) > windowSeconds_;
 
-            if (lockExpired && windowExpired) {
+            // An escalating count is kept for a while after the lockout itself is over.
+            const bool remembered = maxLockoutSeconds_ > lockoutSeconds_ && it->lockouts > 0
+                                    && it->lastLockout.secsTo(now) < kForgetLockoutsAfterSeconds;
+
+            if (lockExpired && windowExpired && !remembered) {
                 eraseLocked(it);
             }
         }
@@ -265,6 +288,9 @@ namespace synapsys::services {
 
         /** @brief A refilling budget rather than a failure counter; see refilling(). */
         bool refilling_ = false;
+
+        /** @brief The longest lockout escalateUpTo() lets one grow to; lockoutSeconds_ for none. */
+        int maxLockoutSeconds_ = lockoutSeconds_;
 
         QHash<QString, Entry> entries_;
 

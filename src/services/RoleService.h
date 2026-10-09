@@ -191,9 +191,12 @@ namespace synapsys::services {
          * Position is not changed here.
          *
          * @param def The role with its new values; matched by id.
-         * @return Empty, or ROLE_NOT_FOUND, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, BUILTIN, SERVER_ERROR.
+         * @param expected The role as the caller read it and checked the
+         *        change against; refused when its permissions or position
+         *        have moved on since. Nothing for no check.
+         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, BUILTIN, SERVER_ERROR.
          */
-        QString updateRole(const model::RoleDef& def);
+        QString updateRole(const model::RoleDef& def, const model::RoleDef* expected = nullptr);
 
         /**
          * @brief Deletes a role and every assignment and overwrite of it.
@@ -227,17 +230,20 @@ namespace synapsys::services {
          * @brief Gives a user a role.
          * @param userId The account.
          * @param roleId The role; never the owner role, @everyone or a divider.
-         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, DIVIDER, SERVER_ERROR. Already held is not an error.
+         * @param checkedAt generation() when the caller checked it might; refused
+         *        when anything has changed since. Nothing for no check.
+         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, BUILTIN, DIVIDER, SERVER_ERROR. Already held is not an error.
          */
-        QString assign(uint64_t userId, quint64 roleId);
+        QString assign(uint64_t userId, quint64 roleId, std::optional<uint64_t> checkedAt = std::nullopt);
 
         /**
          * @brief Takes a role away from a user.
          * @param userId The account.
          * @param roleId The role; never the owner role, @everyone or a divider.
-         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, DIVIDER, SERVER_ERROR. Not held is not an error.
+         * @param checkedAt As for assign().
+         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, BUILTIN, DIVIDER, SERVER_ERROR. Not held is not an error.
          */
-        QString unassign(uint64_t userId, quint64 roleId);
+        QString unassign(uint64_t userId, quint64 roleId, std::optional<uint64_t> checkedAt = std::nullopt);
 
         /**
          * @brief Makes an account the owner, taking it from whoever had it.
@@ -291,6 +297,12 @@ namespace synapsys::services {
          * role. Caller holds the write lock.
          */
         QString renumberLocked();
+
+        /**
+         * @brief Whether a role other than @p exceptId is called @p name, or something that passes for it.
+         * Caller holds the write lock.
+         */
+        bool nameTakenBy(quint64 exceptId, const QString& name) const;
 
         /**
          * @brief Key for the overwrite map: the id, and one bit for a category.

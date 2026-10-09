@@ -407,6 +407,39 @@ namespace synapsys::controller {
     QJsonArray rolesAllowedIn(ServerContext& ctx, uint64_t channel, model::Permission wanted);
 
     /**
+     * @brief Whether an actor may make a role's overwrites take effect, or stop taking it, for someone.
+     *
+     * Giving a role hands on what its overwrites allow; taking it away, or
+     * deleting it, lifts what they deny. Either is the change setting those
+     * overwrites by hand would be, so each is bounded the same way: by what
+     * the actor holds where the overwrite lands.
+     *
+     * @param ctx The server.
+     * @param actorId Who gives, takes or deletes the role.
+     * @param roleId The role.
+     * @param giving true to check the allowed bits, false the denied ones.
+     * @return Whether every overwrite of the role passes.
+     */
+    bool mayApplyOverwritesOf(ServerContext& ctx, uint64_t actorId, quint64 roleId, bool giving);
+
+    /**
+     * @brief Whether a moderator may act on something by its author.
+     *
+     * Their own always. Someone else's only when they outrank its author,
+     * the rule every other moderation action follows; an author whose
+     * account is gone has nobody left to outrank.
+     */
+    bool mayModerateAuthor(ServerContext& ctx, uint64_t actorId, uint64_t authorId);
+
+    /**
+     * @return The channel a thread belongs to, or @p channelId itself for a channel.
+     *
+     * What the audit log records: a thread's id would outlive the thread, and
+     * a reader could no longer be told whether its channel is one they see.
+     */
+    uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId);
+
+    /**
      * @return What deleting someone else's message of @p kind takes: an announcement's,
      *         a forum post's or a media item's kind's Manage permission; Manage Messages for any other.
      */

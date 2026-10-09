@@ -137,11 +137,11 @@ needs Manage Channels only.
 ### What is stored on your own device
 
 Under your user data directory, sealed at rest with XSalsa20-Poly1305 under a
-random 32-byte master key:
+random 32-byte master key, except where the table says otherwise:
 
 | File | Contents |
 |---|---|
-| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id (once from your password, once per unused backup code), and which server the account is on |
+| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id (once from your password, at the moderate setting, and once per unused backup code), wrapped once more under a random device key while the login is remembered, and which server the account is on |
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
@@ -149,28 +149,64 @@ random 32-byte master key:
 | `dm_history_<accountId>_<peer>.json` | Message history while history is on, when it was switched on or off, and which messages are pinned |
 | `dm_unread_<accountId>.json` | How many messages each conversation has waiting |
 | `known_servers.json` | Pinned server identity keys (not secret) |
+| `known_accounts.json` | Which account id each user you logged in as had on each server, by user id and by name (not secret) |
 | `saved_servers.json` | Saved connections (not secret) |
 | `read_state_<accountId>.json` | Where you stopped reading in each channel (not sealed) |
 | `wallpaper.jpg` | Your wallpaper, re-encoded when you chose it (not secret, not sealed) |
-| `profilePictureCache.cch` | Which avatar each name in your message history had, for showing history offline (not secret, not sealed) |
+| `gifs/<accountId>/` | Your favourite GIFs and their list |
+| `attachments/files/`, `attachments/cache/` | Channel files and pictures you opened, kept as the sealed blobs the server holds; each opens only under the key its message carries (sealed per file, not under the master key) |
+| `attachments/dm/<accountId>/` | Files and pictures of your direct messages, kept the same way; their keys are in the sealed DM history |
+| `attachments/ephemeral/`, `attachments/outgoing/` | Files of ephemeral conversations, kept for one login only, and sealed files on their way out, emptied at every start (sealed per file) |
+| `avatars/` | Avatars, banners, emoji and stickers of the servers you use, named by the hash of their contents (not secret, not sealed) |
+| `profilePictures/<server>.cch` | Which avatar each username in your message history had, one file per server, for showing history offline (not secret, not sealed) |
+| `themes/` | Themes you added (not secret, not sealed) |
+
+Settings are kept apart from these, by Qt's settings store: on Linux a file
+under your configuration directory, on macOS a property list, on Windows the
+registry under HKEY_CURRENT_USER. They hold the theme and language, whether
+link previews and notifications are on, the folders you last saved to and
+attached from, the player's volume, and which channel was last open on each
+server. Nothing else in them is secret, and they are not sealed. On Windows
+the remembered login is kept there too, sealed by the system (DPAPI) so that
+only your Windows account on this machine can open it.
 
 What you have written but not sent is kept for each channel and conversation
 in memory only, until you log out, and is never written to disk.
 
 A remembered login is kept in your operating system's credential store, not in
 these files: the resume token that logs this device back in (see
-[Your password](#your-password)) and the secret that opens the vault without
-the password. Whoever can read that store can use the account from it until
-the token is used up or ended, so leave "remember me" unticked on a machine
-you share.
+[Your password](#your-password)) and a random device key, made when you tick
+"remember me", that opens a wrap of the vault's own. Nothing derived from your
+password is kept, so the store holds nothing to guess the password from.
+Whoever can read that store can use the account and open its direct messages
+on this device until the token is used up or ended, so leave "remember me"
+unticked on a machine you share. Forgetting the login, or the server ending
+it, removes the device wrap; a device key that no longer opens the vault signs
+you out and asks for the password once.
 
 The indirection matters: the password wraps the master key, and the master key
-seals everything else. Changing your password rewrites only the vault file.
+seals everything else. Changing your password rewrites only the password's
+wrap; a remembered login keeps working. The password's wrap stores the Argon2id
+setting it was made with, so the setting can be raised later; a wrap from an
+older version is made again under today's setting at the next login with the
+password.
 
 The account id in these names is the server's to choose. A vault records the
 server it belongs to, by its identity key, when it is made, and is
 opened, set aside or deleted only for that server: a server cannot reach the
 direct messages this device keeps for an account on another.
+
+Nor can a server quietly make you somebody else. The device remembers which
+account id each user had on each server the first time it logged in as them,
+and refuses a login where the server now names another one: that would start
+a fresh vault, a new DM identity and an empty list of verified contacts, and
+any key the server then handed out for a peer would look like a first contact.
+Only removing the server from the list, or clearing its trust, forgets what was
+remembered for it. Whenever a vault does not open and is set aside, and a new
+DM identity is made, the app says so, rather than leaving it to the log.
+
+The client keeps itself out of core files in release builds, and runs once per
+user at a time, so two copies never write the same files.
 
 ### The two recovery paths do different things, on purpose
 
@@ -196,7 +232,24 @@ seed-phrase recovery the client deletes the vault and every DM file for that
 account, and a new DM identity is generated at next login. Your peers will see a
 changed fingerprint.
 
+**Either one spends the other.** A recovery of either kind leaves the account
+with no seed phrase and no backup codes on the server. The next login with the
+password makes a new set of both and shows it once, saying that the old ones no
+longer work.
+
 Use a backup code if you have one. Use the seed phrase when you do not.
+
+**Either recovery ends the old ones.** Whoever forced a recovery may have set
+up a seed phrase or backup codes of their own first, so a recovery voids the
+account's seed phrase and every backup code it had. At the next login with the
+new password, the app makes a new phrase and new codes and shows them once;
+until then, the account has no way back in but its password.
+
+**Formulas** in messages are LaTeX from whoever wrote them, laid out on your
+device by MicroTeX; nothing is fetched to draw them. Commands that would
+define macros, change settings for every other formula, or read files are
+refused before the parser sees them, as are formulas past a length, nesting
+or size limit; a refused formula shows as the code it was written as.
 
 **Link previews** are fetched by the sender's client when a link is pasted,
 and travel inside the message: title, description and a picture, the picture as
@@ -205,9 +258,20 @@ cannot be used to learn who read a message, and in a DM the preview is as
 end-to-end encrypted as the rest. The site does see the sender's address,
 which is the one person who chose to share it; previews are never fetched in
 ephemeral conversations, or for local and non-https addresses, and can be
-turned off under Chat → Link previews. A preview is only the sender's word
-for what the page is, so the card shows the link's real host and opening it
-asks first.
+turned off under Chat → Link previews, which covers links added to a media
+channel too. Before the site is asked, its name has to be a public one and
+every address it resolves to a public address, and so for each redirect and
+for the picture; the connection then makes a lookup of its own, so a name
+that gives a public answer to the first and a local one to the second is not
+caught. A preview is only the sender's word for what the page is, so the card
+shows the link's real host first, in ASCII, is shown only for a link the
+message itself carries, and opening it asks first.
+
+**Template import** by code asks the service the template was made with for
+it, from your own computer, when you import one that way: that service sees
+your address and the code, and nothing else. The SynapSYS server is not
+involved. Pasting the template's JSON or opening it from a file contacts
+nobody.
 
 **Files and videos** are encrypted on your device like images, each under a
 key of its own that only the message carries, and sealed in 64 KiB segments,
@@ -344,12 +408,13 @@ request, name them by username, which nobody else can take.
 | What | How long | What for |
 |---|---|---|
 | A direct message sent while you were offline: the ciphertext, sender, recipient, time sent, and the ratchet header needed to decrypt it | Until your client next connects and collects it, then deleted. It does not otherwise expire | Delivering it when you are back. At most 1,000 wait per account |
-| Conversation requests, acceptances, declines, edits, deletions and endings sent while you were offline | Until delivered. A new request from the same person replaces the old one | The same |
-| A direct-message attachment: the encrypted file, who sent it, who may fetch it, and its size | Until the recipient has fetched it, or 30 days if they never do | The same. The server has no key for it |
+| Conversation requests, acceptances, declines, edits, deletions and endings sent while you were offline | Until delivered. A new request from the same person replaces the old one | The same. At most 2,000 or 32 MB wait per account, and at most 200 edits from any one person |
+| A direct-message attachment: the encrypted file, who sent it, who may fetch it, and its size | Until the recipient has fetched it, or 30 days if they never do | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
 | An upload that never made it into a message | One hour | Files are uploaded before the message that carries them is sent |
 
 With mailbox delivery turned off, no direct message waits for you: one sent
-while you are offline is refused, and the sender is told. Ephemeral
+while you are offline is refused, and the sender is told, and an edit to one
+is not held either. Ephemeral
 conversations use the mailbox like any other; ephemeral means your client
 never writes them to disk, and a waiting message is ciphertext either way.
 
@@ -358,10 +423,12 @@ never writes them to disk, and a waiting message is ciphertext either way.
 Gone when you disconnect or, at the latest, when the server restarts. None of
 it is written to disk or to the log.
 
-- **Your IP address.** It is used to cap connections per address and to slow
-  down guessing at passwords, invite codes and recovery. Attempts are
-  counted per address and per username, and a lockout lasts until it runs out
-  or the server restarts.
+- **Your IP address.** It is used to cap connections per address, how fast
+  one address may open them and how many password logins it may make, and to
+  slow down guessing at passwords, invite codes and recovery. Attempts are
+  counted per address and per username; each lockout of a username is twice
+  as long as the one before, up to an hour, and the count is forgotten a day
+  after the last. A lockout lasts until it runs out or the server restarts.
 - **Presence and typing.** Who is online, idle or not to be disturbed is shown
   to every account, and who is typing to everyone who has that channel open and
   may see it. For that, each session tells the server which channel it has
@@ -401,6 +468,8 @@ far back it reaches depends on how busy the server is. It records:
 - each login, by username;
 - moderation actions, role changes and new invite codes, with who made them;
 - that an account deleted itself, without naming it;
+- each console command the operator types, by its name only: its arguments,
+  which can be names and addresses, are shown on the console and not kept;
 - errors, which can name the account ids involved, such as the two sides of
   a direct message that could not be held.
 
@@ -419,9 +488,9 @@ rotated away.
   what you wrote:
 
   | Delete my messages | Delete my metadata | Your channel messages |
-      |---|---|---|
+    |---|---|---|
   | no | no | Stay under your account's id, shown as Deleted User |
-  | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go |
+  | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go, and nothing else names you either: who pinned a message, started or followed a thread, marked a forum answer or changed the rules |
   | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time |
   | yes | yes | Go entirely, markers included |
 
@@ -478,7 +547,9 @@ before it is used up. A used-up token presented again ends the device's whole
 chain of tokens and every session it opened: either the device or someone
 holding a copy used it, and the server cannot tell which. The server keeps
 only digests of the tokens. Changing the password ends every other device's
-chain; a recovery, a kick, a ban or deleting the account ends all of them. A
+chain; a recovery, a kick, a ban or deleting the account ends all of them.
+Disconnecting a login that is not remembered ends its chain on the server
+too, so a token copied from that device is worth nothing afterwards. A
 device is asked for the password again after 30 days unused (RESUME_DAYS) and
 90 days after it was last typed in any case.
 
@@ -547,6 +618,17 @@ an empty vault - there is no cross-device sync of DM history.
 sends every account's name to every other account, and writes names to its log
 at login. The encryption is for the database's copies, not a way to be
 anonymous on a server.
+
+**A console password reset trusts the old password.** `/forcepw` makes an
+account choose a new password at its next login, which takes the old one. If
+the old password is what was stolen, whoever stole it chooses the new one:
+reset such an account by recovery instead, or delete and recreate it.
+
+**Many addresses can still crowd out logins.** Each address may open only so
+many connections, so fast, and try only so many passwords, and every password
+check waits its turn. Someone with hundreds of addresses can still keep those
+turns busy for a while, making logins slow or busy; logged-in members and
+remembered logins, which check no password, are not held up.
 
 **Metadata is not protected.** Encryption hides what is said, not who says it
 to whom. The server knows every account, who has a direct conversation with

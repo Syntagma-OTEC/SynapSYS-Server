@@ -685,6 +685,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_SERVER_INFO_REQUEST:    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);                    break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
         case MAGIC_ACCOUNT_DELETE:         if (!handleAccountDeleteCommand(messageStr)) return false;                           break;
+        case MAGIC_LOGOUT:                 return handleLogoutCommand();
         case MAGIC_CHAT_SEND:              chat_.handleChat(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
@@ -817,12 +818,19 @@ void ClientController::handleLoginCommand(const std::string& messageStr, bool re
     // tree and what follows it from the same handler, which is more than the
     // pre-login cap allows. So the attempt runs under the logged-in one, and
     // is put back if it fails, when all that was sent is a short refusal.
+    // Put back however the attempt ends, a throw included: otherwise a login
+    // that failed by exception would leave the connection with a logged-in
+    // connection's room to fill.
+    struct PutBack {
+        ClientController& controller;
+        ~PutBack() { controller.outbound_->setLoggedIn(controller.loggedIn_.load(std::memory_order_relaxed)); }
+    } putBack{ *this };
+
     outbound_->setLoggedIn(true);
     const bool loggedIn = resume ? auth_.handleResume(messageStr, socket, peerIp, client, secureLayer.get())
                                  : auth_.handleLogin(messageStr, socket, peerIp, client, secureLayer.get());
 
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
-    outbound_->setLoggedIn(loggedIn_.load(std::memory_order_relaxed));
 
     if (loggedIn && presenceController) {
         presenceController->userConnected(client.user, socket);
@@ -933,6 +941,16 @@ bool ClientController::handleAccountDeleteCommand(const std::string& messageStr)
     // gone, and every limit on it was that account's. The answer goes first.
     loggedIn_.store(false, std::memory_order_relaxed);
     if (outbound_) outbound_->drain(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
+    return false;
+}
+
+bool ClientController::handleLogoutCommand() {
+    if (client.user.userId() == 0) return false;
+
+    // Only this connection's thread writes it, so it reads without the lock.
+    if (!client.resumeChain.isEmpty()) context.userDatabase.endResumeChain(client.resumeChain);
+
+    loggedIn_.store(false, std::memory_order_relaxed);
     return false;
 }
 

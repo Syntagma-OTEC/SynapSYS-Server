@@ -8,6 +8,7 @@
 
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -59,22 +60,59 @@ namespace {
         struct stat st{};
         // A missing file is reported by the load that follows.
         if (::stat(path, &st) != 0) return true;
-        if ((st.st_mode & (S_IRWXG | S_IRWXO)) == 0) return true;
+
+        // Not only unreadable by others: this user's own, and in a directory
+        // nobody else can write to, where another user could have put one of
+        // their own, with their seed and their database, in its place.
+        struct stat here{};
+        const bool othersRead = (st.st_mode & (S_IRWXG | S_IRWXO)) != 0;
+        const bool notOurs = st.st_uid != ::geteuid();
+        const bool sharedDir = ::stat(".", &here) == 0 && (here.st_mode & (S_IWGRP | S_IWOTH)) != 0;
+        if (!othersRead && !notOurs && !sharedDir) return true;
+
+        const char* why = othersRead ? "is readable by other users"
+                        : notOurs    ? "belongs to another user"
+                                     : "is in a directory other users can write to";
 
         const char* allow = std::getenv("SYNAPSYS_ALLOW_SHARED_ENV");
         if (allow && std::strcmp(allow, "1") == 0) {
-            std::cerr << "WARNING: " << path << " is readable by other users (mode "
+            std::cerr << "WARNING: " << path << " " << why << " (mode "
                       << std::oct << (st.st_mode & 0777) << std::dec
                       << "), and it holds the server's secrets. Starting anyway, "
                          "because SYNAPSYS_ALLOW_SHARED_ENV=1.\n";
             return true;
         }
 
-        std::cerr << "FATAL: " << path << " is readable by other users (mode "
+        std::cerr << "FATAL: " << path << " " << why << " (mode "
                   << std::oct << (st.st_mode & 0777) << std::dec
                   << "), and it holds the identity seed, the data key and the database passwords.\n"
-                     "       Run: chmod 600 " << path << "\n"
+                     "       Keep it as this user's own, mode 600, in a directory only this user can write to:\n"
+                     "       chmod 600 " << path << "\n"
                      "       (or set SYNAPSYS_ALLOW_SHARED_ENV=1 in the environment if access is controlled otherwise)\n";
+        return false;
+    }
+
+    /**
+     * @brief Refuses to run as root.
+     *
+     * The server parses what anyone sends it, pictures included; whatever
+     * goes wrong in that should not have the whole machine to go wrong in.
+     * SYNAPSYS_ALLOW_ROOT=1 in the environment starts it anyway, for a
+     * container that is itself the boundary.
+     *
+     * @return false if the server should not start.
+     */
+    bool notRoot() {
+        if (::geteuid() != 0) return true;
+
+        const char* allow = std::getenv("SYNAPSYS_ALLOW_ROOT");
+        if (allow && std::strcmp(allow, "1") == 0) {
+            std::cerr << "WARNING: running as root, because SYNAPSYS_ALLOW_ROOT=1.\n";
+            return true;
+        }
+
+        std::cerr << "FATAL: the server will not run as root. Run it as a user of its own;\n"
+                     "       BUILD.md has an example service file. (SYNAPSYS_ALLOW_ROOT=1 starts it anyway.)\n";
         return false;
     }
 }
@@ -82,6 +120,10 @@ namespace {
 int main(int argc, char* argv[]) {
     // First, before anything secret is in memory.
     disableCoreDumps();
+
+    // Every file the server makes is its own alone, from the moment it
+    // exists: the log, the invite codes, the console's secrets.
+    ::umask(077);
 
     QCoreApplication app(argc, argv);
 
@@ -111,6 +153,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    if (!notRoot()) return 1;
     if (!envFileIsPrivate(".env")) return 1;
 
     if (!dotenv::config.load()) {

@@ -156,7 +156,7 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         // Permissions being added, not ones the role already had.
         if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return refuse("CANNOT_GRANT");
 
-        result = ctx.roles.updateRole(def);
+        result = ctx.roles.updateRole(def, &*existing);
         touched = roleId;
 
         // What changed, each as from and to; nothing at all, no entry.
@@ -178,6 +178,9 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         const auto existing = ctx.roles.role(roleId);
         if (!existing) return refuse("ROLE_NOT_FOUND");
         if (!canManageRole(actorTop, actorOwner, *existing)) return refuse("FORBIDDEN");
+
+        // Its denying overwrites go with it, for everyone who held it.
+        if (!mayApplyOverwritesOf(ctx, actorId, roleId, false)) return refuse("CANNOT_GRANT");
 
         result = ctx.roles.deleteRole(roleId);
         touched = roleId;

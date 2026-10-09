@@ -86,6 +86,7 @@ namespace {
             case DocsResult::Locked:            return "LOCKED";
             case DocsResult::HoldLimit:         return "HOLD_LIMIT";
             case DocsResult::VersionChanged:    return "VERSION_CHANGED";
+            case DocsResult::NotOwned:          return "FORBIDDEN";
         }
         return "INVALID_FORMAT";
     }
@@ -406,13 +407,16 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
     const quint64 perms = page && isDocs(ctx, page->channelId) ? channelPermissions(ctx, userId, QString::number(page->channelId)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
 
-    // Its creator, while they still write here; or whoever manages pages here.
+    // Its creator, while they still write here, when everything inside it is
+    // theirs too; or whoever manages pages here.
     const bool creator = page->info.createdBy == userId && hasPermission(perms, CreatePages);
     const bool moderator = hasPermission(perms, ManagePages);
     if (!creator && !moderator) { fail("FORBIDDEN"); return; }
 
     int removed = 0;
-    const DocsResult result = ctx.messageController.deleteDocPage(pageId, &removed);
+    bool othersWork = false;
+    const std::optional<uint64_t> onlyBy = moderator ? std::nullopt : std::optional<uint64_t>(userId);
+    const DocsResult result = ctx.messageController.deleteDocPage(pageId, &removed, onlyBy, &othersWork, userId);
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_DELETE_RESPONSE, 0, {
@@ -420,7 +424,7 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
     });
 
     // Someone else's work, gone: on the record.
-    if (!creator)
+    if (othersWork)
         recordAudit(ctx, userId, audit::MessagePageDelete, AuditTarget::Channel, page->channelId,
                     { {"name", ctx.messageController.itemName(page->channelId, false)}, {"pages", removed} });
 }

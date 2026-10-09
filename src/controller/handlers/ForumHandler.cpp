@@ -197,6 +197,12 @@ void ForumHandler::handleSolve(const std::string& message, SocketType clientSock
     if (!ctx.messageController.setForumSolution(postId, solutionId, solvedBy)) { fail("POST_NOT_FOUND"); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_FORUM_SOLVE_RESPONSE, 0, {{"status", "success"}, {"postId", QString::number(postId)}});
+
+    // Somebody else's post, settled or reopened by a moderator: on the record.
+    if (post->authorId != actorId)
+        recordAudit(ctx, actorId, audit::MessageForumSolve, AuditTarget::Channel, post->channelId,
+                    { {"name", ctx.messageController.itemName(post->channelId, false)},
+                      {"messageId", QString::number(postId)}, {"solved", !reopen} });
 }
 
 void ForumHandler::handleTags(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -228,6 +234,10 @@ void ForumHandler::handleTags(const std::string& message, SocketType clientSocke
     if (!ctx.messageController.setForumTags(postId, *tags)) { fail("POST_NOT_FOUND"); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_FORUM_TAGS_RESPONSE, 0, {{"status", "success"}, {"postId", QString::number(postId)}});
+
+    if (post->authorId != actorId)
+        recordAudit(ctx, actorId, audit::MessageForumTags, AuditTarget::Channel, post->channelId,
+                    { {"name", ctx.messageController.itemName(post->channelId, false)}, {"messageId", QString::number(postId)} });
 }
 
 void ForumHandler::handleSettingsGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
