@@ -257,6 +257,28 @@ namespace synapsys::controller {
          */
         bool canView(uint64_t userId, uint64_t channelId);
 
+        /**
+         * @brief Which of @p userIds see @p channelId, a thread by its channel.
+         *
+         * From the same cached sets canView() reads, so asking about every
+         * member at once costs a lookup each.
+         */
+        QSet<uint64_t> whoSees(const std::vector<uint64_t>& userIds, uint64_t channelId) { return viewersAmong(userIds, channelId); }
+
+        /**
+         * @brief Who sees a channel, as MAGIC_CHANNEL_VIEWERS_RESPONSE tells it: everyone, or the shorter list.
+         *
+         * Worked out once and kept until the roles, the channels or the
+         * accounts change: after a role change every open client asks at
+         * once, and they share one answer.
+         *
+         * @param channelId A channel or a thread.
+         * @param membersAt UserDatabase::membersGeneration(), read before @p members is.
+         * @param members Every account's id; only called when the answer is not kept.
+         * @return {all: true}, {viewers: [...]} or {hidden: [...]}.
+         */
+        QJsonObject channelViewers(uint64_t channelId, uint64_t membersAt, const std::function<std::vector<uint64_t>()>& members);
+
         /** @return Whether @p userId sees @p channelId and may write in it: View Channel and Send Messages there. */
         bool canSendIn(uint64_t userId, uint64_t channelId);
 
@@ -979,6 +1001,16 @@ namespace synapsys::controller {
          *        older than one already in place. Taken before channelCacheMutex_.
          */
         std::mutex channelRefreshMutex_;
+
+        /** @brief See channelViewers(): an answer and the generations it was worked out at. */
+        struct ViewerAnswer {
+            uint64_t rolesAt = 0;
+            uint64_t channelsAt = 0;
+            uint64_t membersAt = 0;
+            QJsonObject answer;
+        };
+        QHash<uint64_t, ViewerAnswer> viewerAnswers_;
+        std::mutex viewerAnswersMutex_;
 
         /** @brief Moved on, under channelCacheMutex_, with every change to the channels (threads apart) in channels_. */
         std::atomic<uint64_t> channelsGeneration_{0};

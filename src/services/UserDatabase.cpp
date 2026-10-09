@@ -708,6 +708,19 @@ bool UserDatabase::displayNameLooksLikeSomeone(const QString& displayName, uint6
     return false;
 }
 
+uint64_t UserDatabase::membersGeneration() {
+    std::lock_guard<std::mutex> lock(membersMutex_);
+    return membersGeneration_;
+}
+
+std::vector<uint64_t> UserDatabase::memberIds() {
+    const QHash<uint64_t, User> all = members();
+    std::vector<uint64_t> ids;
+    ids.reserve(static_cast<size_t>(all.size()));
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it) ids.push_back(it.key());
+    return ids;
+}
+
 bool UserDatabase::usernameLooksLikeADisplayName(const QString& username, uint64_t exceptUserId) {
     const QString key = utils::lookAlikeKey(username);
     if (key.isEmpty()) return false;

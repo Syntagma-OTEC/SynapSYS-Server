@@ -215,6 +215,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_UPDATE_BIN:              return MAGIC_UPDATE_RESPONSE;
         case MAGIC_CHANNEL_UPDATE:          return MAGIC_CHANNEL_RESPONSE;
         case MAGIC_CHANNEL_UNREAD_QUERY:    return MAGIC_CHANNEL_UNREAD_RESPONSE;
+        case MAGIC_CHANNEL_VIEWERS:         return MAGIC_CHANNEL_VIEWERS_RESPONSE;
         case MAGIC_MSG_LOOKUP:              return MAGIC_MSG_LOOKUP_RESPONSE;
         case MAGIC_RECOVERY_REQUEST:
         case MAGIC_RECOVERY_VERIFY:         return MAGIC_RECOVERY_RESPONSE;
@@ -358,6 +359,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_TYPING_STOP:
         case MAGIC_PRESENCE_SET:
         case MAGIC_VIEWING:
+        case MAGIC_CHANNEL_VIEWERS:
             return 4 * KiB;
 
         // kMaxChatContentLength characters, six bytes each at worst once
@@ -690,6 +692,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CHANNEL_UPDATE:         chat_.handleChannelUpdates(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_CHANNEL_HISTORY:        chat_.handleMessageHistoryRequest(messageStr, socket, secureLayer.get());             break;
         case MAGIC_CHANNEL_UNREAD_QUERY:   chat_.handleChannelUnreadQuery(messageStr, socket, secureLayer.get());                break;
+        case MAGIC_CHANNEL_VIEWERS:        chat_.handleChannelViewers(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_MSG_LOOKUP:             chat_.handleMessageLookup(messageStr, socket, secureLayer.get());                     break;
         case MAGIC_MSG_EDIT:               chat_.handleMessageEdit(messageStr, socket, secureLayer.get());                       break;
         case MAGIC_MSG_DELETE:             chat_.handleMessageDelete(messageStr, socket, secureLayer.get());                     break;

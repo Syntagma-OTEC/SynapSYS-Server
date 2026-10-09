@@ -58,6 +58,15 @@ namespace synapsys::controller {
         void handleChannelUnreadQuery(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
 
         /**
+         * @brief Says who may see a channel, for the member list beside it.
+         *
+         * Only of a channel the asker sees: whoever sees it may know who else
+         * does. Answered with whichever is shorter, those who see it or those
+         * who do not, or that everyone does.
+         */
+        void handleChannelViewers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Returns messages by id, for reply previews whose parent is not loaded.
          *
          * Up to fifty ids; the ones that do not exist come back under "missing".

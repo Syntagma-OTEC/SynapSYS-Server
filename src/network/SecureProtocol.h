@@ -73,6 +73,8 @@
 #define MAGIC_CHANNEL_RESPONSE          0x10050001  // server -> client
 #define MAGIC_CHANNEL_UNREAD_RESPONSE   0x10050002  // server -> client, newest id and the messages after the given one, per channel
 #define MAGIC_CHANNEL_STRUCTURE         0x10050003  // server -> logged-in clients, the channel tree with keys, after it changed
+#define MAGIC_CHANNEL_VIEWERS           0x00050004  // client -> server, {channelId}: who may see a channel the asker sees
+#define MAGIC_CHANNEL_VIEWERS_RESPONSE  0x10050004  // server -> client, {channelId, all: true} or {channelId, viewers: [userId]} or {channelId, hidden: [userId]}
 
 // --- Presence (0x06) -----------------------------------------------------------
 #define MAGIC_USER_LIST_UPDATE          0x10060001  // server -> client, {activeUsers, inactiveUsers}: the whole roster, once per connection

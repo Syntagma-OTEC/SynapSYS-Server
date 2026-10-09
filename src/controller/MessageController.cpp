@@ -814,6 +814,49 @@ void MessageController::broadcastToSome(const QJsonObject& payload, quint32 magi
     }
 }
 
+QJsonObject MessageController::channelViewers(uint64_t channelId, uint64_t membersAt,
+                                              const std::function<std::vector<uint64_t>()>& members) {
+    if (!roles_) return {};
+
+    // Read first, as viewersAmong() does: an answer worked out across a change is not kept.
+    const uint64_t rolesAt = roles_->generation();
+    const uint64_t channelsAt = channelsGeneration_.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> lock(viewerAnswersMutex_);
+        const auto it = viewerAnswers_.constFind(channelId);
+        if (it != viewerAnswers_.constEnd() && it->rolesAt == rolesAt && it->channelsAt == channelsAt && it->membersAt == membersAt)
+            return it->answer;
+    }
+
+    const std::vector<uint64_t> everyone = members();
+    const QSet<uint64_t> seeing = viewersAmong(everyone, channelId);
+
+    // Whichever says it in fewer ids.
+    QJsonObject answer;
+    if (seeing.size() == static_cast<qsizetype>(everyone.size())) {
+        answer["all"] = true;
+    } else if (seeing.size() * 2 <= static_cast<qsizetype>(everyone.size())) {
+        QJsonArray viewers;
+        for (uint64_t id : seeing) viewers.append(QString::number(id));
+        answer["viewers"] = viewers;
+    } else {
+        QJsonArray hidden;
+        for (uint64_t id : everyone)
+            if (!seeing.contains(id)) hidden.append(QString::number(id));
+        answer["hidden"] = hidden;
+    }
+
+    // Kept only if nothing moved meanwhile; the table is one entry per channel
+    // asked about, threads included, and starts over past a bound.
+    static constexpr qsizetype kMaxKept = 4096;
+    std::lock_guard<std::mutex> lock(viewerAnswersMutex_);
+    if (roles_->generation() == rolesAt && channelsGeneration_.load(std::memory_order_acquire) == channelsAt) {
+        if (viewerAnswers_.size() >= kMaxKept) viewerAnswers_.clear();
+        viewerAnswers_.insert(channelId, ViewerAnswer{ rolesAt, channelsAt, membersAt, answer });
+    }
+    return answer;
+}
+
 QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId) {
     QSet<uint64_t> yes;
     if (!roles_) return yes;

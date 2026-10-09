@@ -854,6 +854,12 @@ namespace synapsys::services {
          */
         bool usernameLooksLikeADisplayName(const QString& username, uint64_t exceptUserId);
 
+        /** @return Every account's id, banned ones too: everyone a member list can show. From the cache members() keeps. */
+        std::vector<uint64_t> memberIds();
+
+        /** @return Moved on with every change to any account; what memberIds() was read at is current while it has not. */
+        uint64_t membersGeneration();
+
     private:
         /**
          * @brief Spends one stored backup-code entry, if the account still has it.

@@ -837,6 +837,32 @@ void ChatHandler::handleChannelUnreadQuery(const std::string& message, SocketTyp
     secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_UNREAD_RESPONSE, 0, {{"channels", result}});
 }
 
+void ChatHandler::handleChannelViewers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CHANNEL_VIEWERS_RESPONSE)) return;
+
+    const QString channelId = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object().value("channelId").toString();
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_VIEWERS_RESPONSE, 1, {{"channelId", channelId}, {"error", error}});
+    };
+    if (!isMessageId(channelId)) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CHANNEL_VIEWERS_RESPONSE)) return;
+
+    // One the asker cannot see answers as one that is not there.
+    const uint64_t channel = channelId.toULongLong();
+    if (!ctx.messageController.canView(userId, channel)) { fail("CHANNEL_NOT_FOUND"); return; }
+
+    // Every account the member list can show; one answer per channel, shared
+    // by everyone asking until the roles, the channels or the accounts change.
+    const uint64_t membersAt = ctx.userDatabase.membersGeneration();
+    QJsonObject answer = ctx.messageController.channelViewers(channel, membersAt, [this] { return ctx.userDatabase.memberIds(); });
+    answer["status"] = "success";
+    answer["channelId"] = channelId;
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CHANNEL_VIEWERS_RESPONSE, 0, answer);
+}
+
 void ChatHandler::handleMessageLookup(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_MSG_LOOKUP_RESPONSE)) return;
 
