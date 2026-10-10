@@ -232,6 +232,56 @@ void ReflexHandler::handleAction(const std::string& message, SocketType clientSo
     secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_ACTION_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
 }
 
+void ReflexHandler::handleButton(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_BUTTON_RESPONSE)) return;
+    const QString actor = QString::number(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_BUTTON_RESPONSE)) return;
+
+    // A post and which of its buttons: everything else about it is the server's to know.
+    const QJsonObject obj = parsed(message);
+    const uint64_t messageId = idFrom(obj.value("messageId"));
+    const double button = obj.value("button").toDouble(-1);
+    const auto fail = [&](const QString& error, int retryAfter = 0) {
+        QJsonObject body{ {"error", error}, {"messageId", obj.value("messageId").toString()} };
+        if (retryAfter > 0) body["retryAfterSeconds"] = retryAfter;
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_BUTTON_RESPONSE, 1, body);
+    };
+    if (!ctx.reflexes || messageId == 0 || !obj.value("button").isDouble() || button != static_cast<int>(button) || button < 0
+        || button >= reflex::kMaxButtons) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const ReflexEngine::UseResult used = ctx.reflexes->press(static_cast<uint64_t>(client.user.userId()), messageId, static_cast<int>(button));
+    if (!used.error.isEmpty()) {
+        fail(used.error, used.retryAfterSeconds);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_BUTTON_RESPONSE, 0, {{"status", "success"}, {"messageId", QString::number(messageId)}});
+}
+
+void ReflexHandler::handleForm(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool answered) {
+    const quint32 answer = answered ? MAGIC_REFLEX_FORM_ANSWER_RESPONSE : MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
+    if (!requireLogin(ctx, clientSocket, secureLayer, answer)) return;
+    const QString actor = QString::number(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, answer)) return;
+
+    const QJsonObject obj = parsed(message);
+    const uint64_t runId = idFrom(obj.value("runId"));
+    if (!ctx.reflexes || runId == 0 || (answered && !obj.value("answers").isArray())) {
+        secureLayer->sendSecure(clientSocket, answer, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const QString error = answered ? ctx.reflexes->answerForm(userId, runId, obj.value("answers").toArray())
+                                   : ctx.reflexes->cancelForm(userId, runId);
+    if (!error.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, answer, 1, {{"error", error}, {"runId", QString::number(runId)}});
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, answer, 0, {{"status", "success"}, {"runId", QString::number(runId)}});
+}
+
 // --- Test runs, history, schedules, versions and saved values ---
 
 namespace {

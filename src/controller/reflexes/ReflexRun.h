@@ -38,6 +38,9 @@ namespace synapsys::controller {
         QJsonArray waitStep;          ///< Where it waits, kept as the wait is taken.
         qint64 dueMs = 0;             ///< When a run that waits carries on.
 
+        QString markNote;             ///< A press: what a mark step says of the decision.
+        bool marked = false;
+
         bool dry = false;
         QJsonArray report;            ///< A dry run's account, line by line.
         QHash<QPair<uint64_t, uint64_t>, reflexes::ValueStore::Entry> overlay;   ///< A dry run's values as it changed them.

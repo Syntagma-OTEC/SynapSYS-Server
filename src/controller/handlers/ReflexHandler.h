@@ -75,6 +75,12 @@ namespace synapsys::controller {
         void handleValueDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleValueSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief MAGIC_REFLEX_BUTTON: a press of a button under a reflex's post, by anyone it allows. */
+        void handleButton(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_REFLEX_FORM_ANSWER and MAGIC_REFLEX_FORM_CANCEL: from whom a reflex asked. */
+        void handleForm(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool answered);
+
     private:
         /** @return Whether the asker may manage reflexes; says no to them when not. */
         bool allowed(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic, bool write);

@@ -41,6 +41,7 @@
 
 #include <atomic>
 #include <deque>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <shared_mutex>
@@ -208,6 +209,23 @@ namespace synapsys::controller {
         /** @brief Changes an entry by hand: {number} sets it, {removeLine} takes a line out, {reset} clears it. */
         QString setValue(uint64_t actorId, uint64_t id, uint64_t member, const QJsonObject& change);
 
+        // --- Buttons and forms, for anyone, from a handler (ReflexActions.cpp) ---
+
+        /** @brief A press of a post's button: checked, the post decided if it decides, the button's steps run. */
+        UseResult press(uint64_t userId, uint64_t messageId, int button);
+
+        /** @brief A form's answers, from whom it asked: the run carries on with them. */
+        QString answerForm(uint64_t userId, uint64_t runId, const QJsonArray& answers);
+
+        /** @brief The form was closed unanswered: its run ends there. */
+        QString cancelForm(uint64_t userId, uint64_t runId);
+
+        /** @return Posts with buttons, by message id: those decided, with who decided and how. */
+        QHash<uint64_t, QJsonObject> postStates(const std::vector<uint64_t>& messageIds) const;
+
+        /** @brief Calendar events were made, changed or removed: when the next one starts is looked at again. */
+        void eventsChanged();
+
         // --- For what reflexes posted ---
 
         /** @brief The name and picture hash a reflex posts under. */
@@ -240,6 +258,10 @@ namespace synapsys::controller {
             QString invocationArgs;          ///< "option: value · …", plain.
             uint64_t messageId = 0;          ///< The message it is about.
             QString messageText;             ///< Its words, plain, cut short.
+            model::reflex::Values extra;     ///< Values of its own: a count, a calendar event's, a form's answers.
+            bool pressed = false;            ///< A button's press: the actor pressed it.
+            uint64_t postChannelId = 0;      ///< A press: where the post is.
+            uint64_t postMessageId = 0;      ///< A press: the post.
 
             QJsonObject toJson() const;
             static Event fromJson(const QJsonObject& o);
@@ -268,6 +290,7 @@ namespace synapsys::controller {
             QVector<uint64_t> owners;          ///< The matcher's owner index → reflex.
             QVector<uint64_t> anyWords;        ///< Reflexes that listen to every message.
             QHash<uint64_t, QVector<quint64>> channels;   ///< Where each listens; empty for everywhere.
+            QVector<uint64_t> protection;      ///< Reflexes that count floods, mentions or links.
         };
 
         /** @brief How a run is going: what it has, what it has done. */
@@ -288,7 +311,7 @@ namespace synapsys::controller {
         bool mayUse(const model::reflex::Definition& d, uint64_t userId) const;
 
         /** @brief Counts a use against the reflex's cooldown and rate; the error when it may not run now. */
-        UseResult admit(uint64_t id, uint64_t personId);
+        UseResult admit(uint64_t id, uint64_t personId, bool budgetOnly = false);
 
         /**
          * @brief Reads a command's options into an event, every one by its rules.
@@ -340,7 +363,7 @@ namespace synapsys::controller {
         void run(uint64_t id, const Event& event);
 
         /** @brief Takes up a run that waited, where it stopped, with the steps it started with. */
-        void resume(uint64_t runId);
+        void resume(uint64_t runId, const std::optional<model::reflex::Values>& answers = std::nullopt);
 
         /** @brief Takes steps in order from where @p resume says, if it says. */
         Flow runList(const std::vector<model::reflex::Step>& steps, Run& run, int depth, const QVector<int>& resume);
@@ -371,6 +394,22 @@ namespace synapsys::controller {
 
         /** @brief Arms a run waiting, at its time. */
         void armRun(uint64_t runId, qint64 dueMs);
+
+        // --- ReflexActions.cpp ---
+        Flow runMore(const model::reflex::Step& step, Run& run, int depth);
+        bool postLook(Run& run, const model::reflex::Step& step, uint64_t channelId, const QString& text, bool answer);
+        void pushPostState(uint64_t channelId, uint64_t messageId, const QJsonObject& state);
+        void protect(uint64_t id, const Event& message, const QString& plain);
+        void joinWave(const Event& join);
+        void armUndo(uint64_t rowId, qint64 dueMs);
+        void undo(uint64_t rowId);
+        void armEvents();
+        void eventsDue();
+        void runPress(uint64_t messageId, int button, Event event);
+        QString form(uint64_t userId, uint64_t runId, const std::optional<QJsonArray>& answers);
+        Flow failRun(Run& run, const QString& reason, const QJsonObject& args = {});
+        void noteRun(Run& run, const char* what, const QJsonObject& args, const QString& text = QString(), bool ok = true);
+        Flow haltRun(Run& run, const QString& reason, const QJsonObject& args);
 
         // --- ReflexAdmin.cpp ---
 
@@ -403,6 +442,14 @@ namespace synapsys::controller {
         std::atomic<bool> stopping_{ false };
         std::atomic<int> queued_{ 0 };
         services::RateLimiter serverBudget_;
+
+        std::mutex pressMutex_;                                 ///< Around deciding a post.
+        QHash<QPair<uint64_t, uint64_t>, qint64> lastPress_;    ///< (post, presser) → when; under pressMutex_.
+        std::mutex windowsMutex_;                               ///< Around the windows below.
+        QHash<QString, std::deque<qint64>> floodWindows_;       ///< "reflex:member:channel" → message times.
+        QHash<uint64_t, std::deque<QPair<qint64, uint64_t>>> joinWindows_;   ///< reflex → (when, who) joined.
+        std::mutex eventsMutex_;
+        QSet<QString> firedOccurrences_;                        ///< "reflex:event:start" run already; under eventsMutex_.
         QThreadPool pool_;
     };
 }

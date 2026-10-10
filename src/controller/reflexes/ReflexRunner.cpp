@@ -65,13 +65,33 @@ namespace synapsys::controller {
 
     // --- What set it off, kept with a run ---
 
-    QJsonObject ReflexEngine::Event::toJson() const {
-        QJsonObject options;
-        for (auto it = this->options.constBegin(); it != this->options.constEnd(); ++it) {
-            QJsonObject v{ {"text", it->text}, {"mention", it->mention}, {"token", it->token} };
-            if (it->number) v["number"] = static_cast<double>(*it->number);
-            options.insert(it.key(), v);
+    namespace {
+        QJsonObject valuesJson(const rx::Values& values) {
+            QJsonObject out;
+            for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
+                QJsonObject v{ {"text", it->text}, {"mention", it->mention}, {"token", it->token} };
+                if (it->number) v["number"] = static_cast<double>(*it->number);
+                if (!it->lines.isEmpty()) v["lines"] = QJsonArray::fromStringList(it->lines);
+                out.insert(it.key(), v);
+            }
+            return out;
         }
+
+        rx::Values valuesFrom(const QJsonObject& o) {
+            rx::Values out;
+            for (auto it = o.begin(); it != o.end(); ++it) {
+                const QJsonObject v = it.value().toObject();
+                rx::Value value{ v.value("text").toString(), v.value("mention").toString(), v.value("token").toString(), {}, {} };
+                if (v.contains("number")) value.number = static_cast<qint64>(v.value("number").toDouble());
+                for (const QJsonValue& line : v.value("lines").toArray()) value.lines << line.toString();
+                out.insert(it.key(), value);
+            }
+            return out;
+        }
+    }
+
+    QJsonObject ReflexEngine::Event::toJson() const {
+        const QJsonObject options = valuesJson(this->options);
         QJsonObject members;
         for (auto it = optionMembers.constBegin(); it != optionMembers.constEnd(); ++it) members.insert(it.key(), QString::number(it.value()));
 
@@ -80,7 +100,9 @@ namespace synapsys::controller {
             {"memberDisplay", memberDisplay}, {"actor", QString::number(actorId)}, {"actorUsername", actorUsername},
             {"actorDisplay", actorDisplay}, {"role", QString::number(roleId)}, {"channel", QString::number(channelId)},
             {"options", options}, {"optionMembers", members}, {"invocationName", invocationName},
-            {"invocationArgs", invocationArgs}, {"message", QString::number(messageId)}, {"messageText", messageText} };
+            {"invocationArgs", invocationArgs}, {"message", QString::number(messageId)}, {"messageText", messageText},
+            {"extra", valuesJson(extra)}, {"pressed", pressed}, {"postChannel", QString::number(postChannelId)},
+            {"postMessage", QString::number(postMessageId)} };
     }
 
     ReflexEngine::Event ReflexEngine::Event::fromJson(const QJsonObject& o) {
@@ -94,13 +116,11 @@ namespace synapsys::controller {
         e.actorDisplay = o.value("actorDisplay").toString();
         e.roleId = o.value("role").toString().toULongLong();
         e.channelId = o.value("channel").toString().toULongLong();
-        const QJsonObject options = o.value("options").toObject();
-        for (auto it = options.begin(); it != options.end(); ++it) {
-            const QJsonObject v = it.value().toObject();
-            rx::Value value{ v.value("text").toString(), v.value("mention").toString(), v.value("token").toString(), {}, {} };
-            if (v.contains("number")) value.number = static_cast<qint64>(v.value("number").toDouble());
-            e.options.insert(it.key(), value);
-        }
+        e.options = valuesFrom(o.value("options").toObject());
+        e.extra = valuesFrom(o.value("extra").toObject());
+        e.pressed = o.value("pressed").toBool();
+        e.postChannelId = o.value("postChannel").toString().toULongLong();
+        e.postMessageId = o.value("postMessage").toString().toULongLong();
         const QJsonObject members = o.value("optionMembers").toObject();
         for (auto it = members.begin(); it != members.end(); ++it) e.optionMembers.insert(it.key(), it.value().toString().toULongLong());
         e.invocationName = o.value("invocationName").toString();
@@ -131,15 +151,20 @@ namespace synapsys::controller {
         values.insert(QStringLiteral("server.members"), rx::Value{ QString::number(members), {}, {}, members, {} });
         values.insert(QStringLiteral("date"), rx::Value{ QDateTime::currentDateTimeUtc().date().toString(Qt::ISODate), {}, {}, {}, {} });
 
+        // Here: where it happened, or for a press where the post is.
+        if (const uint64_t place = event.postChannelId ? event.postChannelId : event.channelId; place != 0) {
+            const QString link = QStringLiteral("<#%1>").arg(place);
+            values.insert(QStringLiteral("here"), rx::Value{ ctx_.messageController.itemName(place, false), {}, link, {}, {} });
+        }
         if (event.channelId != 0) {
             const QString link = QStringLiteral("<#%1>").arg(event.channelId);
-            values.insert(QStringLiteral("here"), rx::Value{ ctx_.messageController.itemName(event.channelId, false), {}, link, {}, {} });
             values.insert(QStringLiteral("message.channel"), rx::Value{ ctx_.messageController.itemName(event.channelId, false), {}, link, {}, {} });
         }
         if (event.messageId != 0) {
             values.insert(QStringLiteral("message.text"), rx::Value{ event.messageText, {}, {}, {}, {} });
             values.insert(QStringLiteral("message.author"), values.value(QStringLiteral("member.mention")));
         }
+        for (auto it = event.extra.constBegin(); it != event.extra.constEnd(); ++it) values.insert(it.key(), it.value());
         return values;
     }
 
@@ -203,7 +228,12 @@ namespace synapsys::controller {
     std::optional<QString> ReflexEngine::renderFor(const QString& text, Run& r, bool ping) const {
         QString why;
         const rx::Catalog catalog = values_.catalog();
-        const QSet<QString> allowed = rx::valueKeysFor(r.def, &catalog);
+        rx::detail::Reader reader;
+        reader.catalog = &catalog;
+        reader.inButton = r.event.pressed;
+        for (int i = 1; r.event.extra.contains(QStringLiteral("form.%1").arg(i)); ++i) reader.formQuestions = i;
+        if (r.event.extra.contains(QStringLiteral("form.answers"))) reader.formQuestions = std::max(reader.formQuestions, 0);
+        const QSet<QString> allowed = reader.keys(r.def);
         const auto parts = rx::parseTemplate(text, why, &allowed);
         if (!parts) return std::nullopt;
 
@@ -462,18 +492,24 @@ namespace synapsys::controller {
                     args["permission"] = permissionKey(SendMessages);
                     return stopFor(QStringLiteral("SAVER_LOST"), args);
                 }
-                const auto text = words();
+                // A card may say everything in its title and fields.
+                const bool look = step.card || !step.buttons.empty();
+                const auto text = step.card && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
                 if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
                 if (r.dry) {
-                    note("post", where, *text);
+                    QJsonObject args = where;
+                    if (look) args["buttons"] = static_cast<int>(step.buttons.size());
+                    note("post", args, *text);
                     return Flow::Go;
                 }
-                if (!post(step.channel, *text, false)) return fail(QStringLiteral("POST_FAILED"), where);
+                if (look ? !postLook(r, step, step.channel, *text, false) : !post(step.channel, *text, false))
+                    return fail(QStringLiteral("POST_FAILED"), where);
                 return Flow::Go;
             }
 
             case rx::StepKind::Reply: {
-                const auto text = words();
+                const bool look = step.card || !step.buttons.empty();
+                const auto text = step.card && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
                 if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
 
                 // Only to them: to each of their sessions, and kept nowhere.
@@ -483,7 +519,21 @@ namespace synapsys::controller {
                         return Flow::Go;
                     }
                     const uint64_t to = r.event.actorId ? r.event.actorId : r.event.memberId;
-                    QJsonObject body{ {"channelId", QString::number(r.event.channelId)},
+                    if (step.card) {
+                        // Only to them a card is its words: a title and its fields, each on a line.
+                        QStringList lines;
+                        if (const auto title = renderFor(step.title, r, false); title && !step.title.isEmpty()) lines << QStringLiteral("**%1**").arg(*title);
+                        if (!text->isEmpty()) lines << *text;
+                        for (const rx::CardField& f : step.fields)
+                            if (const auto v = renderFor(f.value, r, false)) lines << QStringLiteral("%1: %2").arg(rx::escapeValue(f.name), *v);
+                        const QString joined = lines.join(QLatin1Char('\n'));
+                        QJsonObject card{ {"channelId", QString::number(r.event.postChannelId ? r.event.postChannelId : r.event.channelId)},
+                                          {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
+                                          {"text", joined}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
+                        if (to != 0 && !joined.trimmed().isEmpty()) sendToUser(ctx_, to, MAGIC_REFLEX_EPHEMERAL, card);
+                        return Flow::Go;
+                    }
+                    QJsonObject body{ {"channelId", QString::number(r.event.postChannelId ? r.event.postChannelId : r.event.channelId)},
                                       {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
                                       {"text", *text}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
                     if (!r.event.invocationName.isEmpty())
@@ -494,7 +544,7 @@ namespace synapsys::controller {
                 }
 
                 // In the channel it happened in, with who used it and how; the saver must be able to write there.
-                const uint64_t channel = r.event.channelId;
+                const uint64_t channel = r.event.postChannelId ? r.event.postChannelId : r.event.channelId;
                 const quint64 perms = channel ? channelPermissions(ctx_, r.saver, QString::number(channel)) : 0;
                 if (r.dry && channel == 0) {
                     note("reply_channel", {}, *text);
@@ -506,7 +556,7 @@ namespace synapsys::controller {
                     note("reply_channel", QJsonObject{ {"channel", QString::number(channel)} }, *text);
                     return Flow::Go;
                 }
-                if (!post(channel, *text, true)) return fail(QStringLiteral("POST_FAILED"));
+                if (look ? !postLook(r, step, channel, *text, true) : !post(channel, *text, true)) return fail(QStringLiteral("POST_FAILED"));
                 return Flow::Go;
             }
 
@@ -658,8 +708,11 @@ namespace synapsys::controller {
                 announceTimeoutChange(ctx_, whom);
                 return Flow::Go;
             }
+
+            default:
+                break;
         }
-        return Flow::Go;
+        return runMore(step, r, depth);
     }
 
     // --- Waits ---
@@ -673,15 +726,17 @@ namespace synapsys::controller {
         });
     }
 
-    void ReflexEngine::resume(uint64_t runId) {
+    void ReflexEngine::resume(uint64_t runId, const std::optional<rx::Values>& answers) {
         // Every run waits while everything is paused: they are armed again when it all runs again.
         if (pausedAll_) return;
 
         auto& store = ctx_.messageController.reflexStore();
         const auto row = store.reflexRow(Rows::Waiting, runId);
+        // Carried on once: by its time or by an answer, whichever takes it from the waiting first.
         uint64_t reflex = 0;
         {
             std::unique_lock lock(mutex_);
+            if (!waiting_.contains(runId)) return;
             reflex = waiting_.value(runId).reflex;
             waiting_.remove(runId);
         }
@@ -696,6 +751,11 @@ namespace synapsys::controller {
         r.event = Event::fromJson(data.value("event").toObject());
         r.taken = data.value("taken").toInt();
         r.startedMs = static_cast<qint64>(data.value("startedMs").toDouble());
+
+        // A form carries on with its answers; one left unanswered ends the run when its hour is up.
+        const bool asked = data.contains("form");
+        if (answers)
+            for (auto it = answers->constBegin(); it != answers->constEnd(); ++it) r.event.extra.insert(it.key(), it.value());
 
         // Only a reflex still here and on carries on; a run of one switched off, paused or deleted stops.
         bool going = false;
@@ -723,6 +783,12 @@ namespace synapsys::controller {
             recordRun(r, QStringLiteral("stopped"));
             return;
         }
+        if (asked && !answers) {
+            r.def = *def;
+            r.failReason = QStringLiteral("FORM_UNANSWERED");
+            recordRun(r, QStringLiteral("skipped"));
+            return;
+        }
         r.def = *def;
 
         QJsonObject args;
@@ -744,7 +810,8 @@ namespace synapsys::controller {
         if (r.dry || r.id == 0) return;
 
         // What set it off is kept sealed, to run it again; the rest says what happened, by ids.
-        QJsonObject data{ {"trigger", rx::triggerKey(r.def.trigger)}, {"member", QString::number(r.event.memberId)},
+        QJsonObject data{ {"trigger", r.event.pressed ? QStringLiteral("button") : rx::triggerKey(r.def.trigger)},
+                          {"member", QString::number(r.event.memberId)},
                           {"actor", QString::number(r.event.actorId)}, {"state", state},
                           {"event", sealRow(r.event.toJson(), r.runId)} };
         if (!r.failReason.isEmpty()) {

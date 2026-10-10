@@ -443,6 +443,15 @@
 #define MAGIC_REFLEX_VALUE_DELETE_RESPONSE 0x10180016  // server -> client, {status, id} or {error, usedBy?}
 #define MAGIC_REFLEX_VALUE_SET           0x00180017  // client -> server, {id, user, number? | removeLine? | reset?}: by hand, audited
 #define MAGIC_REFLEX_VALUE_SET_RESPONSE  0x10180017  // server -> client, {status, id, user} or {error}
+// Protocol 13: buttons under reflex posts, forms a reflex asks with.
+#define MAGIC_REFLEX_BUTTON              0x00180018  // client -> server, {messageId, button}: a press, checked against who may press
+#define MAGIC_REFLEX_BUTTON_RESPONSE     0x10180018  // server -> client, {status, messageId} or {error, retryAfterSeconds?}
+#define MAGIC_REFLEX_FORM_ANSWER         0x00180019  // client -> server, {runId, answers: [{q, text|picks|number|date|scale}]}
+#define MAGIC_REFLEX_FORM_ANSWER_RESPONSE 0x10180019 // server -> client, {status, runId} or {error}
+#define MAGIC_REFLEX_FORM_CANCEL         0x0018001A  // client -> server, {runId}: closed unanswered
+#define MAGIC_REFLEX_FORM_CANCEL_RESPONSE 0x1018001A // server -> client, {status, runId} or {error}
+#define MAGIC_REFLEX_FORM                0x20180004  // server -> whom it asks, {runId, reflex: {id, name, picture}, form, until}
+#define MAGIC_REFLEX_POST_UPDATE         0x20180005  // server -> the channel's viewers, {channelId, messageId, card: {decided?}}
 
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
@@ -555,7 +564,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 12;
+    constexpr quint8 kProtocolVersion = 13;
 
     /**
      * @brief Largest body a frame may declare.

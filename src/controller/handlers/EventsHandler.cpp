@@ -1,6 +1,7 @@
 #include "EventsHandler.h"
 
 #include "HandlerSupport.h"
+#include "../reflexes/ReflexEngine.h"
 #include "../../model/AuditEntry.h"
 #include "../../model/Card.h"
 #include "../../model/ChannelType.h"
@@ -277,6 +278,7 @@ void EventsHandler::handleCreate(const std::string& message, SocketType clientSo
     secureLayer->sendSecure(clientSocket, MAGIC_EVENT_CREATE_RESPONSE, 0,
                             {{"status", "success"}, {"channelId", QString::number(channel)}, {"eventId", QString::number(id)}});
     ctx.messageController.broadcastEvents(channel, QStringLiteral("event"), QJsonObject{ {"event", record.info.toJson()} });
+    if (ctx.reflexes) ctx.reflexes->eventsChanged();
 }
 
 void EventsHandler::handleEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -304,6 +306,7 @@ void EventsHandler::handleEdit(const std::string& message, SocketType clientSock
 
     secureLayer->sendSecure(clientSocket, MAGIC_EVENT_EDIT_RESPONSE, 0, {{"status", "success"}, {"eventId", QString::number(eventId)}});
     ctx.messageController.broadcastEvents(record.info.channelId, QStringLiteral("event"), QJsonObject{ {"event", record.info.toJson()} });
+    if (ctx.reflexes) ctx.reflexes->eventsChanged();
 
     // Somebody else's, changed by whoever manages events, is something to account for.
     if (record.info.organizerId != userId)
@@ -331,6 +334,7 @@ void EventsHandler::handleDelete(const std::string& message, SocketType clientSo
     const uint64_t channel = access.event->info.channelId;
     secureLayer->sendSecure(clientSocket, MAGIC_EVENT_DELETE_RESPONSE, 0, {{"status", "success"}, {"eventId", QString::number(eventId)}});
     ctx.messageController.broadcastEvents(channel, QStringLiteral("deleted"), QJsonObject{ {"eventId", QString::number(eventId)} });
+    if (ctx.reflexes) ctx.reflexes->eventsChanged();
 
     if (access.event->info.organizerId != userId)
         recordAudit(ctx, userId, audit::EventDelete, AuditTarget::Channel, channel,

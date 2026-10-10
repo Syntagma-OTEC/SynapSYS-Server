@@ -14,6 +14,7 @@
 #include "../../utils/CoreUtils.h"
 
 #include <QJsonDocument>
+#include <QTimeZone>
 #include <QRunnable>
 
 #include <mutex>
@@ -76,6 +77,23 @@ namespace synapsys::controller {
         if (rx::hasMessage(def->trigger)) {
             event.messageId = 1;   // only that there is one: nothing is read by it
             event.messageText = quoteOf(pretend.value("text").toString());
+        }
+
+        // What a protection trigger or a calendar event would bring: just enough to set it off, the tester as whoever.
+        const rx::Value tester{ shownName(member), QStringLiteral("<@%1>").arg(memberId), {}, 1, {} };
+        if (def->trigger == rx::Trigger::Flood || def->trigger == rx::Trigger::JoinWave || def->trigger == rx::Trigger::Mentions) {
+            const int count = def->trigger == rx::Trigger::Mentions ? def->count + 1 : def->count;
+            event.extra.insert(QStringLiteral("trigger.count"), rx::Value{ QString::number(count), {}, {}, count, {} });
+        }
+        if (def->trigger == rx::Trigger::JoinWave) event.extra.insert(QStringLiteral("trigger.joined"), tester);
+        if (def->trigger == rx::Trigger::EventSoon) {
+            const QString title = pretend.value("text").toString().simplified().left(150);
+            event.extra.insert(QStringLiteral("event.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : title, {}, {}, {}, {} });
+            const qint64 start = nowMs() + static_cast<qint64>(def->leadMinutes) * 60 * 1000;
+            event.extra.insert(QStringLiteral("event.start"),
+                               rx::Value{ QDateTime::fromMSecsSinceEpoch(start, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm")) + QStringLiteral(" UTC"),
+                                          {}, {}, {}, {} });
+            event.extra.insert(QStringLiteral("event.going"), tester);
         }
 
         // A command's options as they would be given; one left out shows by its name.

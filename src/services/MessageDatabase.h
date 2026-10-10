@@ -654,7 +654,7 @@ namespace synapsys::services {
         };
 
         /** @brief The collections such rows live in. */
-        enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries };
+        enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries, Posts, Undo };
 
         /**
          * @return Rows of a collection, the newest first.
@@ -665,6 +665,9 @@ namespace synapsys::services {
 
         /** @return One row; nullopt when it is not there. */
         std::optional<ReflexRow> reflexRow(ReflexRows where, uint64_t id);
+
+        /** @return The rows of these ids that there are, in one query: a page of history's posts. */
+        std::vector<ReflexRow> reflexRowsById(ReflexRows where, const std::vector<uint64_t>& ids);
 
         /** @brief Keeps a row, in place of one with its id. */
         void saveReflexRow(ReflexRows where, const ReflexRow& row);

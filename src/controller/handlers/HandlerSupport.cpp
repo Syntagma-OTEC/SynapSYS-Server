@@ -279,15 +279,23 @@ namespace synapsys::controller {
     // the viewer answered on them, again in one lookup; forum posts theirs.
     QJsonArray messagesToJson(ServerContext& ctx, std::vector<model::Message>& messages, uint64_t viewer) {
         QSet<uint64_t> authorIds;
-        std::vector<uint64_t> cardIds, forumIds;
+        std::vector<uint64_t> cardIds, forumIds, postIds;
         for (const auto& msg : messages) {
             if (msg.userId() != 0) authorIds.insert(msg.userId());
+            if (msg.kind() == QLatin1String("rcard") && !msg.deleted()) postIds.push_back(msg.id().toULongLong());
             if (model::cards::isCardKind(msg.kind()) && !msg.deleted()) cardIds.push_back(msg.id().toULongLong());
             if (msg.kind() == model::forum::kForum && !msg.deleted()) forumIds.push_back(msg.id().toULongLong());
         }
 
         if (!cardIds.empty()) {
             const QHash<uint64_t, QJsonObject> states = ctx.messageController.cardStates(cardIds, viewer);
+            for (auto& msg : messages)
+                if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
+        }
+
+        // A reflex's post with buttons: decided, by whom and how.
+        if (!postIds.empty() && ctx.reflexes) {
+            const QHash<uint64_t, QJsonObject> states = ctx.reflexes->postStates(postIds);
             for (auto& msg : messages)
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
         }

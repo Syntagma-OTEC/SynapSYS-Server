@@ -377,7 +377,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 void MessageDatabase::ensureIndexes() {
     // What reflexes keep beside themselves, by whose and newest first: a history, versions, a value's entries.
-    for (const char* name : { "reflex_runs", "reflex_versions", "reflex_value_entries" }) {
+    for (const char* name : { "reflex_runs", "reflex_versions", "reflex_value_entries", "reflex_posts", "reflex_undo" }) {
         try {
             withCollection(*pool_, dbName(), name, [&](auto coll) {
                 mongocxx::options::index opts{};
@@ -3655,6 +3655,8 @@ namespace {
             case MessageDatabase::ReflexRows::Waiting:      return "reflex_runs_waiting";
             case MessageDatabase::ReflexRows::Values:       return "reflex_values";
             case MessageDatabase::ReflexRows::ValueEntries: return "reflex_value_entries";
+            case MessageDatabase::ReflexRows::Posts:        return "reflex_posts";
+            case MessageDatabase::ReflexRows::Undo:         return "reflex_undo";
         }
         return "reflex_runs";
     }
@@ -3682,6 +3684,20 @@ std::optional<MessageDatabase::ReflexRow> MessageDatabase::reflexRow(ReflexRows 
         const auto v = coll.find_one(idFilter(id).view());
         if (!v) return std::nullopt;
         return ReflexRow{ getU64(v->view(), "_id"), getU64(v->view(), "owner"), getI64(v->view(), "at"), getStr(v->view(), "data") };
+    });
+}
+
+std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsById(ReflexRows where, const std::vector<uint64_t>& ids) {
+    if (ids.empty()) return {};
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : ids) in.append(asB64(id));
+        std::vector<ReflexRow> out;
+        for (const auto& v : coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view())) {
+            ReflexRow r{ getU64(v, "_id"), getU64(v, "owner"), getI64(v, "at"), getStr(v, "data") };
+            if (r.id != 0) out.push_back(std::move(r));
+        }
+        return out;
     });
 }
 

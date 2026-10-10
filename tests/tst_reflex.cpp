@@ -528,6 +528,162 @@ private slots:
         QCOMPARE(store.lines(2, 0).first(), QStringLiteral("1"));
     }
 
+    void readsCardsButtonsAndForms() {
+        // /apply: a form, then a card in a channel with buttons only role 9 may press.
+        const QJsonObject apply{
+            {"name", "Applications"}, {"persona", "Applications"},
+            {"trigger", QJsonObject{ {"kind", "command"}, {"name", "apply"}, {"description", "Apply"}, {"roles", QJsonArray{ "1" }} }},
+            {"steps", QJsonArray{
+                QJsonObject{ {"kind", "ask_form"}, {"title", "Staff application"}, {"description", "Only staff see this."},
+                             {"questions", QJsonArray{
+                                 QJsonObject{ {"label", "Why?"}, {"type", "paragraph"}, {"required", true} },
+                                 QJsonObject{ {"label", "Time zone"}, {"type", "one"}, {"choices", QJsonArray{ "Europe", "Elsewhere" }} } }} },
+                QJsonObject{ {"kind", "post"}, {"channel", "42"}, {"style", "card"}, {"title", "{user.name} applied"}, {"text", ""},
+                             {"fields", QJsonArray{ QJsonObject{ {"name", "Why"}, {"value", "{form.1}"} } }}, {"color", "teal"},
+                             {"buttons", QJsonArray{
+                                 QJsonObject{ {"label", "Accept"}, {"style", "primary"}, {"roles", QJsonArray{ "9" }},
+                                              {"steps", QJsonArray{ QJsonObject{ {"kind", "give_role"}, {"role", "9"}, {"target", "member"} },
+                                                                    QJsonObject{ {"kind", "mark"}, {"text", "Accepted by {user.name}"} } }} },
+                                 QJsonObject{ {"label", "Reject"}, {"style", "danger"}, {"roles", QJsonArray{ "9" }},
+                                              {"steps", QJsonArray{ QJsonObject{ {"kind", "mark"}, {"text", "Rejected"} } }} } }} } }},
+        };
+        QString error, where;
+        const auto d = parse(apply, error, where);
+        QVERIFY2(d, qPrintable(error + " " + where));
+        QCOMPARE(d->steps[0].kind, StepKind::AskForm);
+        QVERIFY(d->steps[1].card);
+        QCOMPARE(d->steps[1].buttons.size(), size_t(2));
+        QCOMPARE(d->steps[1].buttons[0].roles, (QVector<quint64>{ 9 }));
+        QCOMPARE(d->steps[1].buttons[0].steps[1].kind, StepKind::Mark);
+        QString again, at;
+        const auto round = parse(toJson(*d), again, at);
+        QVERIFY2(round, qPrintable(again + " " + at));
+        QCOMPARE(toJson(*round), toJson(*d));
+
+        // A mark only under a button; no buttons under a button; no form on an event; form values only after a form.
+        const auto refused = [&](QJsonObject o, const QString& expected) {
+            QString why, place;
+            const bool read = parse(o, why, place).has_value();
+            if (read || why != expected) qWarning() << "expected" << expected << "got" << why << place;
+            return !read && why == expected;
+        };
+        QJsonObject o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "mark"}, {"text", "x"} } };
+        QVERIFY(refused(o, "INVALID_STEP"));
+
+        o = apply;
+        QJsonArray steps = o["steps"].toArray();
+        QJsonObject post = steps[1].toObject();
+        QJsonArray buttons = post["buttons"].toArray();
+        QJsonObject accept = buttons[0].toObject();
+        accept["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "x"},
+                                                   {"buttons", QJsonArray{ QJsonObject{ {"label", "Again"}, {"steps", QJsonArray()} } }} } };
+        buttons[0] = accept;
+        post["buttons"] = buttons;
+        steps[1] = post;
+        o["steps"] = steps;
+        QVERIFY(refused(o, "INVALID_BUTTON"));
+
+        o = welcome();
+        o["steps"] = QJsonArray{ apply["steps"].toArray()[0] };
+        QVERIFY(refused(o, "INVALID_STEP"));
+
+        o = command();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "{form.1}"} } };
+        QVERIFY(refused(o, "TEMPLATE_VALUE"));
+
+        // Whoever presses is the user, even where nobody used anything.
+        o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Hi {member.name}"},
+                                              {"buttons", QJsonArray{ QJsonObject{ {"label", "Wave"}, {"again", true},
+                                                  {"steps", QJsonArray{ QJsonObject{ {"kind", "reply"}, {"to", "user"}, {"text", "{user.name} waved"} } }} } }} } };
+        QVERIFY2(parse(o, error, where), qPrintable(error + " " + where));
+
+        // Six buttons are too many; a card needs words.
+        QJsonArray six;
+        for (int i = 0; i < 6; ++i) six.append(QJsonObject{ {"label", QString::number(i)}, {"steps", QJsonArray()} });
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "x"}, {"buttons", six} } };
+        QVERIFY(refused(o, "INVALID_BUTTON"));
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", ""}, {"style", "card"} } };
+        QVERIFY(refused(o, "INVALID_TEXT"));
+    }
+
+    void readsProtectionAndModeration() {
+        const QJsonObject raid{
+            {"name", "Raid alarm"}, {"persona", "Alarm"},
+            {"trigger", QJsonObject{ {"kind", "join_wave"}, {"count", 12}, {"seconds", 10},
+                                     {"cooldown", QJsonObject{ {"per", "all"}, {"seconds", 1800} }} }},
+            {"steps", QJsonArray{
+                QJsonObject{ {"kind", "slow_mode"}, {"seconds", 30}, {"channels", QJsonArray()}, {"minutes", 15} },
+                QJsonObject{ {"kind", "lock"}, {"locked", true}, {"channels", QJsonArray{ "42" }}, {"minutes", 15}, {"roles", QJsonArray{ "9" }} },
+                QJsonObject{ {"kind", "pause_invites"}, {"minutes", 15} },
+                QJsonObject{ {"kind", "post"}, {"channel", "43"}, {"text", "{trigger.count} joined: {trigger.joined}"},
+                             {"buttons", QJsonArray{ QJsonObject{ {"label", "End it now"}, {"roles", QJsonArray{ "9" }},
+                                 {"steps", QJsonArray{ QJsonObject{ {"kind", "slow_mode"}, {"seconds", 0}, {"channels", QJsonArray()} },
+                                                       QJsonObject{ {"kind", "lock"}, {"locked", false}, {"channels", QJsonArray{ "42" }} },
+                                                       QJsonObject{ {"kind", "pause_invites"}, {"minutes", 0} } }} } }} } }},
+        };
+        QString error, where;
+        const auto d = parse(raid, error, where);
+        QVERIFY2(d, qPrintable(error + " " + where));
+        QCOMPARE(d->trigger, Trigger::JoinWave);
+        QVERIFY(!hasMember(d->trigger));
+        QCOMPARE(d->steps[1].roles, (QVector<quint64>{ 9 }));
+        QString again, at;
+        QVERIFY(parse(toJson(*d), again, at));
+        QCOMPARE(toJson(*parse(toJson(*d), again, at)), toJson(*d));
+
+        // A join wave has no member to name; slow mode only to the app's own lengths.
+        QJsonObject o = raid;
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "43"}, {"text", "{member.name}"} } };
+        QVERIFY(!parse(o, error, where));
+        QCOMPARE(error, QStringLiteral("TEMPLATE_VALUE"));
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "slow_mode"}, {"seconds", 7}, {"minutes", 15} } };
+        QVERIFY(!parse(o, error, where));
+        QCOMPARE(error, QStringLiteral("INVALID_DURATION"));
+
+        // A flood names the member and can delete their last messages; a mention count too low is refused.
+        const QJsonObject flood{
+            {"name", "Flood"}, {"persona", "Guard"},
+            {"trigger", QJsonObject{ {"kind", "flood"}, {"count", 5}, {"seconds", 10}, {"scope", "channel"} }},
+            {"steps", QJsonArray{ QJsonObject{ {"kind", "delete"}, {"what", "recent"}, {"target", "member"}, {"count", 10} },
+                                  QJsonObject{ {"kind", "timeout"}, {"target", "member"}, {"seconds", 600} } }},
+        };
+        QVERIFY2(parse(flood, error, where), qPrintable(error + " " + where));
+        o = flood;
+        o["trigger"] = QJsonObject{ {"kind", "mentions"}, {"count", 2} };
+        QVERIFY(!parse(o, error, where));
+        QCOMPARE(error, QStringLiteral("INVALID_AMOUNT"));
+        o["trigger"] = QJsonObject{ {"kind", "new_links"}, {"seconds", 86400} };
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "delete"}, {"what", "message"} } };
+        QVERIFY2(parse(o, error, where), qPrintable(error + " " + where));
+
+        // The other kinds of channel, and before a calendar event.
+        const QJsonObject soon{
+            {"name", "Countdown"}, {"persona", "Calendar"},
+            {"trigger", QJsonObject{ {"kind", "event_soon"}, {"channels", QJsonArray{ "50" }}, {"minutes", 60} }},
+            {"steps", QJsonArray{
+                QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "{event.title} at {event.start}: {event.going}"} },
+                QJsonObject{ {"kind", "create_poll"}, {"channel", "4"}, {"title", "Coming?"}, {"choices", QJsonArray{ "Yes", "No" }},
+                             {"multiple", false}, {"closesIn", 3600} },
+                QJsonObject{ {"kind", "create_thread"}, {"channel", "4"}, {"title", "{event.title}"} },
+                QJsonObject{ {"kind", "create_event"}, {"channel", "50"}, {"title", "Next one"}, {"minutes", 10080}, {"duration", 60} },
+                QJsonObject{ {"kind", "create_list_item"}, {"channel", "51"}, {"title", "Plan {event.title}"} },
+                QJsonObject{ {"kind", "create_forum_post"}, {"channel", "52"}, {"title", "{event.title}"}, {"text", "Talk here."} } }},
+        };
+        const auto e = parse(soon, error, where);
+        QVERIFY2(e, qPrintable(error + " " + where));
+        QCOMPARE(toJson(*parse(toJson(*e), again, at)), toJson(*e));
+        o = soon;
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "create_thread"}, {"title", "On the message"} } };
+        QVERIFY(!parse(o, error, where));
+        QCOMPARE(error, QStringLiteral("INVALID_CHANNEL"));
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "create_poll"}, {"channel", "4"}, {"title", "?"}, {"choices", QJsonArray{ "Yes", "No" }},
+                                              {"closesIn", 1234} } };
+        QVERIFY(!parse(o, error, where));
+        QCOMPARE(error, QStringLiteral("INVALID_DURATION"));
+    }
+
     void linkedChannelsAreFound() {
         QString error;
         const auto parts = parseTemplate(QStringLiteral("{channel:3} and {channel:5} and {channel:3}"), error);
