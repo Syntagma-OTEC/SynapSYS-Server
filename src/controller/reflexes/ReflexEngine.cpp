@@ -397,7 +397,8 @@ namespace synapsys::controller {
     // --- Commands and actions ---
 
     bool ReflexEngine::mayUse(const rx::Definition& d, uint64_t userId) const {
-        if (d.roles.contains(kEveryoneRoleId)) return true;
+        // The owner may use anything; everyone else only what the roles chosen for it let them.
+        if (d.roles.contains(kEveryoneRoleId) || ctx_.roles.isOwner(userId)) return true;
         const QVector<quint64> held = ctx_.roles.rolesOf(userId);
         for (quint64 role : d.roles)
             if (held.contains(role)) return true;
