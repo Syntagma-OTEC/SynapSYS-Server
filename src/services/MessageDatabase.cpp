@@ -376,6 +376,21 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 void MessageDatabase::ensureIndexes() {
+    // What reflexes keep beside themselves, by whose and newest first: a history, versions, a value's entries.
+    for (const char* name : { "reflex_runs", "reflex_versions", "reflex_value_entries" }) {
+        try {
+            withCollection(*pool_, dbName(), name, [&](auto coll) {
+                mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+                opts.name("by_owner");
+SYNAPSYS_MONGO_OPTIONS_END
+                coll.create_index(make_document(kvp("owner", 1), kvp("at", -1)).view(), opts);
+            });
+        } catch (const std::exception& e) {
+            qWarning() << "Could not create the index of" << name << "by owner:" << e.what();
+        }
+    }
+
     // A channel's messages, newest first: every page of history, in either
     // direction, its newest message, and a thread's messages.
     try {
@@ -3629,5 +3644,69 @@ void MessageDatabase::addReflexWait(const ReflexWait& w) {
 void MessageDatabase::removeReflexWait(uint64_t id) {
     withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
         coll.delete_one(idFilter(id).view());
+    });
+}
+
+namespace {
+    const char* reflexRowsCollection(MessageDatabase::ReflexRows where) {
+        switch (where) {
+            case MessageDatabase::ReflexRows::Runs:         return "reflex_runs";
+            case MessageDatabase::ReflexRows::Versions:     return "reflex_versions";
+            case MessageDatabase::ReflexRows::Waiting:      return "reflex_runs_waiting";
+            case MessageDatabase::ReflexRows::Values:       return "reflex_values";
+            case MessageDatabase::ReflexRows::ValueEntries: return "reflex_value_entries";
+        }
+        return "reflex_runs";
+    }
+}
+
+std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRows(ReflexRows where, uint64_t owner, int limit) {
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("at", -1)));
+        if (limit > 0) opts.limit(limit);
+SYNAPSYS_MONGO_OPTIONS_END
+        std::vector<ReflexRow> out;
+        const auto filter = owner != 0 ? make_document(kvp("owner", asB64(owner))) : make_document();
+        for (const auto& v : coll.find(filter.view(), opts)) {
+            ReflexRow r{ getU64(v, "_id"), getU64(v, "owner"), getI64(v, "at"), getStr(v, "data") };
+            if (r.id != 0) out.push_back(std::move(r));
+        }
+        return out;
+    });
+}
+
+std::optional<MessageDatabase::ReflexRow> MessageDatabase::reflexRow(ReflexRows where, uint64_t id) {
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) -> std::optional<ReflexRow> {
+        const auto v = coll.find_one(idFilter(id).view());
+        if (!v) return std::nullopt;
+        return ReflexRow{ getU64(v->view(), "_id"), getU64(v->view(), "owner"), getI64(v->view(), "at"), getStr(v->view(), "data") };
+    });
+}
+
+void MessageDatabase::saveReflexRow(ReflexRows where, const ReflexRow& r) {
+    withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        mongocxx::options::update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
+            kvp("owner", asB64(r.owner)), kvp("at", asI64(r.at)), kvp("data", r.data.toStdString())))).view(), opts);
+    });
+}
+
+void MessageDatabase::removeReflexRow(ReflexRows where, uint64_t id) {
+    withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        coll.delete_one(idFilter(id).view());
+    });
+}
+
+void MessageDatabase::trimReflexRows(ReflexRows where, uint64_t owner, int keep) {
+    // The newest kept, by their time: the one at the edge says where older ones start.
+    std::vector<ReflexRow> rows = reflexRows(where, owner, 0);
+    if (static_cast<int>(rows.size()) <= keep) return;
+    withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        for (size_t i = static_cast<size_t>(keep); i < rows.size(); ++i) coll.delete_one(idFilter(rows[i].id).view());
     });
 }

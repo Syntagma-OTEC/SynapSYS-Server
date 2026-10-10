@@ -4,10 +4,11 @@
  * @author SashexSRB
  *
  * Handlers tell the engine what happened once their change is done: a member
- * joined, left, was given a role or lost one. People use commands and
- * actions, which the engine checks and runs. It keeps every reflex in
- * memory, filed by what sets it off, and a run is queued to the engine's own
- * two threads, never taken in the handler that heard of it.
+ * joined, left, was given a role or lost one, wrote a message or reacted to
+ * one. People use commands and actions, which the engine checks and runs, and
+ * schedules come round on the Scheduler. It keeps every reflex in memory, and
+ * a run is queued to the engine's own two threads, never taken in the handler
+ * that heard of it.
  *
  * A reflex acts with the permissions of whoever saved it last. They are
  * checked when it is saved and again on every run, against the saver's roles
@@ -16,10 +17,17 @@
  * uses a command needs only to be allowed the command, not what it does.
  *
  * Nothing a reflex does sets a reflex off: its role changes are not reported
- * as events, so reflexes cannot set each other off in a loop.
+ * as events, and its posts don't pass the chat handler, so reflexes cannot
+ * set each other off in a loop.
+ *
+ * The engine's work is in three files: ReflexEngine.cpp hears and manages,
+ * ReflexRunner.cpp takes the steps (waits, history and dry runs included),
+ * ReflexAdmin.cpp answers the managers (tests, versions, schedules, values).
  */
 #pragma once
 
+#include "ReflexMatcher.h"
+#include "ReflexValues.h"
 #include "../../model/Reflex.h"
 #include "../../services/MessageDatabase.h"
 #include "../../services/RateLimiter.h"
@@ -33,6 +41,7 @@
 
 #include <atomic>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 
@@ -48,13 +57,16 @@ namespace synapsys::controller {
         /** @brief Runs of all reflexes together in a minute; past that runs are dropped. */
         static constexpr int kServerRunsPerMinute = 600;
 
+        /** @brief How long a member's saved values are kept after they leave, in days. */
+        static constexpr int kKeepLeaversDays = 30;
+
         explicit ReflexEngine(model::ServerContext& ctx);
         ~ReflexEngine();
 
         ReflexEngine(const ReflexEngine&) = delete;
         ReflexEngine& operator=(const ReflexEngine&) = delete;
 
-        /** @brief Reads every reflex and the roles still to be taken back; once, at startup. */
+        /** @brief Reads the saved values, every reflex, the runs waiting and the roles to take back; once, at startup. */
         void load();
 
         /** @brief Lets the runs under way finish and takes no more; before the services they use go. */
@@ -77,6 +89,12 @@ namespace synapsys::controller {
 
         /** @brief A person gave a member a role, or took one; never a reflex. */
         void roleChanged(uint64_t userId, quint64 roleId, bool given);
+
+        /** @brief A member wrote a message in a channel: its words are read off the handler's thread, and only if a reflex listens there. */
+        void messagePosted(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
+
+        /** @brief A member added a reaction to a message. */
+        void reactionAdded(uint64_t userId, uint64_t channelId, uint64_t messageId, const QString& key);
 
         // --- Commands and actions, for anyone, from a handler ---
 
@@ -114,7 +132,7 @@ namespace synapsys::controller {
         struct SaveResult {
             uint64_t id = 0;
             QString error;
-            QJsonObject details;   ///< where, permission, role or channel, for the refusal.
+            QJsonObject details;   ///< where, permission, role, channel or usedBy, for the refusal.
         };
 
         /**
@@ -125,9 +143,10 @@ namespace synapsys::controller {
          * @param enabled Whether it is on.
          * @param picture A PNG as base64, "" for the standard one, nullopt to keep it.
          * @param confirmEveryone The saver was asked, and agreed, that anyone may use it though it hands out roles.
+         * @param restoredFrom The version it brings back, for the audit log and the versions; 0 for a save.
          */
         SaveResult save(uint64_t actorId, uint64_t id, const QJsonObject& definition, bool enabled,
-                        const std::optional<QString>& picture, bool confirmEveryone);
+                        const std::optional<QString>& picture, bool confirmEveryone, int restoredFrom = 0);
 
         /** @return Empty when deleted; else NOT_FOUND. */
         QString remove(uint64_t actorId, uint64_t id);
@@ -135,8 +154,59 @@ namespace synapsys::controller {
         /** @return Empty when switched; else NOT_FOUND. Switching one on lifts its pause. */
         QString setEnabled(uint64_t actorId, uint64_t id, bool enabled);
 
-        /** @brief Pauses or resumes every reflex at once. */
+        /** @brief Pauses or resumes every reflex at once, and every run waiting. */
         void setPausedAll(uint64_t actorId, bool paused);
+
+        // --- Test runs, history, schedules and versions (ReflexAdmin.cpp) ---
+
+        /**
+         * @brief Runs a definition dry, as it would run now: nothing is posted, given or kept, and waits are skipped.
+         * @param actorId Who tests it, as the one it would act as.
+         * @param id The reflex it is, so a command is not taken by itself; 0 for a new one.
+         * @param definition As the editor has it, saved or not.
+         * @param pretend What set it off: {member?, options?, text?, channel?}.
+         * @param refused Why it could not be run, as a save would be refused.
+         * @return One line for what set it off, each condition and each step: {where, step?, what, args, text?, ok}.
+         */
+        QJsonArray test(uint64_t actorId, uint64_t id, const QJsonObject& definition, const QJsonObject& pretend, SaveResult& refused);
+
+        /** @return Its last runs, the newest first. */
+        QJsonArray history(uint64_t id) const;
+
+        /** @return Empty when the run stopped waiting; else NOT_FOUND. */
+        QString stopRun(uint64_t actorId, uint64_t id, uint64_t runId);
+
+        /** @return Empty when what set a run off was queued again; else why not. */
+        QString runAgain(uint64_t actorId, uint64_t id, uint64_t runId);
+
+        /** @return Empty when a schedule was queued now; else why not. */
+        QString runNow(uint64_t actorId, uint64_t id);
+
+        /** @return Its versions, the newest first, without their definitions. */
+        QJsonArray versions(uint64_t id) const;
+
+        /** @return One version: {definition, enabled}; nullopt for none. */
+        std::optional<QJsonObject> version(uint64_t id, int n) const;
+
+        /** @brief Saves a version again, as a new one, under the restorer and on the same terms as Save. */
+        SaveResult restore(uint64_t actorId, uint64_t id, int n, bool confirmEveryone);
+
+        // --- Saved values (ReflexAdmin.cpp) ---
+
+        /** @return Every saved value: {id, key, kind, scope, min, max, start, count, usedBy}. */
+        QJsonArray savedValues() const;
+
+        /** @return A saved value's entries: {user, number | lines, changedMs, byReflex, byHand}; nullopt for none. */
+        std::optional<QJsonArray> valueEntries(uint64_t id) const;
+
+        /** @brief Makes a saved value, or changes its range. Its key, kind and scope stay what they were made. */
+        SaveResult saveValue(uint64_t actorId, uint64_t id, const QJsonObject& value);
+
+        /** @brief Deletes a saved value no reflex uses; one in use is refused, naming them. */
+        SaveResult deleteValue(uint64_t actorId, uint64_t id);
+
+        /** @brief Changes an entry by hand: {number} sets it, {removeLine} takes a line out, {reset} clears it. */
+        QString setValue(uint64_t actorId, uint64_t id, uint64_t member, const QJsonObject& change);
 
         // --- For what reflexes posted ---
 
@@ -159,17 +229,20 @@ namespace synapsys::controller {
             uint64_t memberId = 0;           ///< The member it is about.
             QString memberUsername;
             QString memberDisplay;
-            uint64_t actorId = 0;            ///< Who used a command or an action.
+            uint64_t actorId = 0;            ///< Who used a command or an action, wrote the message, reacted.
             QString actorUsername;
             QString actorDisplay;
             quint64 roleId = 0;              ///< Role given or taken.
-            uint64_t channelId = 0;          ///< Where a command or a message action was used.
+            uint64_t channelId = 0;          ///< Where it happened.
             model::reflex::Values options;   ///< A command's option values, by "option.<name>…".
             QHash<QString, uint64_t> optionMembers;  ///< A member option's account, by "option.<name>".
             QString invocationName;          ///< The command, or the action's label.
             QString invocationArgs;          ///< "option: value · …", plain.
-            uint64_t messageId = 0;          ///< A message action's message.
+            uint64_t messageId = 0;          ///< The message it is about.
             QString messageText;             ///< Its words, plain, cut short.
+
+            QJsonObject toJson() const;
+            static Event fromJson(const QJsonObject& o);
         };
 
         struct Entry {
@@ -183,8 +256,27 @@ namespace synapsys::controller {
             QHash<uint64_t, qint64> lastByMember;         ///< For a cooldown per member, or per person using it.
         };
 
+        /** @brief A run waiting on the Scheduler, by its id. */
+        struct Waiting {
+            uint64_t reflex = 0;
+            qint64 dueMs = 0;
+        };
+
+        /** @brief The message reflexes: their words in one automaton, the rest by where they listen. */
+        struct MessageIndex {
+            reflexes::Matcher matcher;
+            QVector<uint64_t> owners;          ///< The matcher's owner index → reflex.
+            QVector<uint64_t> anyWords;        ///< Reflexes that listen to every message.
+            QHash<uint64_t, QVector<quint64>> channels;   ///< Where each listens; empty for everywhere.
+        };
+
         /** @brief How a run is going: what it has, what it has done. */
         struct Run;
+
+        /** @brief Where a run goes after a list of steps or one step. */
+        enum class Flow { Go, Stop, Waited };
+
+        // --- ReflexEngine.cpp ---
 
         /** @brief Hands an event to the reflexes waiting for it. */
         void dispatch(const Event& event);
@@ -192,32 +284,24 @@ namespace synapsys::controller {
         /** @brief Queues one run; false when the server is too busy. */
         bool queue(uint64_t id, const Event& event);
 
-        /** @brief Takes one run's steps, on an engine thread. */
-        void run(uint64_t id, const Event& event);
-
-        /** @brief Takes some steps in order; false when the run must stop, the reflex being paused. */
-        bool runSteps(const std::vector<model::reflex::Step>& steps, Run& run, int depth);
-
-        /** @brief Takes one step. */
-        bool runStep(const model::reflex::Step& step, Run& run, int depth);
-
-        /** @return Whether a condition holds for this run. */
-        bool holds(const model::reflex::Condition& c, const Run& run) const;
-
-        /** @return The account a subject names in this run; 0 for none. */
-        static uint64_t subjectOf(const QString& subject, const Event& event);
-
-        /** @return The values a run fills in its messages. */
-        model::reflex::Values valuesFor(const Event& event) const;
-
         /** @return Whether @p userId may use what a reflex offers: holds one of its roles. */
         bool mayUse(const model::reflex::Definition& d, uint64_t userId) const;
 
         /** @brief Counts a use against the reflex's cooldown and rate; the error when it may not run now. */
         UseResult admit(uint64_t id, uint64_t personId);
 
-        /** @brief Why a run cannot start for the saver as they are now; empty if it may. */
-        QString saverRefusal(uint64_t saver, QJsonObject& args, bool& skip) const;
+        /**
+         * @brief Reads a command's options into an event, every one by its rules.
+         * @param lenient For a test: a required option left out is shown by its name, not refused.
+         */
+        bool readOptions(const model::reflex::Definition& def, uint64_t userId, const QJsonObject& options, Event& event,
+                         UseResult& refused, bool lenient) const;
+
+        /** @return Whether a reflex's saver may see a channel: what it hears and quotes is only what they could read. */
+        bool saverSees(uint64_t id, uint64_t channelId) const;
+
+        /** @brief A message's words, for a quote; empty when it doesn't open. */
+        QString quoteOfMessage(uint64_t channelId, const QString& sealed) const;
 
         /** @brief Pauses a reflex, keeps that, tells the managers and the audit log. */
         void pause(uint64_t id, const QString& reason, const QJsonObject& args, qint64 untilMs);
@@ -225,7 +309,7 @@ namespace synapsys::controller {
         /** @brief Keeps a reflex's record as the engine has it now. */
         void persist(uint64_t id);
 
-        /** @brief Sends the summaries to every manager online. */
+        /** @brief Sends the summaries to every manager online, and each person online what they may use. */
         void broadcastChanged();
 
         /** @brief Sends a frame to every manager online. */
@@ -241,9 +325,80 @@ namespace synapsys::controller {
         QString checkAgainstServer(uint64_t saver, uint64_t id, const model::reflex::Definition& d, bool confirmEveryone,
                                    QJsonObject& details) const;
 
+        /** @brief Reads a definition as Save does: names cleaned, the shape and the persona checked. */
+        std::optional<model::reflex::Definition> readDefinition(const QJsonObject& definition, SaveResult& refused) const;
+
+        /** @brief The message reflexes indexed again, after any of them changed; under no lock. */
+        void rebuildMessageIndex();
+
+        /** @brief Why a run cannot start for the saver as they are now; empty if it may. */
+        QString saverRefusal(uint64_t saver, QJsonObject& args, bool& skip) const;
+
+        // --- ReflexRunner.cpp ---
+
+        /** @brief Takes one run's steps, on an engine thread. */
+        void run(uint64_t id, const Event& event);
+
+        /** @brief Takes up a run that waited, where it stopped, with the steps it started with. */
+        void resume(uint64_t runId);
+
+        /** @brief Takes steps in order from where @p resume says, if it says. */
+        Flow runList(const std::vector<model::reflex::Step>& steps, Run& run, int depth, const QVector<int>& resume);
+
+        /** @brief Takes one step. */
+        Flow runStep(const model::reflex::Step& step, Run& run, int depth);
+
+        /** @brief Takes the conditions and steps of a run that has its definition, event and values. */
+        void execute(Run& run, const QVector<int>& resume);
+
+        /** @return Whether a condition holds for this run. */
+        bool holds(const model::reflex::Condition& c, Run& run);
+
+        /** @return The account a subject names in this run; 0 for none. */
+        static uint64_t subjectOf(const QString& subject, const Event& event);
+
+        /** @return The values a run fills in its messages. */
+        model::reflex::Values valuesFor(const Event& event) const;
+
+        /** @brief Puts a saved value's key, as it is now, into the run's values. */
+        void fillSaved(const QString& key, Run& run) const;
+
+        /** @brief Fills a template in, saved values read as they are now; nullopt when it can't be. */
+        std::optional<QString> renderFor(const QString& text, Run& run, bool ping) const;
+
+        /** @brief Keeps a run in its reflex's history. */
+        void recordRun(const Run& run, const QString& state);
+
+        /** @brief Arms a run waiting, at its time. */
+        void armRun(uint64_t runId, qint64 dueMs);
+
+        // --- ReflexAdmin.cpp ---
+
+        /** @brief Arms a schedule's next run; or forgets it, for one off or no longer a schedule. */
+        void armSchedule(uint64_t id);
+
+        /** @brief Keeps a new version of a reflex, with what changed since the last. */
+        void addVersion(uint64_t id, uint64_t saver, const QJsonObject& definition, bool enabled, const QJsonArray& changes);
+
+        /** @return What changed between two definitions, as short codes the client words. */
+        static QJsonArray changesBetween(const QJsonObject& before, const QJsonObject& after);
+
+        /** @brief Loads the saved values and their entries, and hooks their writes up. */
+        void loadValues();
+
+        /** @brief Forgets the values of members who left a month ago, every day. */
+        void armValuePurge();
+
+        /** @brief Seals a run's or a version's words for keeping; opens them again. */
+        QString sealRow(const QJsonObject& data, uint64_t rowId) const;
+        QJsonObject openRow(const QString& sealed, uint64_t rowId) const;
+
         model::ServerContext& ctx_;
         mutable std::shared_mutex mutex_;
         QHash<uint64_t, Entry> entries_;
+        QHash<uint64_t, Waiting> waiting_;          ///< Under mutex_.
+        std::shared_ptr<const MessageIndex> messageIndex_;   ///< Under mutex_; swapped whole.
+        reflexes::ValueStore values_;
         std::atomic<bool> pausedAll_{ false };
         std::atomic<bool> stopping_{ false };
         std::atomic<int> queued_{ 0 };

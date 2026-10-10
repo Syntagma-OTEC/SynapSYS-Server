@@ -204,7 +204,7 @@ void MessageController::broadcastMessage(const std::string& message) {
 }
 
 // Handle a new chat message from a client (now encrypted broadcast)
-bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds) {
+bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds, uint64_t* madeId) {
     if (incoming.username().isEmpty() || incoming.content().isEmpty()) {
         std::cerr << "Invalid message received\n";
         return false;
@@ -233,6 +233,7 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
     broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
+    if (madeId) *madeId = msgId;
     return true;
 }
 

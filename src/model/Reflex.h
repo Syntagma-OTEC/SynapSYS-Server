@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <QDate>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -25,6 +26,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -88,11 +90,45 @@ namespace synapsys::model::reflex {
     /** @brief How much of a message a value quotes, in characters. */
     inline constexpr int kMaxQuote = 300;
 
+    /** @brief A reflex's notes for other admins, in characters. */
+    inline constexpr int kMaxNotes = 500;
+
+    /** @brief Saved values one server may have; lines one list may hold, and their length. */
+    inline constexpr int kMaxSavedValues = 20;
+    inline constexpr int kMaxLines = 1000;
+    inline constexpr int kMaxLineLength = 500;
+
+    /** @brief Words a message trigger listens for, and their length. */
+    inline constexpr int kMaxWords = 25;
+    inline constexpr int kMaxWordLength = 100;
+
+    /** @brief Reactions a reaction trigger listens for, and the longest key one has. */
+    inline constexpr int kMaxEmoji = 25;
+    inline constexpr int kMaxEmojiKey = 64;
+
+    /** @brief Shortest and longest wait, and the longest time-out a step gives, in seconds. */
+    inline constexpr int kMinWaitSeconds = 60;
+    inline constexpr int kMaxWaitSeconds = 30 * 24 * 3600;
+    inline constexpr int kMinTimeoutSeconds = 60;
+    inline constexpr int kMaxTimeoutSeconds = 28 * 24 * 3600;
+
+    /** @brief Runs of one reflex waiting at once. */
+    inline constexpr int kMaxWaitingRuns = 100;
+
+    /** @brief Versions kept per reflex; runs kept in its history. */
+    inline constexpr int kMaxVersions = 20;
+    inline constexpr int kMaxHistory = 50;
+
+    /** @brief Most members a top list shows, and how many it shows unless told. */
+    inline constexpr int kMaxTop = 25;
+    inline constexpr int kDefaultTop = 10;
+
     /** @brief What sets a reflex off. */
-    enum class Trigger { MemberJoin, MemberLeave, RoleGiven, RoleTaken, Command, MessageAction, MemberAction };
+    enum class Trigger { MemberJoin, MemberLeave, RoleGiven, RoleTaken, Command, MessageAction, MemberAction,
+                         Schedule, Message, Reaction };
 
     /** @brief What one step does. */
-    enum class StepKind { Post, GiveRole, TakeRole, Reply, If };
+    enum class StepKind { Post, GiveRole, TakeRole, Reply, If, Wait, ChangeValue, AddLine, Timeout };
 
     /** @brief Whose runs a cooldown spaces out. */
     enum class Cooldown { None, PerMember, Overall };
@@ -105,6 +141,33 @@ namespace synapsys::model::reflex {
 
     /** @brief How a condition compares. */
     enum class Op { Is, IsNot, Contains, AtLeast, AtMost };
+
+    /**
+     * @brief A saved value, as reflexes name it: a whole number or a list of lines, per member or for the server.
+     *
+     * Kept by the engine; reading a reflex needs only what values there are, to check what it names.
+     */
+    struct SavedValue {
+        QString key;                 ///< As templates name it: lower case letters, digits, - and _.
+        bool number = true;          ///< A whole number; else a list of lines.
+        bool perMember = true;       ///< One per member; else one for the server.
+        qint64 min = 0;
+        qint64 max = kMaxOptionNumber;
+        qint64 start = 0;
+    };
+
+    /** @brief The saved values there are, by key. */
+    using Catalog = QHash<QString, SavedValue>;
+
+    /** @brief When a schedule runs. */
+    struct Schedule {
+        QString every = QStringLiteral("day");   ///< day, weekdays, month or once.
+        int minute = 9 * 60;                     ///< Minutes after midnight, in its time zone.
+        QVector<int> weekdays;                   ///< weekdays: 1 Monday … 7 Sunday.
+        int day = 1;                             ///< month: the day of the month; a shorter month runs on its last.
+        QString date;                            ///< once: yyyy-MM-dd.
+        QString zone = QStringLiteral("UTC");    ///< An IANA time zone name.
+    };
 
     /** @brief One option a command takes. */
     struct Option {
@@ -145,7 +208,12 @@ namespace synapsys::model::reflex {
         bool toUser = true;             ///< Reply: only to whoever used it, or in the channel it was used in.
         quint64 role = 0;               ///< Give or take a role: which.
         QString target = QStringLiteral("member");  ///< Give or take a role: whose, as a condition's subject.
-        int seconds = 0;                ///< Give a role: how long; 0 until taken back.
+        int seconds = 0;                ///< Give a role: how long, 0 until taken back. Wait, time out: how long.
+        QString option;                 ///< Wait: a number option of the command saying how long, in place of seconds.
+        int unit = 60;                  ///< Wait: what the option counts, in seconds (minutes, hours or days).
+        QString value;                  ///< Change a value, add a line: the saved value's key.
+        bool setTo = false;             ///< Change a value: set it, rather than add to it.
+        qint64 amount = 0;              ///< Change a value: what is added, or what it is set to.
         Condition condition;            ///< If.
         std::vector<Step> then;         ///< If: when it holds.
         std::vector<Step> otherwise;    ///< If: when it does not.
@@ -165,7 +233,14 @@ namespace synapsys::model::reflex {
         QVector<Option> options;        ///< Command.
         QString label;                  ///< Action: what the menu says.
         QVector<quint64> roles;         ///< Command, action: who may use it.
-        QVector<quint64> channels;      ///< Command: where; empty for everywhere.
+        QVector<quint64> channels;      ///< Command, message, reaction: where; empty for everywhere.
+
+        Schedule schedule;              ///< Schedule.
+        QStringList words;              ///< Message: what it listens for; empty for any message.
+        bool wholeWord = false;         ///< Message: whole words only, rather than anywhere in a word.
+        QStringList emoji;              ///< Reaction: which; empty for any.
+
+        QString notes;                  ///< For other admins: what it is for, what to keep in mind.
 
         QVector<Condition> conditions;  ///< ONLY IF, all of them.
         std::vector<Step> steps;
@@ -174,6 +249,26 @@ namespace synapsys::model::reflex {
     /** @return Whether a trigger is something a person uses: a command or an action. */
     inline bool isUsed(Trigger t) {
         return t == Trigger::Command || t == Trigger::MessageAction || t == Trigger::MemberAction;
+    }
+
+    /** @return Whether someone did what set it off, and can be named and answered as the user: all but the events of membership. */
+    inline bool hasUser(Trigger t) {
+        return isUsed(t) || t == Trigger::Message || t == Trigger::Reaction;
+    }
+
+    /** @return Whether a run is about a member; a schedule is about nobody. */
+    inline bool hasMember(Trigger t) {
+        return t != Trigger::Schedule;
+    }
+
+    /** @return Whether it happened in a channel, which a reply goes to and a condition can ask about. */
+    inline bool hasPlace(Trigger t) {
+        return t == Trigger::Command || t == Trigger::MessageAction || t == Trigger::Message || t == Trigger::Reaction;
+    }
+
+    /** @return Whether a message is what it is about: its words, author and channel are values. */
+    inline bool hasMessage(Trigger t) {
+        return t == Trigger::MessageAction || t == Trigger::Message || t == Trigger::Reaction;
     }
 
     // --- Keys, as JSON names them ---
@@ -187,13 +282,17 @@ namespace synapsys::model::reflex {
             case Trigger::Command:       return QStringLiteral("command");
             case Trigger::MessageAction: return QStringLiteral("message_action");
             case Trigger::MemberAction:  return QStringLiteral("member_action");
+            case Trigger::Schedule:      return QStringLiteral("schedule");
+            case Trigger::Message:       return QStringLiteral("message");
+            case Trigger::Reaction:      return QStringLiteral("reaction");
         }
         return {};
     }
 
     inline std::optional<Trigger> triggerFromKey(const QString& key) {
         for (Trigger t : { Trigger::MemberJoin, Trigger::MemberLeave, Trigger::RoleGiven, Trigger::RoleTaken,
-                           Trigger::Command, Trigger::MessageAction, Trigger::MemberAction })
+                           Trigger::Command, Trigger::MessageAction, Trigger::MemberAction, Trigger::Schedule,
+                           Trigger::Message, Trigger::Reaction })
             if (triggerKey(t) == key) return t;
         return std::nullopt;
     }
@@ -205,12 +304,17 @@ namespace synapsys::model::reflex {
             case StepKind::TakeRole: return QStringLiteral("take_role");
             case StepKind::Reply:    return QStringLiteral("reply");
             case StepKind::If:       return QStringLiteral("if");
+            case StepKind::Wait:        return QStringLiteral("wait");
+            case StepKind::ChangeValue: return QStringLiteral("change_value");
+            case StepKind::AddLine:     return QStringLiteral("add_line");
+            case StepKind::Timeout:     return QStringLiteral("timeout");
         }
         return {};
     }
 
     inline std::optional<StepKind> stepFromKey(const QString& key) {
-        for (StepKind k : { StepKind::Post, StepKind::GiveRole, StepKind::TakeRole, StepKind::Reply, StepKind::If })
+        for (StepKind k : { StepKind::Post, StepKind::GiveRole, StepKind::TakeRole, StepKind::Reply, StepKind::If,
+                            StepKind::Wait, StepKind::ChangeValue, StepKind::AddLine, StepKind::Timeout })
             if (stepKey(k) == key) return k;
         return std::nullopt;
     }
@@ -301,20 +405,32 @@ namespace synapsys::model::reflex {
         QString format;             ///< Value: how it is shown; empty for as it is.
     };
 
+    /** @return The subjects a reflex has, which values and steps can be about: member, user, member options. */
+    inline QStringList subjectsOf(const Definition& d) {
+        QStringList out;
+        if (hasMember(d.trigger) && d.trigger != Trigger::Command) out << QStringLiteral("member");
+        if (hasUser(d.trigger)) out << QStringLiteral("user");
+        if (d.trigger == Trigger::Command) {
+            out << QStringLiteral("member");
+            for (const Option& o : d.options)
+                if (o.type == OptionType::Member) out << QStringLiteral("option.") + o.name;
+        }
+        return out;
+    }
+
     /**
-     * @brief The values a reflex can name in its messages, by its trigger and options.
+     * @brief The values a reflex can name in its messages, by its trigger, options and the saved values there are.
      *
      * Channel links, `{channel:<id>}`, are always there besides.
      */
-    inline QSet<QString> valueKeysFor(const Definition& d) {
-        QSet<QString> keys = { QStringLiteral("member.mention"), QStringLiteral("member.name"),
-                               QStringLiteral("member.username"), QStringLiteral("server.name"),
-                               QStringLiteral("server.members"), QStringLiteral("date") };
-        if (isUsed(d.trigger)) {
-            keys << QStringLiteral("user.mention") << QStringLiteral("user.name") << QStringLiteral("user.username")
-                 << QStringLiteral("here");
-        }
-        if (d.trigger == Trigger::MessageAction)
+    inline QSet<QString> valueKeysFor(const Definition& d, const Catalog* catalog = nullptr) {
+        QSet<QString> keys = { QStringLiteral("server.name"), QStringLiteral("server.members"), QStringLiteral("date") };
+        if (hasMember(d.trigger))
+            keys << QStringLiteral("member.mention") << QStringLiteral("member.name") << QStringLiteral("member.username");
+        if (hasUser(d.trigger))
+            keys << QStringLiteral("user.mention") << QStringLiteral("user.name") << QStringLiteral("user.username");
+        if (hasPlace(d.trigger)) keys << QStringLiteral("here");
+        if (hasMessage(d.trigger))
             keys << QStringLiteral("message.text") << QStringLiteral("message.author") << QStringLiteral("message.channel");
         if (d.trigger == Trigger::Command) {
             for (const Option& o : d.options) {
@@ -325,6 +441,22 @@ namespace synapsys::model::reflex {
                 if (o.type == OptionType::Role || o.type == OptionType::Channel) keys << key + QStringLiteral(".name");
             }
         }
+
+        // Saved values: a member's of each subject the reflex has, the server's, and a number's ranks.
+        if (catalog) {
+            const QStringList subjects = subjectsOf(d);
+            for (const SavedValue& v : *catalog) {
+                if (!v.perMember) {
+                    keys << QStringLiteral("server.value.") + v.key;
+                    continue;
+                }
+                for (const QString& subject : subjects) {
+                    keys << subject + QStringLiteral(".value.") + v.key;
+                    if (v.number) keys << subject + QStringLiteral(".rank.") + v.key;
+                }
+                if (v.number) keys << QStringLiteral("top.") + v.key << QStringLiteral("count.") + v.key;
+            }
+        }
         return keys;
     }
 
@@ -333,6 +465,11 @@ namespace synapsys::model::reflex {
         if (format == QLatin1String("upper") || format == QLatin1String("lower") || format == QLatin1String("thousands")
             || format == QLatin1String("ordinal"))
             return true;
+
+        // How many a top list shows.
+        bool ok = false;
+        const int count = format.toInt(&ok);
+        if (ok && count >= 1 && count <= kMaxTop && format == QString::number(count)) return true;
         static const QRegularExpression plural(QStringLiteral("\\Aplural:[A-Za-z0-9 ]{1,20}:[A-Za-z0-9 ]{1,20}\\z"));
         return plural.match(format).hasMatch();
     }
@@ -354,7 +491,7 @@ namespace synapsys::model::reflex {
                                                       const QSet<QString>* allowed = nullptr) {
         static const QRegularExpression otherMarkup(QStringLiteral("<[A-Za-z]+:"));
         static const QRegularExpression channelKey(QStringLiteral("\\Achannel:([0-9]{1,20})\\z"));
-        static const QRegularExpression keyShape(QStringLiteral("\\A[a-z]+(\\.[a-z0-9_-]+){0,2}\\z"));
+        static const QRegularExpression keyShape(QStringLiteral("\\A[a-z]+(\\.[a-z0-9_-]+){0,3}\\z"));
 
         QVector<Part> parts;
         QString literal;
@@ -465,6 +602,7 @@ namespace synapsys::model::reflex {
         QString mention;                ///< `<@id>`, used when the step pings; empty for none.
         QString token;                  ///< Markup that always stands for it, such as `<#id>`; empty for none.
         std::optional<qint64> number;   ///< For formats that count.
+        QStringList lines = {};         ///< A top list: lines already safe, one per member; a count format shows the first so many.
     };
 
     using Values = QHash<QString, Value>;
@@ -520,6 +658,14 @@ namespace synapsys::model::reflex {
             const auto it = values.constFind(p.text);
             if (it == values.constEnd()) continue;
             const Value& v = *it;
+
+            // A top list: its lines were made safe when they were written; a count says how many show.
+            if (!v.lines.isEmpty()) {
+                bool counted = false;
+                const int count = p.format.toInt(&counted);
+                out += v.lines.mid(0, counted ? count : kDefaultTop).join(QLatin1Char('\n'));
+                continue;
+            }
 
             if (!p.format.isEmpty()) out += escapeValue(formatted(v, p.format));
             else if (!v.mention.isEmpty()) out += ping ? v.mention : escapeValue(QLatin1Char('@') + v.text);
@@ -584,6 +730,7 @@ namespace synapsys::model::reflex {
             QString error;
             QString where;
             int steps = 0;
+            const Catalog* catalog = nullptr;   ///< The saved values there are; null knows of none.
 
             bool refuse(const char* why, const QString& at) {
                 error = QString::fromLatin1(why);
@@ -594,12 +741,7 @@ namespace synapsys::model::reflex {
 
         /** @return Whether a subject is one this reflex has: member, user for what a person uses, or a member option. */
         inline bool isSubject(const QString& subject, const Definition& d) {
-            if (subject == QLatin1String("member")) return true;
-            if (subject == QLatin1String("user")) return isUsed(d.trigger);
-            if (!subject.startsWith(QLatin1String("option."))) return false;
-            for (const Option& o : d.options)
-                if (QStringLiteral("option.") + o.name == subject) return o.type == OptionType::Member;
-            return false;
+            return subjectsOf(d).contains(subject);
         }
 
         inline bool readCondition(const QJsonValue& value, const Definition& d, Condition& c, Reader& r, const QString& at) {
@@ -634,8 +776,8 @@ namespace synapsys::model::reflex {
 
                 case ConditionKind::InChannel: {
                     if (!onlyKeys(o, { "kind", "channels" })) return r.refuse("UNKNOWN_FIELD", at);
-                    // Only what has a channel of its own: a command's, an action's.
-                    if (!isUsed(d.trigger)) return r.refuse("INVALID_CONDITION", at + QStringLiteral(".kind"));
+                    // Only what happened in a channel: a command, a message action, a message, a reaction.
+                    if (!hasPlace(d.trigger)) return r.refuse("INVALID_CONDITION", at + QStringLiteral(".kind"));
                     const auto channels = idsOf(o["channels"], kMaxListed);
                     if (!channels || channels->isEmpty()) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channels"));
                     c.channels = *channels;
@@ -645,7 +787,7 @@ namespace synapsys::model::reflex {
                 case ConditionKind::Compare: {
                     if (!onlyKeys(o, { "kind", "value", "op", "operand" })) return r.refuse("UNKNOWN_FIELD", at);
                     c.value = o["value"].toString();
-                    if (!valueKeysFor(d).contains(c.value)) return r.refuse("TEMPLATE_VALUE", at + QStringLiteral(".value"));
+                    if (!valueKeysFor(d, r.catalog).contains(c.value)) return r.refuse("TEMPLATE_VALUE", at + QStringLiteral(".value"));
                     const auto op = opFromKey(o["op"].toString());
                     if (!op) return r.refuse("INVALID_CONDITION", at + QStringLiteral(".op"));
                     c.op = *op;
@@ -660,7 +802,7 @@ namespace synapsys::model::reflex {
 
         /** @brief A post's or a reply's words: one text, or several to pick one of. */
         inline bool readWords(const QJsonObject& s, const Definition& d, Step& step, Reader& r, const QString& at) {
-            const QSet<QString> allowed = valueKeysFor(d);
+            const QSet<QString> allowed = valueKeysFor(d, r.catalog);
             QString why;
             if (s.contains("choices")) {
                 if (s.contains("text") || !s["choices"].isArray()) return r.refuse("INVALID_TEXT", at + QStringLiteral(".choices"));
@@ -708,11 +850,12 @@ namespace synapsys::model::reflex {
 
                 case StepKind::Reply: {
                     if (!onlyKeys(s, { "kind", "to", "text", "choices", "pings" })) return r.refuse("UNKNOWN_FIELD", at);
-                    // Only to what a person used: there is someone to answer, and somewhere.
-                    if (!isUsed(d.trigger)) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
+                    // Only to what someone did: there is someone to answer, and for the channel somewhere.
+                    if (!hasUser(d.trigger)) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
                     const QString to = s["to"].toString(QStringLiteral("user"));
                     if (to != QLatin1String("user") && to != QLatin1String("channel")) return r.refuse("INVALID_STEP", at + QStringLiteral(".to"));
                     step.toUser = to == QLatin1String("user");
+                    if (!step.toUser && !hasPlace(d.trigger)) return r.refuse("INVALID_STEP", at + QStringLiteral(".to"));
                     return readWords(s, d, step, r, at);
                 }
 
@@ -741,6 +884,78 @@ namespace synapsys::model::reflex {
                     if (s.contains("else") && !readSteps(s["else"], d, step.otherwise, r, at + QStringLiteral(".else"), depth + 1, true))
                         return false;
                     return true;
+
+                case StepKind::Wait: {
+                    // A while, or as long as an option of the command says, in minutes, hours or days.
+                    if (!onlyKeys(s, { "kind", "seconds", "option", "unit" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (s.contains("option")) {
+                        if (s.contains("seconds")) return r.refuse("UNKNOWN_FIELD", at);
+                        step.option = s["option"].toString();
+                        bool number = false;
+                        for (const Option& o : d.options) number |= o.name == step.option && o.type == OptionType::Number;
+                        if (!number || d.trigger != Trigger::Command) return r.refuse("INVALID_OPTION", at + QStringLiteral(".option"));
+                        const QString unit = s["unit"].toString(QStringLiteral("minutes"));
+                        step.unit = unit == QLatin1String("minutes") ? 60 : unit == QLatin1String("hours") ? 3600
+                                  : unit == QLatin1String("days") ? 86400 : 0;
+                        if (step.unit == 0) return r.refuse("INVALID_DURATION", at + QStringLiteral(".unit"));
+                        return true;
+                    }
+                    if (s.contains("unit")) return r.refuse("UNKNOWN_FIELD", at);
+                    const auto seconds = intIn(s["seconds"], kMinWaitSeconds, kMaxWaitSeconds);
+                    if (!seconds) return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
+                    step.seconds = static_cast<int>(*seconds);
+                    return true;
+                }
+
+                case StepKind::ChangeValue:
+                case StepKind::AddLine: {
+                    const bool change = step.kind == StepKind::ChangeValue;
+                    if (!onlyKeys(s, change ? QStringList{ "kind", "value", "target", "op", "amount" }
+                                            : QStringList{ "kind", "value", "target", "text" }))
+                        return r.refuse("UNKNOWN_FIELD", at);
+
+                    // A value there is, of the kind the step changes; a member's needs whose.
+                    step.value = s["value"].toString();
+                    const auto known = r.catalog ? r.catalog->constFind(step.value) : Catalog::const_iterator();
+                    if (!r.catalog || known == r.catalog->constEnd() || known->number != change)
+                        return r.refuse("VALUE_NOT_FOUND", at + QStringLiteral(".value"));
+                    if (known->perMember) {
+                        step.target = s["target"].toString(QStringLiteral("member"));
+                        if (!isSubject(step.target, d)) return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
+                    } else {
+                        if (s.contains("target")) return r.refuse("UNKNOWN_FIELD", at);
+                        step.target.clear();
+                    }
+
+                    if (change) {
+                        const QString op = s["op"].toString(QStringLiteral("add"));
+                        if (op != QLatin1String("add") && op != QLatin1String("set")) return r.refuse("INVALID_STEP", at + QStringLiteral(".op"));
+                        step.setTo = op == QLatin1String("set");
+                        const auto amount = intIn(s["amount"], -kMaxOptionNumber, kMaxOptionNumber);
+                        if (!amount) return r.refuse("INVALID_AMOUNT", at + QStringLiteral(".amount"));
+                        step.amount = *amount;
+                        return true;
+                    }
+
+                    // A line is words with values, as a message is.
+                    QString why;
+                    const QSet<QString> allowed = valueKeysFor(d, r.catalog);
+                    step.text = s["text"].toString();
+                    if (!s["text"].isString() || step.text.trimmed().isEmpty() || step.text.size() > kMaxTextLength)
+                        return r.refuse("INVALID_TEXT", at + QStringLiteral(".text"));
+                    if (!parseTemplate(step.text, why, &allowed)) return r.refuse(why.toLatin1().constData(), at + QStringLiteral(".text"));
+                    return true;
+                }
+
+                case StepKind::Timeout: {
+                    if (!onlyKeys(s, { "kind", "target", "seconds" })) return r.refuse("UNKNOWN_FIELD", at);
+                    step.target = s["target"].toString(QStringLiteral("member"));
+                    if (!isSubject(step.target, d)) return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
+                    const auto seconds = intIn(s["seconds"], kMinTimeoutSeconds, kMaxTimeoutSeconds);
+                    if (!seconds) return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
+                    step.seconds = static_cast<int>(*seconds);
+                    return true;
+                }
             }
             return r.refuse("INVALID_STEP", at);
         }
@@ -858,18 +1073,20 @@ namespace synapsys::model::reflex {
      * @param o The definition as JSON.
      * @param error Set to a reason when refused.
      * @param where Set to where in it, such as "steps.3.text".
+     * @param catalog The saved values there are, which its steps and messages may name; null for none.
      * @return The definition; nullopt when refused.
      */
-    inline std::optional<Definition> parse(const QJsonObject& o, QString& error, QString& where) {
+    inline std::optional<Definition> parse(const QJsonObject& o, QString& error, QString& where, const Catalog* catalog = nullptr) {
         using namespace detail;
         Reader r;
+        r.catalog = catalog;
         const auto fail = [&]() -> std::optional<Definition> {
             error = r.error;
             where = r.where;
             return std::nullopt;
         };
 
-        if (!onlyKeys(o, { "name", "persona", "trigger", "conditions", "steps" })) {
+        if (!onlyKeys(o, { "name", "persona", "trigger", "conditions", "steps", "notes" })) {
             r.refuse("UNKNOWN_FIELD", QString());
             return fail();
         }
@@ -885,6 +1102,11 @@ namespace synapsys::model::reflex {
             r.refuse("INVALID_PERSONA", QStringLiteral("persona"));
             return fail();
         }
+        if (o.contains("notes") && (!o["notes"].isString() || o["notes"].toString().size() > kMaxNotes)) {
+            r.refuse("INVALID_NOTES", QStringLiteral("notes"));
+            return fail();
+        }
+        d.notes = o["notes"].toString();
 
         // What sets it off.
         if (!o["trigger"].isObject()) {
@@ -911,6 +1133,117 @@ namespace synapsys::model::reflex {
                 d.triggerRole = idOf(t["role"]);
                 if (d.triggerRole == 0) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.role")); return fail(); }
                 break;
+
+            case Trigger::Schedule: {
+                // When, and in which time zone: no cooldown, it runs when it is time.
+                if (!onlyKeys(t, { "kind", "every", "time", "days", "day", "date", "zone" })) {
+                    r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
+                    return fail();
+                }
+                Schedule& sc = d.schedule;
+                sc.every = t["every"].toString();
+                static const QRegularExpression time(QStringLiteral("\\A([01][0-9]|2[0-3]):([0-5][0-9])\\z"));
+                static const QRegularExpression zone(QStringLiteral("\\A[A-Za-z0-9_+\\-]+(/[A-Za-z0-9_+\\-]+){0,2}\\z"));
+                const auto m = time.match(t["time"].toString());
+                if (!m.hasMatch()) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.time")); return fail(); }
+                sc.minute = m.captured(1).toInt() * 60 + m.captured(2).toInt();
+                sc.zone = t["zone"].toString(QStringLiteral("UTC"));
+                if (sc.zone.size() > 64 || !zone.match(sc.zone).hasMatch()) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.zone")); return fail(); }
+
+                const auto refuseOthers = [&](std::initializer_list<const char*> keys) {
+                    for (const char* k : keys)
+                        if (t.contains(QLatin1String(k))) return true;
+                    return false;
+                };
+                if (sc.every == QLatin1String("day")) {
+                    if (refuseOthers({ "days", "day", "date" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
+                } else if (sc.every == QLatin1String("weekdays")) {
+                    if (refuseOthers({ "day", "date" }) || !t["days"].isArray() || t["days"].toArray().isEmpty()
+                        || t["days"].toArray().size() > 7) {
+                        r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.days"));
+                        return fail();
+                    }
+                    for (const QJsonValue& v : t["days"].toArray()) {
+                        const auto day = intIn(v, 1, 7);
+                        if (!day) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.days")); return fail(); }
+                        if (!sc.weekdays.contains(static_cast<int>(*day))) sc.weekdays.append(static_cast<int>(*day));
+                    }
+                    std::sort(sc.weekdays.begin(), sc.weekdays.end());
+                } else if (sc.every == QLatin1String("month")) {
+                    const auto day = intIn(t["day"], 1, 31);
+                    if (refuseOthers({ "days", "date" }) || !day) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.day")); return fail(); }
+                    sc.day = static_cast<int>(*day);
+                } else if (sc.every == QLatin1String("once")) {
+                    static const QRegularExpression date(QStringLiteral("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z"));
+                    sc.date = t["date"].toString();
+                    if (refuseOthers({ "days", "day" }) || !date.match(sc.date).hasMatch()
+                        || !QDate::fromString(sc.date, Qt::ISODate).isValid()) {
+                        r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.date"));
+                        return fail();
+                    }
+                } else {
+                    r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.every"));
+                    return fail();
+                }
+                break;
+            }
+
+            case Trigger::Message: {
+                // Where, and the words it listens for: plain words, never patterns.
+                if (!onlyKeys(t, { "kind", "channels", "words", "match", "cooldown" })) {
+                    r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
+                    return fail();
+                }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                if (t.contains("words")) {
+                    if (!t["words"].isArray() || t["words"].toArray().size() > kMaxWords) {
+                        r.refuse("INVALID_WORDS", QStringLiteral("trigger.words"));
+                        return fail();
+                    }
+                    for (const QJsonValue& v : t["words"].toArray()) {
+                        const QString w = v.toString().simplified();
+                        if (!v.isString() || w.isEmpty() || w.size() > kMaxWordLength) {
+                            r.refuse("INVALID_WORDS", QStringLiteral("trigger.words"));
+                            return fail();
+                        }
+                        if (!d.words.contains(w, Qt::CaseInsensitive)) d.words.append(w);
+                    }
+                }
+                const QString match = t["match"].toString(QStringLiteral("contains"));
+                if (match != QLatin1String("contains") && match != QLatin1String("word")) {
+                    r.refuse("INVALID_WORDS", QStringLiteral("trigger.match"));
+                    return fail();
+                }
+                d.wholeWord = match == QLatin1String("word");
+                break;
+            }
+
+            case Trigger::Reaction: {
+                if (!onlyKeys(t, { "kind", "channels", "emoji", "cooldown" })) {
+                    r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
+                    return fail();
+                }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                if (t.contains("emoji")) {
+                    if (!t["emoji"].isArray() || t["emoji"].toArray().size() > kMaxEmoji) {
+                        r.refuse("INVALID_EMOJI", QStringLiteral("trigger.emoji"));
+                        return fail();
+                    }
+                    for (const QJsonValue& v : t["emoji"].toArray()) {
+                        const QString key = v.toString();
+                        if (!v.isString() || key.isEmpty() || key.size() > kMaxEmojiKey || key.contains(QLatin1Char('\n'))) {
+                            r.refuse("INVALID_EMOJI", QStringLiteral("trigger.emoji"));
+                            return fail();
+                        }
+                        if (!d.emoji.contains(key)) d.emoji.append(key);
+                    }
+                }
+                break;
+            }
 
             case Trigger::Command: {
                 if (!onlyKeys(t, { "kind", "name", "description", "options", "roles", "channels", "cooldown" })) {
@@ -1052,6 +1385,29 @@ namespace synapsys::model::reflex {
                 o["then"] = toJson(s.then);
                 o["else"] = toJson(s.otherwise);
                 break;
+            case StepKind::Wait:
+                if (!s.option.isEmpty()) {
+                    o["option"] = s.option;
+                    o["unit"] = s.unit == 3600 ? QStringLiteral("hours") : s.unit == 86400 ? QStringLiteral("days") : QStringLiteral("minutes");
+                } else {
+                    o["seconds"] = s.seconds;
+                }
+                break;
+            case StepKind::ChangeValue:
+                o["value"] = s.value;
+                if (!s.target.isEmpty()) o["target"] = s.target;
+                o["op"] = s.setTo ? QStringLiteral("set") : QStringLiteral("add");
+                o["amount"] = static_cast<double>(s.amount);
+                break;
+            case StepKind::AddLine:
+                o["value"] = s.value;
+                if (!s.target.isEmpty()) o["target"] = s.target;
+                o["text"] = s.text;
+                break;
+            case StepKind::Timeout:
+                o["target"] = s.target;
+                o["seconds"] = s.seconds;
+                break;
         }
         return o;
     }
@@ -1096,11 +1452,34 @@ namespace synapsys::model::reflex {
             trigger["channels"] = ids(d.channels);
         }
         if (d.trigger == Trigger::MessageAction || d.trigger == Trigger::MemberAction) trigger["label"] = d.label;
+        if (d.trigger == Trigger::Schedule) {
+            const Schedule& sc = d.schedule;
+            trigger["every"] = sc.every;
+            trigger["time"] = QStringLiteral("%1:%2").arg(sc.minute / 60, 2, 10, QLatin1Char('0')).arg(sc.minute % 60, 2, 10, QLatin1Char('0'));
+            trigger["zone"] = sc.zone;
+            if (sc.every == QLatin1String("weekdays")) {
+                QJsonArray days;
+                for (int day : sc.weekdays) days.append(day);
+                trigger["days"] = days;
+            }
+            if (sc.every == QLatin1String("month")) trigger["day"] = sc.day;
+            if (sc.every == QLatin1String("once")) trigger["date"] = sc.date;
+        }
+        if (d.trigger == Trigger::Message) {
+            trigger["channels"] = ids(d.channels);
+            trigger["words"] = QJsonArray::fromStringList(d.words);
+            trigger["match"] = d.wholeWord ? QStringLiteral("word") : QStringLiteral("contains");
+        }
+        if (d.trigger == Trigger::Reaction) {
+            trigger["channels"] = ids(d.channels);
+            trigger["emoji"] = QJsonArray::fromStringList(d.emoji);
+        }
         if (isUsed(d.trigger)) trigger["roles"] = ids(d.roles);
         if (d.cooldown != Cooldown::None)
             trigger["cooldown"] = QJsonObject{ {"per", cooldownKey(d.cooldown)}, {"seconds", d.cooldownSeconds} };
 
         QJsonObject out{ {"name", d.name}, {"persona", d.persona}, {"trigger", trigger}, {"steps", toJson(d.steps)} };
+        if (!d.notes.isEmpty()) out["notes"] = d.notes;
         if (!d.conditions.isEmpty()) {
             QJsonArray conditions;
             for (const Condition& c : d.conditions) conditions.append(toJson(c));
@@ -1120,6 +1499,37 @@ namespace synapsys::model::reflex {
 
     /** @return Every template a reflex holds, with where it is, for the checks made against the server. */
     inline QStringList templatesOf(const Step& s) {
+        if (s.kind != StepKind::Post && s.kind != StepKind::Reply && s.kind != StepKind::AddLine) return {};
         return s.choices.isEmpty() ? QStringList{ s.text } : s.choices;
+    }
+
+    /** @return The saved value a value key names: "member.value.points", "top.points" → "points"; empty for none. */
+    inline QString savedValueOf(const QString& key) {
+        const QStringList parts = key.split(QLatin1Char('.'));
+        if (parts.size() == 2 && (parts[0] == QLatin1String("top") || parts[0] == QLatin1String("count"))) return parts[1];
+        if (parts.size() >= 3 && (parts[parts.size() - 2] == QLatin1String("value") || parts[parts.size() - 2] == QLatin1String("rank")))
+            return parts.last();
+        return {};
+    }
+
+    /** @return The saved values a reflex changes or names, by key: so one in use is not deleted. */
+    inline QSet<QString> valuesUsedBy(const Definition& d) {
+        QSet<QString> out;
+        const auto named = [&](const QString& key) {
+            if (const QString value = savedValueOf(key); !value.isEmpty()) out.insert(value);
+        };
+        const auto inText = [&](const QString& text) {
+            QString why;
+            if (const auto parts = parseTemplate(text, why))
+                for (const Part& p : *parts)
+                    if (p.value) named(p.text);
+        };
+        forEachStep(d.steps, [&](const Step& s) {
+            if (!s.value.isEmpty()) out.insert(s.value);
+            for (const QString& t : templatesOf(s)) inText(t);
+            if (s.kind == StepKind::If) named(s.condition.value);
+        });
+        for (const Condition& c : d.conditions) named(c.value);
+        return out;
     }
 }

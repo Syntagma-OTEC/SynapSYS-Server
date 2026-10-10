@@ -416,6 +416,34 @@
 #define MAGIC_REFLEX_EPHEMERAL           0x20180003  // server -> the one who used it, {channelId, reflex: {id, name, picture}, text, at, invocation?}:
                                                      //   an answer only they see; never kept
 
+// Phase 11d: test runs and history, schedules, versions, saved values. Managers only (Manage Reflexes).
+#define MAGIC_REFLEX_TEST                0x0018000B  // client -> server, {definition, pretend: {member?, options?, text?}}: run dry
+#define MAGIC_REFLEX_TEST_RESPONSE       0x1018000B  // server -> client, {status, results: [{where, step?, what, args, text?}]} or {error, where?, ...}
+#define MAGIC_REFLEX_HISTORY             0x0018000C  // client -> server, {id}; no id for the last runs of every reflex
+#define MAGIC_REFLEX_HISTORY_RESPONSE    0x1018000C  // server -> client, {status, id, runs: [{id, reflex, at, trigger, member, actor, state, step?, reason?, args?, due?}]} or {id, error}
+#define MAGIC_REFLEX_STOP_RUN            0x0018000D  // client -> server, {id, runId}: a waiting run stops
+#define MAGIC_REFLEX_STOP_RUN_RESPONSE   0x1018000D  // server -> client, {status, id, runId} or {error}
+#define MAGIC_REFLEX_RUN_AGAIN           0x0018000E  // client -> server, {id, runId}: what set it off, once more
+#define MAGIC_REFLEX_RUN_AGAIN_RESPONSE  0x1018000E  // server -> client, {status, id} or {error}
+#define MAGIC_REFLEX_RUN_NOW             0x0018000F  // client -> server, {id}: a schedule, now
+#define MAGIC_REFLEX_RUN_NOW_RESPONSE    0x1018000F  // server -> client, {status, id} or {error}
+#define MAGIC_REFLEX_VERSIONS            0x00180010  // client -> server, {id}
+#define MAGIC_REFLEX_VERSIONS_RESPONSE   0x10180010  // server -> client, {status, id, versions: [{n, at, saver, enabled, changes}]} or {error}
+#define MAGIC_REFLEX_VERSION             0x00180011  // client -> server, {id, n}
+#define MAGIC_REFLEX_VERSION_RESPONSE    0x10180011  // server -> client, {status, id, n, definition, enabled} or {error}
+#define MAGIC_REFLEX_RESTORE             0x00180012  // client -> server, {id, n, confirmEveryone?}: saved again as a new version
+#define MAGIC_REFLEX_RESTORE_RESPONSE    0x10180012  // server -> client, {status, id} or {error, where?, ...}
+#define MAGIC_REFLEX_VALUES              0x00180013  // client -> server, {}
+#define MAGIC_REFLEX_VALUES_RESPONSE     0x10180013  // server -> client, {status, values: [{id, key, kind, scope, min, max, start, count, usedBy}], limit} or {error}
+#define MAGIC_REFLEX_VALUE_ENTRIES       0x00180014  // client -> server, {id}
+#define MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE 0x10180014  // server -> client, {status, id, entries: [{user, number?, lines?, changedMs, by}]} or {error}
+#define MAGIC_REFLEX_VALUE_SAVE          0x00180015  // client -> server, {id?, key, kind, scope, min?, max?, start?}
+#define MAGIC_REFLEX_VALUE_SAVE_RESPONSE 0x10180015  // server -> client, {status, id} or {error, usedBy?}
+#define MAGIC_REFLEX_VALUE_DELETE        0x00180016  // client -> server, {id}
+#define MAGIC_REFLEX_VALUE_DELETE_RESPONSE 0x10180016  // server -> client, {status, id} or {error, usedBy?}
+#define MAGIC_REFLEX_VALUE_SET           0x00180017  // client -> server, {id, user, number? | removeLine? | reset?}: by hand, audited
+#define MAGIC_REFLEX_VALUE_SET_RESPONSE  0x10180017  // server -> client, {status, id, user} or {error}
+
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create
@@ -527,7 +555,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 11;
+    constexpr quint8 kProtocolVersion = 12;
 
     /**
      * @brief Largest body a frame may declare.

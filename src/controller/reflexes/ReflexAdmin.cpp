@@ -1,0 +1,484 @@
+/**
+ * @file ReflexAdmin.cpp
+ * @brief What the engine answers the managers: test runs, history, schedules, versions and saved values.
+ * @author SashexSRB
+ */
+#include "ReflexEngine.h"
+#include "ReflexRun.h"
+#include "ReflexSchedule.h"
+#include "ReflexSupport.h"
+
+#include "../handlers/HandlerSupport.h"
+#include "../../model/AuditEntry.h"
+#include "../../model/ServerContext.h"
+#include "../../utils/CoreUtils.h"
+
+#include <QJsonDocument>
+#include <QRunnable>
+
+#include <mutex>
+
+namespace synapsys::controller {
+
+    using namespace synapsys::model;
+    using namespace synapsys::controller::reflexes::detail;
+    using services::MessageDatabase;
+    using Rows = services::MessageDatabase::ReflexRows;
+
+    // --- Sealing what is kept beside a reflex ---
+
+    QString ReflexEngine::sealRow(const QJsonObject& data, uint64_t rowId) const {
+        return ctx_.userDatabase.sealField(QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)), kRowColumn, rowId);
+    }
+
+    QJsonObject ReflexEngine::openRow(const QString& sealed, uint64_t rowId) const {
+        const auto plain = ctx_.userDatabase.openField(sealed, kRowColumn, rowId);
+        return plain ? QJsonDocument::fromJson(plain->toUtf8()).object() : QJsonObject();
+    }
+
+    // --- Test runs ---
+
+    QJsonArray ReflexEngine::test(uint64_t actorId, uint64_t id, const QJsonObject& definition, const QJsonObject& pretend,
+                                  SaveResult& refused) {
+        // Read and checked as Save would, with the tester as the one it acts as.
+        const auto def = readDefinition(definition, refused);
+        if (!def) return {};
+        if (const QString refusal = checkAgainstServer(actorId, id, *def, true, refused.details); !refusal.isEmpty()) {
+            refused.error = refusal;
+            return {};
+        }
+
+        // Someone the tester can see in the member list: themselves unless they pick another.
+        const uint64_t picked = pretend.value("member").toString().toULongLong();
+        const uint64_t memberId = picked != 0 ? picked : actorId;
+        const User member = ctx_.userDatabase.getUserAnyStatus(memberId);
+        if (member.userId() == 0) {
+            refused.error = QStringLiteral("USER_NOT_FOUND");
+            return {};
+        }
+
+        Event event;
+        event.trigger = def->trigger;
+        if (rx::hasMember(def->trigger)) {
+            event.memberId = memberId;
+            event.memberUsername = member.username();
+            event.memberDisplay = member.displayName();
+        }
+        if (rx::hasUser(def->trigger)) {
+            event.actorId = memberId;
+            event.actorUsername = member.username();
+            event.actorDisplay = member.displayName();
+        }
+        event.roleId = def->triggerRole;
+        event.channelId = pretend.value("channel").toString().toULongLong();
+        if (event.channelId == 0 && rx::hasPlace(def->trigger) && !def->channels.isEmpty()) event.channelId = def->channels.first();
+        if (def->trigger == rx::Trigger::Command) event.invocationName = QLatin1Char('/') + def->command;
+        if (rx::hasMessage(def->trigger)) {
+            event.messageId = 1;   // only that there is one: nothing is read by it
+            event.messageText = quoteOf(pretend.value("text").toString());
+        }
+
+        // A command's options as they would be given; one left out shows by its name.
+        UseResult options;
+        if (def->trigger == rx::Trigger::Command
+            && !readOptions(*def, memberId, pretend.value("options").toObject(), event, options, true)) {
+            refused.error = options.error;
+            refused.details["option"] = options.option;
+            return {};
+        }
+
+        Run r;
+        r.dry = true;
+        r.id = id;
+        r.def = *def;
+        r.saver = actorId;
+        r.persona = def->persona;
+        r.event = event;
+        r.values = valuesFor(event);
+        r.reflexJson = reflexDetail(id, def->name);
+        r.report.append(QJsonObject{ {"where", "when"}, {"what", rx::triggerKey(def->trigger)},
+                                     {"args", QJsonObject{ {"member", QString::number(event.memberId)},
+                                                           {"role", QString::number(event.roleId)} }}, {"ok", true} });
+        execute(r, {});
+        return r.report;
+    }
+
+    // --- History ---
+
+    QJsonArray ReflexEngine::history(uint64_t id) const {
+        QJsonArray out;
+        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
+            QJsonObject run = QJsonDocument::fromJson(row.data.toUtf8()).object();
+            run.remove("event");
+            run["id"] = QString::number(row.id);
+            run["reflex"] = QString::number(row.owner);
+            run["at"] = static_cast<double>(row.at);
+            out.append(run);
+        }
+        return out;
+    }
+
+    QString ReflexEngine::stopRun(uint64_t actorId, uint64_t id, uint64_t runId) {
+        {
+            std::unique_lock lock(mutex_);
+            const auto it = waiting_.constFind(runId);
+            if (it == waiting_.constEnd() || it->reflex != id) return QStringLiteral("NOT_FOUND");
+            waiting_.remove(runId);
+        }
+        ctx_.services.scheduler.cancel(QStringLiteral("reflex-run:") + QString::number(runId));
+        auto& store = ctx_.messageController.reflexStore();
+        store.removeReflexRow(Rows::Waiting, runId);
+
+        // Its history says it was stopped, and by whom.
+        if (const auto row = store.reflexRow(Rows::Runs, runId)) {
+            QJsonObject data = QJsonDocument::fromJson(row->data.toUtf8()).object();
+            data["state"] = QStringLiteral("stopped");
+            data["reason"] = QStringLiteral("STOPPED_BY_HAND");
+            data["args"] = QJsonObject{ {"by", QString::number(actorId)} };
+            store.saveReflexRow(Rows::Runs, MessageDatabase::ReflexRow{ row->id, row->owner, row->at,
+                                                                         QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)) });
+        }
+        broadcastChanged();
+        return {};
+    }
+
+    QString ReflexEngine::runAgain(uint64_t actorId, uint64_t id, uint64_t runId) {
+        Q_UNUSED(actorId);
+        const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Runs, runId);
+        if (!row || row->owner != id) return QStringLiteral("NOT_FOUND");
+        const QJsonObject data = QJsonDocument::fromJson(row->data.toUtf8()).object();
+        const Event event = Event::fromJson(openRow(data.value("event").toString(), runId));
+
+        // On its usual terms: its cooldown, its rate, its pause.
+        const UseResult admitted = admit(id, event.actorId ? event.actorId : event.memberId);
+        if (!admitted.error.isEmpty()) return admitted.error;
+        return queue(id, event) ? QString() : QStringLiteral("SERVER_BUSY");
+    }
+
+    // --- Schedules ---
+
+    void ReflexEngine::armSchedule(uint64_t id) {
+        const QString key = QStringLiteral("reflex-schedule:") + QString::number(id);
+        std::optional<qint64> next;
+        {
+            std::shared_lock lock(mutex_);
+            const auto it = entries_.constFind(id);
+            if (it != entries_.constEnd() && !it->rec.deleted && it->rec.enabled && it->def && it->def->trigger == rx::Trigger::Schedule)
+                next = reflexes::nextRun(it->def->schedule, nowMs());
+        }
+        if (!next) {
+            ctx_.services.scheduler.cancel(key);
+            return;
+        }
+
+        // When it comes round: run, as any event would be, then wait for the next time.
+        ctx_.services.scheduler.at(*next, key, [this, id] {
+            if (stopping_) return;
+            Event e;
+            e.trigger = rx::Trigger::Schedule;
+            if (!pausedAll_ && admit(id, 0).error.isEmpty()) queue(id, e);
+            armSchedule(id);
+        });
+    }
+
+    QString ReflexEngine::runNow(uint64_t actorId, uint64_t id) {
+        Q_UNUSED(actorId);
+        {
+            std::shared_lock lock(mutex_);
+            const auto it = entries_.constFind(id);
+            if (it == entries_.constEnd() || it->rec.deleted || !it->def) return QStringLiteral("NOT_FOUND");
+            if (it->def->trigger != rx::Trigger::Schedule) return QStringLiteral("NOT_SCHEDULE");
+            if (!it->rec.enabled) return QStringLiteral("OFF");
+        }
+        Event e;
+        e.trigger = rx::Trigger::Schedule;
+        const UseResult admitted = admit(id, 0);
+        if (!admitted.error.isEmpty()) return admitted.error;
+        return queue(id, e) ? QString() : QStringLiteral("SERVER_BUSY");
+    }
+
+    // --- Versions ---
+
+    QJsonArray ReflexEngine::changesBetween(const QJsonObject& before, const QJsonObject& after) {
+        QJsonArray out;
+        for (const char* part : { "name", "persona", "notes", "trigger", "conditions" })
+            if (before.value(QLatin1String(part)) != after.value(QLatin1String(part))) out.append(QString::fromLatin1(part));
+
+        // Steps by their place: added, taken out, or changed, the first few.
+        const QJsonArray was = before.value("steps").toArray(), now = after.value("steps").toArray();
+        const int common = static_cast<int>(std::min(was.size(), now.size()));
+        for (int i = 0; i < common && out.size() < 6; ++i)
+            if (was.at(i) != now.at(i)) out.append(QStringLiteral("step:%1").arg(i + 1));
+        for (int i = common; i < now.size() && out.size() < 6; ++i) out.append(QStringLiteral("added:%1").arg(i + 1));
+        for (int i = common; i < was.size() && out.size() < 6; ++i) out.append(QStringLiteral("removed:%1").arg(i + 1));
+        return out;
+    }
+
+    void ReflexEngine::addVersion(uint64_t id, uint64_t saver, const QJsonObject& definition, bool enabled, const QJsonArray& changes) {
+        auto& store = ctx_.messageController.reflexStore();
+        const auto last = store.reflexRows(Rows::Versions, id, 1);
+        const int n = last.empty() ? 1 : openRow(last.front().data, last.front().id).value("n").toInt() + 1;
+
+        const uint64_t rowId = generateSnowflake();
+        const QJsonObject data{ {"n", n}, {"saver", QString::number(saver)}, {"enabled", enabled}, {"changes", changes},
+                                {"definition", definition} };
+        store.saveReflexRow(Rows::Versions, MessageDatabase::ReflexRow{ rowId, id, nowMs(), sealRow(data, rowId) });
+        store.trimReflexRows(Rows::Versions, id, rx::kMaxVersions);
+    }
+
+    QJsonArray ReflexEngine::versions(uint64_t id) const {
+        QJsonArray out;
+        bool current = true;
+        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, rx::kMaxVersions)) {
+            QJsonObject v = openRow(row.data, row.id);
+            v.remove("definition");
+            v["at"] = static_cast<double>(row.at);
+            v["current"] = current;
+            current = false;
+            out.append(v);
+        }
+        return out;
+    }
+
+    std::optional<QJsonObject> ReflexEngine::version(uint64_t id, int n) const {
+        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, rx::kMaxVersions)) {
+            const QJsonObject v = openRow(row.data, row.id);
+            if (v.value("n").toInt() == n) return QJsonObject{ {"definition", v.value("definition")}, {"enabled", v.value("enabled")} };
+        }
+        return std::nullopt;
+    }
+
+    ReflexEngine::SaveResult ReflexEngine::restore(uint64_t actorId, uint64_t id, int n, bool confirmEveryone) {
+        const auto v = version(id, n);
+        if (!v) return SaveResult{ 0, QStringLiteral("NOT_FOUND"), {} };
+
+        // Saved again as it was, under the restorer and on the same terms as any save; switched on or off as it is now.
+        bool enabled = false;
+        {
+            std::shared_lock lock(mutex_);
+            const auto it = entries_.constFind(id);
+            if (it == entries_.constEnd() || it->rec.deleted) return SaveResult{ 0, QStringLiteral("NOT_FOUND"), {} };
+            enabled = it->rec.enabled;
+        }
+        return save(actorId, id, v->value("definition").toObject(), enabled, std::nullopt, confirmEveryone, n);
+    }
+
+    // --- Saved values ---
+
+    void ReflexEngine::loadValues() {
+        auto& store = ctx_.messageController.reflexStore();
+        for (const MessageDatabase::ReflexRow& row : store.reflexRows(Rows::Values)) {
+            const QJsonObject o = QJsonDocument::fromJson(row.data.toUtf8()).object();
+            rx::SavedValue v{ o.value("key").toString(), o.value("number").toBool(true), o.value("perMember").toBool(true),
+                              static_cast<qint64>(o.value("min").toDouble()), static_cast<qint64>(o.value("max").toDouble()),
+                              static_cast<qint64>(o.value("start").toDouble()) };
+            if (rx::isCommandName(v.key)) values_.putDefinition({ row.id, v, row.at });
+        }
+
+        // Entries, their lines opened; a line that doesn't open is left out rather than shown wrong.
+        for (const MessageDatabase::ReflexRow& row : store.reflexRows(Rows::ValueEntries)) {
+            const QJsonObject o = QJsonDocument::fromJson(row.data.toUtf8()).object();
+            reflexes::ValueStore::Entry e;
+            e.number = static_cast<qint64>(o.value("number").toDouble());
+            if (o.contains("lines")) {
+                const auto plain = ctx_.userDatabase.openField(o.value("lines").toString(), kValueColumn, row.id);
+                for (const QJsonValue& line : QJsonDocument::fromJson(plain.value_or(QString()).toUtf8()).array())
+                    e.lines.append(line.toString());
+            }
+            e.changedMs = row.at;
+            e.byReflex = o.value("byReflex").toString().toULongLong();
+            e.byHand = o.value("byHand").toString().toULongLong();
+            e.leftAt = static_cast<qint64>(o.value("leftAt").toDouble());
+            values_.load(row.owner, o.value("member").toString().toULongLong(), e);
+        }
+
+        // From now on every change is written as it is made: numbers clear, lines sealed.
+        values_.setPersist([this](uint64_t value, uint64_t member, const reflexes::ValueStore::Entry* e) {
+            auto& rows = ctx_.messageController.reflexStore();
+            const uint64_t rowId = entryRowId(value, member);
+            if (!e) {
+                rows.removeReflexRow(Rows::ValueEntries, rowId);
+                return;
+            }
+            QJsonObject o{ {"member", QString::number(member)}, {"number", static_cast<double>(e->number)},
+                           {"byReflex", QString::number(e->byReflex)}, {"byHand", QString::number(e->byHand)},
+                           {"leftAt", static_cast<double>(e->leftAt)} };
+            if (!e->lines.isEmpty())
+                o["lines"] = ctx_.userDatabase.sealField(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(e->lines)).toJson(QJsonDocument::Compact)),
+                                                         kValueColumn, rowId);
+            rows.saveReflexRow(Rows::ValueEntries, MessageDatabase::ReflexRow{ rowId, value, e->changedMs,
+                                                                                QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)) });
+        });
+    }
+
+    void ReflexEngine::armValuePurge() {
+        // Once a day: what reflexes remember of members gone a month is forgotten.
+        ctx_.services.scheduler.at(nowMs() + 24LL * 3600 * 1000, QStringLiteral("reflex-values-purge"), [this] {
+            if (stopping_) return;
+            values_.purgeLeft(nowMs() - static_cast<qint64>(kKeepLeaversDays) * 24 * 3600 * 1000);
+            armValuePurge();
+        });
+        pool_.start(QRunnable::create([this] {
+            if (!stopping_) values_.purgeLeft(nowMs() - static_cast<qint64>(kKeepLeaversDays) * 24 * 3600 * 1000);
+        }));
+    }
+
+    QJsonArray ReflexEngine::savedValues() const {
+        // Which reflexes use each, by name, so a manager knows before deleting one.
+        QHash<QString, QStringList> usedBy;
+        {
+            std::shared_lock lock(mutex_);
+            for (const Entry& e : entries_) {
+                if (e.rec.deleted || !e.def) continue;
+                for (const QString& key : rx::valuesUsedBy(*e.def)) usedBy[key].append(e.def->name);
+            }
+        }
+
+        QJsonArray out;
+        for (const reflexes::ValueStore::Definition& d : values_.definitions()) {
+            const rx::SavedValue& v = d.value;
+            QJsonObject o{ {"id", QString::number(d.id)}, {"key", v.key}, {"kind", v.number ? "number" : "list"},
+                           {"scope", v.perMember ? "member" : "server"}, {"count", values_.entryCount(d.id)},
+                           {"usedBy", QJsonArray::fromStringList(usedBy.value(v.key))} };
+            if (v.number) {
+                o["min"] = static_cast<double>(v.min);
+                o["max"] = static_cast<double>(v.max);
+                o["start"] = static_cast<double>(v.start);
+            }
+            out.append(o);
+        }
+        return out;
+    }
+
+    std::optional<QJsonArray> ReflexEngine::valueEntries(uint64_t id) const {
+        const auto d = values_.definition(id);
+        if (!d) return std::nullopt;
+
+        QJsonArray out;
+        for (const auto& [member, e] : values_.entries(id)) {
+            QJsonObject o{ {"user", QString::number(member)}, {"changedMs", static_cast<double>(e.changedMs)},
+                           {"byReflex", QString::number(e.byReflex)}, {"byHand", QString::number(e.byHand)} };
+            if (d->value.number) o["number"] = static_cast<double>(e.number);
+            else o["lines"] = QJsonArray::fromStringList(e.lines);
+            if (e.leftAt != 0) o["leftAt"] = static_cast<double>(e.leftAt);
+            out.append(o);
+        }
+        return out;
+    }
+
+    ReflexEngine::SaveResult ReflexEngine::saveValue(uint64_t actorId, uint64_t id, const QJsonObject& in) {
+        SaveResult result;
+        const auto refuse = [&](const char* error, const char* where = nullptr) {
+            result.error = QString::fromLatin1(error);
+            if (where) result.details["where"] = QString::fromLatin1(where);
+            return result;
+        };
+
+        // A name as a template writes it, each once; its kind and scope as it was made.
+        rx::SavedValue v;
+        v.key = in.value("key").toString();
+        if (!rx::isCommandName(v.key)) return refuse("INVALID_NAME", "key");
+        const QString kind = in.value("kind").toString(QStringLiteral("number"));
+        const QString scope = in.value("scope").toString(QStringLiteral("member"));
+        if ((kind != QLatin1String("number") && kind != QLatin1String("list")) || (scope != QLatin1String("member") && scope != QLatin1String("server")))
+            return refuse("INVALID_KIND", "kind");
+        v.number = kind == QLatin1String("number");
+        v.perMember = scope == QLatin1String("member");
+
+        // A number's range, every part a whole number within a billion, the start inside it.
+        const auto whole = [&](const char* name, qint64 fallback) -> std::optional<qint64> {
+            const QJsonValue x = in.value(QLatin1String(name));
+            if (x.isUndefined()) return fallback;
+            const double d = x.toDouble(1e18);
+            if (!x.isDouble() || d != static_cast<double>(static_cast<qint64>(d)) || std::abs(d) > static_cast<double>(rx::kMaxOptionNumber))
+                return std::nullopt;
+            return static_cast<qint64>(d);
+        };
+        if (v.number) {
+            const auto min = whole("min", 0), max = whole("max", rx::kMaxOptionNumber), start = whole("start", 0);
+            if (!min || !max || !start || *min > *max || *start < *min || *start > *max) return refuse("INVALID_RANGE", "min");
+            v.min = *min;
+            v.max = *max;
+            v.start = *start;
+        } else if (in.contains("min") || in.contains("max") || in.contains("start")) {
+            return refuse("UNKNOWN_FIELD");
+        }
+
+        const auto sameKey = values_.byKey(v.key);
+        const bool created = id == 0;
+        if (created) {
+            if (sameKey) return refuse("VALUE_TAKEN", "key");
+            if (values_.definitions().size() >= rx::kMaxSavedValues) return refuse("TOO_MANY_VALUES");
+            id = generateSnowflake();
+        } else {
+            const auto was = values_.definition(id);
+            if (!was) return refuse("NOT_FOUND");
+            if (was->value.key != v.key || was->value.number != v.number || was->value.perMember != v.perMember)
+                return refuse("VALUE_FIXED", "key");
+        }
+
+        const qint64 madeMs = created ? nowMs() : values_.definition(id)->createdMs;
+        values_.putDefinition({ id, v, madeMs });
+        const QJsonObject kept{ {"key", v.key}, {"number", v.number}, {"perMember", v.perMember},
+                                {"min", static_cast<double>(v.min)}, {"max", static_cast<double>(v.max)}, {"start", static_cast<double>(v.start)} };
+        ctx_.messageController.reflexStore().saveReflexRow(Rows::Values, MessageDatabase::ReflexRow{
+            id, 0, madeMs, QString::fromUtf8(QJsonDocument(kept).toJson(QJsonDocument::Compact)) });
+
+        recordAudit(ctx_, actorId, created ? audit::ReflexValueCreate : audit::ReflexValueUpdate, AuditTarget::None, 0,
+                    QJsonObject{ {"value", v.key} });
+        result.id = id;
+        return result;
+    }
+
+    ReflexEngine::SaveResult ReflexEngine::deleteValue(uint64_t actorId, uint64_t id) {
+        SaveResult result;
+        const auto d = values_.definition(id);
+        if (!d) return SaveResult{ 0, QStringLiteral("NOT_FOUND"), {} };
+
+        // One a reflex still uses stays, and the refusal names them.
+        QStringList users;
+        {
+            std::shared_lock lock(mutex_);
+            for (const Entry& e : entries_)
+                if (!e.rec.deleted && e.def && rx::valuesUsedBy(*e.def).contains(d->value.key)) users.append(e.def->name);
+        }
+        if (!users.isEmpty()) return SaveResult{ 0, QStringLiteral("VALUE_IN_USE"), QJsonObject{ {"usedBy", QJsonArray::fromStringList(users)} } };
+
+        values_.removeDefinition(id);
+        ctx_.messageController.reflexStore().removeReflexRow(Rows::Values, id);
+        recordAudit(ctx_, actorId, audit::ReflexValueDelete, AuditTarget::None, 0, QJsonObject{ {"value", d->value.key} });
+        result.id = id;
+        return result;
+    }
+
+    QString ReflexEngine::setValue(uint64_t actorId, uint64_t id, uint64_t member, const QJsonObject& change) {
+        const auto d = values_.definition(id);
+        if (!d) return QStringLiteral("NOT_FOUND");
+        if (d->value.perMember == (member == 0)) return QStringLiteral("INVALID_MEMBER");
+        if (member != 0 && ctx_.userDatabase.getUserAnyStatus(member).userId() == 0) return QStringLiteral("USER_NOT_FOUND");
+
+        QJsonObject details{ {"value", d->value.key} };
+        if (member != 0) details["member"] = QString::number(member);
+
+        // One change at a time: set a number, take a line out, or back to the start.
+        if (change.value("reset").toBool()) {
+            if (!values_.reset(id, member)) return QStringLiteral("NOT_FOUND");
+            details["reset"] = true;
+        } else if (change.contains("number")) {
+            const double n = change.value("number").toDouble(1e18);
+            if (!d->value.number || n != static_cast<double>(static_cast<qint64>(n)) || std::abs(n) > static_cast<double>(rx::kMaxOptionNumber))
+                return QStringLiteral("INVALID_NUMBER");
+            details["from"] = static_cast<double>(values_.number(id, member));
+            details["to"] = static_cast<double>(values_.change(id, member, true, static_cast<qint64>(n), 0, actorId, nowMs()));
+        } else if (change.contains("removeLine")) {
+            const int line = change.value("removeLine").toInt(-1);
+            if (d->value.number || !values_.removeLine(id, member, line, actorId, nowMs())) return QStringLiteral("NOT_FOUND");
+            details["line"] = line + 1;
+        } else {
+            return QStringLiteral("INVALID_FORMAT");
+        }
+
+        recordAudit(ctx_, actorId, audit::ReflexValueSet, AuditTarget::None, 0, details);
+        return {};
+    }
+}

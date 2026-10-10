@@ -9,6 +9,9 @@
 
 #include <QtTest>
 #include "src/model/Reflex.h"
+#include "src/controller/reflexes/ReflexMatcher.h"
+#include "src/controller/reflexes/ReflexSchedule.h"
+#include "src/controller/reflexes/ReflexValues.h"
 
 using namespace synapsys::model::reflex;
 
@@ -360,6 +363,169 @@ private slots:
         QVERIFY(keys.contains(QStringLiteral("here")));
         QVERIFY(!keys.contains(QStringLiteral("option.note.mention")));
         QVERIFY(!keys.contains(QStringLiteral("message.text")));
+    }
+
+    void readsWhatRemembersAndWaits() {
+        // Saved values a reflex may name: a number per member, a list for the server.
+        Catalog catalog;
+        catalog.insert("warnings", SavedValue{ "warnings", true, true, 0, 1000, 0 });
+        catalog.insert("quotes", SavedValue{ "quotes", false, false, 0, 0, 0 });
+
+        QJsonObject warn{
+            {"name", "Warn"}, {"persona", "Warnings"}, {"notes", "Three warnings, then an hour out."},
+            {"trigger", QJsonObject{ {"kind", "command"}, {"name", "warn"}, {"description", "Warn someone"}, {"roles", QJsonArray{ "5" }},
+                                     {"options", QJsonArray{ QJsonObject{ {"name", "who"}, {"type", "member"}, {"required", true} },
+                                                             QJsonObject{ {"name", "minutes"}, {"type", "number"} } }} }},
+            {"steps", QJsonArray{
+                QJsonObject{ {"kind", "change_value"}, {"value", "warnings"}, {"target", "option.who"}, {"op", "add"}, {"amount", 1} },
+                QJsonObject{ {"kind", "reply"}, {"to", "channel"}, {"text", "{option.who.mention} has {option.who.value.warnings|plural:warning:warnings}, {option.who.rank.warnings|ordinal} most. {top.warnings|5}"} },
+                QJsonObject{ {"kind", "add_line"}, {"value", "quotes"}, {"text", "{user.name} warned {option.who.name}"} },
+                QJsonObject{ {"kind", "wait"}, {"option", "minutes"}, {"unit", "minutes"} },
+                QJsonObject{ {"kind", "if"}, {"condition", QJsonObject{ {"kind", "compare"}, {"value", "option.who.value.warnings"}, {"op", "at_least"}, {"operand", "3"} }},
+                             {"then", QJsonArray{ QJsonObject{ {"kind", "timeout"}, {"target", "option.who"}, {"seconds", 3600} },
+                                                  QJsonObject{ {"kind", "change_value"}, {"value", "warnings"}, {"target", "option.who"}, {"op", "set"}, {"amount", 0} } }} } }} };
+        QString error, where;
+        const auto d = parse(warn, error, where, &catalog);
+        QVERIFY2(d, qPrintable(error + " " + where));
+        QCOMPARE(d->notes, QStringLiteral("Three warnings, then an hour out."));
+        QCOMPARE(d->steps[3].unit, 60);
+        QCOMPARE(valuesUsedBy(*d), (QSet<QString>{ "warnings", "quotes" }));
+
+        QString again, at;
+        const auto round = parse(toJson(*d), again, at, &catalog);
+        QVERIFY2(round, qPrintable(again + " " + at));
+        QCOMPARE(toJson(*round), toJson(*d));
+
+        // Without the values there are, it names nothing it may.
+        QVERIFY(!parse(warn, error, where));
+        QCOMPARE(error, QStringLiteral("VALUE_NOT_FOUND"));
+
+        // A list is not a number, a server's value is nobody's, and a schedule is about nobody.
+        QJsonObject wrong = warn;
+        wrong["steps"] = QJsonArray{ QJsonObject{ {"kind", "change_value"}, {"value", "quotes"}, {"op", "add"}, {"amount", 1} } };
+        QVERIFY(!parse(wrong, error, where, &catalog));
+        QCOMPARE(error, QStringLiteral("VALUE_NOT_FOUND"));
+        wrong["steps"] = QJsonArray{ QJsonObject{ {"kind", "add_line"}, {"value", "quotes"}, {"target", "member"}, {"text", "x"} } };
+        QVERIFY(!parse(wrong, error, where, &catalog));
+        QCOMPARE(error, QStringLiteral("UNKNOWN_FIELD"));
+
+        QJsonObject weekly{ {"name", "Weekly"}, {"persona", "Reminder"},
+                            {"trigger", QJsonObject{ {"kind", "schedule"}, {"every", "weekdays"}, {"days", QJsonArray{ 1, 5 }}, {"time", "09:30"}, {"zone", "Europe/Berlin"} }},
+                            {"steps", QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Stand-up, {server.value.quotes}"} } }} };
+        QVERIFY2(parse(weekly, error, where, &catalog), qPrintable(error + " " + where));
+        weekly["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Hi {member.name}"} } };
+        QVERIFY(!parse(weekly, error, where, &catalog));
+        QCOMPARE(error, QStringLiteral("TEMPLATE_VALUE"));
+        weekly["steps"] = QJsonArray{ QJsonObject{ {"kind", "give_role"}, {"role", "7"} } };
+        QVERIFY(!parse(weekly, error, where, &catalog));
+        QCOMPARE(error, QStringLiteral("INVALID_SUBJECT"));
+
+        // A wait is a minute to thirty days.
+        QJsonObject waiting = welcome();
+        waiting["steps"] = QJsonArray{ QJsonObject{ {"kind", "wait"}, {"seconds", 30} } };
+        QVERIFY(!parse(waiting, error, where, &catalog));
+        QCOMPARE(error, QStringLiteral("INVALID_DURATION"));
+    }
+
+    void matchesWordsInOnePass() {
+        using namespace synapsys::controller::reflexes;
+        Matcher m;
+        m.add(QStringLiteral("Café"), 0, false);
+        m.add(QStringLiteral("cat"), 1, true);
+        m.add(QStringLiteral("he"), 2, false);
+        m.add(QStringLiteral("she sells"), 3, false);
+        m.add(QStringLiteral("hers"), 4, true);
+        m.build();
+
+        const auto found = [&](const QString& text) {
+            QVector<int> owners = m.match(foldForMatching(text));
+            std::sort(owners.begin(), owners.end());
+            return owners;
+        };
+        QCOMPARE(found("We met at a CAFE"), (QVector<int>{ 0 }));
+        QCOMPARE(found("concatenate"), (QVector<int>{}));        // "cat" only as a word
+        QCOMPARE(found("my cat!"), (QVector<int>{ 1 }));
+        QCOMPARE(found("ushers"), (QVector<int>{ 2 }));           // "he" inside, "hers" not a word there
+        QCOMPARE(found("SHE   sells hers"), (QVector<int>{ 2, 3, 4 }));
+        QCOMPARE(found(""), (QVector<int>{}));
+    }
+
+    void schedulesFindTheirNextRun() {
+        using namespace synapsys::controller::reflexes;
+        Schedule s;
+        s.zone = QStringLiteral("Europe/Berlin");
+        s.minute = 9 * 60 + 30;
+        const QTimeZone berlin("Europe/Berlin");
+        const auto ms = [&](int y, int mo, int d, int h, int mi) { return QDateTime(QDate(y, mo, d), QTime(h, mi), berlin).toMSecsSinceEpoch(); };
+
+        // Every day: later today, or tomorrow once it has passed.
+        QCOMPARE(*nextRun(s, ms(2026, 10, 10, 8, 0)), ms(2026, 10, 10, 9, 30));
+        QCOMPARE(*nextRun(s, ms(2026, 10, 10, 9, 30)), ms(2026, 10, 11, 9, 30));
+
+        // Mondays and Fridays: 10 October 2026 is a Saturday.
+        s.every = QStringLiteral("weekdays");
+        s.weekdays = { 1, 5 };
+        QCOMPARE(*nextRun(s, ms(2026, 10, 10, 12, 0)), ms(2026, 10, 12, 9, 30));
+
+        // The 31st, in a month of 30 days, is its last day.
+        s.every = QStringLiteral("month");
+        s.day = 31;
+        QCOMPARE(*nextRun(s, ms(2026, 11, 1, 0, 0)), ms(2026, 11, 30, 9, 30));
+
+        // Once, and never again.
+        s.every = QStringLiteral("once");
+        s.date = QStringLiteral("2026-12-24");
+        QCOMPARE(*nextRun(s, ms(2026, 10, 10, 0, 0)), ms(2026, 12, 24, 9, 30));
+        QVERIFY(!nextRun(s, ms(2026, 12, 25, 0, 0)));
+
+        // Across the clocks going back, the same wall time.
+        s.every = QStringLiteral("day");
+        QCOMPARE(*nextRun(s, ms(2026, 10, 24, 12, 0)), ms(2026, 10, 25, 9, 30));
+        s.zone = QStringLiteral("Not/AZone");
+        QVERIFY(!nextRun(s, ms(2026, 10, 10, 0, 0)));
+    }
+
+    void ranksShareTiesAndStayInRange() {
+        using namespace synapsys::controller::reflexes;
+        ValueStore store;
+        int writes = 0;
+        store.setPersist([&](uint64_t, uint64_t, const ValueStore::Entry*) { ++writes; });
+        store.putDefinition({ 1, SavedValue{ "points", true, true, 0, 100, 0 }, 0 });
+
+        store.change(1, 11, false, 50, 9, 0, 1);
+        store.change(1, 12, false, 70, 9, 0, 1);
+        store.change(1, 13, false, 50, 9, 0, 1);
+        QCOMPARE(store.change(1, 14, false, 500, 9, 0, 1), qint64(100));   // kept within its range
+        QCOMPARE(*store.rank(1, 14), 1);
+        QCOMPARE(*store.rank(1, 12), 2);
+        QCOMPARE(*store.rank(1, 11), 3);
+        QCOMPARE(*store.rank(1, 13), 3);                                     // a tie shares the place
+        QVERIFY(!store.rank(1, 99));
+        const auto top = store.top(1, 2);
+        QCOMPARE(top.size(), 2);
+        QCOMPARE(top[0].first, uint64_t(14));
+        QCOMPARE(top[1].second, qint64(70));
+
+        // Back at the start: no entry, no rank.
+        store.change(1, 12, true, 0, 9, 0, 2);
+        QVERIFY(!store.rank(1, 12));
+        QCOMPARE(store.entryCount(1), 3);
+
+        // Gone: out of the ranks, kept a while, then forgotten.
+        store.markLeft(11, 100);
+        QVERIFY(!store.rank(1, 11));
+        QCOMPARE(*store.rank(1, 13), 2);
+        QCOMPARE(store.purgeLeft(50), 0);
+        QCOMPARE(store.purgeLeft(101), 1);
+        QCOMPARE(store.entryCount(1), 2);
+        QVERIFY(writes > 0);
+
+        // A list keeps lines up to its limit.
+        store.putDefinition({ 2, SavedValue{ "quotes", false, false, 0, 0, 0 }, 0 });
+        for (int i = 0; i < kMaxLines; ++i) QVERIFY(store.addLine(2, 0, QString::number(i), 9, 0, 3).isEmpty());
+        QCOMPARE(store.addLine(2, 0, "one too many", 9, 0, 3), QStringLiteral("LIST_FULL"));
+        QVERIFY(store.removeLine(2, 0, 0, 7, 4));
+        QCOMPARE(store.lines(2, 0).first(), QStringLiteral("1"));
     }
 
     void linkedChannelsAreFound() {

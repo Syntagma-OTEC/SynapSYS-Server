@@ -642,6 +642,39 @@ namespace synapsys::services {
         /** @brief Forgets one: it was taken back, or is no longer to be. */
         void removeReflexWait(uint64_t id);
 
+        /**
+         * @brief One row of what reflexes keep beside themselves: a run in their history, a version, a run
+         *        waiting, a saved value or one of its entries. What it holds is JSON, sealed where it has words.
+         */
+        struct ReflexRow {
+            uint64_t id = 0;
+            uint64_t owner = 0;     ///< The reflex, or the saved value an entry belongs to; 0 for none.
+            qint64   at = 0;        ///< When, in ms: the newest come first.
+            QString  data;
+        };
+
+        /** @brief The collections such rows live in. */
+        enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries };
+
+        /**
+         * @return Rows of a collection, the newest first.
+         * @param owner Only an owner's; 0 for all.
+         * @param limit At most so many; 0 for all.
+         */
+        std::vector<ReflexRow> reflexRows(ReflexRows where, uint64_t owner = 0, int limit = 0);
+
+        /** @return One row; nullopt when it is not there. */
+        std::optional<ReflexRow> reflexRow(ReflexRows where, uint64_t id);
+
+        /** @brief Keeps a row, in place of one with its id. */
+        void saveReflexRow(ReflexRows where, const ReflexRow& row);
+
+        /** @brief Forgets a row. */
+        void removeReflexRow(ReflexRows where, uint64_t id);
+
+        /** @brief Forgets an owner's rows past the newest @p keep; 0 forgets them all. */
+        void trimReflexRows(ReflexRows where, uint64_t owner, int keep);
+
         // --- Announcements (model/Post.h) ---
 
         /**

@@ -7,6 +7,7 @@
 #include "AttachmentHandler.h"
 #include "../../utils/NCCrypt.h"
 #include "HandlerSupport.h"
+#include "../reflexes/ReflexEngine.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Role.h"
 #include "../../model/SearchText.h"
@@ -705,8 +706,17 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     }
 
     // Two sends can race for one upload; the loser is told, not stored.
-    if (!ctx.messageController.handleClientMessage(msg, attachmentIds))
+    uint64_t made = 0;
+    if (!ctx.messageController.handleClientMessage(msg, attachmentIds, &made)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "ATTACHMENT_INVALID"}});
+        return;
+    }
+
+    // What reflexes listen for: a chat message in a channel of its own, not a post, an item or a thread's.
+    const uint64_t where = channelId.toULongLong();
+    if (ctx.reflexes && !post && !mediaKind && ctx.messageController.channelExists(where)
+        && model::takesChat(ctx.messageController.channelType(where)))
+        ctx.reflexes->messagePosted(authorId, where, made, content);
 }
 
 void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -1584,6 +1594,9 @@ void ChatHandler::handleReactionSet(const std::string& message, SocketType clien
     ctx.messageController.broadcastToChannel(QJsonObject{
         {"channelId", where}, {"messageId", messageId}, {"key", key},
         {"userId", QString::number(userId)}, {"on", on} }, MAGIC_REACTION_BROADCAST, where.toULongLong());
+
+    // A reaction added is something reflexes listen for; one taken back is not.
+    if (on && ctx.reflexes) ctx.reflexes->reactionAdded(userId, where.toULongLong(), messageId.toULongLong(), key);
 }
 
 void ChatHandler::handleReactionClear(const QString& messageId, const QString& key, uint64_t actorId,

@@ -112,9 +112,10 @@ namespace synapsys::controller {
          * @param msg The message, author already set.
          * @param attachmentIds The uploads it names, already checked to be the author's
          *        own unsent ones. They are kept for as long as the message is.
+         * @param madeId Set to the new message's id; null when nobody asks.
          * @return false if the message was refused: malformed, or an attachment could not be claimed.
          */
-        bool handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {});
+        bool handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {}, uint64_t* madeId = nullptr);
 
         /** @return The attachment store. */
         services::AttachmentDatabase& attachments() { return attachmentDb; }
@@ -255,6 +256,8 @@ namespace synapsys::controller {
         std::vector<services::MessageDatabase::ReflexWait> reflexWaitRecords() { return msgDb.reflexWaits(); }
         void addReflexWaitRecord(const services::MessageDatabase::ReflexWait& w) { msgDb.addReflexWait(w); }
         void removeReflexWaitRecord(uint64_t id) { msgDb.removeReflexWait(id); }
+        /** @brief The rows reflexes keep beside themselves; see MessageDatabase::ReflexRow. */
+        services::MessageDatabase& reflexStore() { return msgDb; }
         ///@}
 
         /** @brief Every channel there is. */

@@ -232,4 +232,187 @@ void ReflexHandler::handleAction(const std::string& message, SocketType clientSo
     secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_ACTION_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
 }
 
+// --- Test runs, history, schedules, versions and saved values ---
+
+namespace {
+    /** @brief A refusal as the engine gave it, its details beside the code. */
+    void sendRefusal(SecureLayer* secureLayer, SocketType socket, quint32 magic, const QString& error, QJsonObject details = {}) {
+        details["error"] = error;
+        secureLayer->sendSecure(socket, magic, 1, details);
+    }
+}
+
+void ReflexHandler::handleTest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_TEST_RESPONSE, true)) return;
+    const QJsonObject obj = parsed(message);
+    if (!obj.value("definition").isObject() || (obj.contains("pretend") && !obj.value("pretend").isObject())) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_TEST_RESPONSE, QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    ReflexEngine::SaveResult refused;
+    const QJsonArray results = ctx.reflexes->test(static_cast<uint64_t>(client.user.userId()), idFrom(obj.value("id")),
+                                                  obj.value("definition").toObject(), obj.value("pretend").toObject(), refused);
+    if (!refused.error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_TEST_RESPONSE, refused.error, refused.details);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_TEST_RESPONSE, 0, {{"status", "success"}, {"results", results}});
+}
+
+void ReflexHandler::handleHistory(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_HISTORY_RESPONSE, false)) return;
+    // One reflex's, or with no id the last runs of them all.
+    const uint64_t id = idFrom(parsed(message).value("id"));
+    if (id != 0 && !ctx.reflexes->get(id)) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_HISTORY_RESPONSE, QStringLiteral("NOT_FOUND"));
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_HISTORY_RESPONSE, 0,
+                            {{"status", "success"}, {"id", QString::number(id)}, {"runs", ctx.reflexes->history(id)}});
+}
+
+void ReflexHandler::handleStopRun(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_STOP_RUN_RESPONSE, true)) return;
+    const QJsonObject obj = parsed(message);
+    const uint64_t id = idFrom(obj.value("id")), runId = idFrom(obj.value("runId"));
+    const QString error = id && runId ? ctx.reflexes->stopRun(static_cast<uint64_t>(client.user.userId()), id, runId) : QStringLiteral("NOT_FOUND");
+    if (!error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_STOP_RUN_RESPONSE, error);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_STOP_RUN_RESPONSE, 0,
+                            {{"status", "success"}, {"id", QString::number(id)}, {"runId", QString::number(runId)}});
+}
+
+void ReflexHandler::handleRunAgain(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_RUN_AGAIN_RESPONSE, true)) return;
+    const QJsonObject obj = parsed(message);
+    const uint64_t id = idFrom(obj.value("id")), runId = idFrom(obj.value("runId"));
+    const QString error = id && runId ? ctx.reflexes->runAgain(static_cast<uint64_t>(client.user.userId()), id, runId) : QStringLiteral("NOT_FOUND");
+    if (!error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_RUN_AGAIN_RESPONSE, error);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_RUN_AGAIN_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
+}
+
+void ReflexHandler::handleRunNow(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_RUN_NOW_RESPONSE, true)) return;
+    const uint64_t id = idFrom(parsed(message).value("id"));
+    const QString error = id ? ctx.reflexes->runNow(static_cast<uint64_t>(client.user.userId()), id) : QStringLiteral("NOT_FOUND");
+    if (!error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_RUN_NOW_RESPONSE, error, {{"id", QString::number(id)}});
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_RUN_NOW_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
+}
+
+void ReflexHandler::handleVersions(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_VERSIONS_RESPONSE, false)) return;
+    const uint64_t id = idFrom(parsed(message).value("id"));
+    if (id == 0 || !ctx.reflexes->get(id)) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VERSIONS_RESPONSE, QStringLiteral("NOT_FOUND"));
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VERSIONS_RESPONSE, 0,
+                            {{"status", "success"}, {"id", QString::number(id)}, {"versions", ctx.reflexes->versions(id)}});
+}
+
+void ReflexHandler::handleVersion(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_VERSION_RESPONSE, false)) return;
+    const QJsonObject obj = parsed(message);
+    const uint64_t id = idFrom(obj.value("id"));
+    const int n = obj.value("n").toInt(0);
+    const auto found = id && n > 0 && ctx.reflexes->get(id) ? ctx.reflexes->version(id, n) : std::nullopt;
+    if (!found) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VERSION_RESPONSE, QStringLiteral("NOT_FOUND"));
+        return;
+    }
+    QJsonObject body = *found;
+    body["status"] = QStringLiteral("success");
+    body["id"] = QString::number(id);
+    body["n"] = n;
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VERSION_RESPONSE, 0, body);
+}
+
+void ReflexHandler::handleRestore(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_RESTORE_RESPONSE, true)) return;
+    const QJsonObject obj = parsed(message);
+    const uint64_t id = idFrom(obj.value("id"));
+    const int n = obj.value("n").toInt(0);
+    if (id == 0 || n <= 0) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_RESTORE_RESPONSE, QStringLiteral("NOT_FOUND"));
+        return;
+    }
+    const ReflexEngine::SaveResult saved = ctx.reflexes->restore(static_cast<uint64_t>(client.user.userId()), id, n,
+                                                                 obj.value("confirmEveryone").toBool(false));
+    if (!saved.error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_RESTORE_RESPONSE, saved.error, saved.details);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_RESTORE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
+}
+
+void ReflexHandler::handleValues(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_VALUES_RESPONSE, false)) return;
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUES_RESPONSE, 0,
+                            {{"status", "success"}, {"values", ctx.reflexes->savedValues()}, {"limit", reflex::kMaxSavedValues}});
+}
+
+void ReflexHandler::handleValueEntries(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE, false)) return;
+    const uint64_t id = idFrom(parsed(message).value("id"));
+    const auto entries = id ? ctx.reflexes->valueEntries(id) : std::nullopt;
+    if (!entries) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE, QStringLiteral("NOT_FOUND"));
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE, 0,
+                            {{"status", "success"}, {"id", QString::number(id)}, {"entries", *entries}});
+}
+
+void ReflexHandler::handleValueSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, true)) return;
+    const QJsonObject obj = parsed(message);
+    const QJsonValue idValue = obj.value("id");
+    const uint64_t id = idValue.isUndefined() ? 0 : idFrom(idValue);
+    if (!idValue.isUndefined() && id == 0) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, QStringLiteral("NOT_FOUND"));
+        return;
+    }
+    const ReflexEngine::SaveResult saved = ctx.reflexes->saveValue(static_cast<uint64_t>(client.user.userId()), id, obj);
+    if (!saved.error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, saved.error, saved.details);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(saved.id)}});
+}
+
+void ReflexHandler::handleValueDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_VALUE_DELETE_RESPONSE, true)) return;
+    const uint64_t id = idFrom(parsed(message).value("id"));
+    const ReflexEngine::SaveResult done = id ? ctx.reflexes->deleteValue(static_cast<uint64_t>(client.user.userId()), id)
+                                             : ReflexEngine::SaveResult{ 0, QStringLiteral("NOT_FOUND"), {} };
+    if (!done.error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_DELETE_RESPONSE, done.error, done.details);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUE_DELETE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(id)}});
+}
+
+void ReflexHandler::handleValueSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_VALUE_SET_RESPONSE, true)) return;
+    const QJsonObject obj = parsed(message);
+    const uint64_t id = idFrom(obj.value("id"));
+    const uint64_t member = obj.value("user").toString().toULongLong();
+    const QString error = id ? ctx.reflexes->setValue(static_cast<uint64_t>(client.user.userId()), id, member, obj) : QStringLiteral("NOT_FOUND");
+    if (!error.isEmpty()) {
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_SET_RESPONSE, error);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUE_SET_RESPONSE, 0,
+                            {{"status", "success"}, {"id", QString::number(id)}, {"user", QString::number(member)}});
+}
+
 } // namespace synapsys::controller

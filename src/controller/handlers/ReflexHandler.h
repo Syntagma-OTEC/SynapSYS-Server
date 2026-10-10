@@ -59,6 +59,22 @@ namespace synapsys::controller {
         /** @brief Uses an action on a message or a member. */
         void handleAction(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        // --- Test runs, history, schedules, versions and saved values: Manage Reflexes ---
+
+        void handleTest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleHistory(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleStopRun(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRunAgain(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRunNow(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVersions(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVersion(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRestore(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleValues(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleValueEntries(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleValueSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleValueDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleValueSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
         /** @return Whether the asker may manage reflexes; says no to them when not. */
         bool allowed(SocketType clientSocket, Client& client, SecureLayer* secureLayer, quint32 responseMagic, bool write);
