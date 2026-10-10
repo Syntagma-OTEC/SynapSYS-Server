@@ -3,8 +3,9 @@
  * @brief The server's reflexes, listed, read, saved, deleted, switched and paused.
  * @author SashexSRB
  *
- * Every request needs Manage Reflexes. What a reflex does is checked by the
- * engine against what the one saving it may do; see ReflexEngine.
+ * Managing them needs Manage Reflexes. What a reflex does is checked by the
+ * engine against what the one saving it may do; see ReflexEngine. Commands
+ * and actions are for anyone a reflex lets use them, checked on every use.
  */
 
 #pragma once
@@ -45,6 +46,18 @@ namespace synapsys::controller {
 
         /** @brief Pauses every reflex at once, or lets them run again. */
         void handlePauseAll(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief The commands the asker may use in a channel. */
+        void handleCommands(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Uses a command. */
+        void handleCommand(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief The actions the asker may use on messages and members. */
+        void handleActions(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Uses an action on a message or a member. */
+        void handleAction(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
     private:
         /** @return Whether the asker may manage reflexes; says no to them when not. */

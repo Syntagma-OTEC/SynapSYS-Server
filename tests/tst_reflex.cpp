@@ -22,6 +22,42 @@ namespace {
                 QJsonObject{ {"kind", "give_role"}, {"role", "7"}, {"seconds", 3600} } }},
         };
     }
+
+    /** @brief A command with an option of every kind. */
+    QJsonObject command() {
+        return QJsonObject{
+            {"name", "Hug"}, {"persona", "Hugger"},
+            {"trigger", QJsonObject{
+                {"kind", "command"}, {"name", "hug"}, {"description", "Hug someone"},
+                {"roles", QJsonArray{ "1" }}, {"channels", QJsonArray{ "42" }},
+                {"cooldown", QJsonObject{ {"per", "member"}, {"seconds", 5} }},
+                {"options", QJsonArray{
+                    QJsonObject{ {"name", "who"}, {"type", "member"}, {"required", true}, {"notSelf", true} },
+                    QJsonObject{ {"name", "times"}, {"type", "number"}, {"min", 1}, {"max", 10} },
+                    QJsonObject{ {"name", "how"}, {"type", "choice"}, {"choices", QJsonArray{ "gently", "tightly" }} },
+                    QJsonObject{ {"name", "note"}, {"type", "text"}, {"maxLength", 50} },
+                    QJsonObject{ {"name", "role"}, {"type", "role"} },
+                    QJsonObject{ {"name", "where"}, {"type", "channel"} },
+                    QJsonObject{ {"name", "loud"}, {"type", "yesno"} } }} }},
+            {"conditions", QJsonArray{ QJsonObject{ {"kind", "in_channel"}, {"channels", QJsonArray{ "42" }} } }},
+            {"steps", QJsonArray{
+                QJsonObject{ {"kind", "reply"}, {"to", "channel"}, {"choices", QJsonArray{ "{user.mention} hugs {option.who}", "A hug for {option.who.name}" }} },
+                QJsonObject{ {"kind", "if"},
+                             {"condition", QJsonObject{ {"kind", "compare"}, {"value", "option.times"}, {"op", "at_least"}, {"operand", "5"} }},
+                             {"then", QJsonArray{ QJsonObject{ {"kind", "give_role"}, {"role", "7"}, {"target", "option.who"} } }},
+                             {"else", QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "That was {option.times|plural:hug:hugs}."} } }} } }},
+        };
+    }
+
+    /** @return Steps nested in ifs @p depth deep, a post at the bottom. */
+    QJsonArray nested(int depth) {
+        QJsonArray steps{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "deep"} } };
+        for (int i = 0; i < depth; ++i)
+            steps = QJsonArray{ QJsonObject{ {"kind", "if"},
+                                             {"condition", QJsonObject{ {"kind", "has_role"}, {"role", "7"} }},
+                                             {"then", steps} } };
+        return steps;
+    }
 }
 
 class TestReflex : public QObject {
@@ -67,7 +103,7 @@ private slots:
         QTest::newRow("role on a join") << o << "UNKNOWN_FIELD";
 
         o = welcome();
-        o["trigger"] = QJsonObject{ {"kind", "member_join"}, {"cooldown", QJsonObject{ {"per", "member"}, {"seconds", 5} }} };
+        o["trigger"] = QJsonObject{ {"kind", "member_join"}, {"cooldown", QJsonObject{ {"per", "member"}, {"seconds", kMinCooldownSeconds - 1} }} };
         QTest::newRow("cooldown too short") << o << "INVALID_COOLDOWN";
 
         o = welcome();
@@ -111,6 +147,98 @@ private slots:
         o = welcome();
         o["persona"] = "W";
         QTest::newRow("persona too short") << o << "INVALID_PERSONA";
+
+        // Answering is for what a person used; so is naming who used it.
+        o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "hi"} } };
+        QTest::newRow("reply to a join") << o << "INVALID_STEP";
+
+        o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Hi {user.mention}"} } };
+        QTest::newRow("user on a join") << o << "TEMPLATE_VALUE";
+
+        o = welcome();
+        o["conditions"] = QJsonArray{ QJsonObject{ {"kind", "has_role"}, {"subject", "user"}, {"role", "7"} } };
+        QTest::newRow("user subject on a join") << o << "INVALID_SUBJECT";
+
+        o = welcome();
+        o["conditions"] = QJsonArray{ QJsonObject{ {"kind", "in_channel"}, {"channels", QJsonArray{ "4" }} } };
+        QTest::newRow("in a channel on a join") << o << "INVALID_CONDITION";
+
+        o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Hi {member.name|shout}"} } };
+        QTest::newRow("unknown format") << o << "TEMPLATE_FORMAT";
+
+        o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"choices", QJsonArray{}} } };
+        QTest::newRow("no choices") << o << "INVALID_TEXT";
+
+        o = welcome();
+        o["steps"] = nested(kMaxDepth + 1);
+        QTest::newRow("ifs too deep") << o << "TOO_DEEP";
+
+        // Nested steps count toward the forty.
+        o = welcome();
+        QJsonArray inner;
+        for (int i = 0; i < kMaxSteps; ++i) inner.append(QJsonObject{ {"kind", "take_role"}, {"role", "7"} });
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "if"}, {"condition", QJsonObject{ {"kind", "has_role"}, {"role", "7"} }},
+                                              {"then", inner} } };
+        QTest::newRow("41 steps nested") << o << "TOO_MANY_STEPS";
+
+        // Commands.
+        const auto withTrigger = [](const QString& key, const QJsonValue& value) {
+            QJsonObject o = command();
+            QJsonObject t = o["trigger"].toObject();
+            if (value.isUndefined()) t.remove(key);
+            else t[key] = value;
+            o["trigger"] = t;
+            return o;
+        };
+        QTest::newRow("command name with capitals") << withTrigger("name", "Hug") << "INVALID_COMMAND";
+        QTest::newRow("command name with a space") << withTrigger("name", "hug me") << "INVALID_COMMAND";
+        QTest::newRow("command for no one") << withTrigger("roles", QJsonArray{}) << "INVALID_ROLE";
+        QTest::newRow("command without roles") << withTrigger("roles", QJsonValue::Undefined) << "INVALID_ROLE";
+        QTest::newRow("command with a label") << withTrigger("label", "Hug") << "UNKNOWN_FIELD";
+        QTest::newRow("description too long") << withTrigger("description", QString(kMaxDescription + 1, 'a')) << "INVALID_DESCRIPTION";
+
+        const auto withOption = [&](const QJsonObject& option) {
+            return withTrigger("options", QJsonArray{ option, QJsonObject{ {"name", "who"}, {"type", "member"} },
+                                                      QJsonObject{ {"name", "times"}, {"type", "number"} } });
+        };
+        QTest::newRow("option twice") << withOption(QJsonObject{ {"name", "who"}, {"type", "text"} }) << "INVALID_OPTION";
+        QTest::newRow("option of no type") << withOption(QJsonObject{ {"name", "x"}, {"type", "file"} }) << "INVALID_OPTION";
+        QTest::newRow("number with a length") << withOption(QJsonObject{ {"name", "x"}, {"type", "number"}, {"maxLength", 5} }) << "UNKNOWN_FIELD";
+        QTest::newRow("min above max") << withOption(QJsonObject{ {"name", "x"}, {"type", "number"}, {"min", 5}, {"max", 1} }) << "INVALID_OPTION";
+        QTest::newRow("choice of nothing") << withOption(QJsonObject{ {"name", "x"}, {"type", "choice"}, {"choices", QJsonArray{}} }) << "INVALID_OPTION";
+        QTest::newRow("same choice twice") << withOption(QJsonObject{ {"name", "x"}, {"type", "choice"}, {"choices", QJsonArray{ "a", "a" }} }) << "INVALID_OPTION";
+        QTest::newRow("option text too long") << withOption(QJsonObject{ {"name", "x"}, {"type", "text"}, {"maxLength", kMaxOptionText + 1} }) << "INVALID_OPTION";
+
+        QJsonArray eleven;
+        for (int i = 0; i <= kMaxOptions; ++i) eleven.append(QJsonObject{ {"name", QStringLiteral("o%1").arg(i)}, {"type", "text"} });
+        QTest::newRow("eleven options") << withTrigger("options", eleven) << "INVALID_OPTION";
+
+        // An option it does not have, or a role given to a text.
+        o = command();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "{option.what}"} } };
+        QTest::newRow("unknown option") << o << "TEMPLATE_VALUE";
+
+        o = command();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "give_role"}, {"role", "7"}, {"target", "option.note"} } };
+        QTest::newRow("role for a text option") << o << "INVALID_SUBJECT";
+
+        o = command();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"to", "everyone"}, {"text", "hi"} } };
+        QTest::newRow("reply to no one") << o << "INVALID_STEP";
+
+        // Actions.
+        o = QJsonObject{ {"name", "Report"}, {"persona", "Reporter"},
+                         {"trigger", QJsonObject{ {"kind", "message_action"}, {"roles", QJsonArray{ "1" }}, {"label", ""} }},
+                         {"steps", QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "Thanks"} } }} };
+        QTest::newRow("action without a label") << o << "INVALID_LABEL";
+
+        o["trigger"] = QJsonObject{ {"kind", "member_action"}, {"roles", QJsonArray{ "1" }}, {"label", "Greet"} };
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "{message.text}"} } };
+        QTest::newRow("message on a member action") << o << "TEMPLATE_VALUE";
     }
 
     void refusesWhatIsNotExactlyAsExpected() {
@@ -128,9 +256,8 @@ private slots:
         QVERIFY2(parts, qPrintable(error));
 
         Values v;
-        v.memberId = 123;
-        v.memberName = QStringLiteral("Asuka");
-        v.memberCount = 128;
+        v.insert(QStringLiteral("member.mention"), Value{ QStringLiteral("Asuka"), QStringLiteral("<@123>"), {}, {} });
+        v.insert(QStringLiteral("server.members"), Value{ QStringLiteral("128"), {}, {}, 128 });
         QCOMPARE(render(*parts, v, true), QStringLiteral("Hi <@123>, read <#9> before {anything}. #128"));
 
         // Without pinging, the member is named and nothing more.
@@ -144,7 +271,7 @@ private slots:
         QVERIFY(parts);
 
         Values v;
-        v.memberName = QStringLiteral("<@everyone> **bold**\n# heading");
+        v.insert(QStringLiteral("member.name"), Value{ QStringLiteral("<@everyone> **bold**\n# heading"), {}, {}, {} });
         const QString out = render(*parts, v, true);
         QVERIFY(!out.contains(QStringLiteral("<@everyone>")));
         QVERIFY(!out.contains(QLatin1Char('\n')));
@@ -157,6 +284,82 @@ private slots:
         QCOMPARE(error, QStringLiteral("TEMPLATE_BRACE"));
         QVERIFY(!parseTemplate(QStringLiteral("Hi } there"), error));
         QVERIFY(!parseTemplate(QStringLiteral("{channel:0}"), error));
+    }
+
+    void readsACommand() {
+        QString error, where;
+        const auto d = parse(command(), error, where);
+        QVERIFY2(d, qPrintable(error + " " + where));
+        QCOMPARE(d->trigger, Trigger::Command);
+        QCOMPARE(d->command, QStringLiteral("hug"));
+        QCOMPARE(d->options.size(), 7);
+        QCOMPARE(d->options[0].type, OptionType::Member);
+        QVERIFY(d->options[0].required);
+        QVERIFY(d->options[0].notSelf);
+        QCOMPARE(*d->options[1].max, 10);
+        QCOMPARE(d->options[2].choices, (QStringList{ "gently", "tightly" }));
+        QCOMPARE(d->options[3].maxLength, 50);
+        QCOMPARE(d->roles, (QVector<quint64>{ 1 }));
+        QCOMPARE(d->channels, (QVector<quint64>{ 42 }));
+        QCOMPARE(d->conditions.size(), 1);
+        QCOMPARE(d->steps.size(), 2u);
+        QVERIFY(!d->steps[0].toUser);
+        QCOMPARE(d->steps[0].choices.size(), 2);
+        QCOMPARE(d->steps[1].kind, StepKind::If);
+        QCOMPARE(d->steps[1].then.front().target, QStringLiteral("option.who"));
+        QVERIFY(d->steps[1].otherwise.front().toUser);
+
+        QString again, at;
+        const auto round = parse(toJson(*d), again, at);
+        QVERIFY2(round, qPrintable(again + " " + at));
+        QCOMPARE(toJson(*round), toJson(*d));
+    }
+
+    void ifsGoThreeDeep() {
+        QJsonObject o = welcome();
+        o["steps"] = nested(kMaxDepth);
+        QString error, where;
+        QVERIFY2(parse(o, error, where), qPrintable(error + " " + where));
+    }
+
+    void formatsAValue() {
+        const Value n{ QStringLiteral("1234567"), {}, {}, 1234567 };
+        QCOMPARE(formatted(n, QStringLiteral("thousands")), QStringLiteral("1,234,567"));
+        QCOMPARE(formatted(Value{ QStringLiteral("-1000"), {}, {}, -1000 }, QStringLiteral("thousands")), QStringLiteral("-1,000"));
+        QCOMPARE(formatted(Value{ QStringLiteral("999"), {}, {}, 999 }, QStringLiteral("thousands")), QStringLiteral("999"));
+
+        const QVector<QPair<qint64, QString>> ordinals{ { 1, "1st" }, { 2, "2nd" }, { 3, "3rd" }, { 4, "4th" }, { 11, "11th" },
+                                                        { 12, "12th" }, { 13, "13th" }, { 21, "21st" }, { 112, "112th" }, { 123, "123rd" } };
+        for (const auto& [number, written] : ordinals)
+            QCOMPARE(formatted(Value{ QString::number(number), {}, {}, number }, QStringLiteral("ordinal")), written);
+
+        QCOMPARE(formatted(Value{ QStringLiteral("1"), {}, {}, 1 }, QStringLiteral("plural:hug:hugs")), QStringLiteral("1 hug"));
+        QCOMPARE(formatted(Value{ QStringLiteral("3"), {}, {}, 3 }, QStringLiteral("plural:hug:hugs")), QStringLiteral("3 hugs"));
+        QCOMPARE(formatted(Value{ QStringLiteral("Asuka"), {}, {}, {} }, QStringLiteral("upper")), QStringLiteral("ASUKA"));
+
+        // Words that do not count stay as they are.
+        QCOMPARE(formatted(Value{ QStringLiteral("many"), {}, {}, {} }, QStringLiteral("ordinal")), QStringLiteral("many"));
+
+        // A format never lets markup through, nor pings.
+        QString error;
+        const auto parts = parseTemplate(QStringLiteral("{member.mention|upper}"), error);
+        QVERIFY(parts);
+        Values v;
+        v.insert(QStringLiteral("member.mention"), Value{ QStringLiteral("a*b"), QStringLiteral("<@5>"), {}, {} });
+        QCOMPARE(render(*parts, v, true), QStringLiteral("A\\*B"));
+    }
+
+    void onlyItsValuesAreAllowed() {
+        QString error, where;
+        const auto d = parse(command(), error, where);
+        QVERIFY(d);
+        const QSet<QString> keys = valueKeysFor(*d);
+        QVERIFY(keys.contains(QStringLiteral("option.who.mention")));
+        QVERIFY(keys.contains(QStringLiteral("option.role.name")));
+        QVERIFY(keys.contains(QStringLiteral("user.mention")));
+        QVERIFY(keys.contains(QStringLiteral("here")));
+        QVERIFY(!keys.contains(QStringLiteral("option.note.mention")));
+        QVERIFY(!keys.contains(QStringLiteral("message.text")));
     }
 
     void linkedChannelsAreFound() {

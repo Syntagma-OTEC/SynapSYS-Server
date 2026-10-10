@@ -150,8 +150,14 @@ namespace {
             msg.setThreadId(QString::number(thread));
 
         // A reflex's post keeps only which reflex: its name and picture are filled in as it is sent.
-        if (const uint64_t reflex = getU64(doc, "reflex"); reflex != 0 && msg.userId() == Message::kReflexAuthorId)
+        if (const uint64_t reflex = getU64(doc, "reflex"); reflex != 0 && msg.userId() == Message::kReflexAuthorId) {
             msg.setReflex(QString::number(reflex), QString(), QString());
+            if (auto e = doc["invocation"]; e && e.type() == bsoncxx::type::k_document) {
+                const auto inv = e.get_document().view();
+                if (const uint64_t invoker = getU64(inv, "user"); invoker != 0)
+                    msg.setInvocation(invoker, getStr(inv, "kind"), getStr(inv, "name"), getStr(inv, "args"));
+            }
+        }
 
         if (auto e = doc["reactions"]; e && e.type() == bsoncxx::type::k_array) {
             QVector<synapsys::model::Reaction> reactions;
@@ -634,6 +640,11 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         }
         if (const uint64_t reflex = message.reflexId().toULongLong(); reflex != 0)
             doc.append(kvp("reflex", asB64(reflex)));
+        if (message.invokerId() != 0)
+            doc.append(kvp("invocation", make_document(kvp("user", asB64(message.invokerId())),
+                                                       kvp("kind", message.invocationKind().toStdString()),
+                                                       kvp("name", message.invocationName().toStdString()),
+                                                       kvp("args", message.invocationArgs().toStdString()))));
 
         coll.insert_one(doc.view());
     });
@@ -661,6 +672,14 @@ uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
         auto filter = make_document(kvp("_id", asB64(msgId)));
         auto result = coll.find_one(filter.view());
         return result ? getU64(result->view(), "user_id") : 0;
+    });
+}
+
+std::optional<Message> MessageDatabase::messageById(uint64_t id) {
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> std::optional<Message> {
+        const auto doc = coll.find_one(make_document(kvp("_id", asB64(id)), kvp("deleted", false)).view());
+        if (!doc) return std::nullopt;
+        return messageFromDoc(doc->view());
     });
 }
 
@@ -2731,6 +2750,10 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
     withDb(*pool_, dbName(), [&](auto db) {
         const auto pinned = renamed("pinnedBy");
         db[collName()].update_many(pinned.first.view(), pinned.second.view());
+
+        // Who used the command a reflex answered.
+        const auto invoked = renamed("invocation.user");
+        db[collName()].update_many(invoked.first.view(), invoked.second.view());
 
         const auto started = renamed("createdBy");
         db["threads"].update_many(started.first.view(), started.second.view());

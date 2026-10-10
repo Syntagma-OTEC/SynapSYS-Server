@@ -179,6 +179,26 @@ namespace synapsys::model {
             personaPicture_ = picture;
         }
 
+        /** @return Who used the command or action this answers; 0 for anything else. */
+        quint64 invokerId() const { return invokerId_; }
+
+        /** @return "command" or "action", for what invokerId() used. */
+        QString invocationKind() const { return invocationKind_; }
+
+        /** @return The command's name or the action's label. */
+        QString invocationName() const { return invocationName_; }
+
+        /** @return What they gave it, "option: value · …", sealed like the content. */
+        QString invocationArgs() const { return invocationArgs_; }
+
+        /** @brief Marks it as the answer to a command or an action someone used. */
+        void setInvocation(quint64 invoker, const QString& kind, const QString& name, const QString& sealedArgs) {
+            invokerId_ = invoker;
+            invocationKind_ = kind;
+            invocationName_ = name;
+            invocationArgs_ = sealedArgs;
+        }
+
         /** @return Whether it is a notice the server wrote, with no text of its own. */
         bool isNotice() const { return kind_ == QLatin1String("pin"); }
 
@@ -303,6 +323,9 @@ namespace synapsys::model {
             if (!card_.isEmpty()) obj["card"] = card_;
             if (!reflexId_.isEmpty())
                 obj["reflex"] = QJsonObject{ {"id", reflexId_}, {"name", personaName_}, {"picture", personaPicture_} };
+            if (invokerId_ != 0)
+                obj["invocation"] = QJsonObject{ {"userId", QString::number(invokerId_)}, {"kind", invocationKind_},
+                                                 {"name", invocationName_}, {"args", invocationArgs_} };
 
             if (!reactions_.isEmpty()) {
                 QJsonArray reactions;
@@ -387,6 +410,14 @@ namespace synapsys::model {
                     msg.reflexId_ = QString::number(id);
                     msg.personaName_ = reflex["name"].toString();
                     msg.personaPicture_ = reflex["picture"].toString();
+                }
+                const QJsonObject invocation = obj["invocation"].toObject();
+                if (const quint64 invoker = invocation["userId"].toString().toULongLong(); invoker != 0) {
+                    msg.invokerId_ = invoker;
+                    msg.invocationKind_ = invocation["kind"].toString() == QLatin1String("action") ? QStringLiteral("action")
+                                                                                                    : QStringLiteral("command");
+                    msg.invocationName_ = invocation["name"].toString();
+                    msg.invocationArgs_ = invocation["args"].toString();
                 }
             }
 
@@ -481,5 +512,11 @@ namespace synapsys::model {
 
         /** @brief See personaPicture(). */
         QString personaPicture_;
+
+        /** @brief See invokerId() and the rest. */
+        quint64 invokerId_ = 0;
+        QString invocationKind_;
+        QString invocationName_;
+        QString invocationArgs_;
     };
 }

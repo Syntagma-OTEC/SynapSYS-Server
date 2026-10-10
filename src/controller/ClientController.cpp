@@ -284,6 +284,10 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_DELETE:           return MAGIC_REFLEX_DELETE_RESPONSE;
         case MAGIC_REFLEX_ENABLE:           return MAGIC_REFLEX_ENABLE_RESPONSE;
         case MAGIC_REFLEX_PAUSE_ALL:        return MAGIC_REFLEX_PAUSE_ALL_RESPONSE;
+        case MAGIC_REFLEX_COMMANDS:         return MAGIC_REFLEX_COMMANDS_RESPONSE;
+        case MAGIC_REFLEX_COMMAND:          return MAGIC_REFLEX_COMMAND_RESPONSE;
+        case MAGIC_REFLEX_ACTIONS:          return MAGIC_REFLEX_ACTIONS_RESPONSE;
+        case MAGIC_REFLEX_ACTION:           return MAGIC_REFLEX_ACTION_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
         case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
@@ -483,7 +487,14 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_REFLEX_DELETE:
         case MAGIC_REFLEX_ENABLE:
         case MAGIC_REFLEX_PAUSE_ALL:
+        case MAGIC_REFLEX_COMMANDS:
+        case MAGIC_REFLEX_ACTIONS:
+        case MAGIC_REFLEX_ACTION:
             return 4 * KiB;
+
+        // A command and its options: ten at most, a text at its longest escaped.
+        case MAGIC_REFLEX_COMMAND:
+            return 64 * KiB;
 
         // Ids, a version, an index, a flag.
         case MAGIC_DOCS_LIST:
@@ -801,6 +812,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REFLEX_DELETE:          reflexes_.handleDelete(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_REFLEX_ENABLE:          reflexes_.handleEnable(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_REFLEX_PAUSE_ALL:       reflexes_.handlePauseAll(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_REFLEX_COMMANDS:        reflexes_.handleCommands(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_REFLEX_COMMAND:         reflexes_.handleCommand(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_REFLEX_ACTIONS:         reflexes_.handleActions(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_REFLEX_ACTION:          reflexes_.handleAction(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;

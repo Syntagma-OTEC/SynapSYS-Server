@@ -401,6 +401,9 @@ namespace synapsys::services {
          */
         uint64_t getMessageAuthorUserId(const QString& messageId);
 
+        /** @return One message as kept, its sealed words too; nothing for one gone or deleted. */
+        std::optional<Message> messageById(uint64_t id);
+
         /** @return What a message is: empty for one written, or its kind ("post", "forum", "media", a card's, a notice's). */
         QString getMessageKind(const QString& messageId);
 

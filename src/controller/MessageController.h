@@ -245,6 +245,9 @@ namespace synapsys::controller {
         /** @brief Every channel message, by its words; kept in step with the database. */
         services::SearchIndex& searchIndex() { return msgDb.searchIndex(); }
 
+        /** @return One message as kept; nothing for one gone or deleted. */
+        std::optional<Message> message(uint64_t id) { return msgDb.messageById(id); }
+
         /** @name Reflexes, as kept (see ReflexEngine) */
         ///@{
         std::vector<services::MessageDatabase::ReflexRecord> reflexRecords() { return msgDb.reflexes(); }

@@ -401,6 +401,20 @@
 #define MAGIC_REFLEX_PAUSE_ALL_RESPONSE  0x10180006  // server -> client, {status, paused} or {error}
 #define MAGIC_REFLEX_CHANGED             0x20180001  // server -> everyone online with Manage Reflexes, {reflexes: [summary], pausedAll, limit}
 #define MAGIC_REFLEX_NOTICE              0x20180002  // server -> everyone online with Manage Reflexes, {id, name, reason, args}: one paused itself
+// Using them, for anyone: commands and actions are offered only to those who
+// may use them, and every use is checked again. Option values are checked
+// against the option's rules each time: {name: value}, value a string (text,
+// choice, an id for member/role/channel), a number, or a bool (yes/no).
+#define MAGIC_REFLEX_COMMANDS            0x00180007  // client -> server, {channelId}
+#define MAGIC_REFLEX_COMMANDS_RESPONSE   0x10180007  // server -> client, {status, channelId, commands: [{name, description, options}]} or {channelId, error}
+#define MAGIC_REFLEX_COMMAND             0x00180008  // client -> server, {channelId, name, options: {}}
+#define MAGIC_REFLEX_COMMAND_RESPONSE    0x10180008  // server -> client, {status, name} or {name, error, option?, retryAfterSeconds?}
+#define MAGIC_REFLEX_ACTIONS             0x00180009  // client -> server, {}
+#define MAGIC_REFLEX_ACTIONS_RESPONSE    0x10180009  // server -> client, {status, messages: [{id, label}], members: [{id, label}]} or {error}; also sent to everyone online when reflexes change
+#define MAGIC_REFLEX_ACTION              0x0018000A  // client -> server, {id, messageId} or {id, userId}
+#define MAGIC_REFLEX_ACTION_RESPONSE     0x1018000A  // server -> client, {status, id} or {id, error, retryAfterSeconds?}
+#define MAGIC_REFLEX_EPHEMERAL           0x20180003  // server -> the one who used it, {channelId, reflex: {id, name, picture}, text, at, invocation?}:
+                                                     //   an answer only they see; never kept
 
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
@@ -513,7 +527,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 10;
+    constexpr quint8 kProtocolVersion = 11;
 
     /**
      * @brief Largest body a frame may declare.
