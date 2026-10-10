@@ -88,6 +88,9 @@ namespace synapsys::controller {
          */
         void memberLeft(uint64_t userId, const QString& username, const QString& displayName, bool announce, bool banned);
 
+        /** @brief A banned member was let back in: what reflexes remember of them counts again. */
+        void memberUnbanned(uint64_t userId);
+
         /** @brief A person gave a member a role, or took one; never a reflex. */
         void roleChanged(uint64_t userId, quint64 roleId, bool given);
 
@@ -152,8 +155,12 @@ namespace synapsys::controller {
         /** @return Empty when deleted; else NOT_FOUND. */
         QString remove(uint64_t actorId, uint64_t id);
 
-        /** @return Empty when switched; else NOT_FOUND. Switching one on lifts its pause. */
-        QString setEnabled(uint64_t actorId, uint64_t id, bool enabled);
+        /**
+         * @brief Switches a reflex on or off. Switching one on lifts its pause, and is checked as a save is:
+         *        NEEDS_CONFIRM unless @p confirmEveryone, when it would let anyone hand out roles.
+         * @return Its error empty when switched.
+         */
+        SaveResult setEnabled(uint64_t actorId, uint64_t id, bool enabled, bool confirmEveryone);
 
         /** @brief Pauses or resumes every reflex at once, and every run waiting. */
         void setPausedAll(uint64_t actorId, bool paused);
@@ -237,6 +244,9 @@ namespace synapsys::controller {
         /** @return The persona of a reflex, deleted ones too; empty for one never known. */
         Persona personaOf(uint64_t id) const;
 
+        /** @return A reflex's name as it is now; empty for none. */
+        QString nameOf(uint64_t id) const;
+
         /** @return The reflexes' pictures among these hashes, for the avatar request. */
         QHash<QString, QString> picturesByHash(const QSet<QString>& hashes) const;
 
@@ -274,6 +284,7 @@ namespace synapsys::controller {
             QString pictureHash;
             int failures = 0;
             std::deque<qint64> recentRuns;                ///< Run starts in the last minute.
+            std::deque<qint64> recentPresses;             ///< Presses of its buttons in the last minute.
             qint64 lastOverall = 0;                       ///< For a cooldown on the whole reflex.
             QHash<uint64_t, qint64> lastByMember;         ///< For a cooldown per member, or per person using it.
         };
@@ -387,7 +398,7 @@ namespace synapsys::controller {
         void fillSaved(const QString& key, Run& run) const;
 
         /** @brief Fills a template in, saved values read as they are now; nullopt when it can't be. */
-        std::optional<QString> renderFor(const QString& text, Run& run, bool ping) const;
+        std::optional<QString> renderFor(const QString& text, Run& run, bool ping, bool plain = false) const;
 
         /** @brief Keeps a run in its reflex's history. */
         void recordRun(const Run& run, const QString& state);
@@ -404,6 +415,12 @@ namespace synapsys::controller {
         void armUndo(uint64_t rowId, qint64 dueMs);
         void undo(uint64_t rowId);
         void armEvents();
+
+        /** @brief Takes a member's names out of every run, wait and post kept: they asked to leave no trace. */
+        void forgetNames(uint64_t userId);
+
+        /** @brief Reads which calendar occurrences were already reminded of, from the runs kept. */
+        void rememberFiredEvents();
         void eventsDue();
         void runPress(uint64_t messageId, int button, Event event);
         QString form(uint64_t userId, uint64_t runId, const std::optional<QJsonArray>& answers);
@@ -444,10 +461,14 @@ namespace synapsys::controller {
         services::RateLimiter serverBudget_;
 
         std::mutex pressMutex_;                                 ///< Around deciding a post.
+        std::mutex persistMutex_;                               ///< Around writing a reflex's record.
+        std::mutex indexMutex_;                                 ///< Around building the message index.
+        std::mutex manageMutex_;                                ///< Around saving a reflex or a saved value, or deleting one.
         QHash<QPair<uint64_t, uint64_t>, qint64> lastPress_;    ///< (post, presser) → when; under pressMutex_.
         std::mutex windowsMutex_;                               ///< Around the windows below.
         QHash<QString, std::deque<qint64>> floodWindows_;       ///< "reflex:member:channel" → message times.
         QHash<uint64_t, std::deque<QPair<qint64, uint64_t>>> joinWindows_;   ///< reflex → (when, who) joined.
+        std::atomic<bool> eventsLookQueued_{ false };           ///< A look at the calendars is queued and not yet begun.
         std::mutex eventsMutex_;
         QSet<QString> firedOccurrences_;                        ///< "reflex:event:start" run already; under eventsMutex_.
         QThreadPool pool_;

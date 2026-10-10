@@ -184,13 +184,17 @@ namespace synapsys::controller {
             rx::Value v;
             int place = 0;
             for (const auto& [member, number] : values_.top(valueId, rx::kMaxTop)) {
-                const User u = ctx_.userDatabase.getUserAnyStatus(member);
-                v.lines.append(QStringLiteral("%1 %2 · %3").arg(rx::ordinal(++place), rx::escapeValue(shownName(u)), rx::thousands(number)));
+                // Each member looked up once a run, however many lists name them.
+                auto name = r.names.constFind(member);
+                if (name == r.names.constEnd())
+                    name = r.names.insert(member, rx::escapeValue(shownName(ctx_.userDatabase.getUserAnyStatus(member))));
+                v.lines.append(QStringLiteral("%1 %2 · %3").arg(rx::ordinal(++place), *name, rx::thousands(number)));
             }
             if (v.lines.isEmpty()) v.lines.append(QStringLiteral("–"));
             r.values.insert(key, v);
             return;
         }
+
         if (parts.first() == QLatin1String("count")) {
             const qint64 n = values_.entryCount(valueId);
             r.values.insert(key, rx::Value{ QString::number(n), {}, {}, n, {} });
@@ -225,7 +229,7 @@ namespace synapsys::controller {
         r.values.insert(key, rx::Value{ line, {}, {}, {}, {} });
     }
 
-    std::optional<QString> ReflexEngine::renderFor(const QString& text, Run& r, bool ping) const {
+    std::optional<QString> ReflexEngine::renderFor(const QString& text, Run& r, bool ping, bool plain) const {
         QString why;
         const rx::Catalog catalog = values_.catalog();
         rx::detail::Reader reader;
@@ -237,10 +241,14 @@ namespace synapsys::controller {
         const auto parts = rx::parseTemplate(text, why, &allowed);
         if (!parts) return std::nullopt;
 
-        // Saved values as they are at this step, not as they were when the run began.
+        // Saved values as they are at this step, not as they were when the run began; each once, however often named.
+        QSet<QString> filled;
         for (const rx::Part& p : *parts)
-            if (p.value) fillSaved(p.text, r);
-        const QString out = rx::render(*parts, r.values, ping);
+            if (p.value && !filled.contains(p.text)) {
+                filled.insert(p.text);
+                fillSaved(p.text, r);
+            }
+        const QString out = rx::render(*parts, r.values, ping, plain);
         if (out.trimmed().isEmpty() || out.size() > rx::kMaxRenderedLength) return std::nullopt;
         return out;
     }
@@ -253,14 +261,17 @@ namespace synapsys::controller {
                 const bool has = who != 0 && (c.role == kEveryoneRoleId || ctx_.roles.rolesOf(who).contains(c.role));
                 return c.kind == rx::ConditionKind::HasRole ? has : !has;
             }
+
             case rx::ConditionKind::AccountAge: {
                 const User u = ctx_.userDatabase.getUserAnyStatus(subjectOf(c.subject, r.event));
                 if (u.userId() == 0 || !u.createdAt().isValid()) return false;
                 const qint64 age = u.createdAt().secsTo(QDateTime::currentDateTimeUtc());
                 return c.op == rx::Op::AtLeast ? age >= c.seconds : age <= c.seconds;
             }
+
             case rx::ConditionKind::InChannel:
                 return r.event.channelId != 0 && c.channels.contains(r.event.channelId);
+
             case rx::ConditionKind::Compare: {
                 fillSaved(c.value, r);
                 const rx::Value v = r.values.value(c.value);
@@ -303,6 +314,12 @@ namespace synapsys::controller {
             r.persona = it->personaName;
             r.picture = it->pictureHash;
         }
+
+        // Saved again since this was set off: only what it listens to now, where it listens now.
+        if (r.def.trigger != event.trigger
+            || (event.channelId != 0 && !r.def.channels.isEmpty() && rx::hasPlace(r.def.trigger) && r.def.trigger != rx::Trigger::Command
+                && !r.def.channels.contains(event.channelId)))
+            return;
 
         QJsonObject args;
         bool skip = false;
@@ -350,6 +367,8 @@ namespace synapsys::controller {
             if (it == entries_.end()) return;
             const qint64 now = nowMs();
             it->rec.lastRunMs = now;
+
+            // Runs by the day for the last week: today's goes up by one, older days drop off.
             if (!r.resumed) {
                 QJsonArray runs = it->rec.runs;
                 const qint64 today = now / (24LL * 3600 * 1000);
@@ -369,6 +388,7 @@ namespace synapsys::controller {
                 if (!counted) kept.append(QJsonArray{ static_cast<double>(today), 1 });
                 it->rec.runs = kept;
             }
+
             it->failures = r.failed ? it->failures + 1 : 0;
             tooManyFailures = it->failures >= rx::kFailuresToPause;
             if (tooManyFailures) it->failures = 0;
@@ -492,6 +512,7 @@ namespace synapsys::controller {
                     args["permission"] = permissionKey(SendMessages);
                     return stopFor(QStringLiteral("SAVER_LOST"), args);
                 }
+
                 // A card may say everything in its title and fields.
                 const bool look = step.card || !step.buttons.empty();
                 const auto text = step.card && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
@@ -518,11 +539,13 @@ namespace synapsys::controller {
                         note("reply_user", {}, *text);
                         return Flow::Go;
                     }
+
                     const uint64_t to = r.event.actorId ? r.event.actorId : r.event.memberId;
                     if (step.card) {
                         // Only to them a card is its words: a title and its fields, each on a line.
                         QStringList lines;
-                        if (const auto title = renderFor(step.title, r, false); title && !step.title.isEmpty()) lines << QStringLiteral("**%1**").arg(*title);
+                        if (const auto title = renderFor(step.title, r, false); title && !step.title.isEmpty())
+                            lines << QStringLiteral("**%1**").arg(*title);
                         if (!text->isEmpty()) lines << *text;
                         for (const rx::CardField& f : step.fields)
                             if (const auto v = renderFor(f.value, r, false)) lines << QStringLiteral("%1: %2").arg(rx::escapeValue(f.name), *v);
@@ -533,6 +556,7 @@ namespace synapsys::controller {
                         if (to != 0 && !joined.trimmed().isEmpty()) sendToUser(ctx_, to, MAGIC_REFLEX_EPHEMERAL, card);
                         return Flow::Go;
                     }
+
                     QJsonObject body{ {"channelId", QString::number(r.event.postChannelId ? r.event.postChannelId : r.event.channelId)},
                                       {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
                                       {"text", *text}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
@@ -632,11 +656,13 @@ namespace synapsys::controller {
                         return fail(QStringLiteral("TOO_MANY_WAITING"));
                     }
                 }
+
                 r.dueMs = nowMs() + seconds * 1000;
                 r.waitStep = pathOf(r.position);
                 const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", r.event.toJson()}, {"position", pathOf(r.position)},
                                         {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)} };
-                ctx_.messageController.reflexStore().saveReflexRow(Rows::Waiting, MessageDatabase::ReflexRow{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) });
+                ctx_.messageController.reflexStore().saveReflexRow(Rows::Waiting,
+                                                                   MessageDatabase::ReflexRow{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) });
                 {
                     std::unique_lock lock(mutex_);
                     waiting_.insert(r.runId, Waiting{ r.id, r.dueMs });
@@ -671,7 +697,8 @@ namespace synapsys::controller {
                 }
 
                 // A line, in one line, at most as long as a line may be.
-                const auto line = renderFor(step.text, r, false);
+                // Kept as its words: it is made safe each time it is shown.
+                const auto line = renderFor(step.text, r, false, true);
                 if (!line) return fail(QStringLiteral("TEXT_EMPTY"));
                 const QString kept = line->simplified().left(rx::kMaxLineLength);
                 if (r.dry) {

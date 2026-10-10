@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
 
 namespace synapsys::controller {
 
@@ -133,8 +134,8 @@ bool ModerationHandler::handleUserManagementAction(
             // value(), not []: on a QJsonObject that is not const, [] adds the key it looks for.
             const QJsonValue secondsValue = obj.value("seconds");
             const double seconds = secondsValue.toDouble(-1);
-            if (!secondsValue.isDouble() || seconds != static_cast<double>(static_cast<int>(seconds))
-                || seconds < kTimeoutMinSeconds || seconds > kTimeoutMaxSeconds)
+            if (!secondsValue.isDouble() || seconds < kTimeoutMinSeconds || seconds > kTimeoutMaxSeconds
+                || seconds != std::floor(seconds))
                 return refuse("INVALID_DURATION");
 
             // One line, nothing invisible: it is shown in the audit log.
@@ -170,12 +171,14 @@ bool ModerationHandler::handleUserManagementAction(
     if (!success) return refuse("ACTION_FAILED");
     if (!audited.isEmpty()) recordAudit(ctx, actorId, audited, AuditTarget::User, targetUserId, auditDetails);
 
-    // What reflexes wait for: a role given or taken by a person, a member gone. A kick is not leaving.
+    // What reflexes wait for: a role given or taken by a person, a member gone or back. A kick is not leaving.
     if (ctx.reflexes) {
         if (action == UserAction::AddRole || action == UserAction::RemoveRole)
             ctx.reflexes->roleChanged(targetUserId, obj.value("roleId").toString().toULongLong(), action == UserAction::AddRole);
         else if (action == UserAction::Ban || action == UserAction::Delete)
             ctx.reflexes->memberLeft(targetUserId, target.username(), target.displayName(), true, action == UserAction::Ban);
+        else if (action == UserAction::Unban)
+            ctx.reflexes->memberUnbanned(targetUserId);
     }
 
     // Every session, not the first one found: a user may be logged in more

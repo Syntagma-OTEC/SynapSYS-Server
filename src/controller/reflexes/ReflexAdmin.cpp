@@ -18,6 +18,7 @@
 #include <QRunnable>
 
 #include <mutex>
+#include <cmath>
 
 namespace synapsys::controller {
 
@@ -71,7 +72,16 @@ namespace synapsys::controller {
             event.actorDisplay = member.displayName();
         }
         event.roleId = def->triggerRole;
+
+        // A channel the tester sees, and one the reflex listens in when it names any: nothing else gets named.
         event.channelId = pretend.value("channel").toString().toULongLong();
+        if (event.channelId != 0
+            && (!ctx_.messageController.channelExists(event.channelId)
+                || !hasPermission(channelPermissions(ctx_, actorId, QString::number(event.channelId)), ViewChannel)
+                || (!def->channels.isEmpty() && def->trigger != rx::Trigger::EventSoon && !def->channels.contains(event.channelId)))) {
+            refused.error = QStringLiteral("CHANNEL_NOT_FOUND");
+            return {};
+        }
         if (event.channelId == 0 && rx::hasPlace(def->trigger) && !def->channels.isEmpty()) event.channelId = def->channels.first();
         if (def->trigger == rx::Trigger::Command) event.invocationName = QLatin1Char('/') + def->command;
         if (rx::hasMessage(def->trigger)) {
@@ -91,7 +101,8 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("event.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : title, {}, {}, {}, {} });
             const qint64 start = nowMs() + static_cast<qint64>(def->leadMinutes) * 60 * 1000;
             event.extra.insert(QStringLiteral("event.start"),
-                               rx::Value{ QDateTime::fromMSecsSinceEpoch(start, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm")) + QStringLiteral(" UTC"),
+                               rx::Value{ QDateTime::fromMSecsSinceEpoch(start, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+                                              + QStringLiteral(" UTC"),
                                           {}, {}, {}, {} });
             event.extra.insert(QStringLiteral("event.going"), tester);
         }
@@ -137,11 +148,13 @@ namespace synapsys::controller {
     }
 
     QString ReflexEngine::stopRun(uint64_t actorId, uint64_t id, uint64_t runId) {
+        QString name;
         {
             std::unique_lock lock(mutex_);
             const auto it = waiting_.constFind(runId);
             if (it == waiting_.constEnd() || it->reflex != id) return QStringLiteral("NOT_FOUND");
             waiting_.remove(runId);
+            if (const auto e = entries_.constFind(id); e != entries_.constEnd() && e->def) name = e->def->name;
         }
         ctx_.services.scheduler.cancel(QStringLiteral("reflex-run:") + QString::number(runId));
         auto& store = ctx_.messageController.reflexStore();
@@ -156,21 +169,28 @@ namespace synapsys::controller {
             store.saveReflexRow(Rows::Runs, MessageDatabase::ReflexRow{ row->id, row->owner, row->at,
                                                                          QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)) });
         }
+        recordAudit(ctx_, actorId, audit::ReflexStopRun, AuditTarget::None, 0,
+                    QJsonObject{ {"reflex", reflexDetail(id, name)}, {"run", QString::number(runId)} });
         broadcastChanged();
         return {};
     }
 
     QString ReflexEngine::runAgain(uint64_t actorId, uint64_t id, uint64_t runId) {
-        Q_UNUSED(actorId);
         const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Runs, runId);
         if (!row || row->owner != id) return QStringLiteral("NOT_FOUND");
         const QJsonObject data = QJsonDocument::fromJson(row->data.toUtf8()).object();
         const Event event = Event::fromJson(openRow(data.value("event").toString(), runId));
 
+        // A press ran a button's steps, not the reflex's: there is nothing of its own to run again.
+        if (event.pressed) return QStringLiteral("NOT_FOUND");
+
         // On its usual terms: its cooldown, its rate, its pause.
         const UseResult admitted = admit(id, event.actorId ? event.actorId : event.memberId);
         if (!admitted.error.isEmpty()) return admitted.error;
-        return queue(id, event) ? QString() : QStringLiteral("SERVER_BUSY");
+        if (!queue(id, event)) return QStringLiteral("SERVER_BUSY");
+        recordAudit(ctx_, actorId, audit::ReflexRunAgain, AuditTarget::None, 0,
+                    QJsonObject{ {"reflex", reflexDetail(id, nameOf(id))}, {"run", QString::number(runId)} });
+        return {};
     }
 
     // --- Schedules ---
@@ -200,7 +220,6 @@ namespace synapsys::controller {
     }
 
     QString ReflexEngine::runNow(uint64_t actorId, uint64_t id) {
-        Q_UNUSED(actorId);
         {
             std::shared_lock lock(mutex_);
             const auto it = entries_.constFind(id);
@@ -212,7 +231,9 @@ namespace synapsys::controller {
         e.trigger = rx::Trigger::Schedule;
         const UseResult admitted = admit(id, 0);
         if (!admitted.error.isEmpty()) return admitted.error;
-        return queue(id, e) ? QString() : QStringLiteral("SERVER_BUSY");
+        if (!queue(id, e)) return QStringLiteral("SERVER_BUSY");
+        recordAudit(ctx_, actorId, audit::ReflexRunNow, AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, nameOf(id))} });
+        return {};
     }
 
     // --- Versions ---
@@ -322,7 +343,8 @@ namespace synapsys::controller {
                            {"byReflex", QString::number(e->byReflex)}, {"byHand", QString::number(e->byHand)},
                            {"leftAt", static_cast<double>(e->leftAt)} };
             if (!e->lines.isEmpty())
-                o["lines"] = ctx_.userDatabase.sealField(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(e->lines)).toJson(QJsonDocument::Compact)),
+                o["lines"] = ctx_.userDatabase.sealField(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(e->lines))
+                                                                               .toJson(QJsonDocument::Compact)),
                                                          kValueColumn, rowId);
             rows.saveReflexRow(Rows::ValueEntries, MessageDatabase::ReflexRow{ rowId, value, e->changedMs,
                                                                                 QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)) });
@@ -330,14 +352,15 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::armValuePurge() {
-        // Once a day: what reflexes remember of members gone a month is forgotten.
+        // Now and once a day: what reflexes remember of members gone a month is forgotten, and the
+        // buttons of posts deleted some other way than one at a time go with their rows.
         ctx_.services.scheduler.at(nowMs() + 24LL * 3600 * 1000, QStringLiteral("reflex-values-purge"), [this] {
-            if (stopping_) return;
-            values_.purgeLeft(nowMs() - static_cast<qint64>(kKeepLeaversDays) * 24 * 3600 * 1000);
-            armValuePurge();
+            if (!stopping_) armValuePurge();
         });
         pool_.start(QRunnable::create([this] {
-            if (!stopping_) values_.purgeLeft(nowMs() - static_cast<qint64>(kKeepLeaversDays) * 24 * 3600 * 1000);
+            if (stopping_) return;
+            values_.purgeLeft(nowMs() - static_cast<qint64>(kKeepLeaversDays) * 24 * 3600 * 1000);
+            ctx_.messageController.reflexStore().removeReflexPostsWithoutMessage();
         }));
     }
 
@@ -385,6 +408,7 @@ namespace synapsys::controller {
     }
 
     ReflexEngine::SaveResult ReflexEngine::saveValue(uint64_t actorId, uint64_t id, const QJsonObject& in) {
+        std::lock_guard managing(manageMutex_);
         SaveResult result;
         const auto refuse = [&](const char* error, const char* where = nullptr) {
             result.error = QString::fromLatin1(error);
@@ -398,7 +422,8 @@ namespace synapsys::controller {
         if (!rx::isCommandName(v.key)) return refuse("INVALID_NAME", "key");
         const QString kind = in.value("kind").toString(QStringLiteral("number"));
         const QString scope = in.value("scope").toString(QStringLiteral("member"));
-        if ((kind != QLatin1String("number") && kind != QLatin1String("list")) || (scope != QLatin1String("member") && scope != QLatin1String("server")))
+        if ((kind != QLatin1String("number") && kind != QLatin1String("list"))
+            || (scope != QLatin1String("member") && scope != QLatin1String("server")))
             return refuse("INVALID_KIND", "kind");
         v.number = kind == QLatin1String("number");
         v.perMember = scope == QLatin1String("member");
@@ -408,7 +433,7 @@ namespace synapsys::controller {
             const QJsonValue x = in.value(QLatin1String(name));
             if (x.isUndefined()) return fallback;
             const double d = x.toDouble(1e18);
-            if (!x.isDouble() || d != static_cast<double>(static_cast<qint64>(d)) || std::abs(d) > static_cast<double>(rx::kMaxOptionNumber))
+            if (!x.isDouble() || !std::isfinite(d) || std::abs(d) > static_cast<double>(rx::kMaxOptionNumber) || d != std::floor(d))
                 return std::nullopt;
             return static_cast<qint64>(d);
         };
@@ -449,6 +474,7 @@ namespace synapsys::controller {
     }
 
     ReflexEngine::SaveResult ReflexEngine::deleteValue(uint64_t actorId, uint64_t id) {
+        std::lock_guard managing(manageMutex_);
         SaveResult result;
         const auto d = values_.definition(id);
         if (!d) return SaveResult{ 0, QStringLiteral("NOT_FOUND"), {} };
@@ -484,7 +510,7 @@ namespace synapsys::controller {
             details["reset"] = true;
         } else if (change.contains("number")) {
             const double n = change.value("number").toDouble(1e18);
-            if (!d->value.number || n != static_cast<double>(static_cast<qint64>(n)) || std::abs(n) > static_cast<double>(rx::kMaxOptionNumber))
+            if (!d->value.number || !std::isfinite(n) || std::abs(n) > static_cast<double>(rx::kMaxOptionNumber) || n != std::floor(n))
                 return QStringLiteral("INVALID_NUMBER");
             details["from"] = static_cast<double>(values_.number(id, member));
             details["to"] = static_cast<double>(values_.change(id, member, true, static_cast<qint64>(n), 0, actorId, nowMs()));

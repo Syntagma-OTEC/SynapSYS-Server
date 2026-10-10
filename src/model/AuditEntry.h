@@ -163,6 +163,9 @@ namespace synapsys::model {
         inline const QString ReflexValueDelete = QStringLiteral("reflex.value_delete");
         inline const QString ReflexValueSet    = QStringLiteral("reflex.value_set");
         inline const QString ReflexPress       = QStringLiteral("reflex.press");
+        inline const QString ReflexStopRun     = QStringLiteral("reflex.stop_run");
+        inline const QString ReflexRunAgain    = QStringLiteral("reflex.run_again");
+        inline const QString ReflexRunNow      = QStringLiteral("reflex.run_now");
     }
 
     /** @return Every action there is. */
@@ -185,7 +188,7 @@ namespace synapsys::model {
             ExpressionAdd, ExpressionRename, ExpressionDelete,
             ReflexCreate, ReflexUpdate, ReflexDelete, ReflexEnable, ReflexDisable, ReflexPauseAll, ReflexResumeAll,
             ReflexPaused, ReflexPost, ReflexRestore, ReflexValueCreate, ReflexValueUpdate, ReflexValueDelete, ReflexValueSet,
-            ReflexPress,
+            ReflexPress, ReflexStopRun, ReflexRunAgain, ReflexRunNow,
         };
         return all;
     }

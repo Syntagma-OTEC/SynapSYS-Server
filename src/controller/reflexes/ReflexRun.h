@@ -44,5 +44,6 @@ namespace synapsys::controller {
         bool dry = false;
         QJsonArray report;            ///< A dry run's account, line by line.
         QHash<QPair<uint64_t, uint64_t>, reflexes::ValueStore::Entry> overlay;   ///< A dry run's values as it changed them.
+        QHash<uint64_t, QString> names;      ///< Members named in top lists this run, made safe: each looked up once.
     };
 }

@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <cmath>
 
 namespace synapsys::controller {
 
@@ -114,6 +115,7 @@ namespace synapsys::controller {
 
         // Slow modes set for a while are put back at their time, or now if it passed; calendar events looked at.
         for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Undo)) armUndo(row.id, row.at);
+        rememberFiredEvents();
         armEvents();
     }
 
@@ -147,13 +149,23 @@ namespace synapsys::controller {
         // What reflexes remember of them is kept a month, out of the ranks, then forgotten.
         values_.markLeft(userId, nowMs());
 
-        if (!announce) return;
+        // Leaving no trace: their names go from what runs, waits and posts kept, so nothing brings them back.
+        if (!announce) {
+            pool_.start(QRunnable::create([this, userId] {
+                if (!stopping_) forgetNames(userId);
+            }));
+            return;
+        }
         Event e;
         e.trigger = rx::Trigger::MemberLeave;
         e.memberId = userId;
         e.memberUsername = username;
         e.memberDisplay = displayName;
         dispatch(e);
+    }
+
+    void ReflexEngine::memberUnbanned(uint64_t userId) {
+        values_.markBack(userId);
     }
 
     void ReflexEngine::roleChanged(uint64_t userId, quint64 roleId, bool given) {
@@ -316,6 +328,12 @@ namespace synapsys::controller {
                 return result;
             }
 
+            // The whole server's budget and what may wait, before anything of this one is spent.
+            if (stopping_ || queued_.load() >= kMaxQueued || !serverBudget_.isAllowed(QStringLiteral("all"))) {
+                result.error = QStringLiteral("SERVER_BUSY");
+                return result;
+            }
+
             // Its cooldown: once per member or person, or once overall, in so long.
             const qint64 cooldownMs = static_cast<qint64>(e.def->cooldownSeconds) * 1000;
             const qint64 last = e.def->cooldown == rx::Cooldown::Overall ? e.lastOverall
@@ -326,12 +344,25 @@ namespace synapsys::controller {
                 return result;
             }
 
-            // Thirty runs a minute, then a pause: whatever sets it off that often is not what was meant.
-            while (!e.recentRuns.empty() && now - e.recentRuns.front() >= 60 * 1000) e.recentRuns.pop_front();
-            if (static_cast<int>(e.recentRuns.size()) >= rx::kRunsPerMinute) {
+            // Thirty runs a minute, then a pause: whatever sets it off that often is not what was meant. What
+            // members use themselves goes four times as often, and past that they are asked to wait a moment.
+            // Presses are counted apart, so a busy button never pauses what the reflex itself listens to.
+            std::deque<qint64>& runs = budgetOnly ? e.recentPresses : e.recentRuns;
+            while (!runs.empty() && now - runs.front() >= 60 * 1000) runs.pop_front();
+            const bool used = budgetOnly || rx::isUsed(e.def->trigger);
+            if (used && static_cast<int>(runs.size()) >= rx::kUsesPerMinute) {
+                result.error = QStringLiteral("BUSY");
+                result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - runs.front()) + 999) / 1000);
+                return result;
+            }
+
+            if (!used && static_cast<int>(runs.size()) >= rx::kRunsPerMinute) {
                 tooOften = true;
             } else {
-                e.recentRuns.push_back(now);
+                // A press spends only the budget: the cooldown is for what the reflex itself listens to.
+                runs.push_back(now);
+                serverBudget_.recordFailure(QStringLiteral("all"));
+                if (budgetOnly) return result;
                 e.lastOverall = now;
                 if (e.def->cooldown == rx::Cooldown::PerMember) {
                     e.lastByMember.insert(personId, now);
@@ -352,9 +383,8 @@ namespace synapsys::controller {
     }
 
     bool ReflexEngine::queue(uint64_t id, const Event& event) {
-        // The whole server's budget, and a bound on what waits: past either, the run is dropped.
-        if (stopping_ || !serverBudget_.isAllowed(QStringLiteral("all")) || queued_.load() >= kMaxQueued) return false;
-        serverBudget_.recordFailure(QStringLiteral("all"));
+        // A bound on what waits: past it, the run is dropped. The server's budget was spent when it was admitted.
+        if (stopping_ || queued_.load() >= kMaxQueued) return false;
 
         ++queued_;
         pool_.start(QRunnable::create([this, id, event] {
@@ -496,10 +526,11 @@ namespace synapsys::controller {
                     shown = text;
                     break;
                 }
+
                 case rx::OptionType::Number: {
                     if (!v.isDouble()) return refuse("INVALID_OPTION", o.name);
                     const double d = v.toDouble();
-                    if (d != static_cast<double>(static_cast<qint64>(d)) || std::abs(d) > static_cast<double>(rx::kMaxOptionNumber))
+                    if (!std::isfinite(d) || std::abs(d) > static_cast<double>(rx::kMaxOptionNumber) || d != std::floor(d))
                         return refuse("INVALID_OPTION", o.name);
                     const qint64 n = static_cast<qint64>(d);
                     if ((o.min && n < *o.min) || (o.max && n > *o.max)) return refuse("INVALID_OPTION", o.name);
@@ -507,6 +538,7 @@ namespace synapsys::controller {
                     shown = QString::number(n);
                     break;
                 }
+
                 case rx::OptionType::Member: {
                     const uint64_t member = v.toString().toULongLong();
                     const User m = member ? ctx_.userDatabase.getUserAnyStatus(member) : User();
@@ -520,6 +552,7 @@ namespace synapsys::controller {
                     shown = QLatin1Char('@') + shownName(m);
                     break;
                 }
+
                 case rx::OptionType::Role: {
                     const auto role = ctx_.roles.role(v.toString().toULongLong());
                     if (!role || role->isEveryone() || role->divider) return refuse("INVALID_OPTION", o.name);
@@ -528,6 +561,7 @@ namespace synapsys::controller {
                     shown = QLatin1Char('@') + role->name;
                     break;
                 }
+
                 case rx::OptionType::Channel: {
                     const uint64_t picked = v.toString().toULongLong();
                     if (picked == 0 || !ctx_.messageController.channelExists(picked)
@@ -539,18 +573,21 @@ namespace synapsys::controller {
                     shown = QLatin1Char('#') + pickedName;
                     break;
                 }
+
                 case rx::OptionType::Choice: {
                     if (!v.isString() || !o.choices.contains(v.toString())) return refuse("INVALID_OPTION", o.name);
                     event.options.insert(key, rx::Value{ v.toString(), {}, {}, {} });
                     shown = v.toString();
                     break;
                 }
+
                 case rx::OptionType::YesNo:
                     if (!v.isBool()) return refuse("INVALID_OPTION", o.name);
                     event.options.insert(key, rx::Value{ v.toBool() ? QStringLiteral("yes") : QStringLiteral("no"), {}, {}, v.toBool() ? 1 : 0 });
                     shown = v.toBool() ? QStringLiteral("yes") : QStringLiteral("no");
                     break;
             }
+
             args << o.name + QStringLiteral(": ") + shown;
         }
         event.invocationArgs = args.join(QStringLiteral(" · ")).left(rx::kMaxTextLength);
@@ -569,8 +606,13 @@ namespace synapsys::controller {
             }
             def = *it->def;
         }
+
         if ((def.trigger != rx::Trigger::MessageAction && def.trigger != rx::Trigger::MemberAction) || !mayUse(def, userId)) {
             result.error = QStringLiteral("NOT_FOUND");
+            return result;
+        }
+        if (ctx_.messageController.mustAgreeToRules(userId)) {
+            result.error = QStringLiteral("RULES_NOT_AGREED");
             return result;
         }
 
@@ -583,11 +625,11 @@ namespace synapsys::controller {
         event.invocationName = def.label;
 
         if (def.trigger == rx::Trigger::MessageAction) {
-            // A message the user can see, and nothing a server wrote by itself.
+            // A message the user can see, and the reflex's saver too, and nothing a server wrote by itself.
             const auto message = messageId ? ctx_.messageController.message(messageId) : std::nullopt;
             const uint64_t channel = message ? message->channelId().toULongLong() : 0;
-            if (!message || channel == 0 || message->isNotice()
-                || !hasPermission(channelPermissions(ctx_, userId, message->channelId()), ViewChannel)) {
+            if (!message || channel == 0 || message->isNotice() || message->deleted()
+                || !hasPermission(channelPermissions(ctx_, userId, message->channelId()), ViewChannel) || !saverSees(id, channel)) {
                 result.error = QStringLiteral("MESSAGE_NOT_FOUND");
                 return result;
             }
@@ -712,6 +754,7 @@ namespace synapsys::controller {
                     it->rec.pauseReason.clear();
                     it->rec.pauseArgs = {};
                     it->recentRuns.clear();
+                    it->recentPresses.clear();
                 }
                 persist(id);
                 broadcastChanged();
@@ -719,6 +762,8 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::persist(uint64_t id) {
+        // Copied and written in one turn: a write can never land after a newer one and undo it.
+        std::lock_guard writing(persistMutex_);
         MessageDatabase::ReflexRecord rec;
         {
             std::shared_lock lock(mutex_);
@@ -830,6 +875,7 @@ namespace synapsys::controller {
                 details["role"] = QString::number(role);
                 return QStringLiteral("ROLE_NOT_FOUND");
             }
+
         // A calendar for what is about to start; a chat channel for everything else.
         const auto listensIn = [&](quint64 channel) {
             if (!ctx_.messageController.channelExists(channel)) return false;
@@ -938,6 +984,7 @@ namespace synapsys::controller {
                         details["permission"] = permissionKey(ManageChannels);
                         return QStringLiteral("FORBIDDEN");
                     }
+
                     for (quint64 channel : s.channels) {
                         if (const QString why = topOf(channel, std::nullopt, at + QStringLiteral(".channels")); !why.isEmpty()) return why;
                         if (s.kind == rx::StepKind::SlowMode && !takesChat(ctx_.messageController.channelType(channel))) {
@@ -947,6 +994,7 @@ namespace synapsys::controller {
                         }
                         if (const QString why = mayIn(channel, ManageChannels, at + QStringLiteral(".channels")); !why.isEmpty()) return why;
                     }
+
                     for (quint64 role : s.roles)
                         if (!roleThere(role, false)) {
                             details["where"] = at + QStringLiteral(".roles");
@@ -955,6 +1003,8 @@ namespace synapsys::controller {
                         }
                     continue;
                 }
+
+                // Invites paused or messages deleted: the saver needs that permission across the server.
                 if (s.kind == rx::StepKind::PauseInvites || s.kind == rx::StepKind::Delete) {
                     handsOutRoles = true;
                     const Permission needed = s.kind == rx::StepKind::PauseInvites ? BanMembers : ManageMessages;
@@ -984,6 +1034,7 @@ namespace synapsys::controller {
                             details["channel"] = QString::number(s.channel);
                             return QStringLiteral("CHANNEL_NOT_FOUND");
                         }
+
                         const Permission needed = s.kind == rx::StepKind::CreateEvent ? CreateEvents
                                                 : s.kind == rx::StepKind::CreateListItem ? CreateListItems
                                                 : s.kind == rx::StepKind::CreateForumPost ? CreateForumPosts : SendMessages;
@@ -1075,6 +1126,7 @@ namespace synapsys::controller {
                     details["where"] = at + QStringLiteral(".role");
                     return QStringLiteral("ROLE_NOT_FOUND");
                 }
+
                 const quint64 perms = ctx_.roles.serverPermissions(saver);
                 if (!hasPermission(perms, ManageRoles)
                     || !canManageRole(ctx_.roles.topPosition(saver), ctx_.roles.isOwner(saver), *role)
@@ -1132,6 +1184,8 @@ namespace synapsys::controller {
 
     ReflexEngine::SaveResult ReflexEngine::save(uint64_t actorId, uint64_t id, const QJsonObject& definition, bool enabled,
                                                 const std::optional<QString>& picture, bool confirmEveryone, int restoredFrom) {
+        // Saves, and saved values made or deleted, one at a time: a key is taken once, and one in use stays.
+        std::lock_guard managing(manageMutex_);
         SaveResult result;
         const auto refuse = [&](const QString& error, const QString& where = {}) {
             result.error = error;
@@ -1139,9 +1193,10 @@ namespace synapsys::controller {
             return result;
         };
 
+        // Saved switched off, it lets nobody do anything yet: the confirmation is asked when it is switched on.
         const auto def = readDefinition(definition, result);
         if (!def) return result;
-        if (const QString refusal = checkAgainstServer(actorId, id, *def, confirmEveryone, result.details); !refusal.isEmpty()) {
+        if (const QString refusal = checkAgainstServer(actorId, id, *def, confirmEveryone || !enabled, result.details); !refusal.isEmpty()) {
             result.error = refusal;
             return result;
         }
@@ -1193,9 +1248,10 @@ namespace synapsys::controller {
             e.rec.pauseArgs = {};
             e.failures = 0;
             e.recentRuns.clear();
+            e.recentPresses.clear();
             rec = e.rec;
         }
-        ctx_.messageController.saveReflexRecord(rec);
+        persist(id);
 
         // A version of each save, saying what changed; a restore says from which.
         const auto last = ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, 1);
@@ -1246,6 +1302,7 @@ namespace synapsys::controller {
         }
         store.trimReflexRows(Rows::Runs, id, 0);
         store.trimReflexRows(Rows::Versions, id, 0);
+        store.trimReflexRows(Rows::Posts, id, 0);
         ctx_.services.scheduler.cancel(QStringLiteral("reflex-schedule:") + QString::number(id));
 
         recordAudit(ctx_, actorId, audit::ReflexDelete, AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, name)} });
@@ -1254,14 +1311,34 @@ namespace synapsys::controller {
         return {};
     }
 
-    QString ReflexEngine::setEnabled(uint64_t actorId, uint64_t id, bool enabled) {
+    ReflexEngine::SaveResult ReflexEngine::setEnabled(uint64_t actorId, uint64_t id, bool enabled, bool confirmEveryone) {
+        SaveResult result;
+        result.id = id;
+
+        // Switched on, checked as a save is, as its saver: whoever switches it on confirms what it lets anyone do.
+        if (enabled) {
+            std::optional<rx::Definition> def;
+            uint64_t saver = 0;
+            {
+                std::shared_lock lock(mutex_);
+                const auto it = entries_.constFind(id);
+                if (it == entries_.constEnd() || it->rec.deleted || !it->def) return SaveResult{ id, QStringLiteral("NOT_FOUND"), {} };
+                def = *it->def;
+                saver = it->rec.saver;
+            }
+            if (const QString refusal = checkAgainstServer(saver, id, *def, confirmEveryone, result.details); !refusal.isEmpty()) {
+                result.error = refusal;
+                return result;
+            }
+        }
+
         QString name;
         QJsonObject kept;
         bool switched = false;
         {
             std::unique_lock lock(mutex_);
             const auto it = entries_.find(id);
-            if (it == entries_.end() || it->rec.deleted || !it->def) return QStringLiteral("NOT_FOUND");
+            if (it == entries_.end() || it->rec.deleted || !it->def) return SaveResult{ id, QStringLiteral("NOT_FOUND"), {} };
             name = it->def->name;
             kept = rx::toJson(*it->def);
             switched = it->rec.enabled != enabled;
@@ -1274,6 +1351,7 @@ namespace synapsys::controller {
                 it->rec.pauseArgs = {};
                 it->failures = 0;
                 it->recentRuns.clear();
+                it->recentPresses.clear();
             }
         }
         persist(id);
@@ -1283,7 +1361,7 @@ namespace synapsys::controller {
         armSchedule(id);
         rebuildMessageIndex();
         broadcastChanged();
-        return {};
+        return result;
     }
 
     void ReflexEngine::setPausedAll(uint64_t actorId, bool paused) {
@@ -1308,6 +1386,8 @@ namespace synapsys::controller {
 
     void ReflexEngine::rebuildMessageIndex() {
         // One automaton for every word of every message reflex that is on; built aside, then swapped in.
+        // One build at a time, so the last one in is built from the reflexes as they are last.
+        std::lock_guard building(indexMutex_);
         auto index = std::make_shared<MessageIndex>();
         {
             std::shared_lock lock(mutex_);
@@ -1338,6 +1418,12 @@ namespace synapsys::controller {
     }
 
     // --- Personas ---
+
+    QString ReflexEngine::nameOf(uint64_t id) const {
+        std::shared_lock lock(mutex_);
+        const auto it = entries_.constFind(id);
+        return it != entries_.constEnd() && it->def ? it->def->name : QString();
+    }
 
     ReflexEngine::Persona ReflexEngine::personaOf(uint64_t id) const {
         std::shared_lock lock(mutex_);

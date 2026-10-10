@@ -20,6 +20,7 @@
 #include "Role.h"
 
 #include <QDate>
+#include <QJsonDocument>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -27,6 +28,8 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+
+#include <cmath>
 #include <QVector>
 
 #include <algorithm>
@@ -87,6 +90,9 @@ namespace synapsys::model::reflex {
     inline constexpr int kRunsPerMinute = 30;
     inline constexpr int kRatePauseSeconds = 10 * 60;
 
+    /** @brief Runs a minute of one that members use themselves (a command, an action, a button): past it they wait, it never pauses. */
+    inline constexpr int kUsesPerMinute = 120;
+
     /** @brief Failed runs in a row that pause a reflex. */
     inline constexpr int kFailuresToPause = 3;
 
@@ -133,6 +139,9 @@ namespace synapsys::model::reflex {
     inline constexpr int kMaxFieldName = 64;
     inline constexpr int kMaxCardTitle = 256;
     inline constexpr int kMaxMarkText = 200;
+
+    // A whole reflex, as compact JSON: each part has its limit, and so has the sum of them.
+    inline constexpr int kMaxDefinitionBytes = 64 * 1024;
 
     /** @brief How long a form waits for its answers, in seconds. */
     inline constexpr int kFormWaitSeconds = 3600;
@@ -561,6 +570,7 @@ namespace synapsys::model::reflex {
         if (d.trigger == Trigger::JoinWave) keys << QStringLiteral("trigger.joined");
         if (d.trigger == Trigger::EventSoon)
             keys << QStringLiteral("event.title") << QStringLiteral("event.start") << QStringLiteral("event.going");
+
         if (d.trigger == Trigger::Command) {
             for (const Option& o : d.options) {
                 const QString key = QStringLiteral("option.") + o.name;
@@ -771,9 +781,10 @@ namespace synapsys::model::reflex {
      * @param parts From parseTemplate().
      * @param values What the run has.
      * @param ping Whether mentions ping, or only name.
+     * @param plain Values as their words, nothing escaped: for a line kept in a list, escaped when it is shown.
      * @return The message text.
      */
-    inline QString render(const QVector<Part>& parts, const Values& values, bool ping) {
+    inline QString render(const QVector<Part>& parts, const Values& values, bool ping, bool plain = false) {
         QString out;
         for (const Part& p : parts) {
             if (!p.value) {
@@ -796,7 +807,8 @@ namespace synapsys::model::reflex {
                 continue;
             }
 
-            if (!p.format.isEmpty()) out += escapeValue(formatted(v, p.format));
+            if (plain) out += p.format.isEmpty() ? (v.mention.isEmpty() ? v.text : QLatin1Char('@') + v.text) : formatted(v, p.format);
+            else if (!p.format.isEmpty()) out += escapeValue(formatted(v, p.format));
             else if (!v.mention.isEmpty()) out += ping ? v.mention : escapeValue(QLatin1Char('@') + v.text);
             else if (!v.token.isEmpty()) out += v.token;
             else out += escapeValue(v.text);
@@ -836,8 +848,9 @@ namespace synapsys::model::reflex {
         /** @return A whole number in range, or nullopt. */
         inline std::optional<qint64> intIn(const QJsonValue& v, qint64 lo, qint64 hi) {
             if (!v.isDouble()) return std::nullopt;
+            // In range before it is cast: a double past what a qint64 holds has no defined conversion.
             const double d = v.toDouble();
-            if (d != static_cast<double>(static_cast<qint64>(d)) || d < static_cast<double>(lo) || d > static_cast<double>(hi))
+            if (!std::isfinite(d) || d < static_cast<double>(lo) || d > static_cast<double>(hi) || d != std::floor(d))
                 return std::nullopt;
             return static_cast<qint64>(d);
         }
@@ -861,6 +874,7 @@ namespace synapsys::model::reflex {
             int steps = 0;
             const Catalog* catalog = nullptr;   ///< The saved values there are; null knows of none.
             bool inButton = false;              ///< Reading a button's steps: whoever pressed it is the user.
+            bool again = false;                 ///< That button may be pressed again: nothing it runs decides the post.
             int formQuestions = -1;             ///< Questions of the forms read so far, the most; -1 before any.
 
             bool refuse(const char* why, const QString& at) {
@@ -999,6 +1013,7 @@ namespace synapsys::model::reflex {
                 if (!step.text.isEmpty() && !parseTemplate(step.text, why, &allowed))
                     return r.refuse(why.toLatin1().constData(), at + QStringLiteral(".text"));
             }
+
             const QString pings = s["pings"].toString(QStringLiteral("member"));
             if (pings != QLatin1String("member") && pings != QLatin1String("none"))
                 return r.refuse("INVALID_PINGS", at + QStringLiteral(".pings"));
@@ -1040,8 +1055,10 @@ namespace synapsys::model::reflex {
 
                 // Its steps, read as whoever presses it would run them.
                 r.inButton = true;
+                r.again = button.again;
                 const bool read = readSteps(b["steps"], d, button.steps, r, here + QStringLiteral(".steps"), depth + 1, true);
                 r.inButton = false;
+                r.again = false;
                 if (!read) return false;
                 step.buttons.push_back(std::move(button));
             }
@@ -1061,6 +1078,7 @@ namespace synapsys::model::reflex {
             } else {
                 if (s.contains("title") && !readTemplate(s["title"], step.title, kMaxCardTitle, true, d, r, at + QStringLiteral(".title")))
                     return false;
+
                 if (s.contains("fields")) {
                     if (!s["fields"].isArray() || s["fields"].toArray().size() > kMaxCardFields)
                         return r.refuse("INVALID_FIELD", at + QStringLiteral(".fields"));
@@ -1077,10 +1095,12 @@ namespace synapsys::model::reflex {
                         step.fields.append(field);
                     }
                 }
+
                 step.color = s["color"].toString(QStringLiteral("accent"));
                 if (!cardColors().contains(step.color)) return r.refuse("INVALID_STYLE", at + QStringLiteral(".color"));
                 if (s.contains("footer") && !readTemplate(s["footer"], step.footer, kMaxCardTitle, true, d, r, at + QStringLiteral(".footer")))
                     return false;
+
                 if (s.contains("progress")) {
                     const QJsonObject p = s["progress"].toObject();
                     const QSet<QString> keys = r.keys(d);
@@ -1122,6 +1142,7 @@ namespace synapsys::model::reflex {
                 if (!known || !q["label"].isString() || label.trimmed().isEmpty() || label.size() > cards::kMaxQuestionChars
                     || (q.contains("required") && !q["required"].isBool()))
                     return r.refuse("INVALID_FORM", here);
+
                 QStringList choices;
                 if (cards::hasChoices(type)) {
                     const QJsonArray c = q["choices"].toArray();
@@ -1135,6 +1156,7 @@ namespace synapsys::model::reflex {
                 } else if (q.contains("choices")) {
                     return r.refuse("INVALID_FORM", here + QStringLiteral(".choices"));
                 }
+
                 QJsonObject kept{ {"label", label}, {"type", cards::questionTypeKey(type)}, {"required", q["required"].toBool()} };
                 if (!choices.isEmpty()) kept["choices"] = QJsonArray::fromStringList(choices);
                 questions.append(kept);
@@ -1164,7 +1186,7 @@ namespace synapsys::model::reflex {
 
                 case StepKind::Mark:
                     if (!onlyKeys(s, { "kind", "text" })) return r.refuse("UNKNOWN_FIELD", at);
-                    if (!r.inButton) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
+                    if (!r.inButton || r.again) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
                     return readTemplate(s["text"], step.text, kMaxMarkText, false, d, r, at + QStringLiteral(".text"));
 
                 case StepKind::SlowMode: {
@@ -1243,6 +1265,7 @@ namespace synapsys::model::reflex {
                             return false;
                         step.choices << choice;
                     }
+
                     if (s.contains("multiple") && !s["multiple"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".multiple"));
                     step.on = s["multiple"].toBool(false);
                     const auto closes = intIn(s["closesIn"], 0, 7 * 24 * 3600);
@@ -1342,8 +1365,9 @@ namespace synapsys::model::reflex {
                     return true;
 
                 case StepKind::Wait: {
-                    // A while, or as long as an option of the command says, in minutes, hours or days.
+                    // A while, or as long as an option of the command says, in minutes, hours or days; never in what a press runs.
                     if (!onlyKeys(s, { "kind", "seconds", "option", "unit" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (r.inButton) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
                     if (s.contains("option")) {
                         if (s.contains("seconds")) return r.refuse("UNKNOWN_FIELD", at);
                         step.option = s["option"].toString();
@@ -1356,6 +1380,7 @@ namespace synapsys::model::reflex {
                         if (step.unit == 0) return r.refuse("INVALID_DURATION", at + QStringLiteral(".unit"));
                         return true;
                     }
+
                     if (s.contains("unit")) return r.refuse("UNKNOWN_FIELD", at);
                     const auto seconds = intIn(s["seconds"], kMinWaitSeconds, kMaxWaitSeconds);
                     if (!seconds) return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
@@ -1454,6 +1479,7 @@ namespace synapsys::model::reflex {
                 }
                 return true;
             };
+
             switch (o.type) {
                 case OptionType::Text: {
                     if (!only({ "maxLength" })) return r.refuse("UNKNOWN_FIELD", at);
@@ -1464,6 +1490,7 @@ namespace synapsys::model::reflex {
                     }
                     break;
                 }
+
                 case OptionType::Number: {
                     if (!only({ "min", "max" })) return r.refuse("UNKNOWN_FIELD", at);
                     if (j.contains("min")) {
@@ -1477,11 +1504,13 @@ namespace synapsys::model::reflex {
                     if (o.min && o.max && *o.min > *o.max) return r.refuse("INVALID_OPTION", at + QStringLiteral(".max"));
                     break;
                 }
+
                 case OptionType::Member:
                     if (!only({ "notSelf" })) return r.refuse("UNKNOWN_FIELD", at);
                     if (j.contains("notSelf") && !j["notSelf"].isBool()) return r.refuse("INVALID_OPTION", at + QStringLiteral(".notSelf"));
                     o.notSelf = j["notSelf"].toBool(false);
                     break;
+
                 case OptionType::Choice: {
                     if (!only({ "choices" })) return r.refuse("UNKNOWN_FIELD", at);
                     if (!j["choices"].isArray()) return r.refuse("INVALID_OPTION", at + QStringLiteral(".choices"));
@@ -1496,6 +1525,7 @@ namespace synapsys::model::reflex {
                     }
                     break;
                 }
+
                 case OptionType::Role:
                 case OptionType::Channel:
                 case OptionType::YesNo:
@@ -1547,6 +1577,10 @@ namespace synapsys::model::reflex {
 
         if (!onlyKeys(o, { "name", "persona", "trigger", "conditions", "steps", "notes" })) {
             r.refuse("UNKNOWN_FIELD", QString());
+            return fail();
+        }
+        if (QJsonDocument(o).toJson(QJsonDocument::Compact).size() > kMaxDefinitionBytes) {
+            r.refuse("TOO_LARGE", QString());
             return fail();
         }
 
@@ -1607,13 +1641,17 @@ namespace synapsys::model::reflex {
                 if (!m.hasMatch()) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.time")); return fail(); }
                 sc.minute = m.captured(1).toInt() * 60 + m.captured(2).toInt();
                 sc.zone = t["zone"].toString(QStringLiteral("UTC"));
-                if (sc.zone.size() > 64 || !zone.match(sc.zone).hasMatch()) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.zone")); return fail(); }
+                if (sc.zone.size() > 64 || !zone.match(sc.zone).hasMatch()) {
+                    r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.zone"));
+                    return fail();
+                }
 
                 const auto refuseOthers = [&](std::initializer_list<const char*> keys) {
                     for (const char* k : keys)
                         if (t.contains(QLatin1String(k))) return true;
                     return false;
                 };
+
                 if (sc.every == QLatin1String("day")) {
                     if (refuseOthers({ "days", "day", "date" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
                 } else if (sc.every == QLatin1String("weekdays")) {
@@ -1656,6 +1694,7 @@ namespace synapsys::model::reflex {
                 const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
+
                 if (t.contains("words")) {
                     if (!t["words"].isArray() || t["words"].toArray().size() > kMaxWords) {
                         r.refuse("INVALID_WORDS", QStringLiteral("trigger.words"));
@@ -1670,6 +1709,7 @@ namespace synapsys::model::reflex {
                         if (!d.words.contains(w, Qt::CaseInsensitive)) d.words.append(w);
                     }
                 }
+
                 const QString match = t["match"].toString(QStringLiteral("contains"));
                 if (match != QLatin1String("contains") && match != QLatin1String("word")) {
                     r.refuse("INVALID_WORDS", QStringLiteral("trigger.match"));
@@ -1687,6 +1727,7 @@ namespace synapsys::model::reflex {
                 const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
+
                 if (t.contains("emoji")) {
                     if (!t["emoji"].isArray() || t["emoji"].toArray().size() > kMaxEmoji) {
                         r.refuse("INVALID_EMOJI", QStringLiteral("trigger.emoji"));
@@ -1715,11 +1756,13 @@ namespace synapsys::model::reflex {
                 const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
+
                 if (d.trigger != Trigger::NewLinks) {
                     const auto count = intIn(t["count"], kMinFloodCount, kMaxFloodCount);
                     if (!count) { r.refuse("INVALID_AMOUNT", QStringLiteral("trigger.count")); return fail(); }
                     d.count = static_cast<int>(*count);
                 }
+
                 if (d.trigger == Trigger::Flood) {
                     const auto seconds = intIn(t["seconds"], kMinFloodSeconds, kMaxFloodSeconds);
                     if (!seconds) { r.refuse("INVALID_DURATION", QStringLiteral("trigger.seconds")); return fail(); }
@@ -1774,6 +1817,7 @@ namespace synapsys::model::reflex {
                     r.refuse("INVALID_DESCRIPTION", QStringLiteral("trigger.description"));
                     return fail();
                 }
+
                 const QJsonValue options = t["options"];
                 if (!options.isUndefined()) {
                     if (!options.isArray() || options.toArray().size() > kMaxOptions) {
@@ -1792,6 +1836,7 @@ namespace synapsys::model::reflex {
                         d.options.append(option);
                     }
                 }
+
                 const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
@@ -1903,6 +1948,7 @@ namespace synapsys::model::reflex {
                 o["buttons"] = buttons;
             }
         };
+
         switch (s.kind) {
             case StepKind::Post:
                 o["channel"] = QString::number(s.channel);
@@ -2117,9 +2163,13 @@ namespace synapsys::model::reflex {
 
     /** @return The saved value a value key names: "member.value.points", "top.points" → "points"; empty for none. */
     inline QString savedValueOf(const QString& key) {
+        // Only where a saved value can be named: an option called "rank" is not one.
         const QStringList parts = key.split(QLatin1Char('.'));
         if (parts.size() == 2 && (parts[0] == QLatin1String("top") || parts[0] == QLatin1String("count"))) return parts[1];
-        if (parts.size() >= 3 && (parts[parts.size() - 2] == QLatin1String("value") || parts[parts.size() - 2] == QLatin1String("rank")))
+        const bool someone = (parts.size() == 3 && (parts[0] == QLatin1String("member") || parts[0] == QLatin1String("user")
+                                                    || parts[0] == QLatin1String("server")))
+                          || (parts.size() == 4 && parts[0] == QLatin1String("option"));
+        if (someone && (parts[parts.size() - 2] == QLatin1String("value") || parts[parts.size() - 2] == QLatin1String("rank")))
             return parts.last();
         return {};
     }
@@ -2136,6 +2186,7 @@ namespace synapsys::model::reflex {
                 for (const Part& p : *parts)
                     if (p.value) named(p.text);
         };
+
         forEachStep(d.steps, [&](const Step& s) {
             if (!s.value.isEmpty()) out.insert(s.value);
             for (const QString& t : templatesOf(s)) inText(t);

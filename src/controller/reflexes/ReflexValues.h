@@ -111,6 +111,9 @@ namespace synapsys::controller::reflexes {
         /** @brief A member left: their entries are kept a while, out of the ranks. */
         void markLeft(uint64_t member, qint64 nowMs);
 
+        /** @brief A member who left is back, unbanned: their entries count again, in the ranks. */
+        void markBack(uint64_t member);
+
         /** @brief Forgets the entries of members who left before @p beforeMs. @return How many. */
         int purgeLeft(qint64 beforeMs);
 

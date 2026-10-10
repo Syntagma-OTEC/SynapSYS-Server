@@ -678,6 +678,9 @@ namespace synapsys::services {
         /** @brief Forgets an owner's rows past the newest @p keep; 0 forgets them all. */
         void trimReflexRows(ReflexRows where, uint64_t owner, int keep);
 
+        /** @brief Removes the post rows whose message is gone or withdrawn. @return How many. */
+        int removeReflexPostsWithoutMessage();
+
         // --- Announcements (model/Post.h) ---
 
         /**

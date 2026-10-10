@@ -749,6 +749,7 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
     // Where it was and whether it counted, read in the same step that removes it.
     std::string channel;
     bool counted = false;
+    bool reflexPost = false;
 
     const bool deleted = withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         // Not one already withdrawn: deleting twice changes nothing.
@@ -785,10 +786,13 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         channel = getStr(was->view(), "channelId").toStdString();
         counted = getStr(was->view(), "kind") != QLatin1String("pin");
+        reflexPost = getStr(was->view(), "kind") == QLatin1String("rcard");
         return true;
     });
 
     if (deleted) {
+        // A reflex's post takes what its buttons would run with it.
+        if (reflexPost) removeReflexRow(ReflexRows::Posts, static_cast<uint64_t>(msgId));
         search_->remove(static_cast<uint64_t>(msgId));
         if (counted && !channel.empty()) adjustThreadCounts({ { channel, -1 } });
         // A withdrawn message stays, and so does the channel's newest.
@@ -3716,6 +3720,43 @@ void MessageDatabase::removeReflexRow(ReflexRows where, uint64_t id) {
     withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
         coll.delete_one(idFilter(id).view());
     });
+}
+
+int MessageDatabase::removeReflexPostsWithoutMessage() {
+    // The post rows a page at a time, each page against the messages still there and not withdrawn.
+    std::vector<uint64_t> ids;
+    withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& v : coll.find(make_document().view(), opts))
+            if (const uint64_t id = getU64(v, "_id"); id != 0) ids.push_back(id);
+    });
+
+    int removed = 0;
+    constexpr size_t kPage = 500;
+    for (size_t from = 0; from < ids.size(); from += kPage) {
+        const size_t to = std::min(ids.size(), from + kPage);
+        QSet<uint64_t> alive;
+        withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+            bsoncxx::builder::basic::array in;
+            for (size_t i = from; i < to; ++i) in.append(asB64(ids[i]));
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+            const auto filter = make_document(kvp("_id", make_document(kvp("$in", in.view()))),
+                                              kvp("deleted", make_document(kvp("$ne", true))));
+            for (const auto& v : coll.find(filter.view(), opts)) alive.insert(getU64(v, "_id"));
+        });
+        for (size_t i = from; i < to; ++i) {
+            if (alive.contains(ids[i])) continue;
+            removeReflexRow(ReflexRows::Posts, ids[i]);
+            ++removed;
+        }
+    }
+    return removed;
 }
 
 void MessageDatabase::trimReflexRows(ReflexRows where, uint64_t owner, int keep) {

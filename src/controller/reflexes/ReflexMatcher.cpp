@@ -52,6 +52,7 @@ namespace synapsys::controller::reflexes {
             nodes_[child].fail = 0;
             queue.push_back(child);
         }
+
         while (!queue.empty()) {
             const int at = queue.front();
             queue.pop_front();

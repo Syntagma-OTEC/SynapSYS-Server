@@ -684,6 +684,65 @@ private slots:
         QCOMPARE(error, QStringLiteral("INVALID_DURATION"));
     }
 
+    void buttonsWaitForNothingAndAgainDecidesNothing() {
+        // No wait in what a press runs; no mark under a button that may be pressed again.
+        const auto refused = [](const QJsonObject& o, const QString& expected) {
+            QString why, place;
+            const bool read = parse(o, why, place).has_value();
+            if (read || why != expected) qWarning() << "expected" << expected << "got" << why << place;
+            return !read && why == expected;
+        };
+        const auto withButton = [](bool again, const QJsonObject& step) {
+            QJsonObject o = welcome();
+            o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Press"},
+                                                  {"buttons", QJsonArray{ QJsonObject{ {"label", "Go"}, {"again", again},
+                                                                                       {"steps", QJsonArray{ step }} } }} } };
+            return o;
+        };
+        QVERIFY(refused(withButton(false, QJsonObject{ {"kind", "wait"}, {"seconds", 600} }), "INVALID_STEP"));
+        QVERIFY(refused(withButton(true, QJsonObject{ {"kind", "mark"}, {"text", "Done"} }), "INVALID_STEP"));
+        QString error, where;
+        QVERIFY2(parse(withButton(false, QJsonObject{ {"kind", "mark"}, {"text", "Done"} }), error, where), qPrintable(error + " " + where));
+    }
+
+    void theWholeHasALimitToo() {
+        // Each part within its own limit, all of them together past the whole's.
+        QJsonObject o = welcome();
+        QJsonArray steps;
+        for (int i = 0; i < kMaxSteps; ++i)
+            steps.append(QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", QString(kMaxTextLength, QLatin1Char('x'))} });
+        o["steps"] = steps;
+        QString error, where;
+        QVERIFY(!parse(o, error, where));
+        QCOMPARE(error, QStringLiteral("TOO_LARGE"));
+
+        // A number past what a whole number holds is refused, not converted.
+        o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "give_role"}, {"role", "7"}, {"seconds", 1e300} } };
+        QVERIFY(!parse(o, error, where));
+    }
+
+    void anOptionCalledRankIsNoSavedValue() {
+        QCOMPARE(savedValueOf(QStringLiteral("option.rank.name")), QString());
+        QCOMPARE(savedValueOf(QStringLiteral("option.value.mention")), QString());
+        QCOMPARE(savedValueOf(QStringLiteral("option.who.value.points")), QStringLiteral("points"));
+        QCOMPARE(savedValueOf(QStringLiteral("member.rank.points")), QStringLiteral("points"));
+        QCOMPARE(savedValueOf(QStringLiteral("server.value.quotes")), QStringLiteral("quotes"));
+        QCOMPARE(savedValueOf(QStringLiteral("top.points")), QStringLiteral("points"));
+    }
+
+    void aLineIsKeptAsItsWords() {
+        // A list keeps a line plain; it is made safe when it is shown, once.
+        QString error;
+        const auto parts = parseTemplate(QStringLiteral("\u201c{option.line}\u201d \u00b7 {user.name}"), error);
+        QVERIFY(parts);
+        Values values;
+        values.insert(QStringLiteral("option.line"), Value{ QStringLiteral("Don't panic!"), {}, {}, {}, {} });
+        values.insert(QStringLiteral("user.name"), Value{ QStringLiteral("Jo"), QStringLiteral("<@5>"), {}, {}, {} });
+        QCOMPARE(render(*parts, values, false, true), QStringLiteral("\u201cDon't panic!\u201d \u00b7 @Jo"));
+        QVERIFY(render(*parts, values, false).contains(QStringLiteral("Don\\'t panic\\!")));
+    }
+
     void linkedChannelsAreFound() {
         QString error;
         const auto parts = parseTemplate(QStringLiteral("{channel:3} and {channel:5} and {channel:3}"), error);

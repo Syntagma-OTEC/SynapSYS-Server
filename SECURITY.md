@@ -335,6 +335,54 @@ guarantee.
 
 ---
 
+## Reflexes
+
+Reflexes are the server's own automations: a welcome when someone joins, a
+command anyone may use, a button that hands out a role, a guard against
+floods and raids. They are made in the client under Server Settings →
+Reflexes by anyone holding **Manage Reflexes**, and the server runs them.
+
+**A reflex acts with the permissions of whoever saved it last, as they are
+now.** It cannot do anything that person could not do by hand: every step is
+checked again against their permissions at the moment it runs, in the channel
+it acts in, and against their place in the role hierarchy. If they lose a
+permission a step needs, leave the server or are banned, the reflex pauses
+itself and tells everyone who manages reflexes why. Saving it again makes the
+new saver the one it acts as. **Manage Reflexes is therefore as strong as the
+other permissions of the people who hold it**: give it only to people you
+would trust with what their own roles allow, done automatically.
+
+**Letting anyone hand out roles needs saying so.** A reflex anyone may use or
+press that gives or takes a role, or moderates, is refused unless its saver
+confirms it, and so is switching such a reflex on. Reflexes that come with a
+template arrive switched off, and switching one on asks the same question,
+checked by the server.
+
+**What a reflex is sent is what its saver could read.** A reflex listening to
+messages hears only channels its saver can see, and quotes nothing from any
+other. A test run names only channels the tester can see.
+
+**Nothing in what a reflex writes becomes markup of its own.** Names, words
+quoted from a message and answers to its forms are escaped before they go
+into a post; only the mentions and channel links its author wrote in the
+template are kept, and a link only to a channel its saver can see.
+
+**A reflex is bounded.** At most 50 per server; each at most 40 steps, three
+levels deep, and 64 KB as a whole. One that runs more than 30 times a minute
+by itself, from messages, joins or a schedule, pauses for ten minutes. One
+that members use themselves, a command, an action or a button, runs at most
+120 times a minute; past that, members are asked to try again shortly and it
+does not pause. The whole server runs at most 600 a minute, and at most 256
+wait at any moment; past either, runs are dropped.
+
+**The operator sees reflexes as they see channels.** Definitions, their
+versions, what set each run off and the answers given to a reflex's forms are
+sealed in the database with the server's data key, like usernames, so a
+database copy without the `.env` does not show them; the running server opens
+them to run them. Every change to a reflex, switching it on or off, pressing a
+button on one of its posts, stopping a run and running one again is in the
+audit log.
+
 ## What the server keeps
 
 Encryption covers what is said, not the facts around it: to deliver a message
@@ -364,6 +412,11 @@ is what the software does, not a promise about any particular server.
 | Channels, categories, roles and their permissions | Until deleted | The server's structure |
 | The audit log: what was done to the server, when, by which account (by user id) and to what: registrations, kicks, bans, role changes, channel and permission changes, invites made, moderators deleting or moving other people's messages, pins and unpins (which message, by id), the server's emoji and stickers added, renamed or removed (by name), and changes to the server's limits. Channel, category and role names as they were; never a username, an invite code, a password, an address or what a message said | 90 days, or as AUDIT_LOG_DAYS sets; an account deleted without its metadata is taken out of every entry at once | Letting those with View Audit Log see who changed what. Nothing in the protocol edits or removes an entry |
 | Resume tokens: for each device that stays logged in, a random id, the account it belongs to, digests of its current token and of the next one handed out, and when it logged in with its password and last came back | Until it goes unused for 30 days (RESUME_DAYS), 90 days after the password was typed, or until it is ended: by a password change on another device, a recovery, a kick, a ban, the account's deletion, or a used-up token presented again | Logging a device back in without its password |
+| Reflexes: each one's definition, whether it is switched on, who saved it last, its name and picture, and its last 20 versions | Until the reflex is deleted | Running it, and showing how it changed. Sealed with the server's data key |
+| A reflex's last 50 runs: when, what set it off (who, where, the words it quoted, up to 300 characters) and how it ended | Until newer runs replace them, or the reflex is deleted; a member who deletes their account without its metadata has their names taken out of every one at once | The reflex's history, for those who manage reflexes. Sealed with the server's data key |
+| A run that waits, for a while or for an answer to a form: what set it off, where it got to, and the answers once given | Until it goes on, or is stopped; a form not answered within an hour ends it | Carrying it on, also across a restart. Sealed with the server's data key |
+| A reflex post with buttons: what its buttons run as it was posted, what set it off, and who decided it | Until the post or the reflex is deleted | Running a press as the post was made. Sealed with the server's data key |
+| Saved values: numbers and lists reflexes keep, per member or for the server, and who last changed each | Until changed or reset; a member's are forgotten 30 days after they leave | What reflexes count and remember, such as points or warnings |
 | Invite codes: the code, when it was made and when it expires, and the user id of the account that used it | 30 days after it expires; the user id is forgotten as soon as that account is deleted | So that a code works once. Who made a code is not stored, only logged (see below) |
 
 Pins and reactions in a direct conversation travel inside its encryption like

@@ -211,6 +211,17 @@ namespace synapsys::controller::reflexes {
         }
     }
 
+    void ValueStore::markBack(uint64_t member) {
+        std::unique_lock lock(mutex_);
+        for (Value& v : values_) {
+            const auto e = v.entries.constFind(member);
+            if (e == v.entries.constEnd() || e->leftAt == 0) continue;
+            Entry back = *e;
+            back.leftAt = 0;
+            store(v, member, &back);
+        }
+    }
+
     int ValueStore::purgeLeft(qint64 beforeMs) {
         std::unique_lock lock(mutex_);
         int purged = 0;

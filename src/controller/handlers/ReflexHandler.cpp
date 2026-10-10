@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
 
 namespace synapsys::controller {
 
@@ -25,6 +26,13 @@ namespace {
     QJsonObject parsed(const std::string& message) {
         const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
         return doc.isObject() ? doc.object() : QJsonObject();
+    }
+
+    /** @brief Puts the client's own name for a request into its answer: a short string, or nothing. */
+    QJsonObject withRef(QJsonObject answer, const QJsonObject& request) {
+        const QJsonValue ref = request.value("ref");
+        if (ref.isString() && !ref.toString().isEmpty() && ref.toString().size() <= 64) answer["ref"] = ref;
+        return answer;
     }
 }
 
@@ -72,7 +80,7 @@ void ReflexHandler::handleSave(const std::string& message, SocketType clientSock
 
     const QJsonObject obj = parsed(message);
     const auto fail = [&](const char* error) {
-        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_SAVE_RESPONSE, 1, {{"error", error}});
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_SAVE_RESPONSE, 1, withRef({{"error", error}}, obj));
     };
 
     // value(), not []: on a QJsonObject that is not const, [] adds the key it looks for.
@@ -92,10 +100,11 @@ void ReflexHandler::handleSave(const std::string& message, SocketType clientSock
     if (!saved.error.isEmpty()) {
         QJsonObject body = saved.details;
         body["error"] = saved.error;
-        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_SAVE_RESPONSE, 1, body);
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_SAVE_RESPONSE, 1, withRef(body, obj));
         return;
     }
-    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_SAVE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(saved.id)}});
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_SAVE_RESPONSE, 0,
+                            withRef({{"status", "success"}, {"id", QString::number(saved.id)}}, obj));
 }
 
 void ReflexHandler::handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -121,11 +130,16 @@ void ReflexHandler::handleEnable(const std::string& message, SocketType clientSo
         secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_ENABLE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}, {"id", obj.value("id").toString()}});
         return;
     }
+
     const bool enabled = obj.value("enabled").toBool();
-    const QString error = id != 0 ? ctx.reflexes->setEnabled(static_cast<uint64_t>(client.user.userId()), id, enabled)
-                                  : QStringLiteral("NOT_FOUND");
-    if (!error.isEmpty()) {
-        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_ENABLE_RESPONSE, 1, {{"error", error}, {"id", obj.value("id").toString()}});
+    const ReflexEngine::SaveResult switched = id != 0
+        ? ctx.reflexes->setEnabled(static_cast<uint64_t>(client.user.userId()), id, enabled, obj.value("confirmEveryone").toBool(false))
+        : ReflexEngine::SaveResult{ 0, QStringLiteral("NOT_FOUND"), {} };
+    if (!switched.error.isEmpty()) {
+        QJsonObject body = switched.details;
+        body["error"] = switched.error;
+        body["id"] = obj.value("id").toString();
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_ENABLE_RESPONSE, 1, body);
         return;
     }
     secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_ENABLE_RESPONSE, 0,
@@ -246,8 +260,8 @@ void ReflexHandler::handleButton(const std::string& message, SocketType clientSo
         if (retryAfter > 0) body["retryAfterSeconds"] = retryAfter;
         secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_BUTTON_RESPONSE, 1, body);
     };
-    if (!ctx.reflexes || messageId == 0 || !obj.value("button").isDouble() || button != static_cast<int>(button) || button < 0
-        || button >= reflex::kMaxButtons) {
+    if (!ctx.reflexes || messageId == 0 || !obj.value("button").isDouble() || button < 0 || button >= reflex::kMaxButtons
+        || button != std::floor(button)) {
         fail(QStringLiteral("INVALID_FORMAT"));
         return;
     }
@@ -428,15 +442,16 @@ void ReflexHandler::handleValueSave(const std::string& message, SocketType clien
     const QJsonValue idValue = obj.value("id");
     const uint64_t id = idValue.isUndefined() ? 0 : idFrom(idValue);
     if (!idValue.isUndefined() && id == 0) {
-        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, QStringLiteral("NOT_FOUND"));
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, QStringLiteral("NOT_FOUND"), withRef({}, obj));
         return;
     }
     const ReflexEngine::SaveResult saved = ctx.reflexes->saveValue(static_cast<uint64_t>(client.user.userId()), id, obj);
     if (!saved.error.isEmpty()) {
-        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, saved.error, saved.details);
+        sendRefusal(secureLayer, clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, saved.error, withRef(saved.details, obj));
         return;
     }
-    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, 0, {{"status", "success"}, {"id", QString::number(saved.id)}});
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, 0,
+                            withRef({{"status", "success"}, {"id", QString::number(saved.id)}}, obj));
 }
 
 void ReflexHandler::handleValueDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

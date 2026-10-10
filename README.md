@@ -170,8 +170,14 @@ permissions are the union of theirs.
 
 Server-wide permissions: Administrator (everything, and channel overwrites stop
 applying), Manage Roles, Manage Channels, Manage Permissions, Create Invites,
-Kick, Ban, Delete Accounts, View Account IDs. Per channel: View Channel, Send
+Kick, Ban, Delete Accounts, View Account IDs, View Audit Log, Manage
+Expressions, Time Out Members, Manage Reflexes. Per channel: View Channel, Send
 Messages, Attach Files, Mention @everyone, Manage Messages.
+
+**Reflexes**, the server's built-in automations, act with the permissions of
+whoever saved them last and pause themselves when that person loses what they
+need. What they may do, their limits and what the server keeps of them are in
+[SECURITY.md](SECURITY.md#reflexes).
 
 **Overwrites** allow or deny the per-channel permissions for one role on a
 category or a channel. A channel's overwrite outweighs its category's, and a

@@ -784,6 +784,7 @@ void ConsoleController::unbanUser(const QStringList& args) {
     }
 
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberUnban, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
+    if (ctx_.reflexes) ctx_.reflexes->memberUnbanned(static_cast<uint64_t>(u.userId()));
     log("[INFO] Unbanned " + u.username().toStdString());
 }
 

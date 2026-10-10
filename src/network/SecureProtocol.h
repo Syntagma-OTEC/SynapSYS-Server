@@ -390,13 +390,15 @@
 #define MAGIC_REFLEX_LIST_RESPONSE       0x10180001  // server -> client, {status, reflexes: [summary], pausedAll, limit} or {error}
 #define MAGIC_REFLEX_GET                 0x00180002  // client -> server, {id}
 #define MAGIC_REFLEX_GET_RESPONSE        0x10180002  // server -> client, {status, id, definition, summary} or {id, error}
-#define MAGIC_REFLEX_SAVE                0x00180003  // client -> server, {id?, definition, enabled, picture?}: no id makes one;
-                                                     //   picture is a PNG as base64, "" for the standard one, absent to keep it
-#define MAGIC_REFLEX_SAVE_RESPONSE       0x10180003  // server -> client, {status, id} or {error, where?, permission?, role?, channel?}
+#define MAGIC_REFLEX_SAVE                0x00180003  // client -> server, {id?, definition, enabled, picture?, confirmEveryone?, ref?}: no id makes one;
+                                                     //   picture is a PNG as base64, "" for the standard one, absent to keep it;
+                                                     //   ref, the client's own name for the request, comes back in the answer
+#define MAGIC_REFLEX_SAVE_RESPONSE       0x10180003  // server -> client, {status, id, ref?} or {error, where?, permission?, role?, channel?, ref?}
 #define MAGIC_REFLEX_DELETE              0x00180004  // client -> server, {id}
 #define MAGIC_REFLEX_DELETE_RESPONSE     0x10180004  // server -> client, {status, id} or {id, error}
-#define MAGIC_REFLEX_ENABLE              0x00180005  // client -> server, {id, enabled}: switching one on also lifts its pause
-#define MAGIC_REFLEX_ENABLE_RESPONSE     0x10180005  // server -> client, {status, id, enabled} or {id, error}
+#define MAGIC_REFLEX_ENABLE              0x00180005  // client -> server, {id, enabled, confirmEveryone?}: switching one on also lifts its pause,
+                                                     //   and is checked as a save is (NEEDS_CONFIRM)
+#define MAGIC_REFLEX_ENABLE_RESPONSE     0x10180005  // server -> client, {status, id, enabled} or {id, error, where?, ...}
 #define MAGIC_REFLEX_PAUSE_ALL           0x00180006  // client -> server, {paused}
 #define MAGIC_REFLEX_PAUSE_ALL_RESPONSE  0x10180006  // server -> client, {status, paused} or {error}
 #define MAGIC_REFLEX_CHANGED             0x20180001  // server -> everyone online with Manage Reflexes, {reflexes: [summary], pausedAll, limit}
@@ -408,11 +410,11 @@
 #define MAGIC_REFLEX_COMMANDS            0x00180007  // client -> server, {channelId}
 #define MAGIC_REFLEX_COMMANDS_RESPONSE   0x10180007  // server -> client, {status, channelId, commands: [{name, description, options}]} or {channelId, error}
 #define MAGIC_REFLEX_COMMAND             0x00180008  // client -> server, {channelId, name, options: {}}
-#define MAGIC_REFLEX_COMMAND_RESPONSE    0x10180008  // server -> client, {status, name} or {name, error, option?, retryAfterSeconds?}
+#define MAGIC_REFLEX_COMMAND_RESPONSE    0x10180008  // server -> client, {status, name} or {name, error, option?, retryAfter?}
 #define MAGIC_REFLEX_ACTIONS             0x00180009  // client -> server, {}
 #define MAGIC_REFLEX_ACTIONS_RESPONSE    0x10180009  // server -> client, {status, messages: [{id, label}], members: [{id, label}]} or {error}; also sent to everyone online when reflexes change
 #define MAGIC_REFLEX_ACTION              0x0018000A  // client -> server, {id, messageId} or {id, userId}
-#define MAGIC_REFLEX_ACTION_RESPONSE     0x1018000A  // server -> client, {status, id} or {id, error, retryAfterSeconds?}
+#define MAGIC_REFLEX_ACTION_RESPONSE     0x1018000A  // server -> client, {status, id} or {id, error, retryAfter?}
 #define MAGIC_REFLEX_EPHEMERAL           0x20180003  // server -> the one who used it, {channelId, reflex: {id, name, picture}, text, at, invocation?}:
                                                      //   an answer only they see; never kept
 
@@ -437,13 +439,14 @@
 #define MAGIC_REFLEX_VALUES_RESPONSE     0x10180013  // server -> client, {status, values: [{id, key, kind, scope, min, max, start, count, usedBy}], limit} or {error}
 #define MAGIC_REFLEX_VALUE_ENTRIES       0x00180014  // client -> server, {id}
 #define MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE 0x10180014  // server -> client, {status, id, entries: [{user, number?, lines?, changedMs, by}]} or {error}
-#define MAGIC_REFLEX_VALUE_SAVE          0x00180015  // client -> server, {id?, key, kind, scope, min?, max?, start?}
-#define MAGIC_REFLEX_VALUE_SAVE_RESPONSE 0x10180015  // server -> client, {status, id} or {error, usedBy?}
+#define MAGIC_REFLEX_VALUE_SAVE          0x00180015  // client -> server, {id?, key, kind, scope, min?, max?, start?, ref?}
+#define MAGIC_REFLEX_VALUE_SAVE_RESPONSE 0x10180015  // server -> client, {status, id, ref?} or {error, usedBy?, ref?}
 #define MAGIC_REFLEX_VALUE_DELETE        0x00180016  // client -> server, {id}
 #define MAGIC_REFLEX_VALUE_DELETE_RESPONSE 0x10180016  // server -> client, {status, id} or {error, usedBy?}
 #define MAGIC_REFLEX_VALUE_SET           0x00180017  // client -> server, {id, user, number? | removeLine? | reset?}: by hand, audited
 #define MAGIC_REFLEX_VALUE_SET_RESPONSE  0x10180017  // server -> client, {status, id, user} or {error}
 // Protocol 13: buttons under reflex posts, forms a reflex asks with.
+// Protocol 14: saves name themselves (ref), switching a reflex on asks what saving it does (confirmEveryone).
 #define MAGIC_REFLEX_BUTTON              0x00180018  // client -> server, {messageId, button}: a press, checked against who may press
 #define MAGIC_REFLEX_BUTTON_RESPONSE     0x10180018  // server -> client, {status, messageId} or {error, retryAfterSeconds?}
 #define MAGIC_REFLEX_FORM_ANSWER         0x00180019  // client -> server, {runId, answers: [{q, text|picks|number|date|scale}]}
@@ -564,7 +567,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 13;
+    constexpr quint8 kProtocolVersion = 14;
 
     /**
      * @brief Largest body a frame may declare.
