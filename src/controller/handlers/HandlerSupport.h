@@ -423,6 +423,24 @@ namespace synapsys::controller {
     bool mayApplyOverwritesOf(ServerContext& ctx, uint64_t actorId, quint64 roleId, bool giving);
 
     /**
+     * @brief Whether one account may give a role to another, or take it away, as the Members page does it.
+     *
+     * The one set of rules for every way a role changes hands: a person on
+     * the Members page, and a reflex acting with its saver's permissions.
+     * The actor needs Manage Roles, must outrank the member unless it is
+     * themselves, must be above the role, may hand on only permissions they
+     * hold, and only overwrites they could set by hand.
+     *
+     * @param ctx The server.
+     * @param actorId Who gives or takes it.
+     * @param targetId Whose role it is.
+     * @param roleId The role.
+     * @param giving true to give it, false to take it away.
+     * @return Empty when it may; else the refusal: FORBIDDEN, INSUFFICIENT_RANK, ROLE_NOT_FOUND, BUILTIN or CANNOT_GRANT.
+     */
+    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving);
+
+    /**
      * @brief Whether a moderator may act on something by its author.
      *
      * Their own always. Someone else's only when they outrank its author,

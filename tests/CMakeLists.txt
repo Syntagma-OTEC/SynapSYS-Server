@@ -50,3 +50,4 @@ synapsys_add_test(tst_logincredential)  # header-only
 synapsys_add_test(tst_gifsanitizer)     # header-only; Qt Gui only to check that what it keeps decodes
 target_link_libraries(tst_gifsanitizer PRIVATE Qt6::Gui)
 synapsys_add_test(tst_scheduler ${CMAKE_SOURCE_DIR}/src/services/Scheduler.cpp)
+synapsys_add_test(tst_reflex)

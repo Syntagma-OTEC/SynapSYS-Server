@@ -595,6 +595,50 @@ namespace synapsys::services {
         /** @return The rules channel, or 0 when there is none. */
         uint64_t rulesChannel();
 
+        // --- Reflexes (model/Reflex.h) ---
+
+        /** @brief A reflex as kept: its sealed definition, and the state the engine keeps beside it. */
+        struct ReflexRecord {
+            uint64_t  id = 0;
+            QString   sealed;              ///< The definition's JSON, sealed (UserDatabase::sealField, column "reflex").
+            bool      enabled = false;
+            bool      deleted = false;     ///< Kept, so its old posts still have a name.
+            QString   persona;             ///< Its posts' name, sealed like the definition (column "reflex_persona").
+            QString   picture;             ///< PNG as base64; empty for the standard one.
+            uint64_t  saver = 0;
+            qint64    createdMs = 0;
+            qint64    updatedMs = 0;
+            qint64    pausedUntil = -1;    ///< -1 runs normally; 0 paused until saved again; else until then.
+            QString   pauseReason;
+            QJsonObject pauseArgs;
+            qint64    lastRunMs = 0;
+            QJsonArray runs;               ///< [[day, count]]: runs per day (days since the epoch, UTC), the last seven.
+        };
+
+        /** @return Every reflex, deleted ones too. */
+        std::vector<ReflexRecord> reflexes();
+
+        /** @brief Keeps a reflex, all of it, in place of what was kept. */
+        void saveReflex(const ReflexRecord& reflex);
+
+        /** @brief A role a reflex gave for a while, to be taken back when the time is up. */
+        struct ReflexWait {
+            uint64_t id = 0;
+            uint64_t reflex = 0;
+            uint64_t userId = 0;
+            uint64_t roleId = 0;
+            qint64   dueMs = 0;
+        };
+
+        /** @return Every role still to be taken back. */
+        std::vector<ReflexWait> reflexWaits();
+
+        /** @brief Keeps a role to take back, replacing one for the same member and role. */
+        void addReflexWait(const ReflexWait& wait);
+
+        /** @brief Forgets one: it was taken back, or is no longer to be. */
+        void removeReflexWait(uint64_t id);
+
         // --- Announcements (model/Post.h) ---
 
         /**

@@ -2,6 +2,7 @@
 
 #include "AttachmentHandler.h"
 #include "HandlerSupport.h"
+#include "../reflexes/ReflexEngine.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
@@ -655,6 +656,9 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         // code, which someone reading the log could otherwise try elsewhere.
         recordAudit(ctx, static_cast<uint64_t>(userId), synapsys::model::audit::MemberRegister,
                     synapsys::model::AuditTarget::User, static_cast<uint64_t>(userId));
+
+        // The reflexes waiting for a member to join hear of it now, with the account in place.
+        if (ctx.reflexes) ctx.reflexes->memberJoined(static_cast<uint64_t>(userId));
     } else {
         ctx.services.invites.release(inviteCode);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
@@ -961,7 +965,11 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
         }
 
         const QStringList batch = order.mid(start, kAvatarReadBatch);
-        const QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(QSet<QString>(batch.cbegin(), batch.cend()));
+        const QSet<QString> asked(batch.cbegin(), batch.cend());
+        QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(asked);
+
+        // A reflex's picture is asked for the same way, by the hash its posts carry.
+        if (ctx.reflexes && found.size() < asked.size()) found.insert(ctx.reflexes->picturesByHash(asked));
 
         for (const QString& hash : batch) {
             const auto it = found.constFind(hash);
@@ -1048,6 +1056,10 @@ void AuthHandler::handleAccountDelete(const std::string& message, SocketType cli
     // That an account went, by and to whom only if they let their traces stay.
     const uint64_t named = options.removeMetadata ? 0 : userId;
     recordAudit(ctx, named, synapsys::model::audit::MemberSelfDelete, synapsys::model::AuditTarget::User, named);
+
+    // Reflexes hear that a member left, but not who, when they asked to leave no trace.
+    if (ctx.reflexes)
+        ctx.reflexes->memberLeft(userId, account.username(), account.displayName(), !options.removeMetadata, false);
 
     // This connection is nobody's now: no "has logged out" for an account
     // that asked to leave no trace.

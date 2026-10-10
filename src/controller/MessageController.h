@@ -245,6 +245,15 @@ namespace synapsys::controller {
         /** @brief Every channel message, by its words; kept in step with the database. */
         services::SearchIndex& searchIndex() { return msgDb.searchIndex(); }
 
+        /** @name Reflexes, as kept (see ReflexEngine) */
+        ///@{
+        std::vector<services::MessageDatabase::ReflexRecord> reflexRecords() { return msgDb.reflexes(); }
+        void saveReflexRecord(const services::MessageDatabase::ReflexRecord& r) { msgDb.saveReflex(r); }
+        std::vector<services::MessageDatabase::ReflexWait> reflexWaitRecords() { return msgDb.reflexWaits(); }
+        void addReflexWaitRecord(const services::MessageDatabase::ReflexWait& w) { msgDb.addReflexWait(w); }
+        void removeReflexWaitRecord(uint64_t id) { msgDb.removeReflexWait(id); }
+        ///@}
+
         /** @brief Every channel there is. */
         std::vector<uint64_t> allChannels();
 

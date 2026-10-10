@@ -149,6 +149,10 @@ namespace {
         if (const uint64_t thread = getU64(doc, "threadId"); thread != 0)
             msg.setThreadId(QString::number(thread));
 
+        // A reflex's post keeps only which reflex: its name and picture are filled in as it is sent.
+        if (const uint64_t reflex = getU64(doc, "reflex"); reflex != 0 && msg.userId() == Message::kReflexAuthorId)
+            msg.setReflex(QString::number(reflex), QString(), QString());
+
         if (auto e = doc["reactions"]; e && e.type() == bsoncxx::type::k_array) {
             QVector<synapsys::model::Reaction> reactions;
             for (const auto& v : e.get_array().value) {
@@ -628,6 +632,8 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
             doc.append(kvp("kind", message.kind().toStdString()));
             doc.append(kvp("target", message.target().toStdString()));
         }
+        if (const uint64_t reflex = message.reflexId().toULongLong(); reflex != 0)
+            doc.append(kvp("reflex", asB64(reflex)));
 
         coll.insert_one(doc.view());
     });
@@ -3529,5 +3535,76 @@ void MessageDatabase::anonymizeScheduling(uint64_t userId, uint64_t anonymousId,
 
         db["sched_polls"].update_many(make_document(kvp("createdBy", asB64(userId))).view(),
                                       make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
+    });
+}
+
+// --- Reflexes ---
+
+std::vector<MessageDatabase::ReflexRecord> MessageDatabase::reflexes() {
+    return withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
+        std::vector<ReflexRecord> out;
+        for (const auto& v : coll.find({})) {
+            ReflexRecord r;
+            r.id = getU64(v, "_id");
+            if (r.id == 0) continue;
+            r.sealed = getStr(v, "sealed");
+            r.enabled = getBool(v, "enabled");
+            r.deleted = getBool(v, "deleted");
+            r.persona = getStr(v, "persona");
+            r.picture = getStr(v, "picture");
+            r.saver = getU64(v, "saver");
+            r.createdMs = getI64(v, "createdMs");
+            r.updatedMs = getI64(v, "updatedMs");
+            r.pausedUntil = v["pausedUntil"] ? getI64(v, "pausedUntil") : -1;
+            r.pauseReason = getStr(v, "pauseReason");
+            r.pauseArgs = getJsonObject(v, "pauseArgs");
+            r.lastRunMs = getI64(v, "lastRunMs");
+            r.runs = getJsonArray(v, "runs");
+            out.push_back(std::move(r));
+        }
+        return out;
+    });
+}
+
+void MessageDatabase::saveReflex(const ReflexRecord& r) {
+    withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
+        mongocxx::options::update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
+            kvp("sealed", r.sealed.toStdString()), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
+            kvp("persona", r.persona.toStdString()), kvp("picture", r.picture.toStdString()),
+            kvp("saver", asB64(r.saver)), kvp("createdMs", asI64(r.createdMs)), kvp("updatedMs", asI64(r.updatedMs)),
+            kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", r.pauseReason.toStdString()),
+            kvp("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact).toStdString()),
+            kvp("lastRunMs", asI64(r.lastRunMs)),
+            kvp("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact).toStdString())))).view(), opts);
+    });
+}
+
+std::vector<MessageDatabase::ReflexWait> MessageDatabase::reflexWaits() {
+    return withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+        std::vector<ReflexWait> out;
+        for (const auto& v : coll.find({})) {
+            ReflexWait w{ getU64(v, "_id"), getU64(v, "reflex"), getU64(v, "user"), getU64(v, "role"), getI64(v, "due") };
+            if (w.id != 0 && w.userId != 0 && w.roleId != 0) out.push_back(w);
+        }
+        return out;
+    });
+}
+
+void MessageDatabase::addReflexWait(const ReflexWait& w) {
+    withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+        // One per member and role: giving it again for a while starts the time over.
+        coll.delete_many(make_document(kvp("user", asB64(w.userId)), kvp("role", asB64(w.roleId))).view());
+        coll.insert_one(make_document(kvp("_id", asB64(w.id)), kvp("reflex", asB64(w.reflex)), kvp("user", asB64(w.userId)),
+                                      kvp("role", asB64(w.roleId)), kvp("due", asI64(w.dueMs))).view());
+    });
+}
+
+void MessageDatabase::removeReflexWait(uint64_t id) {
+    withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+        coll.delete_one(idFilter(id).view());
     });
 }

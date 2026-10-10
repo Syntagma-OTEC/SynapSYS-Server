@@ -48,6 +48,7 @@
 #include "handlers/EventsHandler.h"
 #include "handlers/SchedulingHandler.h"
 #include "handlers/TemplateHandler.h"
+#include "handlers/ReflexHandler.h"
 #include "handlers/RulesHandler.h"
 
 #include <QByteArray>
@@ -337,6 +338,7 @@ private:
     EventsHandler events_;
     SchedulingHandler scheduling_;
     TemplateHandler templates_;
+    ReflexHandler reflexes_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;

@@ -1,6 +1,7 @@
 #include "ModerationHandler.h"
 
 #include "HandlerSupport.h"
+#include "../reflexes/ReflexEngine.h"
 #include "RoleHandler.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
@@ -82,19 +83,9 @@ bool ModerationHandler::handleUserManagementAction(
             const quint64 roleId = obj["roleId"].toString().toULongLong();
             const auto role = ctx.roles.role(roleId);
             if (!role) return refuse("ROLE_NOT_FOUND");
-            if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return refuse("FORBIDDEN");
-            if (role->isEveryone()) return refuse("BUILTIN");
-
-            // Handing a role on is handing its permissions on: only ones the
-            // actor holds, however low the role sits.
-            if (action == UserAction::AddRole && !canGrant(actorPerms, role->permissions)) return refuse("CANNOT_GRANT");
-
-            // And what its overwrites allow in channels and categories, or,
-            // taken away, what they deny: each bounded by what the actor
-            // holds where it lands, as an overwrite set by hand would be.
-            // One's own roles included: dropping a role that keeps one out
-            // of a channel is letting oneself in.
-            if (!mayApplyOverwritesOf(ctx, actorId, roleId, action == UserAction::AddRole)) return refuse("CANNOT_GRANT");
+            if (const QString refusal = roleChangeRefusal(ctx, actorId, targetUserId, roleId, action == UserAction::AddRole);
+                !refusal.isEmpty())
+                return refuse(refusal.toLatin1().constData());
 
             const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId, checkedAt)
                                                                   : ctx.roles.unassign(targetUserId, roleId, checkedAt);
@@ -178,6 +169,14 @@ bool ModerationHandler::handleUserManagementAction(
 
     if (!success) return refuse("ACTION_FAILED");
     if (!audited.isEmpty()) recordAudit(ctx, actorId, audited, AuditTarget::User, targetUserId, auditDetails);
+
+    // What reflexes wait for: a role given or taken by a person, a member gone. A kick is not leaving.
+    if (ctx.reflexes) {
+        if (action == UserAction::AddRole || action == UserAction::RemoveRole)
+            ctx.reflexes->roleChanged(targetUserId, obj.value("roleId").toString().toULongLong(), action == UserAction::AddRole);
+        else if (action == UserAction::Ban || action == UserAction::Delete)
+            ctx.reflexes->memberLeft(targetUserId, target.username(), target.displayName(), true, action == UserAction::Ban);
+    }
 
     // Every session, not the first one found: a user may be logged in more
     // than once, and a ban that leaves one of them authorised is not a ban.

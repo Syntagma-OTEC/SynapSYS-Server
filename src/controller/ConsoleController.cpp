@@ -1,6 +1,7 @@
 #include "ConsoleController.h"
 #include "handlers/HandlerSupport.h"
 #include "handlers/RoleHandler.h"
+#include "reflexes/ReflexEngine.h"
 #include "../model/Role.h"
 #include "../network/IdentityFingerprint.h"
 #include "../utils/FileLogger.h"
@@ -767,6 +768,7 @@ void ConsoleController::banUser(const QStringList& args) {
 
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "BANNED_BY_ADMIN");
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberBan, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
+    if (ctx_.reflexes) ctx_.reflexes->memberLeft(static_cast<uint64_t>(u.userId()), u.username(), u.displayName(), true, true);
     log("[INFO] Banned " + u.username().toStdString() + " (" + std::to_string(n) + " session(s) ended)");
 }
 
@@ -834,6 +836,7 @@ void ConsoleController::changeRole(const QString& who, const QString& roleName, 
     RoleHandler::announceRoleChange(ctx_);
     recordAudit(ctx_, model::kAuditConsole, give ? model::audit::MemberRoleAdd : model::audit::MemberRoleRemove,
                 model::AuditTarget::User, id, { {"role", QJsonObject{ {"id", QString::number(role->id)}, {"name", role->name} }} });
+    if (ctx_.reflexes) ctx_.reflexes->roleChanged(id, role->id, give);
     log("[INFO] " + u.username().toStdString() + (give ? " now has " : " no longer has ") + role->name.toStdString());
 }
 

@@ -70,6 +70,7 @@ namespace synapsys::model {
         ViewAuditLog      = 1ull << 9,   ///< Read what was done to the server, and by whom.
         ManageExpressions = 1ull << 10,  ///< Add, rename and remove the server's emoji and stickers.
         TimeoutMembers    = 1ull << 11,  ///< Stop someone below one's own roles from writing anywhere, for a while.
+        ManageReflexes    = 1ull << 12,  ///< Make, change and switch the server's reflexes, which act with their saver's permissions.
 
         ViewChannel       = 1ull << 16,  ///< See the channel, its history and its messages.
         SendMessages      = 1ull << 17,  ///< Write in it.
@@ -106,6 +107,7 @@ namespace synapsys::model {
     inline constexpr quint64 kAllPermissions =
         Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
         | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions | TimeoutMembers
+        | ManageReflexes
         | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages
         | kContentPermissions;
 
@@ -130,7 +132,7 @@ namespace synapsys::model {
      */
     inline constexpr quint64 kNeverOnEveryone = Administrator | ManageRoles | ManagePermissions | DeleteAccounts
                                               | ManageChannels | KickMembers | BanMembers | ViewAccountIds | ViewAuditLog
-                                              | TimeoutMembers;
+                                              | TimeoutMembers | ManageReflexes;
 
     /**
      * @brief What a lock takes from a member in a channel: everything that adds to it.
@@ -676,6 +678,7 @@ namespace synapsys::model {
     inline QVector<Permission> allPermissions() {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
                  KickMembers, BanMembers, TimeoutMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
+                 ManageReflexes,
                  ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages,
                  CreateAnnouncements, ManageAnnouncements, CreateForumPosts, ManageForumPosts, CreateListItems,
                  ManageListItems, CreatePages, ManagePages, CreateMedia, ManageMedia, CreateEvents, ManageEvents };
@@ -700,6 +703,7 @@ namespace synapsys::model {
             case ViewAuditLog:      return "view_audit_log";
             case ManageExpressions: return "manage_expressions";
             case TimeoutMembers:    return "timeout_members";
+            case ManageReflexes:    return "manage_reflexes";
             case ViewChannel:       return "view_channel";
             case SendMessages:      return "send_messages";
             case AttachFiles:       return "attach_files";

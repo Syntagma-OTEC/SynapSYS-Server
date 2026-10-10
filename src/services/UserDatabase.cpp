@@ -802,6 +802,14 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
     return result;
 }
 
+QString UserDatabase::sealField(const QString& plain, const char* column, quint64 rowId) const {
+    return cipher_->seal(plain, column, rowId);
+}
+
+std::optional<QString> UserDatabase::openField(const QString& sealed, const char* column, quint64 rowId) const {
+    return cipher_->open(sealed, column, rowId);
+}
+
 QHash<QString, QString> UserDatabase::getAvatarsByHash(
     const QSet<QString> &hashes) {
     QHash<QString, QString> result;

@@ -18,7 +18,7 @@
 using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;
 
-namespace synapsys::controller { class PresenceController; }
+namespace synapsys::controller { class PresenceController; class ReflexEngine; }
 
 namespace synapsys::model {
     /**
@@ -48,5 +48,6 @@ namespace synapsys::model {
          * tests that build a context without one.
          */
         controller::PresenceController* presence = nullptr;
+        controller::ReflexEngine* reflexes = nullptr;   ///< Set once at startup, before any connection; see ReflexEngine.
     };
 }

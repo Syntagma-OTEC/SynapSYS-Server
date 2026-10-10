@@ -1,5 +1,6 @@
 #include "HandlerSupport.h"
 #include "../PresenceController.h"
+#include "../reflexes/ReflexEngine.h"
 
 #include "../../model/Card.h"
 #include "../../model/ChannelType.h"
@@ -302,6 +303,12 @@ namespace synapsys::controller {
 
         QJsonArray msgArray;
         for (auto& msg : messages) {
+            // A reflex's post, under the name and picture it has now; deleted ones keep theirs.
+            if (!msg.reflexId().isEmpty() && ctx.reflexes) {
+                const auto persona = ctx.reflexes->personaOf(msg.reflexId().toULongLong());
+                msg.setReflex(msg.reflexId(), persona.name, persona.picture);
+            }
+
             auto it = authors.find(msg.userId());
             if (it != authors.end()) {
                 msg.setUsername(it->username());
@@ -344,9 +351,38 @@ namespace synapsys::controller {
         return true;
     }
 
+    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving) {
+        using namespace synapsys::model;
+
+        // Read live: a role taken away a moment ago still shows on a connection's copy.
+        const quint64 actorPerms = ctx.roles.serverPermissions(actorId);
+        if (!hasPermission(actorPerms, ManageRoles)) return QStringLiteral("FORBIDDEN");
+        if (targetId != actorId && !ctx.roles.canTarget(actorId, targetId)) return QStringLiteral("INSUFFICIENT_RANK");
+
+        const auto role = ctx.roles.role(roleId);
+        if (!role) return QStringLiteral("ROLE_NOT_FOUND");
+        if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return QStringLiteral("FORBIDDEN");
+        if (role->isEveryone()) return QStringLiteral("BUILTIN");
+
+        // Handing a role on is handing its permissions on: only ones the
+        // actor holds, however low the role sits.
+        if (giving && !canGrant(actorPerms, role->permissions)) return QStringLiteral("CANNOT_GRANT");
+
+        // And what its overwrites allow in channels and categories, or,
+        // taken away, what they deny: each bounded by what the actor
+        // holds where it lands, as an overwrite set by hand would be.
+        // One's own roles included: dropping a role that keeps one out
+        // of a channel is letting oneself in.
+        if (!mayApplyOverwritesOf(ctx, actorId, roleId, giving)) return QStringLiteral("CANNOT_GRANT");
+        return {};
+    }
+
     bool mayModerateAuthor(ServerContext& ctx, uint64_t actorId, uint64_t authorId) {
         if (authorId == actorId) return true;
         if (authorId == 0 || authorId == static_cast<uint64_t>(model::User::kDeletedUserId)) return true;
+
+        // A reflex's post is answered for by nobody below anyone: whoever may moderate messages may moderate it.
+        if (authorId == model::Message::kReflexAuthorId) return true;
         return ctx.roles.canTarget(actorId, authorId);
     }
 

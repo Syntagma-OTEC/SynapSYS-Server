@@ -374,6 +374,34 @@
 #define MAGIC_TEMPLATE_IMPORT            0x00170002  // client -> server, the owner: a Plan
 #define MAGIC_TEMPLATE_IMPORT_RESPONSE   0x10170002  // server -> client, {status, roles, categories, channels: {ref: id}, replaced} or {error, name?, retryAfterSeconds?}
 
+// --- Reflexes (0x18) ---------------------------------------------------------
+// Things the server does on its own when something happens (model/Reflex.h).
+// Everything here needs Manage Reflexes. A reflex acts with the permissions of
+// whoever saved it last; saving checks the saver may do every step, and every
+// run checks again. A summary is a reflex without its message texts:
+//   {id, name, persona, picture, enabled, trigger: {kind, role?, cooldown?},
+//    steps: [{kind, channel?, role?, seconds?}], saver, updatedAt,
+//    pausedUntil?, pause?: {reason, args}, lastRun?, runs7d}
+// pausedUntil is ms since the epoch, 0 for "until saved again"; a pause is
+// absent while it runs normally. A reason is RATE (ran too often), FAILING
+// (three failed runs in a row), SAVER_LEFT, SAVER_BANNED or SAVER_LOST (args:
+// {permission} or {role}, what the saver can no longer do).
+#define MAGIC_REFLEX_LIST                0x00180001  // client -> server, {}
+#define MAGIC_REFLEX_LIST_RESPONSE       0x10180001  // server -> client, {status, reflexes: [summary], pausedAll, limit} or {error}
+#define MAGIC_REFLEX_GET                 0x00180002  // client -> server, {id}
+#define MAGIC_REFLEX_GET_RESPONSE        0x10180002  // server -> client, {status, id, definition, summary} or {id, error}
+#define MAGIC_REFLEX_SAVE                0x00180003  // client -> server, {id?, definition, enabled, picture?}: no id makes one;
+                                                     //   picture is a PNG as base64, "" for the standard one, absent to keep it
+#define MAGIC_REFLEX_SAVE_RESPONSE       0x10180003  // server -> client, {status, id} or {error, where?, permission?, role?, channel?}
+#define MAGIC_REFLEX_DELETE              0x00180004  // client -> server, {id}
+#define MAGIC_REFLEX_DELETE_RESPONSE     0x10180004  // server -> client, {status, id} or {id, error}
+#define MAGIC_REFLEX_ENABLE              0x00180005  // client -> server, {id, enabled}: switching one on also lifts its pause
+#define MAGIC_REFLEX_ENABLE_RESPONSE     0x10180005  // server -> client, {status, id, enabled} or {id, error}
+#define MAGIC_REFLEX_PAUSE_ALL           0x00180006  // client -> server, {paused}
+#define MAGIC_REFLEX_PAUSE_ALL_RESPONSE  0x10180006  // server -> client, {status, paused} or {error}
+#define MAGIC_REFLEX_CHANGED             0x20180001  // server -> everyone online with Manage Reflexes, {reflexes: [summary], pausedAll, limit}
+#define MAGIC_REFLEX_NOTICE              0x20180002  // server -> everyone online with Manage Reflexes, {id, name, reason, args}: one paused itself
+
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create
@@ -485,7 +513,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 9;
+    constexpr quint8 kProtocolVersion = 10;
 
     /**
      * @brief Largest body a frame may declare.

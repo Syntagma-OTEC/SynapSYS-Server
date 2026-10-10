@@ -82,6 +82,7 @@ ClientController::ClientController(
     events_(context),
     scheduling_(context),
     templates_(context),
+    reflexes_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -277,6 +278,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_SCHED_REMIND:            return MAGIC_SCHED_REMIND_RESPONSE;
         case MAGIC_TEMPLATE_STATE:          return MAGIC_TEMPLATE_STATE_RESPONSE;
         case MAGIC_TEMPLATE_IMPORT:         return MAGIC_TEMPLATE_IMPORT_RESPONSE;
+        case MAGIC_REFLEX_LIST:             return MAGIC_REFLEX_LIST_RESPONSE;
+        case MAGIC_REFLEX_GET:              return MAGIC_REFLEX_GET_RESPONSE;
+        case MAGIC_REFLEX_SAVE:             return MAGIC_REFLEX_SAVE_RESPONSE;
+        case MAGIC_REFLEX_DELETE:           return MAGIC_REFLEX_DELETE_RESPONSE;
+        case MAGIC_REFLEX_ENABLE:           return MAGIC_REFLEX_ENABLE_RESPONSE;
+        case MAGIC_REFLEX_PAUSE_ALL:        return MAGIC_REFLEX_PAUSE_ALL_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
         case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
@@ -465,6 +472,18 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // them, at the most a plan may hold.
         case MAGIC_TEMPLATE_IMPORT:
             return 1024 * KiB;
+
+        // A reflex: forty steps, each text at its longest escaped, and a picture beside them.
+        case MAGIC_REFLEX_SAVE:
+            return 1024 * KiB;
+
+        // Nothing, an id, a flag.
+        case MAGIC_REFLEX_LIST:
+        case MAGIC_REFLEX_GET:
+        case MAGIC_REFLEX_DELETE:
+        case MAGIC_REFLEX_ENABLE:
+        case MAGIC_REFLEX_PAUSE_ALL:
+            return 4 * KiB;
 
         // Ids, a version, an index, a flag.
         case MAGIC_DOCS_LIST:
@@ -776,6 +795,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_SCHED_REMIND:           scheduling_.handleRemind(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_TEMPLATE_STATE:         templates_.handleState(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_TEMPLATE_IMPORT:        templates_.handleImport(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_REFLEX_LIST:            reflexes_.handleList(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_REFLEX_GET:             reflexes_.handleGet(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_REFLEX_SAVE:            reflexes_.handleSave(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_REFLEX_DELETE:          reflexes_.handleDelete(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_REFLEX_ENABLE:          reflexes_.handleEnable(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_REFLEX_PAUSE_ALL:       reflexes_.handlePauseAll(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;

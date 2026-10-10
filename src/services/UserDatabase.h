@@ -255,6 +255,18 @@ namespace synapsys::services {
          */
         QHash<QString, QString> getAvatarsByHash(const QSet<QString>& hashes);
 
+        /**
+         * @brief Seals words kept outside the user tables with the same data key, such as a reflex's.
+         * @param plain The words; empty seals to empty.
+         * @param column What they are, bound into the seal.
+         * @param rowId Whose they are, bound into the seal.
+         * @return base64 of nonce and ciphertext.
+         */
+        QString sealField(const QString& plain, const char* column, quint64 rowId) const;
+
+        /** @return Words sealed by sealField(); nullopt if they do not open under these. */
+        std::optional<QString> openField(const QString& sealed, const char* column, quint64 rowId) const;
+
 
         /**
          * @brief Marks an account inactive, which is what a ban does.

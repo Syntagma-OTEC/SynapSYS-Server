@@ -10,6 +10,7 @@
 #include "src/utils/LoginCredential.h"
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
 
 #include <sodium.h>
 #include <sys/resource.h>
@@ -283,6 +284,11 @@ int Server::run(QCoreApplication& app) {
     // force when the server stopped, and those that ended meanwhile, at once.
     synapsys::controller::scheduleModerationTimers(*serverContext_);
 
+    // The reflexes, and the roles they gave for a while that are still to be taken back.
+    reflexes_ = std::make_unique<synapsys::controller::ReflexEngine>(*serverContext_);
+    reflexes_->load();
+    serverContext_->reflexes = reflexes_.get();
+
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
 
@@ -357,6 +363,8 @@ int Server::run(QCoreApplication& app) {
     if (reactor_) reactor_->stop();
     loginWorkers_.waitForDone();
     workers_.waitForDone();
+    // Nothing reports events any more; runs under way finish before what they use goes.
+    if (reflexes_) reflexes_->stop();
     // Its jobs reach the message controller and the roster; nothing schedules any more.
     if (scheduler_) scheduler_->stop();
     // Nothing can ask for a tree any more; the one being sent is let finish.
