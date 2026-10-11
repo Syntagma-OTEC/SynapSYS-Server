@@ -234,6 +234,15 @@ namespace synapsys::controller {
             }
         }
 
+        // A dropdown: its roles by id, named by each client as it names roles; who may pick it.
+        if (step.menu) {
+            QJsonArray roles, who;
+            for (quint64 role : step.menu->roles) roles.append(QString::number(role));
+            for (quint64 role : step.menu->who) who.append(QString::number(role));
+            words["menu"] = QJsonObject{ {"placeholder", step.menu->placeholder}, {"multiple", step.menu->multiple},
+                                         {"roles", roles}, {"who", who} };
+        }
+
         if (!step.buttons.empty()) {
             QJsonArray buttons;
             for (const rx::Button& b : step.buttons) {
@@ -244,8 +253,8 @@ namespace synapsys::controller {
             words["buttons"] = buttons;
         }
 
-        // Plain words without buttons are an ordinary message; anything more is the reflex's own kind.
-        const bool plain = !step.card && step.buttons.empty();
+        // Plain words without buttons or a dropdown are an ordinary message; anything more is the reflex's own kind.
+        const bool plain = !step.card && step.buttons.empty() && !step.menu;
         const QString sealed = sealFor(ctx_, channelId, plain ? text : compact(words));
         if (sealed.isEmpty() || !isAcceptableChatContent(sealed)) return false;
         QString sealedArgs;
@@ -264,7 +273,7 @@ namespace synapsys::controller {
                     QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(channelId)} });
 
         // What a press needs, kept beside the post: the steps as they were, where the post is, what set it off.
-        if (!step.buttons.empty() && made != 0) {
+        if ((!step.buttons.empty() || step.menu) && made != 0) {
             const QJsonObject data{ {"channel", QString::number(channelId)}, {"definition", rx::toJson(r.def)},
                                     {"path", pathOf(r.position)}, {"event", r.event.toJson()} };
             ctx_.messageController.reflexStore().saveReflexRow(Rows::Posts, MessageDatabase::ReflexRow{ made, r.id, nowMs(), sealRow(data, made) });
@@ -378,6 +387,138 @@ namespace synapsys::controller {
         recordAudit(ctx_, userId, audit::ReflexPress, AuditTarget::Channel, auditPlaceOf(ctx_, channel),
                     QJsonObject{ {"reflex", reflexDetail(row->owner, def->name)}, {"button", b.label} });
         return result;
+    }
+
+    ReflexEngine::UseResult ReflexEngine::pick(uint64_t userId, uint64_t messageId, const QVector<quint64>& roles) {
+        UseResult result;
+        const auto refuse = [&](const char* why) {
+            result.error = QString::fromLatin1(why);
+            return result;
+        };
+
+        // A post still there, seen where they may act now, as for a press.
+        auto& store = ctx_.messageController.reflexStore();
+        const auto row = store.reflexRow(Rows::Posts, messageId);
+        const auto message = row ? ctx_.messageController.message(messageId) : std::nullopt;
+        if (!row || !message || message->deleted()) return refuse("NOT_FOUND");
+        const QJsonObject posted = openRow(row->data, messageId);
+        const uint64_t channel = posted.value("channel").toString().toULongLong();
+        if (channel == 0 || !ctx_.messageController.channelExists(channel)
+            || !hasPermission(channelPermissions(ctx_, userId, QString::number(channel)), ViewChannel))
+            return refuse("NOT_FOUND");
+        if (ctx_.messageController.mustAgreeToRules(userId)) return refuse("RULES_NOT_AGREED");
+        if (const QString held = interactionRefusal(ctx_, userId, QString::number(channel)); !held.isEmpty()) {
+            result.error = held;
+            return result;
+        }
+
+        // The dropdown as it was posted, and whether they may pick from it.
+        QString error, where;
+        const rx::Catalog catalog = values_.catalog();
+        const auto def = rx::parse(posted.value("definition").toObject(), error, where, &catalog);
+        const rx::Step* post = def ? stepAt(def->steps, posted.value("path").toArray()) : nullptr;
+        if (!post || !post->menu) return refuse("NOT_FOUND");
+        const rx::Menu& menu = *post->menu;
+        const QVector<quint64> heldRoles = ctx_.roles.rolesOf(userId);
+        if (!menu.who.isEmpty() && !menu.who.contains(kEveryoneRoleId) && !ctx_.roles.isOwner(userId)
+            && !hasPermission(ctx_.roles.serverPermissions(userId), Administrator)) {
+            bool may = false;
+            for (quint64 role : menu.who) may = may || heldRoles.contains(role);
+            if (!may) return refuse("FORBIDDEN");
+        }
+
+        // Only its roles, each once; one at most when it offers one at a time.
+        QVector<quint64> wanted;
+        for (quint64 role : roles) {
+            if (!menu.roles.contains(role)) return refuse("INVALID_FORMAT");
+            if (!wanted.contains(role)) wanted.append(role);
+        }
+        if (!menu.multiple && wanted.size() > 1) return refuse("INVALID_FORMAT");
+
+        // What changes: one at a time, picking none keeps what they hold; the rest of its roles go either way.
+        std::vector<rx::Step> steps;
+        const bool keep = !menu.multiple && wanted.isEmpty();
+        for (quint64 role : menu.roles) {
+            const bool has = heldRoles.contains(role);
+            const bool wants = keep ? has : wanted.contains(role);
+            if (has == wants) continue;
+            rx::Step step;
+            step.kind = wants ? rx::StepKind::GiveRole : rx::StepKind::TakeRole;
+            step.role = role;
+            step.target = QStringLiteral("user");
+            steps.push_back(step);
+        }
+        if (steps.empty()) return result;
+
+        // Each picker at most every few seconds, then the reflex's budget, as for a press.
+        {
+            std::lock_guard lock(pressMutex_);
+            const qint64 now = nowMs();
+            const QPair<uint64_t, uint64_t> key{ messageId, userId };
+            if (const qint64 last = lastPress_.value(key, 0); last != 0 && now - last < 3000) {
+                result.error = QStringLiteral("COOLDOWN");
+                result.retryAfterSeconds = 3;
+                return result;
+            }
+            if (const UseResult admitted = admit(row->owner, userId, true); !admitted.error.isEmpty()) return admitted;
+            lastPress_.insert(key, now);
+        }
+
+        const User picker = ctx_.userDatabase.getUserAnyStatus(userId);
+        Event e = Event::fromJson(posted.value("event").toObject());
+        e.actorId = userId;
+        e.actorUsername = picker.username();
+        e.actorDisplay = picker.displayName();
+        e.pressed = true;
+        e.postChannelId = channel;
+        e.postMessageId = messageId;
+        ++queued_;
+        pool_.start(QRunnable::create([this, messageId, steps, e] {
+            --queued_;
+            if (!stopping_) runPick(messageId, steps, e);
+        }));
+        return result;
+    }
+
+    void ReflexEngine::runPick(uint64_t messageId, std::vector<rx::Step> steps, Event event) {
+        auto& store = ctx_.messageController.reflexStore();
+        const auto row = store.reflexRow(Rows::Posts, messageId);
+        if (!row) return;
+        const QJsonObject data = openRow(row->data, messageId);
+
+        Run r;
+        r.id = row->owner;
+        r.runId = generateSnowflake();
+        r.startedMs = nowMs();
+        r.event = event;
+        {
+            std::shared_lock lock(mutex_);
+            const auto it = entries_.constFind(r.id);
+            if (it == entries_.constEnd() || it->rec.deleted || !it->rec.enabled) return;
+            r.saver = it->rec.saver;
+            r.persona = it->personaName;
+            r.picture = it->pictureHash;
+        }
+
+        QString error, where;
+        const rx::Catalog catalog = values_.catalog();
+        const auto def = rx::parse(data.value("definition").toObject(), error, where, &catalog);
+        if (!def) return;
+        r.def = *def;
+        r.reflexJson = reflexDetail(r.id, r.def.name);
+
+        QJsonObject args;
+        bool skip = false;
+        if (const QString refusal = saverRefusal(r.saver, args, skip); !refusal.isEmpty()) {
+            if (!skip) pause(r.id, refusal, args, 0);
+            return;
+        }
+
+        // The role steps the pick comes to, as the saver may take them now.
+        r.values = valuesFor(r.event);
+        r.position = { -1 };
+        const Flow flow = runList(steps, r, 1, {});
+        recordRun(r, flow == Flow::Stop || r.failed ? QStringLiteral("failed") : QStringLiteral("done"));
     }
 
     void ReflexEngine::runPress(uint64_t messageId, int button, Event event) {

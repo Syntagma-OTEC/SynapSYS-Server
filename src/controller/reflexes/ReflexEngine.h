@@ -221,6 +221,12 @@ namespace synapsys::controller {
         /** @brief A press of a post's button: checked, the post decided if it decides, the button's steps run. */
         UseResult press(uint64_t userId, uint64_t messageId, int button);
 
+        /**
+         * @brief A pick from a post's dropdown of roles: @p roles is what they want of its roles now. One at a time,
+         *        it swaps; several, the newly picked are given and the unpicked taken. Run as the saver's role steps.
+         */
+        UseResult pick(uint64_t userId, uint64_t messageId, const QVector<quint64>& roles);
+
         /** @brief A form's answers, from whom it asked: the run carries on with them. */
         QString answerForm(uint64_t userId, uint64_t runId, const QJsonArray& answers);
 
@@ -423,6 +429,7 @@ namespace synapsys::controller {
         void rememberFiredEvents();
         void eventsDue();
         void runPress(uint64_t messageId, int button, Event event);
+        void runPick(uint64_t messageId, std::vector<model::reflex::Step> steps, Event event);
         QString form(uint64_t userId, uint64_t runId, const std::optional<QJsonArray>& answers);
         Flow failRun(Run& run, const QString& reason, const QJsonObject& args = {});
         void noteRun(Run& run, const char* what, const QJsonObject& args, const QString& text = QString(), bool ok = true);

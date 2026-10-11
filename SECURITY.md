@@ -352,9 +352,11 @@ new saver the one it acts as. **Manage Reflexes is therefore as strong as the
 other permissions of the people who hold it**: give it only to people you
 would trust with what their own roles allow, done automatically.
 
-**Letting anyone hand out roles needs saying so.** A reflex anyone may use or
-press that gives or takes a role, or moderates, is refused unless its saver
-confirms it, and so is switching such a reflex on. Reflexes that come with a
+**Letting anyone hand out roles needs saying so.** A reflex anyone may use,
+press or pick from that gives or takes a role, or moderates, is refused unless
+its saver confirms it, and so is switching such a reflex on. A dropdown of
+roles offers only roles its saver may give and take, checked when it is saved
+and again at every pick, which runs as the saver's own role steps. Reflexes that come with a
 template arrive switched off, and switching one on asks the same question,
 checked by the server.
 
@@ -415,7 +417,7 @@ is what the software does, not a promise about any particular server.
 | Reflexes: each one's definition, whether it is switched on, who saved it last, its name and picture, and its last 20 versions | Until the reflex is deleted | Running it, and showing how it changed. Sealed with the server's data key |
 | A reflex's last 50 runs: when, what set it off (who, where, the words it quoted, up to 300 characters) and how it ended | Until newer runs replace them, or the reflex is deleted; a member who deletes their account without its metadata has their names taken out of every one at once | The reflex's history, for those who manage reflexes. Sealed with the server's data key |
 | A run that waits, for a while or for an answer to a form: what set it off, where it got to, and the answers once given | Until it goes on, or is stopped; a form not answered within an hour ends it | Carrying it on, also across a restart. Sealed with the server's data key |
-| A reflex post with buttons: what its buttons run as it was posted, what set it off, and who decided it | Until the post or the reflex is deleted | Running a press as the post was made. Sealed with the server's data key |
+| A reflex post with buttons or a dropdown of roles: what its buttons run and which roles it offers, as it was posted, what set it off, and who decided it | Until the post or the reflex is deleted | Running a press as the post was made. Sealed with the server's data key |
 | Saved values: numbers and lists reflexes keep, per member or for the server, and who last changed each | Until changed or reset; a member's are forgotten 30 days after they leave | What reflexes count and remember, such as points or warnings |
 | Invite codes: the code, when it was made and when it expires, and the user id of the account that used it | 30 days after it expires; the user id is forgotten as soon as that account is deleted | So that a code works once. Who made a code is not stored, only logged (see below) |
 

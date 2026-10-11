@@ -274,6 +274,42 @@ void ReflexHandler::handleButton(const std::string& message, SocketType clientSo
     secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_BUTTON_RESPONSE, 0, {{"status", "success"}, {"messageId", QString::number(messageId)}});
 }
 
+void ReflexHandler::handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_PICK_RESPONSE)) return;
+    const QString actor = QString::number(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, actor, clientSocket, secureLayer, MAGIC_REFLEX_PICK_RESPONSE)) return;
+
+    // A post and the roles of its dropdown they want now: no more than it can offer, each an id.
+    const QJsonObject obj = parsed(message);
+    const uint64_t messageId = idFrom(obj.value("messageId"));
+    const auto fail = [&](const QString& error, int retryAfter = 0) {
+        QJsonObject body{ {"error", error}, {"messageId", obj.value("messageId").toString()} };
+        if (retryAfter > 0) body["retryAfterSeconds"] = retryAfter;
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_PICK_RESPONSE, 1, body);
+    };
+    const QJsonValue rolesValue = obj.value("roles");
+    if (!ctx.reflexes || messageId == 0 || !rolesValue.isArray() || rolesValue.toArray().size() > reflex::kMaxMenuRoles) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+    QVector<quint64> roles;
+    for (const QJsonValue& v : rolesValue.toArray()) {
+        const uint64_t id = idFrom(v);
+        if (id == 0) {
+            fail(QStringLiteral("INVALID_FORMAT"));
+            return;
+        }
+        roles.append(id);
+    }
+
+    const ReflexEngine::UseResult used = ctx.reflexes->pick(static_cast<uint64_t>(client.user.userId()), messageId, roles);
+    if (!used.error.isEmpty()) {
+        fail(used.error, used.retryAfterSeconds);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_PICK_RESPONSE, 0, {{"status", "success"}, {"messageId", QString::number(messageId)}});
+}
+
 void ReflexHandler::handleForm(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool answered) {
     const quint32 answer = answered ? MAGIC_REFLEX_FORM_ANSWER_RESPONSE : MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
     if (!requireLogin(ctx, clientSocket, secureLayer, answer)) return;

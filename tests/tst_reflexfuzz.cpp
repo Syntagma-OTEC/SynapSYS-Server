@@ -140,7 +140,13 @@ namespace {
             {"trigger", QJsonObject{ {"kind", "reaction"}, {"emoji", QJsonArray{ "star", "heart" }} }},
             {"steps", QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "{user.name} liked it"} } }},
         };
-        return { welcome, hug, warn, weekly, apply, raid, flood, soon, listen, reacted };
+        const QJsonObject regions{
+            {"name", "Regions"}, {"persona", "Roles"},
+            {"trigger", QJsonObject{ {"kind", "command"}, {"name", "regions"}, {"description", "Regions"}, {"roles", QJsonArray{ "5" }} }},
+            {"steps", QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Pick"},
+                {"menu", QJsonObject{ {"placeholder", "Region"}, {"multiple", true}, {"roles", QJsonArray{ "7", "8", "9" }}, {"who", QJsonArray()} }} } }},
+        };
+        return { welcome, hug, warn, weekly, apply, raid, flood, soon, listen, reacted, regions };
     }
 
     /** @brief Every value inside a document, to put back somewhere else. */
@@ -303,6 +309,7 @@ namespace {
         forEachStep(d.steps, [&](const Step& s) {
             ++steps;
             if (s.buttons.size() > size_t(kMaxButtons)) broken = "buttons";
+            if (s.menu && (s.menu->roles.isEmpty() || s.menu->roles.size() > kMaxMenuRoles || s.menu->roles.contains(1))) broken = "menu";
             if (s.fields.size() > kMaxCardFields) broken = "fields";
             if (s.choices.size() > kMaxChoices) broken = "choices";
             if (s.title.size() > kMaxCardTitle) broken = "title";

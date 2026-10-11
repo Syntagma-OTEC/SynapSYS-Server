@@ -78,6 +78,9 @@ namespace synapsys::controller {
         /** @brief MAGIC_REFLEX_BUTTON: a press of a button under a reflex's post, by anyone it allows. */
         void handleButton(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief MAGIC_REFLEX_PICK: a pick from a dropdown of roles under a reflex's post, by anyone it allows. */
+        void handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief MAGIC_REFLEX_FORM_ANSWER and MAGIC_REFLEX_FORM_CANCEL: from whom a reflex asked. */
         void handleForm(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool answered);
 

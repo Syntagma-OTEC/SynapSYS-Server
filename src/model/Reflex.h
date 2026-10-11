@@ -134,6 +134,8 @@ namespace synapsys::model::reflex {
 
     /** @brief Buttons under one post; a button's label; fields one card has, their names, a card's title. */
     inline constexpr int kMaxButtons = 5;
+    inline constexpr int kMaxMenuRoles = 25;       ///< Roles a dropdown offers.
+    inline constexpr int kMaxMenuPlaceholder = 100;
     inline constexpr int kMaxButtonLabel = 40;
     inline constexpr int kMaxCardFields = 10;
     inline constexpr int kMaxFieldName = 64;
@@ -279,6 +281,17 @@ namespace synapsys::model::reflex {
         std::vector<Step> steps;
     };
 
+    /**
+     * @brief A dropdown of roles under a post. With one role picked at a time, picking another swaps it; with several,
+     *        what is ticked is what they hold of its roles.
+     */
+    struct Menu {
+        QString placeholder;            ///< What it says before anything is picked; plain words.
+        bool multiple = false;          ///< Several roles of it at once, rather than one.
+        QVector<quint64> roles;         ///< What it offers: roles the saver may give.
+        QVector<quint64> who;           ///< Who may pick; empty for anyone who sees it.
+    };
+
     /** @brief One step, with only the fields its kind uses set. */
     struct Step {
         StepKind kind = StepKind::Post;
@@ -307,6 +320,7 @@ namespace synapsys::model::reflex {
         QString progressValue;          ///< Card: a value key giving a number; empty for no bar.
         QString progressMax;            ///< Card: a number, or a value key giving one.
         std::vector<Button> buttons;    ///< Post, Reply to the channel.
+        std::optional<Menu> menu;       ///< Post, Reply to the channel: a dropdown of roles, above the buttons.
 
         QJsonObject form;               ///< Ask with a form: {title, description, questions: [{label, type, required, choices}]}.
 
@@ -1065,6 +1079,30 @@ namespace synapsys::model::reflex {
             return true;
         }
 
+        /** @brief A post's dropdown of roles: never under a button, at most so many roles, never @everyone. */
+        inline bool readMenu(const QJsonValue& value, Step& step, Reader& r, const QString& at) {
+            if (r.inButton || !value.isObject()) return r.refuse("INVALID_MENU", at);
+            const QJsonObject m = value.toObject();
+            if (!onlyKeys(m, { "placeholder", "multiple", "roles", "who" })) return r.refuse("UNKNOWN_FIELD", at);
+
+            Menu menu;
+            menu.placeholder = m["placeholder"].toString();
+            if ((m.contains("placeholder") && !m["placeholder"].isString()) || menu.placeholder.size() > kMaxMenuPlaceholder
+                || menu.placeholder.contains(QLatin1Char('\n')))
+                return r.refuse("INVALID_MENU", at + QStringLiteral(".placeholder"));
+            if (m.contains("multiple") && !m["multiple"].isBool()) return r.refuse("INVALID_MENU", at + QStringLiteral(".multiple"));
+            menu.multiple = m["multiple"].toBool();
+
+            const auto roles = idsOf(m["roles"], kMaxMenuRoles);
+            if (!roles || roles->isEmpty() || roles->contains(kEveryoneRoleId)) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
+            menu.roles = *roles;
+            const auto who = m.contains("who") ? idsOf(m["who"], kMaxListed) : QVector<quint64>();
+            if (!who) return r.refuse("INVALID_ROLE", at + QStringLiteral(".who"));
+            menu.who = *who;
+            step.menu = menu;
+            return true;
+        }
+
         /** @brief A post's or a reply's look: its words, plain or as a card, and its buttons. */
         inline bool readLook(const QJsonObject& s, const Definition& d, Step& step, Reader& r, const QString& at, int depth) {
             const QString style = s["style"].toString(QStringLiteral("plain"));
@@ -1116,6 +1154,7 @@ namespace synapsys::model::reflex {
                 if (step.text.isEmpty() && step.choices.isEmpty() && step.title.trimmed().isEmpty() && step.fields.isEmpty())
                     return r.refuse("INVALID_TEXT", at + QStringLiteral(".text"));
             }
+            if (s.contains("menu") && !readMenu(s["menu"], step, r, at + QStringLiteral(".menu"))) return false;
             return !s.contains("buttons") || readButtons(s["buttons"], d, step, r, at + QStringLiteral(".buttons"), depth);
         }
 
@@ -1316,7 +1355,7 @@ namespace synapsys::model::reflex {
             switch (step.kind) {
                 case StepKind::Post:
                     if (!onlyKeys(s, { "kind", "channel", "text", "choices", "pings", "style", "title", "fields", "color",
-                                       "footer", "progress", "buttons" }))
+                                       "footer", "progress", "buttons", "menu" }))
                         return r.refuse("UNKNOWN_FIELD", at);
                     step.channel = idOf(s["channel"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
@@ -1324,7 +1363,7 @@ namespace synapsys::model::reflex {
 
                 case StepKind::Reply: {
                     if (!onlyKeys(s, { "kind", "to", "text", "choices", "pings", "style", "title", "fields", "color", "footer",
-                                       "progress", "buttons" }))
+                                       "progress", "buttons", "menu" }))
                         return r.refuse("UNKNOWN_FIELD", at);
                     // Only to what someone did: there is someone to answer, and for the channel somewhere.
                     if (!r.user(d)) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
@@ -1335,6 +1374,7 @@ namespace synapsys::model::reflex {
 
                     // An answer only they see is not kept, so it has nothing to press.
                     if (step.toUser && s.contains("buttons")) return r.refuse("INVALID_BUTTON", at + QStringLiteral(".buttons"));
+                    if (step.toUser && s.contains("menu")) return r.refuse("INVALID_MENU", at + QStringLiteral(".menu"));
                     return readLook(s, d, step, r, at, depth);
                 }
 
@@ -1939,6 +1979,11 @@ namespace synapsys::model::reflex {
                 o["color"] = s.color;
                 if (!s.footer.isEmpty()) o["footer"] = s.footer;
                 if (!s.progressValue.isEmpty()) o["progress"] = QJsonObject{ {"value", s.progressValue}, {"max", s.progressMax} };
+            }
+            if (s.menu) {
+                QJsonObject menu{ {"multiple", s.menu->multiple}, {"roles", ids(s.menu->roles)}, {"who", ids(s.menu->who)} };
+                if (!s.menu->placeholder.isEmpty()) menu["placeholder"] = s.menu->placeholder;
+                o["menu"] = menu;
             }
             if (!s.buttons.empty()) {
                 QJsonArray buttons;

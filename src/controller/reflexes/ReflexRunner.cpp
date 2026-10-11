@@ -514,7 +514,7 @@ namespace synapsys::controller {
                 }
 
                 // A card may say everything in its title and fields.
-                const bool look = step.card || !step.buttons.empty();
+                const bool look = step.card || !step.buttons.empty() || step.menu;
                 const auto text = step.card && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
                 if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
                 if (r.dry) {
@@ -529,7 +529,7 @@ namespace synapsys::controller {
             }
 
             case rx::StepKind::Reply: {
-                const bool look = step.card || !step.buttons.empty();
+                const bool look = step.card || !step.buttons.empty() || step.menu;
                 const auto text = step.card && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
                 if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
 

@@ -807,6 +807,7 @@ namespace synapsys::controller {
                 if (s.kind == rx::StepKind::Reply) step["to"] = s.toUser ? QStringLiteral("user") : QStringLiteral("channel");
                 if (!s.value.isEmpty()) step["value"] = s.value;
                 if (!s.buttons.empty()) step["buttons"] = static_cast<int>(s.buttons.size());
+                if (s.menu) step["menu"] = s.menu->multiple ? QStringLiteral("several") : QStringLiteral("one");
                 if (s.card) step["card"] = true;
                 if (s.kind == rx::StepKind::Lock) step["locked"] = s.on;
                 if (s.kind == rx::StepKind::Delete) step["what"] = s.what;
@@ -1082,6 +1083,35 @@ namespace synapsys::controller {
                             details["channel"] = channel;
                             return QStringLiteral("FORBIDDEN");
                         }
+                    }
+
+                    // A dropdown: each role one the saver may give and take, as a role step needs; who may pick, roles there are.
+                    if (s.menu) {
+                        const QString here = at + QStringLiteral(".menu");
+                        for (quint64 id : s.menu->roles) {
+                            const auto role = ctx_.roles.role(id);
+                            const quint64 perms = ctx_.roles.serverPermissions(saver);
+                            if (!role || !isAssignable(*role)) {
+                                details["where"] = here + QStringLiteral(".roles");
+                                details["role"] = QString::number(id);
+                                return QStringLiteral("ROLE_NOT_FOUND");
+                            }
+                            if (!hasPermission(perms, ManageRoles) || !canManageRole(ctx_.roles.topPosition(saver), ctx_.roles.isOwner(saver), *role)
+                                || !canGrant(perms, role->permissions) || !mayApplyOverwritesOf(ctx_, saver, id, true)
+                                || !mayApplyOverwritesOf(ctx_, saver, id, false)) {
+                                details["where"] = here + QStringLiteral(".roles");
+                                details["role"] = QString::number(id);
+                                return QStringLiteral("CANNOT_GRANT");
+                            }
+                        }
+                        for (quint64 role : s.menu->who)
+                            if (!roleThere(role, true)) {
+                                details["where"] = here + QStringLiteral(".who");
+                                details["role"] = QString::number(role);
+                                return QStringLiteral("ROLE_NOT_FOUND");
+                            }
+                        // It hands out roles: anyone who may pick it is asked about, as for a button.
+                        anyonePresses = anyonePresses || s.menu->who.isEmpty() || s.menu->who.contains(kEveryoneRoleId);
                     }
 
                     // Who may press each button: roles there are; what a press does, checked as any step is.

@@ -455,6 +455,9 @@
 #define MAGIC_REFLEX_FORM_CANCEL_RESPONSE 0x1018001A // server -> client, {status, runId} or {error}
 #define MAGIC_REFLEX_FORM                0x20180004  // server -> whom it asks, {runId, reflex: {id, name, picture}, form, until}
 #define MAGIC_REFLEX_POST_UPDATE         0x20180005  // server -> the channel's viewers, {channelId, messageId, card: {decided?}}
+// Protocol 15: a dropdown of roles under a reflex post (card.menu {placeholder, multiple, roles, who}).
+#define MAGIC_REFLEX_PICK                0x0018001B  // client -> server, {messageId, roles: [ids]}: what they want of its roles now
+#define MAGIC_REFLEX_PICK_RESPONSE       0x1018001B  // server -> client, {status, messageId} or {error, messageId, retryAfterSeconds?}
 
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
@@ -567,7 +570,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 14;
+    constexpr quint8 kProtocolVersion = 15;
 
     /**
      * @brief Largest body a frame may declare.

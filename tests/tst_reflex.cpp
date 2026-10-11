@@ -722,6 +722,51 @@ private slots:
         QVERIFY(!parse(o, error, where));
     }
 
+    void aDropdownOffersRoles() {
+        // One role at a time, or several; never @everyone, never under a button, never only to the user.
+        QJsonObject o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Pick a region"},
+                                              {"menu", QJsonObject{ {"placeholder", "Region"}, {"multiple", false},
+                                                                    {"roles", QJsonArray{ "7", "8" }}, {"who", QJsonArray{ "9" }} }},
+                                              {"buttons", QJsonArray{ QJsonObject{ {"label", "Clear"}, {"steps", QJsonArray()} } }} } };
+        QString error, where;
+        const auto d = parse(o, error, where);
+        QVERIFY2(d, qPrintable(error + " " + where));
+        QVERIFY(d->steps[0].menu);
+        QCOMPARE(d->steps[0].menu->roles, (QVector<quint64>{ 7, 8 }));
+        QCOMPARE(d->steps[0].menu->who, (QVector<quint64>{ 9 }));
+        QString again, at;
+        QCOMPARE(toJson(*parse(toJson(*d), again, at)), toJson(*d));
+
+        const auto refused = [&](const QJsonObject& menu, const QString& expected) {
+            QJsonObject p = o;
+            QJsonArray steps = p["steps"].toArray();
+            QJsonObject post = steps[0].toObject();
+            post["menu"] = menu;
+            steps[0] = post;
+            p["steps"] = steps;
+            QString why, place;
+            const bool read = parse(p, why, place).has_value();
+            if (read || why != expected) qWarning() << "expected" << expected << "got" << why << place;
+            return !read && why == expected;
+        };
+        QVERIFY(refused(QJsonObject{ {"roles", QJsonArray{ "1" }} }, "INVALID_ROLE"));
+        QVERIFY(refused(QJsonObject{ {"roles", QJsonArray()} }, "INVALID_ROLE"));
+        QJsonArray many;
+        for (int i = 0; i < kMaxMenuRoles + 1; ++i) many.append(QString::number(100 + i));
+        QVERIFY(refused(QJsonObject{ {"roles", many} }, "INVALID_ROLE"));
+        QVERIFY(refused(QJsonObject{ {"roles", QJsonArray{ "7" }}, {"placeholder", QString(kMaxMenuPlaceholder + 1, QLatin1Char('x'))} },
+                        "INVALID_MENU"));
+        QVERIFY(refused(QJsonObject{ {"roles", QJsonArray{ "7" }}, {"colour", "red"} }, "UNKNOWN_FIELD"));
+
+        QJsonObject inButton = welcome();
+        inButton["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "x"},
+            {"buttons", QJsonArray{ QJsonObject{ {"label", "Go"}, {"steps", QJsonArray{
+                QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "y"}, {"menu", QJsonObject{ {"roles", QJsonArray{ "7" }} }} } }} } }} } };
+        QVERIFY(!parse(inButton, error, where));
+        QCOMPARE(error, QStringLiteral("INVALID_MENU"));
+    }
+
     void anOptionCalledRankIsNoSavedValue() {
         QCOMPARE(savedValueOf(QStringLiteral("option.rank.name")), QString());
         QCOMPARE(savedValueOf(QStringLiteral("option.value.mention")), QString());
