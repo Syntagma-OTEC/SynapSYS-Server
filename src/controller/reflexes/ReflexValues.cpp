@@ -21,37 +21,68 @@ namespace synapsys::controller::reflexes {
 
         if (entry) v.entries.insert(member, *entry);
         else v.entries.remove(member);
-        if (persist_) persist_(v.definition.id, member, entry);
+        queueWrite(v.definition.id, member, entry);
+    }
+
+    void ValueStore::queueWrite(uint64_t value, uint64_t member, const Entry* entry) {
+        if (!persist_) return;
+        std::lock_guard queued(pendingMutex_);
+        pending_.push_back(Write{ value, member, entry ? std::optional<Entry>(*entry) : std::nullopt });
+    }
+
+    void ValueStore::flush() {
+        if (!persist_) return;
+
+        // Whoever writes takes everything queued so far: a change queued before another is never written after it.
+        std::lock_guard writing(writeMutex_);
+        std::vector<Write> batch;
+        {
+            std::lock_guard queued(pendingMutex_);
+            batch.swap(pending_);
+        }
+        for (const Write& w : batch) persist_(w.value, w.member, w.entry ? &*w.entry : nullptr);
+    }
+
+    void ValueStore::rebuildCatalog() {
+        catalog_.clear();
+        for (const Value& v : values_) catalog_.insert(v.definition.value.key, v.definition.value);
     }
 
     // --- Saved values ---
 
     void ValueStore::putDefinition(const Definition& d) {
-        std::unique_lock lock(mutex_);
-        Value& v = values_[d.id];
-        const bool known = v.definition.id != 0;
-        v.definition = d;
-        if (!known) return;
+        {
+            std::unique_lock lock(mutex_);
+            Value& v = values_[d.id];
+            const bool known = v.definition.id != 0;
+            v.definition = d;
+            rebuildCatalog();
+            if (!known) return;
 
-        // A narrower range brings what is outside it in; a number at its start is no entry.
-        const auto members = v.entries.keys();
-        for (uint64_t member : members) {
-            Entry e = v.entries.value(member);
-            if (!d.value.number) continue;
-            const qint64 kept = std::clamp(e.number, d.value.min, d.value.max);
-            if (kept == e.number) continue;
-            e.number = kept;
-            store(v, member, kept == d.value.start ? nullptr : &e);
+            // A narrower range brings what is outside it in; a number at its start is no entry.
+            const auto members = v.entries.keys();
+            for (uint64_t member : members) {
+                Entry e = v.entries.value(member);
+                if (!d.value.number) continue;
+                const qint64 kept = std::clamp(e.number, d.value.min, d.value.max);
+                if (kept == e.number) continue;
+                e.number = kept;
+                store(v, member, kept == d.value.start ? nullptr : &e);
+            }
         }
+        flush();
     }
 
     void ValueStore::removeDefinition(uint64_t id) {
-        std::unique_lock lock(mutex_);
-        const auto it = values_.find(id);
-        if (it == values_.end()) return;
-        if (persist_)
-            for (auto e = it->entries.constBegin(); e != it->entries.constEnd(); ++e) persist_(id, e.key(), nullptr);
-        values_.erase(it);
+        {
+            std::unique_lock lock(mutex_);
+            const auto it = values_.find(id);
+            if (it == values_.end()) return;
+            for (auto e = it->entries.constBegin(); e != it->entries.constEnd(); ++e) queueWrite(id, e.key(), nullptr);
+            values_.erase(it);
+            rebuildCatalog();
+        }
+        flush();
     }
 
     std::optional<ValueStore::Definition> ValueStore::definition(uint64_t id) const {
@@ -76,10 +107,9 @@ namespace synapsys::controller::reflexes {
     }
 
     rx::Catalog ValueStore::catalog() const {
+        // Kept as saved values come and go: a copy shares it, so a render or a press never builds one.
         std::shared_lock lock(mutex_);
-        rx::Catalog out;
-        for (const Value& v : values_) out.insert(v.definition.value.key, v.definition.value);
-        return out;
+        return catalog_;
     }
 
     int ValueStore::entryCount(uint64_t value) const {
@@ -91,6 +121,7 @@ namespace synapsys::controller::reflexes {
     // --- Reading ---
 
     void ValueStore::load(uint64_t value, uint64_t member, const Entry& entry) {
+        // As it was kept: nothing to write.
         std::unique_lock lock(mutex_);
         const auto it = values_.find(value);
         if (it == values_.end()) return;
@@ -146,92 +177,132 @@ namespace synapsys::controller::reflexes {
 
     qint64 ValueStore::change(uint64_t value, uint64_t member, bool setTo, qint64 amount, uint64_t byReflex, uint64_t byHand,
                               qint64 nowMs) {
-        std::unique_lock lock(mutex_);
-        const auto it = values_.find(value);
-        if (it == values_.end() || !it->definition.value.number) return 0;
-        const rx::SavedValue& d = it->definition.value;
+        qint64 now = 0;
+        {
+            std::unique_lock lock(mutex_);
+            const auto it = values_.find(value);
+            if (it == values_.end() || !it->definition.value.number) return 0;
+            const rx::SavedValue& d = it->definition.value;
 
-        Entry e = it->entries.value(member, Entry{ d.start, {}, 0, 0, 0, 0 });
-        const qint64 was = it->entries.contains(member) ? e.number : d.start;
+            Entry e = it->entries.value(member, Entry{ d.start, {}, 0, 0, 0, 0 });
+            const qint64 was = it->entries.contains(member) ? e.number : d.start;
 
-        // Within its range however large the sum: both are at most a billion either way.
-        const qint64 now = std::clamp(setTo ? amount : was + amount, d.min, d.max);
-        e.number = now;
-        e.changedMs = nowMs;
-        e.byReflex = byReflex;
-        e.byHand = byHand;
-        store(*it, member, now == d.start ? nullptr : &e);
+            // Within its range however large the sum: both are at most a billion either way.
+            now = std::clamp(setTo ? amount : was + amount, d.min, d.max);
+            e.number = now;
+            e.changedMs = nowMs;
+            e.byReflex = byReflex;
+            e.byHand = byHand;
+            store(*it, member, now == d.start ? nullptr : &e);
+        }
+        flush();
         return now;
     }
 
     QString ValueStore::addLine(uint64_t value, uint64_t member, const QString& line, uint64_t byReflex, uint64_t byHand, qint64 nowMs) {
-        std::unique_lock lock(mutex_);
-        const auto it = values_.find(value);
-        if (it == values_.end() || it->definition.value.number) return QStringLiteral("NOT_FOUND");
-        Entry e = it->entries.value(member);
-        if (e.lines.size() >= rx::kMaxLines) return QStringLiteral("LIST_FULL");
-        e.lines.append(line.left(rx::kMaxLineLength));
-        e.changedMs = nowMs;
-        e.byReflex = byReflex;
-        e.byHand = byHand;
-        store(*it, member, &e);
+        {
+            std::unique_lock lock(mutex_);
+            const auto it = values_.find(value);
+            if (it == values_.end() || it->definition.value.number) return QStringLiteral("NOT_FOUND");
+            Entry e = it->entries.value(member);
+            if (e.lines.size() >= rx::kMaxLines) return QStringLiteral("LIST_FULL");
+            e.lines.append(line.left(rx::kMaxLineLength));
+            e.changedMs = nowMs;
+            e.byReflex = byReflex;
+            e.byHand = byHand;
+            store(*it, member, &e);
+        }
+        flush();
         return {};
     }
 
     bool ValueStore::removeLine(uint64_t value, uint64_t member, int index, uint64_t byHand, qint64 nowMs) {
-        std::unique_lock lock(mutex_);
-        const auto it = values_.find(value);
-        if (it == values_.end() || !it->entries.contains(member)) return false;
-        Entry e = it->entries.value(member);
-        if (index < 0 || index >= e.lines.size()) return false;
-        e.lines.removeAt(index);
-        e.changedMs = nowMs;
-        e.byReflex = 0;
-        e.byHand = byHand;
-        store(*it, member, e.lines.isEmpty() ? nullptr : &e);
+        {
+            std::unique_lock lock(mutex_);
+            const auto it = values_.find(value);
+            if (it == values_.end() || !it->entries.contains(member)) return false;
+            Entry e = it->entries.value(member);
+            if (index < 0 || index >= e.lines.size()) return false;
+            e.lines.removeAt(index);
+            e.changedMs = nowMs;
+            e.byReflex = 0;
+            e.byHand = byHand;
+            store(*it, member, e.lines.isEmpty() ? nullptr : &e);
+        }
+        flush();
         return true;
     }
 
     bool ValueStore::reset(uint64_t value, uint64_t member) {
-        std::unique_lock lock(mutex_);
-        const auto it = values_.find(value);
-        if (it == values_.end() || !it->entries.contains(member)) return false;
-        store(*it, member, nullptr);
+        {
+            std::unique_lock lock(mutex_);
+            const auto it = values_.find(value);
+            if (it == values_.end() || !it->entries.contains(member)) return false;
+            store(*it, member, nullptr);
+        }
+        flush();
         return true;
     }
 
     void ValueStore::markLeft(uint64_t member, qint64 nowMs) {
-        std::unique_lock lock(mutex_);
-        for (Value& v : values_) {
-            const auto e = v.entries.constFind(member);
-            if (e == v.entries.constEnd() || e->leftAt != 0) continue;
-            Entry left = *e;
-            left.leftAt = nowMs;
-            store(v, member, &left);
+        {
+            std::unique_lock lock(mutex_);
+            for (Value& v : values_) {
+                const auto e = v.entries.constFind(member);
+                if (e == v.entries.constEnd() || e->leftAt != 0) continue;
+                Entry left = *e;
+                left.leftAt = nowMs;
+                store(v, member, &left);
+            }
         }
+        flush();
     }
 
     void ValueStore::markBack(uint64_t member) {
-        std::unique_lock lock(mutex_);
-        for (Value& v : values_) {
-            const auto e = v.entries.constFind(member);
-            if (e == v.entries.constEnd() || e->leftAt == 0) continue;
-            Entry back = *e;
-            back.leftAt = 0;
-            store(v, member, &back);
+        {
+            std::unique_lock lock(mutex_);
+            for (Value& v : values_) {
+                const auto e = v.entries.constFind(member);
+                if (e == v.entries.constEnd() || e->leftAt == 0) continue;
+                Entry back = *e;
+                back.leftAt = 0;
+                store(v, member, &back);
+            }
         }
+        flush();
     }
 
     int ValueStore::purgeLeft(qint64 beforeMs) {
-        std::unique_lock lock(mutex_);
         int purged = 0;
-        for (Value& v : values_) {
-            QVector<uint64_t> gone;
-            for (auto e = v.entries.constBegin(); e != v.entries.constEnd(); ++e)
-                if (e->leftAt != 0 && e->leftAt < beforeMs) gone.append(e.key());
-            for (uint64_t member : gone) store(v, member, nullptr);
-            purged += static_cast<int>(gone.size());
+        {
+            std::unique_lock lock(mutex_);
+            for (Value& v : values_) {
+                QVector<uint64_t> gone;
+                for (auto e = v.entries.constBegin(); e != v.entries.constEnd(); ++e)
+                    if (e->leftAt != 0 && e->leftAt < beforeMs) gone.append(e.key());
+                for (uint64_t member : gone) store(v, member, nullptr);
+                purged += static_cast<int>(gone.size());
+            }
         }
+        flush();
         return purged;
+    }
+
+    void ValueStore::forgetHand(uint64_t member) {
+        if (member == 0) return;
+        {
+            std::unique_lock lock(mutex_);
+            for (Value& v : values_) {
+                QVector<uint64_t> theirs;
+                for (auto e = v.entries.constBegin(); e != v.entries.constEnd(); ++e)
+                    if (e->byHand == member) theirs.append(e.key());
+                for (uint64_t whose : theirs) {
+                    Entry e = v.entries.value(whose);
+                    e.byHand = 0;
+                    store(v, whose, &e);
+                }
+            }
+        }
+        flush();
     }
 }

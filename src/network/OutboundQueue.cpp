@@ -6,6 +6,7 @@
 #include <QDebug>
 
 #include <algorithm>
+#include <utility>
 
 using namespace std::chrono;
 
@@ -38,7 +39,8 @@ bool OutboundQueue::enqueueRaw(QByteArray&& bytes) {
 }
 
 bool OutboundQueue::pushLocked(QByteArray&& bytes, bool& notify) {
-    if (closed_) return false;
+    // An ending connection's last notice is the last thing it is sent.
+    if (closed_ || ending_) return false;
     if (bytes.isEmpty()) return true;
 
     // Measured before this frame rather than after it, so a single answer
@@ -104,28 +106,42 @@ OutboundQueue::WriteResult OutboundQueue::writeLocked() {
 }
 
 bool OutboundQueue::settle(quint32 magic) {
-    if (owner_ == this) {
-        // Before login the cap alone is enough: nothing a connection may ask
-        // for then is large, and its handler must never wait on it.
-        if (!loggedIn_.load(std::memory_order_relaxed)) return !closedNow();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (closed_) return false;
-            if (pending_ <= kOwnerAheadBytes) return true;
-        }
-
-        return waitUntilAtMost(kOwnerAheadBytes, seconds(SecureLayer::kSendDeadlineSeconds),
-                               SecureLayer::sendStallSeconds(), true);
-    }
-
-    // The one frame its senders follow with a shutdown: a kick, a ban, an
-    // account deleted elsewhere. Given a moment to leave, so the client can
-    // say why it was disconnected, but not long enough to matter if it will
-    // not be read.
-    if (magic == MAGIC_ERROR)
-        return waitUntilAtMost(0, milliseconds(kFinalFlushMs), kFinalFlushMs / 1000 + 1, false);
-
+    // The connection's own handler never waits for its peer: a peer that
+    // stops reading would hold a shared worker for the whole stall budget.
+    // Once it is ahead, the reactor stops reading it and the controller stops
+    // handling it until this queue drains, which bounds what it can cost.
+    // Nor does anyone else: a connection ended from elsewhere gets its last
+    // notice through endAfterFlush(), and whoever ended it goes on at once.
+    (void)magic;
     return !closedNow();
+}
+
+void OutboundQueue::endAfterFlush(milliseconds budget) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_ || ending_) return;
+
+    ending_ = true;
+    endBy_ = steady_clock::now() + budget;
+
+    // Usually it has all left already, and the socket is shut now. If not,
+    // the reactor is already watching for room, and shuts it from flush().
+    endIfDoneLocked();
+}
+
+bool OutboundQueue::ending() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ending_;
+}
+
+void OutboundQueue::endIfDoneLocked() {
+    if (!ending_ || closed_ || pending_ != 0) return;
+    closed_ = true;
+    later_ = nullptr;
+
+    // As failLocked() does: the reactor's read sees the end and tears the
+    // connection down the usual way, from its own thread.
+    const SocketType fd = handle_ ? handle_->fd : -1;
+    if (fd >= 0) shutdownBoth(fd);
 }
 
 bool OutboundQueue::waitUntilAtMost(std::size_t atMost, milliseconds budget, int stallSeconds,
@@ -176,6 +192,7 @@ bool OutboundQueue::flush() {
             failLocked(kPeerGone);
             break;
         case WriteResult::Drained:
+            endIfDoneLocked();
             break;
     }
 
@@ -186,6 +203,12 @@ bool OutboundQueue::flush() {
 bool OutboundQueue::expireIfStalled(steady_clock::time_point now, int stallSeconds) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_ || pending_ == 0) return false;
+
+    // Its last notice had its chance.
+    if (ending_ && now >= endBy_) {
+        failLocked("its last notice was not taken in time");
+        return true;
+    }
 
     if (now - lastProgress_ >= seconds(stallSeconds)) {
         failLocked("its peer is not reading");
@@ -221,6 +244,7 @@ void OutboundQueue::failLocked(const char* why) {
     frames_.clear();
     pending_ = 0;
     headOffset_ = 0;
+    later_ = nullptr;
 
     // Both halves, so the reactor's read of this socket sees the end and the
     // connection is torn down the usual way, from the reactor's own thread.
@@ -230,11 +254,45 @@ void OutboundQueue::failLocked(const char* why) {
 }
 
 void OutboundQueue::close() {
+    Later dropped;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        closed_ = true;
+        frames_.clear();
+        pending_ = 0;
+        headOffset_ = 0;
+
+        // Destroyed outside the lock: what it holds is the answer's, not the queue's.
+        dropped = std::move(later_);
+    }
+}
+
+bool OutboundQueue::finishLaterIfAhead(Later rest) {
+    OutboundQueue* const queue = owner_;
+    if (!queue || !rest) return false;
+
+    Later dropped;
+    {
+        std::lock_guard<std::mutex> lock(queue->mutex_);
+
+        // Over already: nothing more of the answer can reach anyone.
+        if (queue->closed_) {
+            dropped = std::move(rest);
+            return true;
+        }
+        if (queue->pending_ <= kOwnerAheadBytes) return false;
+
+        // One answer is handled at a time, and the controller runs what is
+        // here before anything else, so there is never a second one to keep.
+        dropped = std::move(queue->later_);
+        queue->later_ = std::move(rest);
+    }
+    return true;
+}
+
+OutboundQueue::Later OutboundQueue::takeLater() {
     std::lock_guard<std::mutex> lock(mutex_);
-    closed_ = true;
-    frames_.clear();
-    pending_ = 0;
-    headOffset_ = 0;
+    return std::exchange(later_, Later());
 }
 
 std::size_t OutboundQueue::pendingBytes() const {

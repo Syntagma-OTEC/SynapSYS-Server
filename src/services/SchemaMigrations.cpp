@@ -493,11 +493,36 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                26,
+                "released usernames",
+                {
+                    // A username given up by a rename or an account deletion,
+                    // by its look-alike skeleton (keyed, as on users), kept
+                    // from everyone else for a while so nobody takes over a
+                    // name people know. released_by is the account that may
+                    // take it back; 0 for a deleted one. No foreign key: the
+                    // reservation outlives the account it came from. Rows past
+                    // their time mean nothing and are swept hourly.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS released_usernames (
+                            username_skeleton  CHAR(64)        NOT NULL,
+                            released_by        BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            released_ms        BIGINT          NOT NULL,
+                            PRIMARY KEY (username_skeleton, released_by),
+                            KEY idx_released_usernames_time (released_ms)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     26,
+            //     27,
             //     "short description",
             //     {
             //         R"SQL(

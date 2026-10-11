@@ -367,6 +367,8 @@ int Server::run(QCoreApplication& app) {
     if (reflexes_) reflexes_->stop();
     // Its jobs reach the message controller and the roster; nothing schedules any more.
     if (scheduler_) scheduler_->stop();
+    // The retention sweep it handed off reaches the databases: done before they go.
+    synapsys::controller::stopRetentionSweeps();
     // Nothing can ask for a tree any more; the one being sent is let finish.
     if (messageController_) messageController_->stopTreePushes();
 

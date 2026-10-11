@@ -65,7 +65,10 @@ cmake --preset linux-release && cmake --build --preset linux-release
 
 4. **Log in as the owner.** On a first start with no accounts, the server
    creates the account `admin`, gives it the Owner role and prints a one-time
-   password to the console — to the screen only, never to `LOG_FILE`. Log in
+   password to the console — to the screen only, never to `LOG_FILE`. Run
+   without a terminal (as a service), it writes the password to
+   `console-secrets.txt` in its working directory instead, readable by the
+   server's user alone: delete that file once you have logged in. Log in
    with it from the client; nothing else works until you have chosen your own
    password. Generate backup codes right after, from Settings → Profile &
    Settings → Security. The username can be changed like any other.

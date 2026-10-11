@@ -34,6 +34,7 @@ private slots:
     void forgetUserUnlinksOnlyThatAccount();
     void codeFormatIsHumanReadable();
     void generatedCodesAreDistinct();
+    void longExpiredCodesGoWithoutANewOne();
 
 private:
     QTemporaryDir dir_;
@@ -45,6 +46,32 @@ void TestInviteCodeService::init() {
     // Fresh file per test so cases cannot leak state into each other.
     path_ = dir_.filePath(QStringLiteral("invites_%1.json").arg(QTest::currentTestFunction()));
     QFile::remove(path_);
+}
+
+void TestInviteCodeService::longExpiredCodesGoWithoutANewOne() {
+    QString stale, fresh;
+    {
+        InviteCodeService svc(path_);
+        stale = svc.generate(-31 * 24);        // expired 31 days ago
+        fresh = svc.generate();
+        QCOMPARE(svc.validateAndConsume(fresh, QStringLiteral("42")), InviteResult::Valid);
+    }
+
+    // At the next start the stale one is gone; the used one stays, as it should.
+    {
+        InviteCodeService svc(path_);
+        QCOMPARE(svc.list().size(), 1);
+        QCOMPARE(svc.list().first().code, fresh);
+    }
+
+    // And from the hourly sweep, with nobody making a code.
+    {
+        InviteCodeService svc(path_);
+        stale = svc.generate(-31 * 24);
+        QCOMPARE(svc.list().size(), 2);
+        svc.prune();
+        QCOMPARE(svc.list().size(), 1);
+    }
 }
 
 void TestInviteCodeService::generatedCodeIsAcceptedOnce() {

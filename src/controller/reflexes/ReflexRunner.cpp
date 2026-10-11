@@ -145,10 +145,9 @@ namespace synapsys::controller {
                   event.actorId ? event.actorUsername : event.memberUsername,
                   event.actorId ? event.actorDisplay : event.memberDisplay);
 
+        // How many members there are is counted only when a template or a condition names it (fillSaved).
         values.insert(QStringLiteral("server.name"),
                       rx::Value{ QString::fromStdString(dotenv::config.get<std::string>("SERVER_NAME", "Unnamed Server")), {}, {}, {}, {} });
-        const int members = std::max(0, ctx_.userDatabase.countUsers());
-        values.insert(QStringLiteral("server.members"), rx::Value{ QString::number(members), {}, {}, members, {} });
         values.insert(QStringLiteral("date"), rx::Value{ QDateTime::currentDateTimeUtc().date().toString(Qt::ISODate), {}, {}, {}, {} });
 
         // Here: where it happened, or for a press where the post is.
@@ -169,6 +168,15 @@ namespace synapsys::controller {
     }
 
     void ReflexEngine::fillSaved(const QString& key, Run& r) const {
+        // The member count, from the members kept in memory, once a run.
+        if (key == QLatin1String("server.members")) {
+            if (!r.values.contains(key)) {
+                const int members = static_cast<int>(ctx_.userDatabase.memberIds().size());
+                r.values.insert(key, rx::Value{ QString::number(members), {}, {}, members, {} });
+            }
+            return;
+        }
+
         const QString name = rx::savedValueOf(key);
         if (name.isEmpty()) return;
         const auto saved = values_.byKey(name);
@@ -187,7 +195,7 @@ namespace synapsys::controller {
                 // Each member looked up once a run, however many lists name them.
                 auto name = r.names.constFind(member);
                 if (name == r.names.constEnd())
-                    name = r.names.insert(member, rx::escapeValue(shownName(ctx_.userDatabase.getUserAnyStatus(member))));
+                    name = r.names.insert(member, rx::escapeValue(shownName(memberOf(member))));
                 v.lines.append(QStringLiteral("%1 %2 · %3").arg(rx::ordinal(++place), *name, rx::thousands(number)));
             }
             if (v.lines.isEmpty()) v.lines.append(QStringLiteral("–"));
@@ -263,7 +271,7 @@ namespace synapsys::controller {
             }
 
             case rx::ConditionKind::AccountAge: {
-                const User u = ctx_.userDatabase.getUserAnyStatus(subjectOf(c.subject, r.event));
+                const User u = memberOf(subjectOf(c.subject, r.event));
                 if (u.userId() == 0 || !u.createdAt().isValid()) return false;
                 const qint64 age = u.createdAt().secsTo(QDateTime::currentDateTimeUtc());
                 return c.op == rx::Op::AtLeast ? age >= c.seconds : age <= c.seconds;
@@ -444,9 +452,11 @@ namespace synapsys::controller {
             return Flow::Go;
         };
 
-        // A reason the reflex itself can't go on: paused, and this run stops there. A dry run only says so.
+        // A reason the reflex itself can't go on: paused, and this run stops there. A dry run only says so, and a
+        // press or a pick fails only itself: a post's steps are as they were posted, and no member may switch the
+        // reflex off by pressing an old one.
         const auto stopFor = [&](const QString& reason, const QJsonObject& args) {
-            if (r.dry) return fail(reason, args);
+            if (r.dry || r.fromPost) return fail(reason, args);
             r.failReason = reason;
             r.failArgs = args;
             r.failStep = pathOf(r.position);
@@ -494,7 +504,7 @@ namespace synapsys::controller {
         // A member a step is about, still here.
         const auto memberFor = [&](const QString& subject) -> uint64_t {
             const uint64_t whom = subjectOf(subject, r.event);
-            const User u = whom ? ctx_.userDatabase.getUserAnyStatus(whom) : User();
+            const User u = whom ? memberOf(whom) : User();
             return u.userId() != 0 && u.isActive() ? whom : 0;
         };
 
@@ -592,27 +602,46 @@ namespace synapsys::controller {
                 const QJsonObject args{ {"role", QString::number(step.role)}, {"member", QString::number(whom)} };
                 if (whom == 0) return fail(QStringLiteral("NO_MEMBER"), args);
 
-                const QString refusal = roleChangeRefusal(ctx_, r.saver, whom, step.role, giving);
-                if (refusal == QLatin1String("ROLE_NOT_FOUND"))
-                    return stopFor(QStringLiteral("ROLE_GONE"), QJsonObject{ {"role", QString::number(step.role)} });
-                if (refusal == QLatin1String("FORBIDDEN") || refusal == QLatin1String("CANNOT_GRANT"))
-                    return stopFor(QStringLiteral("SAVER_LOST"), QJsonObject{ {"role", QString::number(step.role)} });
-                if (!refusal.isEmpty()) return fail(refusal, args);   // above the saver, or one that can't be held: this member
-                if (r.dry) {
-                    note(giving ? "give_role" : "take_role", args);
-                    return Flow::Go;
-                }
+                // Checked and changed as the roles stood at the check: a role that gained permissions in between is
+                // checked again, a few times at most, rather than handed out on the old check.
+                QString result = QStringLiteral("ROLE_CHANGED");
+                for (int attempt = 0; attempt < 5 && result == QLatin1String("ROLE_CHANGED"); ++attempt) {
+                    const uint64_t checkedAt = ctx_.roles.generation();
+                    uint64_t lockedIn = 0;
+                    const QString refusal = roleChangeRefusal(ctx_, r.saver, whom, step.role, giving, &lockedIn);
 
-                const QString result = giving ? ctx_.roles.assign(whom, step.role) : ctx_.roles.unassign(whom, step.role);
+                    // A lock that keeps the saver out lifts by itself: this run fails, as a post does where it holds.
+                    if (lockedIn != 0) {
+                        QJsonObject where = args;
+                        where["channel"] = QString::number(lockedIn);
+                        return fail(QStringLiteral("CHANNEL_LOCKED"), where);
+                    }
+                    if (refusal == QLatin1String("ROLE_NOT_FOUND"))
+                        return stopFor(QStringLiteral("ROLE_GONE"), QJsonObject{ {"role", QString::number(step.role)} });
+                    if (refusal == QLatin1String("FORBIDDEN") || refusal == QLatin1String("CANNOT_GRANT"))
+                        return stopFor(QStringLiteral("SAVER_LOST"), QJsonObject{ {"role", QString::number(step.role)} });
+                    if (!refusal.isEmpty()) return fail(refusal, args);   // above the saver, or one that can't be held: this member
+                    if (r.dry) {
+                        note(giving ? "give_role" : "take_role", args);
+                        return Flow::Go;
+                    }
+                    result = giving ? ctx_.roles.assign(whom, step.role, checkedAt) : ctx_.roles.unassign(whom, step.role, checkedAt);
+                }
                 if (!result.isEmpty()) return fail(result, args);
 
                 const auto role = ctx_.roles.role(step.role);
                 recordAudit(ctx_, r.saver, giving ? audit::MemberRoleAdd : audit::MemberRoleRemove, AuditTarget::User, whom,
                             QJsonObject{ {"role", QJsonObject{ {"id", QString::number(step.role)}, {"name", role ? role->name : QString()} }},
                                          {"reflex", r.reflexJson} });
-                syncRolesToLiveClients(ctx_, whom);
-                ctx_.messageController.sendChannelStructureToUser(whom);
-                if (ctx_.presence) ctx_.presence->refreshUserList();
+
+                // Told to them now, or once after a pick that changes several.
+                if (r.syncLater) {
+                    r.rolesChanged.insert(whom);
+                } else {
+                    syncRolesToLiveClients(ctx_, whom);
+                    ctx_.messageController.sendChannelStructureToUser(whom);
+                    if (ctx_.presence) ctx_.presence->refreshUserList();
+                }
 
                 // Given for a while: taken back when the time is up, restarts or not.
                 if (giving && step.seconds > 0) {
@@ -646,26 +675,41 @@ namespace synapsys::controller {
                     return Flow::Go;
                 }
 
-                // Kept with the steps it started with, where it stopped and what set it off, sealed; then put by.
+                // Only so many waiting in a reflex, and only a few of them set off by one person, so nobody fills
+                // them all; counted and kept under one lock.
+                r.dueMs = nowMs() + seconds * 1000;
+                const uint64_t person = r.event.actorId ? r.event.actorId : r.event.memberId;
                 {
-                    std::shared_lock lock(mutex_);
-                    int waitingHere = 0;
-                    for (const Waiting& w : waiting_) waitingHere += w.reflex == r.id ? 1 : 0;
-                    if (waitingHere >= rx::kMaxWaitingRuns) {
+                    std::unique_lock lock(mutex_);
+                    int waitingHere = 0, theirs = 0;
+                    for (const Waiting& w : waiting_) {
+                        if (w.reflex != r.id) continue;
+                        ++waitingHere;
+                        theirs += person != 0 && w.person == person ? 1 : 0;
+                    }
+                    if (waitingHere >= rx::kMaxWaitingRuns || theirs >= kMaxWaitingPerPerson) {
                         lock.unlock();
                         return fail(QStringLiteral("TOO_MANY_WAITING"));
                     }
+                    waiting_.insert(r.runId, Waiting{ r.id, r.dueMs, person, false });
                 }
 
-                r.dueMs = nowMs() + seconds * 1000;
+                // Kept with the steps it started with, where it stopped and what set it off, sealed; then put by.
                 r.waitStep = pathOf(r.position);
-                const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", r.event.toJson()}, {"position", pathOf(r.position)},
+                const QJsonObject event = r.event.toJson();
+                const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", event}, {"position", pathOf(r.position)},
                                         {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)} };
-                ctx_.messageController.reflexStore().saveReflexRow(Rows::Waiting,
-                                                                   MessageDatabase::ReflexRow{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) });
-                {
+                MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
+                row.people = peopleOf(event);
+                row.v = 2;
+
+                // The place kept for it is given back when it cannot be written: nothing waits there.
+                try {
+                    ctx_.messageController.reflexStore().saveReflexRow(Rows::Waiting, row);
+                } catch (...) {
                     std::unique_lock lock(mutex_);
-                    waiting_.insert(r.runId, Waiting{ r.id, r.dueMs });
+                    waiting_.remove(r.runId);
+                    throw;
                 }
                 armRun(r.runId, r.dueMs);
                 return Flow::Waited;
@@ -747,9 +791,9 @@ namespace synapsys::controller {
     void ReflexEngine::armRun(uint64_t runId, qint64 dueMs) {
         ctx_.services.scheduler.at(dueMs, QStringLiteral("reflex-run:") + QString::number(runId), [this, runId] {
             if (stopping_) return;
-            pool_.start(QRunnable::create([this, runId] {
+            startGuarded(pool_, "resume", [this, runId] {
                 if (!stopping_) resume(runId);
-            }));
+            });
         });
     }
 
@@ -836,11 +880,11 @@ namespace synapsys::controller {
     void ReflexEngine::recordRun(const Run& r, const QString& state) {
         if (r.dry || r.id == 0) return;
 
-        // What set it off is kept sealed, to run it again; the rest says what happened, by ids.
+        // What happened, by ids, and what set it off, to run it again: all of it sealed, the accounts it names tagged.
         QJsonObject data{ {"trigger", r.event.pressed ? QStringLiteral("button") : rx::triggerKey(r.def.trigger)},
                           {"member", QString::number(r.event.memberId)},
                           {"actor", QString::number(r.event.actorId)}, {"state", state},
-                          {"event", sealRow(r.event.toJson(), r.runId)} };
+                          {"event", r.event.toJson()} };
         if (!r.failReason.isEmpty()) {
             data["reason"] = r.failReason;
             data["args"] = r.failArgs;
@@ -851,9 +895,7 @@ namespace synapsys::controller {
             data["step"] = r.waitStep;
         }
 
-        auto& store = ctx_.messageController.reflexStore();
-        store.saveReflexRow(Rows::Runs, MessageDatabase::ReflexRow{ r.runId, r.id, r.startedMs,
-                                                                     QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)) });
-        store.trimReflexRows(Rows::Runs, r.id, rx::kMaxHistory);
+        saveRun(r.runId, r.id, r.startedMs, data);
+        ctx_.messageController.reflexStore().trimReflexRows(Rows::Runs, r.id, rx::kMaxHistory);
     }
 }

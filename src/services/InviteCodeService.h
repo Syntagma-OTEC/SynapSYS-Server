@@ -132,6 +132,19 @@ namespace synapsys::services {
         }
 
         /**
+         * @brief Drops codes that expired long ago, and the account ids they name; see pruneStale().
+         *
+         * From the hourly retention sweep, so they go when their time is up
+         * even when nobody makes a new code.
+         */
+        void prune() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto before = codes_.size();
+            pruneStale();
+            if (codes_.size() != before) save();
+        }
+
+        /**
          * @brief Every code still on file, for the console.
          * @return Copies, oldest first.
          */
@@ -207,6 +220,11 @@ namespace synapsys::services {
                 ic.usedBy    = o["usedBy"].toString();
                 codes_.push_back(ic);
             }
+
+            // What expired long ago while the server was down goes now.
+            const auto before = codes_.size();
+            pruneStale();
+            if (codes_.size() != before) save();
         }
 
         /** @brief Writes every code back to the file. Call with the lock held. */

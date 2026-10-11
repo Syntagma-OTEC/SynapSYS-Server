@@ -237,6 +237,10 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
 }
 
 void RoleHandler::handleSettingsRequest(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    // Only while the session stands: one being ended (banned, kicked, its password
+    // changed) is out of the clients at once, though its last frames may still arrive.
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SETTINGS_RESPONSE)) return;
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!hasServerPermission(ctx, actorId, Administrator)) {
         secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_RESPONSE, 1, {{"error", "FORBIDDEN"}});
@@ -248,6 +252,8 @@ void RoleHandler::handleSettingsRequest(const std::string&, SocketType clientSoc
 }
 
 void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_SETTINGS_UPDATE_RESPONSE)) return;
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!hasServerPermission(ctx, actorId, Administrator)) {
         secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
@@ -378,6 +384,8 @@ void RoleHandler::handleInvitePauseGet(const std::string&, SocketType clientSock
 }
 
 void RoleHandler::handleExpressionAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EXPRESSION_ADD_RESPONSE)) return;
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     auto fail = [&](const char* error, QJsonObject extra = {}) {
         extra["error"] = error;
@@ -432,6 +440,8 @@ void RoleHandler::handleExpressionAdd(const std::string& message, SocketType cli
 }
 
 void RoleHandler::handleExpressionRename(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EXPRESSION_RENAME_RESPONSE)) return;
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_RENAME_RESPONSE, 1, {{"error", error}});
@@ -467,6 +477,8 @@ void RoleHandler::handleExpressionRename(const std::string& message, SocketType 
 }
 
 void RoleHandler::handleExpressionDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EXPRESSION_DELETE_RESPONSE)) return;
+
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_EXPRESSION_DELETE_RESPONSE, 1, {{"error", error}});

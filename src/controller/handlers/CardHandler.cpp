@@ -8,6 +8,7 @@
 #include "../../network/SecureProtocol.h"
 
 #include <QJsonArray>
+#include <cmath>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -56,8 +57,10 @@ void CardHandler::handleCreate(const std::string& message, SocketType clientSock
         return;
     }
 
+    // A whole number in range before it is made one: a double past qint64's range has none.
     const double closesIn = obj["closesIn"].toDouble(-1);
-    if (!cards::closingChoices().contains(static_cast<qint64>(closesIn)) || closesIn != static_cast<double>(static_cast<qint64>(closesIn))) {
+    if (!std::isfinite(closesIn) || closesIn < 0 || closesIn > static_cast<double>(cards::closingChoices().last())
+        || closesIn != std::floor(closesIn) || !cards::closingChoices().contains(static_cast<qint64>(closesIn))) {
         fail("INVALID_FORMAT");
         return;
     }
@@ -77,6 +80,12 @@ void CardHandler::handleCreate(const std::string& message, SocketType clientSock
     if (!hasPermission(perms, SendMessages)
         || (ctx.messageController.parentOf(channel) == 0 && !takesChat(ctx.messageController.channelType(channel)))) {
         fail("FORBIDDEN");
+        return;
+    }
+
+    // A card is a message under the channel's slow mode, and the last check: the turn is used when taken.
+    if (const int wait = takeSlowModeTurn(ctx, authorId, QString::number(channel), perms); wait > 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CARD_CREATE_RESPONSE, 1, {{"error", "SLOW_MODE"}, {"retryAfterSeconds", wait}});
         return;
     }
 

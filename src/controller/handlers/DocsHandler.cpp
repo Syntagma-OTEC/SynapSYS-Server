@@ -13,6 +13,7 @@
 #include <QJsonObject>
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 
 namespace synapsys::controller {
@@ -89,6 +90,29 @@ namespace {
             case DocsResult::NotOwned:          return "FORBIDDEN";
         }
         return "INVALID_FORMAT";
+    }
+
+    /**
+     * @brief How much an account may write into pages in an hour, in characters of title and content.
+     *
+     * Every save is a whole new version, kept until the page has
+     * docs::kMaxVersions newer ones: counted by the request alone, a member
+     * could store a megabyte a save, three saves a second. Far past what
+     * anyone typing writes; a restore counts as a page at its largest.
+     */
+    constexpr int kDocWriteCharsPerHour = 32 * 1024 * 1024;
+
+    services::RateLimiter& docWrites() {
+        static services::RateLimiter budget = services::RateLimiter::refilling(kDocWriteCharsPerHour, 3600);
+        return budget;
+    }
+
+    /** @return Whether the account's page budget holds @p chars more; refused as RATE_LIMITED if not. */
+    bool withinDocWrites(uint64_t userId, qsizetype chars, const std::function<void(int)>& refuse) {
+        int retryAfter = 0;
+        if (docWrites().trySpend(QString::number(userId), static_cast<double>(chars), &retryAfter)) return true;
+        refuse(retryAfter);
+        return false;
     }
 
     /** @return Where a write's budget is kept: the account's, apart from its messages'. */
@@ -184,6 +208,12 @@ void DocsHandler::handleCreate(const std::string& message, SocketType clientSock
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
 
+    const auto refuse = [&](int retryAfter) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_CREATE_RESPONSE, 1,
+            {{"channelId", QString::number(channel)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
+    };
+    if (!withinDocWrites(userId, obj["title"].toString().size() + obj["content"].toString().size(), refuse)) return;
+
     uint64_t pageId = 0;
     const DocsResult result = ctx.messageController.createDocPage(channel, *parent, obj["title"].toString(),
                                                                   obj["content"].toString(), *attachments, userId, &pageId);
@@ -219,6 +249,12 @@ void DocsHandler::handleSave(const std::string& message, SocketType clientSocket
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
+
+    const auto refuse = [&](int retryAfter) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_SAVE_RESPONSE, 1,
+            {{"pageId", QString::number(pageId)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
+    };
+    if (!withinDocWrites(userId, obj["title"].toString().size() + obj["content"].toString().size(), refuse)) return;
 
     int version = 0;
     const DocsResult result = ctx.messageController.saveDocPage(pageId, baseVersion, obj["title"].toString(),
@@ -379,6 +415,12 @@ void DocsHandler::handleRestore(const std::string& message, SocketType clientSoc
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
+
+    const auto refuse = [&](int retryAfter) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_RESTORE_RESPONSE, 1,
+            {{"pageId", QString::number(pageId)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
+    };
+    if (!withinDocWrites(userId, model::docs::kMaxSealedTitleChars + model::docs::kMaxSealedContentChars, refuse)) return;
 
     int newVersion = 0;
     const DocsResult result = ctx.messageController.restoreDocPage(pageId, version, baseVersion, userId, clientSocket, &newVersion);

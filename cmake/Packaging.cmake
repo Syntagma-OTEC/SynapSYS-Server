@@ -38,7 +38,7 @@ set(CPACK_SOURCE_IGNORE_FILES
     "/\\.idea/"
     "/build/"
     "/cmake-build-[^/]*/"
-    "/\\.env$"
+    "/\\.env(\\..*)?$"
     "\\.log(\\.[0-9]+)?$"
     "/invite_codes\\.json$"
     "/console-secrets\\.txt$"

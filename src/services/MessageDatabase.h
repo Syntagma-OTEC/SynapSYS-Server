@@ -125,10 +125,12 @@ namespace synapsys::services {
          * @param removeMetadata Whether nothing may be left that names it.
          * @param hardDelete The server's delete mode.
          * @param anonymousId The author id kept messages are given.
+         * @param keep Messages that stay whatever the mode, given to @p anonymousId: forum posts and
+         *             media items others replied under, whose replies would otherwise go with them.
          * @return What was removed.
          */
         AuthorPurge purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata,
-                                bool hardDelete, uint64_t anonymousId);
+                                bool hardDelete, uint64_t anonymousId, const std::vector<uint64_t>& keep = {});
 
         /** @brief What came of asking to pin or unpin a message. */
         enum class PinResult {
@@ -252,9 +254,12 @@ namespace synapsys::services {
          *
          * @param userIds The accounts.
          * @param apartFrom Channels whose threads are kept in their own place, not in the tree.
+         * @param onlyIn The channels any of them sees: threads anywhere else are not read, so
+         *        channels hidden from all of them cannot crowd out the rest.
          */
         std::vector<model::Thread> threadsShownToAny(const std::vector<uint64_t>& userIds,
-                                                     const std::vector<uint64_t>& apartFrom);
+                                                     const std::vector<uint64_t>& apartFrom,
+                                                     const std::vector<uint64_t>& onlyIn);
 
         /**
          * @brief Fetches messages by id, whatever channel they are in.
@@ -318,6 +323,31 @@ namespace synapsys::services {
          * @return The ids of the messages that went, for their files to follow.
          */
         std::vector<uint64_t> deleteMessagesInChannels(const std::vector<uint64_t>& channelIds);
+
+        /**
+         * @brief Whether anyone but @p author has a message standing in any of these channels or threads.
+         *
+         * A reflex's posts and pin notices do not count: they are nobody's
+         * writing. Deleted ones (tombstones) do not either.
+         * @param channelIds The channels or threads.
+         * @param author The account whose own do not count.
+         * @return true if someone else wrote there.
+         */
+        bool othersWroteIn(const std::vector<uint64_t>& channelIds, uint64_t author);
+
+        /**
+         * @brief An account's forum posts and media items, standing ones only.
+         * @param userId The author.
+         * @return Each one's id and channel.
+         */
+        std::vector<std::pair<uint64_t, uint64_t>> containersBy(uint64_t userId);
+
+        /**
+         * @brief Everyone with a message standing in a channel or thread.
+         * @param channelId The channel or thread.
+         * @return Their account ids, each once.
+         */
+        std::vector<uint64_t> authorsIn(uint64_t channelId);
 
         /**
          * @brief Channels that messages name but that no longer exist.
@@ -473,9 +503,11 @@ namespace synapsys::services {
         /**
          * @return The threads the channel list shows to @p userId: active lately, or followed by them;
          *         the model::kMaxShownThreads most recently active. Those of the channels in @p apartFrom,
-         *         forums whose posts are their threads, are found there instead.
+         *         forums whose posts are their threads, are found there instead. Only threads of the
+         *         channels in @p onlyIn, the ones the account sees, are read: the cap counts those alone.
          */
-        std::vector<model::Thread> threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom);
+        std::vector<model::Thread> threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom,
+                                                  const std::vector<uint64_t>& onlyIn);
 
         /** @return Whether a thread with @p id was there to rename. */
         bool renameThread(uint64_t id, const QString& name);
@@ -647,14 +679,21 @@ namespace synapsys::services {
          *        waiting, a saved value or one of its entries. What it holds is JSON, sealed where it has words.
          */
         struct ReflexRow {
+            ReflexRow() = default;
+            ReflexRow(uint64_t id, uint64_t owner, qint64 at, QString data) : id(id), owner(owner), at(at), data(std::move(data)) {}
+
             uint64_t id = 0;
             uint64_t owner = 0;     ///< The reflex, or the saved value an entry belongs to; 0 for none.
             qint64   at = 0;        ///< When, in ms: the newest come first.
             QString  data;
+            QStringList people;     ///< Keyed tags of the accounts it names (runs, waits, posts), so they are found without opening it.
+            int      v = 0;         ///< Its shape: 0 as first kept, 2 sealed whole (runs) or with its definition apart (posts).
+            uint64_t def = 0;       ///< A post: the definition it was posted with, a ReflexRows::PostDefs row.
+            QString  decided;       ///< A post: who decided it and how, sealed; empty while undecided. Never written by saveReflexRow.
         };
 
-        /** @brief The collections such rows live in. */
-        enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries, Posts, Undo };
+        /** @brief The collections such rows live in. PostDefs holds each definition posts were made with, once. */
+        enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries, Posts, Undo, PostDefs };
 
         /**
          * @return Rows of a collection, the newest first.
@@ -678,8 +717,26 @@ namespace synapsys::services {
         /** @brief Forgets an owner's rows past the newest @p keep; 0 forgets them all. */
         void trimReflexRows(ReflexRows where, uint64_t owner, int keep);
 
-        /** @brief Removes the post rows whose message is gone or withdrawn. @return How many. */
+        /** @brief Removes the post rows whose message is gone or withdrawn, and the definitions no post uses. @return How many posts. */
         int removeReflexPostsWithoutMessage();
+
+        /** @return The rows that name an account, by its keyed tag (ReflexRow::people). */
+        std::vector<ReflexRow> reflexRowsNaming(ReflexRows where, const QString& tag);
+
+        /** @return The rows of a collection still in the first shape (ReflexRow::v 0), at most @p limit. */
+        std::vector<ReflexRow> reflexRowsOfOldShape(ReflexRows where, int limit);
+
+        /**
+         * @return Posts by id, as a page of history needs them: only who decided each, in one query. A post
+         *         still in the first shape (v 0) comes whole, as its decision is inside its data.
+         */
+        std::vector<ReflexRow> reflexPostDecisions(const std::vector<uint64_t>& ids);
+
+        /** @brief Sets who decided a post, sealed; empty takes the decision off. */
+        void setReflexPostDecided(uint64_t id, const QString& decided);
+
+        /** @brief Keeps the parts of a reflex that change as it runs: not its definition, persona or picture. */
+        void saveReflexState(const ReflexRecord& reflex);
 
         // --- Announcements (model/Post.h) ---
 
@@ -927,6 +984,14 @@ namespace synapsys::services {
 
         /** @brief Deletes these pages and their versions. */
         void removeDocPages(const std::vector<uint64_t>& ids);
+
+        /**
+         * @brief Whether anyone but this account wrote a kept version of any of these pages.
+         * @param ids The pages.
+         * @param by The account.
+         * @return true if some version was saved by someone else.
+         */
+        bool docsEditedByOthers(const std::vector<uint64_t>& ids, uint64_t by);
 
         /**
          * @brief Deletes every page of these channels and their versions.

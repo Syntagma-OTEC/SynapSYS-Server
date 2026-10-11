@@ -156,6 +156,9 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
     if (thread->createdBy != actorId && !hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
 
+    // Somebody else's only if the moderator outranks whoever started it, as for their messages.
+    if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) { fail("FORBIDDEN"); return; }
+
     // Renaming one's own is writing for everyone to read: not while timed out or locked out.
     if (thread->createdBy == actorId && !hasPermission(perms, ManageMessages)) {
         const QString held = interactionRefusal(ctx, actorId, QString::number(thread->channelId));
@@ -196,6 +199,12 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     // A forum post's replies go with the post, not on their own.
     const ChannelType type = ctx.messageController.channelType(thread->channelId);
     if (type == ChannelType::Forum) { fail("FORBIDDEN"); return; }
+
+    // Everything in it goes: only if the moderator could delete each of its
+    // messages one by one, so outranks its starter and every author in it.
+    if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) { fail("FORBIDDEN"); return; }
+    for (const uint64_t author : ctx.messageController.authorsIn(id))
+        if (!mayModerateAuthor(ctx, actorId, author)) { fail("FORBIDDEN"); return; }
 
     // A list item's comments may go; the item stays, and its next comment starts a new thread.
     if (type == ChannelType::List) ctx.messageController.detachListThread(id);

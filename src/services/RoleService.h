@@ -10,6 +10,11 @@
  * those tables while the server runs; the console and the handlers both come
  * through here.
  *
+ * Changes are made one at a time, in order (WriteLock), and the database
+ * write comes first, without the lock every reader takes: a role picked from
+ * a menu, a time-out or a slow mode never keeps permission checks waiting on
+ * MariaDB. Only the change in memory, after the write, is made under it.
+ *
  * The rules of what combines into what live in Role.h, shared with the
  * client. This class only knows how to load, store and look up.
  */
@@ -30,7 +35,9 @@
 #include <functional>
 #include <optional>
 #include <atomic>
+#include <mutex>
 #include <shared_mutex>
+#include <utility>
 
 namespace synapsys::services {
 
@@ -91,12 +98,45 @@ namespace synapsys::services {
         quint64 serverPermissions(uint64_t userId) const;
 
         /**
-         * @brief Moved on by every change to roles, who holds them, the owner or the overwrites.
+         * @brief Moved on by every change made here, of any kind.
          *
-         * Whoever remembers a permission remembers this with it, and works it
-         * out again once it has moved on.
+         * For a caller that checked something and wants its change refused
+         * if anything moved since; see assign()'s checkedAt.
          */
         uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
+
+        /**
+         * @brief Moved on by every change that can change what anyone sees:
+         *        the roles themselves, their order, the overwrites, the channel sets and the owner.
+         *
+         * Not by one account's held roles (see setHoldersChanged()), nor by
+         * time-outs, slow mode or locks, which never take ViewChannel away.
+         * Whoever remembers what someone sees remembers this with it, and
+         * works it out again once it has moved on.
+         */
+        uint64_t rolesGeneration() const { return rolesGeneration_.load(std::memory_order_acquire); }
+
+        /** @brief Told which account's held roles changed; see setHoldersChanged(). */
+        using HoldersChanged = std::function<void(uint64_t userId)>;
+
+        /**
+         * @brief Who to tell when one account's held roles change and nothing else does.
+         *
+         * Called after the change is in memory and before the change returns,
+         * with no lock of this class held but the one that orders writers, so
+         * it may read from here; it must not change anything here. Set once,
+         * before any request is handled.
+         *
+         * Taken under the writers' lock, which every call of the listener
+         * holds too: once this returns, no writer is still inside the old one,
+         * so clearing it is enough for its owner to go away.
+         *
+         * @param listener Told the account; empty for nobody.
+         */
+        void setHoldersChanged(HoldersChanged listener) {
+            std::lock_guard<std::mutex> order(writeMutex_);
+            std::swap(holdersChanged_, listener);
+        }
 
         /**
          * @brief A user's permissions in one channel, or in a category. See model::channelPermissions.
@@ -116,6 +156,18 @@ namespace synapsys::services {
          * @param userId The account.
          */
         bool hasMemberOverwrites(uint64_t userId) const;
+
+        /**
+         * @brief Everything the categories and channels say about an account as a member, as one key.
+         *
+         * Two accounts with the same key, the same held roles and the same
+         * time-out see the same channels with the same permissions, so they
+         * can share one channel tree.
+         *
+         * @param userId The account.
+         * @return Empty when nothing names them.
+         */
+        QString memberOverwritesKey(uint64_t userId) const;
 
         /**
          * @brief The position of a user's highest role.
@@ -359,6 +411,13 @@ namespace synapsys::services {
          */
         void forgetUser(uint64_t userId);
 
+        /**
+         * @brief Takes a deleted account's id off the time-outs and locks it set, for one that leaves no trace.
+         * @param userId The account that is gone.
+         * @return false if the rows could not be written; what is in memory is cleared anyway.
+         */
+        bool forgetModerator(uint64_t userId);
+
         // --- Time-outs, slow mode and locks ---------------------------------
         //
         // What stops someone writing for a while. Kept here, with the roles,
@@ -456,12 +515,17 @@ namespace synapsys::services {
         void load();
 
         /**
-         * @brief Gives every non-builtin role a dense position from 1 up, in its current order.
+         * @brief Gives every non-builtin role in @p next a dense position from 1 up, in its order there.
          *
-         * What moved is written in one transaction: one commit, not one per
-         * role. Caller holds the write lock.
+         * Every role whose position then differs from the one stored is
+         * written, in one transaction: one commit, not one per role. Only
+         * once it commits are the positions in @p next changed. Caller holds
+         * the WriteLock and applies @p next itself.
+         *
+         * @param next The roles as they are to be, positions as given.
+         * @return Empty, or SERVER_ERROR with @p next's positions left as given.
          */
-        QString renumberLocked();
+        QString renumberInto(QHash<quint64, model::RoleDef>& next);
 
         /**
          * @brief Whether a role other than @p exceptId is called @p name, or something that passes for it.
@@ -498,13 +562,13 @@ namespace synapsys::services {
         /** @brief Writes one entry, or deletes it when it allows and denies nothing. Inside the caller's transaction. */
         static bool writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const model::Overwrite& entry);
 
-        /** @brief Counts the member overwrites again, after any change to them. Caller holds the write lock. */
+        /** @brief Indexes the member overwrites again, after any change to them. Caller holds mutex_ exclusively. */
         void recountMembersLocked();
 
         /** @brief Every role sorted highest first: kept, not sorted per call. Caller holds a lock. */
         const QVector<model::RoleDef>& sortedLocked() const { return sorted_; }
 
-        /** @brief Sorts the roles again, after any change to them. Caller holds the write lock. */
+        /** @brief Sorts the roles again, after any change to them. Caller holds mutex_ exclusively. */
         void resortLocked();
 
         /**
@@ -528,34 +592,88 @@ namespace synapsys::services {
         bool writeModerationLocked(uint64_t channelId, const ChannelModeration& m);
 
         UserDatabase& db_;
-        mutable std::shared_mutex mutex_;
-
-        /** @brief See generation(). Moved on by every WriteLock, before it lets go. */
-        std::atomic<uint64_t> generation_{0};
 
         /**
-         * @brief The lock every change is made under: moves generation() on before letting go.
-         *
-         * Every write goes through this, failed ones too, so nothing that
-         * remembers an answer can miss a change: whoever reads the
-         * generation after a change was made sees it moved.
+         * @brief Guards what is held below: shared for every read, exclusive
+         *        only while a change already written is put in memory.
          */
-        struct WriteLock {
-            explicit WriteLock(RoleService& service) : service_(service), lock_(service.mutex_) {}
-            ~WriteLock() { service_.generation_.fetch_add(1, std::memory_order_release); }
+        mutable std::shared_mutex mutex_;
+
+        /**
+         * @brief Orders the writers, across their database write and their change in memory.
+         *
+         * Lock order: writeMutex_, then mutex_, then whatever the
+         * setHoldersChanged() listener takes. A writer holding this reads
+         * what is held without mutex_ (nobody else changes it) and only
+         * through const access, so a shared container is never detached
+         * under a reader.
+         */
+        std::mutex writeMutex_;
+
+        /** @brief See generation(). */
+        std::atomic<uint64_t> generation_{0};
+
+        /** @brief See rolesGeneration(). */
+        std::atomic<uint64_t> rolesGeneration_{0};
+
+        /** @brief See setHoldersChanged(). */
+        HoldersChanged holdersChanged_;
+
+        /**
+         * @brief Held by every change, from its first check to its last effect.
+         *
+         * Moves the generations on before letting go, once the change is in
+         * memory, so whoever reads a generation after a change sees it moved:
+         * rolesGeneration() unless the writer narrowed what it changed, and
+         * generation() always. Failed writes move them too; they are rare
+         * and that is the safe side.
+         */
+        class WriteLock {
+        public:
+            explicit WriteLock(RoleService& service) : service_(service), order_(service.writeMutex_) {}
+            ~WriteLock();
+
             WriteLock(const WriteLock&) = delete;
             WriteLock& operator=(const WriteLock&) = delete;
 
+            /** @brief This change touches one account's held roles and nothing else. */
+            void onlyHolder(uint64_t userId) { reach_ = Reach::Holder; holder_ = userId; }
+
+            /** @brief This change touches time-outs, slow mode or locks, which never hide a channel. */
+            void onlyModeration() { reach_ = Reach::Moderation; }
+
+            /**
+             * @brief Puts a change already written into memory, under mutex_ exclusively.
+             * @param change Changes what is held; must not wait on anything.
+             */
+            template <typename F>
+            void apply(F&& change) {
+                std::unique_lock<std::shared_mutex> lock(service_.mutex_);
+                change();
+            }
+
         private:
+            enum class Reach { Roles, Holder, Moderation };
+
             RoleService& service_;
-            std::unique_lock<std::shared_mutex> lock_;
+            std::unique_lock<std::mutex> order_;
+            Reach reach_ = Reach::Roles;
+            uint64_t holder_ = 0;
         };
+
+        /** @brief One thing a target says about an account as a member, for memberOverwritesKey(). */
+        struct MemberEntry {
+            quint64 target = 0;   ///< targetKey() of the channel or category.
+            quint64 allow = 0;
+            quint64 deny = 0;
+        };
+
         QHash<quint64, model::RoleDef>          roles_;
         QVector<model::RoleDef>                 sorted_;     ///< roles_, highest first: every permission check reads it.
         QHash<uint64_t, QVector<quint64>>       userRoles_;
         QHash<quint64, QVector<model::Overwrite>> overwrites_;  ///< By targetKey(); roles and members alike.
         QSet<uint64_t>                          ownSets_;      ///< Channels holding a set of their own; every other one is synced.
-        QHash<uint64_t, int>                    memberOverwriteCount_; ///< Per account, how many entries are about them.
+        QHash<uint64_t, QVector<MemberEntry>>   memberEntries_; ///< Per account, the entries about them, in target order.
         QHash<uint64_t, qint64>                 timeouts_;     ///< Account to when its time-out ends; past ones may linger until cleared.
         QHash<uint64_t, ChannelModeration>      moderation_;   ///< Channels with a slow mode or a lock set.
         uint64_t owner_ = 0;

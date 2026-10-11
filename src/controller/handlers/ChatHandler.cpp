@@ -34,9 +34,18 @@ namespace synapsys::controller {
 
 namespace {
 
+    /**
+     * @brief An id exactly as the server writes ids: decimal digits, no sign,
+     *        no space, no leading zero. "07" or " 7" name the same row as "7"
+     *        but would key caches, broadcasts and audit entries apart.
+     */
     bool isMessageId(const QString& s) {
+        if (s.isEmpty() || s.size() > 19 || s.front() == u'0') return false;
+        for (const QChar c : s)
+            if (c < u'0' || c > u'9') return false;
+
         bool ok = false;
-        return !s.isEmpty() && s.toLongLong(&ok) > 0 && ok;
+        return s.toLongLong(&ok) > 0 && ok;
     }
 
     /** @brief Whether a channel batch operation sets a slow mode or a lock; such a batch holds nothing else. */
@@ -1269,7 +1278,7 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
     QString newContent = obj["content"].toString();
     QString channelId  = obj["channelId"].toString();
 
-    if (messageId.isEmpty() || newContent.isEmpty() || channelId.isEmpty()) {
+    if (!isMessageId(messageId) || newContent.isEmpty() || channelId.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
@@ -1341,7 +1350,7 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     QString messageId = obj["messageId"].toString();
     QString channelId = obj["channelId"].toString();
 
-    if (messageId.isEmpty() || channelId.isEmpty()) {
+    if (!isMessageId(messageId) || channelId.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
@@ -1372,10 +1381,34 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
         return;
     }
 
+    // A forum post or a media item takes its replies or comments with it.
+    // Its author takes it alone only while all of those are theirs too;
+    // past that it is moderation: it needs the channel's own Manage
+    // permission, and goes on the record. A moderator deleting someone
+    // else's item already holds that permission.
+    const uint64_t channelNumber = actualChannel.toULongLong();
+    std::vector<model::Thread> othersThreads = ctx.messageController.threadsGoingWith(messageId.toULongLong(), channelNumber);
+    if (!ctx.messageController.othersWroteIn(othersThreads, authorUserId)) othersThreads.clear();
+    if (isOwnMessage && !othersThreads.empty()) {
+        const model::Permission manages = ctx.messageController.channelType(channelNumber) == model::ChannelType::Media
+                                              ? ManageMedia : ManageForumPosts;
+        if (!hasPermission(perms, manages)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
+            return;
+        }
+    }
+
     if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "DELETE_FAILED"}});
         return;
     }
+
+    // Others' replies gone with one's own post: on the record, thread by thread.
+    if (isOwnMessage)
+        for (const model::Thread& t : othersThreads)
+            recordAudit(ctx, requesterUserId, model::audit::ThreadDelete, model::AuditTarget::Channel, t.channelId,
+                        { {"name", ctx.messageController.itemName(t.channelId, false)}, {"thread", t.name},
+                          {"messages", t.messageCount} });
 
     // Someone else's is moderation; one's own is nobody's business.
     if (!isOwnMessage) {
@@ -1842,9 +1875,16 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
         return;
     }
 
-    // Moving is managing messages at both ends.
+    // Moving is managing messages at both ends, and seeing both: a server-wide
+    // Manage Messages survives an overwrite that only hides a channel, and
+    // must not carry hidden messages out of it or public ones into it. A
+    // channel the mover cannot see answers as one that does not exist.
     const uint64_t requesterUserId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(requesterUserId), clientSocket, secureLayer, MAGIC_MSG_BULK_MOVE)) return;
+    if (!ctx.messageController.canView(requesterUserId, targetChannelId.toULongLong())) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
+        return;
+    }
     if (!hasChannelPermission(ctx, requesterUserId, targetChannelId, ManageMessages)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
         return;
@@ -1894,6 +1934,10 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
         // so a batch drawn from several would leave clients showing stale
         // history for all but one of them.
         if (sourceChannelId.isEmpty()) {
+            if (!ctx.messageController.canView(requesterUserId, from.toULongLong())) {
+                secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "CHANNEL_NOT_FOUND"}});
+                return;
+            }
             if (!hasChannelPermission(ctx, requesterUserId, from, ManageMessages)) {
                 secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
                 return;

@@ -23,6 +23,14 @@ using namespace synapsys::model;
 using EventRecord = services::MessageDatabase::EventRecord;
 
 namespace {
+    /** @return An event as @p reader is told it: the channel it happens in only if they see that channel. */
+    QJsonObject eventFor(ServerContext& ctx, const events::EventInfo& e, uint64_t reader) {
+        QJsonObject o = e.toJson();
+        if (e.placeChannelId != 0 && !ctx.messageController.canView(reader, e.placeChannelId))
+            o.remove(QStringLiteral("placeChannelId"));
+        return o;
+    }
+
     /** @brief The latest instant an event may be at: the start of the year 2200. */
     constexpr qint64 kLatestMs = 7258118400000ll;
 
@@ -189,7 +197,7 @@ void EventsHandler::handleList(const std::string& message, SocketType clientSock
     std::vector<uint64_t> ids;
     for (const events::EventInfo& e : ctx.messageController.eventsBetween(channel, *from, *to)) {
         if (events::occurrences(e, *from, *to, 1).isEmpty()) continue;
-        listed.append(e.toJson());
+        listed.append(eventFor(ctx, e, userId));
         ids.push_back(e.id);
     }
 
@@ -235,7 +243,7 @@ void EventsHandler::handleGet(const std::string& message, SocketType clientSocke
     const auto counts = countsFor(ctx, eventId, *occurrence);
 
     QJsonObject answer{
-        {"status", "success"}, {"event", access.event->info.toJson()}, {"content", access.event->content},
+        {"status", "success"}, {"event", eventFor(ctx, access.event->info, userId)}, {"content", access.event->content},
         {"occurrence", *occurrence}, {"going", going}, {"maybe", maybe}, {"cant", cant},
         {"counts", QJsonObject{ {"going", counts.going}, {"maybe", counts.maybe}, {"cant", counts.cant} }},
         {"mayReadAnswers", access.mayChange}
@@ -277,7 +285,7 @@ void EventsHandler::handleCreate(const std::string& message, SocketType clientSo
 
     secureLayer->sendSecure(clientSocket, MAGIC_EVENT_CREATE_RESPONSE, 0,
                             {{"status", "success"}, {"channelId", QString::number(channel)}, {"eventId", QString::number(id)}});
-    ctx.messageController.broadcastEvents(channel, QStringLiteral("event"), QJsonObject{ {"event", record.info.toJson()} });
+    ctx.messageController.broadcastEvent(record.info);
     if (ctx.reflexes) ctx.reflexes->eventsChanged();
 }
 
@@ -305,7 +313,7 @@ void EventsHandler::handleEdit(const std::string& message, SocketType clientSock
     if (!ctx.messageController.editEvent(record)) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_EVENT_EDIT_RESPONSE, 0, {{"status", "success"}, {"eventId", QString::number(eventId)}});
-    ctx.messageController.broadcastEvents(record.info.channelId, QStringLiteral("event"), QJsonObject{ {"event", record.info.toJson()} });
+    ctx.messageController.broadcastEvent(record.info);
     if (ctx.reflexes) ctx.reflexes->eventsChanged();
 
     // Somebody else's, changed by whoever manages events, is something to account for.
@@ -362,6 +370,25 @@ void EventsHandler::handleRsvp(const std::string& message, SocketType clientSock
     const Access access = accessTo(ctx, eventId, userId);
     if (!access.event || !events::isOccurrence(access.event->info, *occurrence)) { fail(QStringLiteral("EVENT_NOT_FOUND")); return; }
     if (!hasPermission(access.perms, SendMessages)) { fail(QStringLiteral("FORBIDDEN")); return; }
+
+    // An answer is a row per occurrence, with its form answers. A repeating
+    // event takes them for its last kMaxOccurrences occurrences and up to a
+    // year ahead, not occurrence after occurrence from its first to 2200.
+    // Taking an answer back is always possible; a one-off event has one.
+    const events::EventInfo& info = access.event->info;
+    if (!status.isEmpty() && info.repeat != events::Repeat::None) {
+        static constexpr qint64 kYearMs = 366ll * 24 * 3600 * 1000;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (*occurrence > now + kYearMs) {
+            fail(QStringLiteral("TOO_SOON"));
+            return;
+        }
+        if (*occurrence < now && events::occurrences(info, *occurrence + 1, now, events::kMaxOccurrences + 1).size()
+                                     > events::kMaxOccurrences) {
+            fail(QStringLiteral("EVENT_NOT_FOUND"));
+            return;
+        }
+    }
 
     // Answers go with going or maybe, and fit what the event asks; nothing goes with not going.
     const QJsonArray answers = obj["answers"].toArray();

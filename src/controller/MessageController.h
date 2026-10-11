@@ -23,6 +23,8 @@
 #include <mutex>
 #include <thread>
 #include <condition_variable>
+#include <deque>
+#include <utility>
 
 namespace synapsys::services { class RoleService; }
 
@@ -208,7 +210,7 @@ namespace synapsys::controller {
         bool showsCategory(uint64_t userId, uint64_t categoryId);
 
         /**
-         * @brief The channels in a category, as the cache has them.
+         * @brief The channels in a category, as the cache has them (no threads).
          * @param categoryId The category.
          * @return Their ids, in no particular order.
          */
@@ -270,7 +272,8 @@ namespace synapsys::controller {
          * with the generations of the roles and the channels it was worked
          * out at: anything from before a change to either is forgotten, so
          * nothing is answered from before a change already made. See
-         * RoleService::generation().
+         * RoleService::rolesGeneration(). A change to one account's held
+         * roles forgets only that account's (holdersChanged()).
          *
          * @param userId The account.
          * @param channelId The channel.
@@ -391,6 +394,20 @@ namespace synapsys::controller {
 
         /** @return The thread with @p id. */
         std::optional<model::Thread> thread(uint64_t id) { return msgDb.thread(id); }
+
+        /**
+         * @brief The threads that go when this message goes: a forum post's replies, a media item's comments.
+         * @param messageId The message.
+         * @param channelId The channel it is in.
+         * @return Those threads; none for any other message.
+         */
+        std::vector<model::Thread> threadsGoingWith(uint64_t messageId, uint64_t channelId);
+
+        /** @brief Whether anyone but @p author wrote in these threads; see MessageDatabase::othersWroteIn(). */
+        bool othersWroteIn(const std::vector<model::Thread>& threads, uint64_t author);
+
+        /** @brief Everyone with a message standing in a thread; see MessageDatabase::authorsIn(). */
+        std::vector<uint64_t> authorsIn(uint64_t threadId) { return msgDb.authorsIn(threadId); }
 
         /** @brief A page of a channel's threads; see MessageDatabase::threadsOf(). */
         std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more) {
@@ -665,6 +682,14 @@ namespace synapsys::controller {
 
         /** @brief Tells those who see a calendar what changed in it (MAGIC_EVENT_UPDATE). */
         void broadcastEvents(uint64_t channelId, const QString& change, QJsonObject payload);
+
+        /**
+         * @brief Tells those who see a calendar about an event made or changed in it.
+         *
+         * The channel it happens in only to those who see that channel too:
+         * to the rest of the calendar's readers it is not even an id.
+         */
+        void broadcastEvent(const model::events::EventInfo& info);
 
         // --- Scheduling (model/Scheduling.h) ---
 
@@ -1024,15 +1049,26 @@ namespace synapsys::controller {
          */
         std::mutex channelRefreshMutex_;
 
-        /** @brief See channelViewers(): an answer and the generations it was worked out at. */
+        /**
+         * @brief See channelViewers(): an answer and the generations it was worked out at.
+         *
+         * Kept as the ids it lists as well as the JSON, so one member's role
+         * change patches it (holdersAt) instead of starting it over.
+         */
         struct ViewerAnswer {
             uint64_t rolesAt = 0;
             uint64_t channelsAt = 0;
             uint64_t membersAt = 0;
+            uint64_t holdersAt = 0;        ///< holdersAt_ when it was last brought up to date.
+            bool listsViewers = false;     ///< listed are those who see it; else those who do not.
+            QSet<uint64_t> listed;
             QJsonObject answer;
         };
         QHash<uint64_t, ViewerAnswer> viewerAnswers_;
         std::mutex viewerAnswersMutex_;
+
+        /** @brief The JSON for an answer: {all: true}, {viewers: [...]} or {hidden: [...]}. */
+        static QJsonObject viewersJson(const ViewerAnswer& answer);
 
         /** @brief Moved on, under channelCacheMutex_, with every change to the channels (threads apart) in channels_. */
         std::atomic<uint64_t> channelsGeneration_{0};
@@ -1050,13 +1086,45 @@ namespace synapsys::controller {
             QHash<uint64_t, bool> sees;
         };
         QHash<uint64_t, VisibleChannels> visible_;
+
+        /**
+         * @brief Guards visible_ and the record of held-role changes below.
+         *
+         * Lock order: RoleService's writers' lock, then this (holdersChanged());
+         * never held while RoleService or viewerAnswersMutex_ is asked for anything.
+         */
         std::mutex visibleMutex_;
+
+        /** @brief How many single accounts' held roles have changed so far. */
+        uint64_t holdersAt_ = 0;
+
+        /** @brief Per account, holdersAt_ as of its last change; what visible_ was worked out at is checked against it. */
+        QHash<uint64_t, uint64_t> holderChangedAt_;
+
+        /** @brief The latest changes, as (holdersAt_, account), oldest first; at most kHolderLog. */
+        std::deque<std::pair<uint64_t, uint64_t>> holderLog_;
+
+        /** @brief Changes remembered for patching viewer answers; an answer older than these starts over. */
+        static constexpr std::size_t kHolderLog = 4096;
+
+        /**
+         * @brief Told by RoleService that one account's held roles changed and nothing else did.
+         *
+         * Forgets only what was worked out for that account. Viewer answers
+         * are patched for it when next asked for.
+         */
+        void holdersChanged(uint64_t userId);
 
         /** @brief Whether @p userId sees channel @p from, in category @p category, worked out now. */
         bool seesNow(uint64_t userId, uint64_t from, uint64_t category);
 
-        /** @brief Notes what was worked out, unless the roles or the channels changed since @p rolesAt and @p channelsAt. */
-        void rememberSeen(uint64_t userId, uint64_t from, bool sees, uint64_t rolesAt, uint64_t channelsAt);
+        /**
+         * @brief Notes what was worked out, unless anything it depends on changed since.
+         * @param rolesAt RoleService::rolesGeneration() before it was worked out.
+         * @param channelsAt channelsGeneration_ likewise.
+         * @param holderAt holderChangedAt_ for @p userId likewise.
+         */
+        void rememberSeen(uint64_t userId, uint64_t from, bool sees, uint64_t rolesAt, uint64_t channelsAt, uint64_t holderAt);
 
         /**
          * @brief The whole tree as last read, while treeKnown_; see wholeTree().
@@ -1188,12 +1256,6 @@ namespace synapsys::controller {
 
             return mapping.value(typeStr, ChannelOpType::Unknown);
         }
-
-        /**
-         * @brief Stores a message in the message database.
-         * @param message Message string to store.
-         */
-        void saveMessage(const std::string &message);
 
         /**
          * @brief Sends a JSON payload to every logged-in client.

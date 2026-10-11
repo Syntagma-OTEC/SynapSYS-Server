@@ -103,20 +103,20 @@ private slots:
     }
 
     void aMembersOwnEntryWinsOverEveryRole() {
-        const quint64 misato = 500;
-        Overwrite keptOut{ misato, 0, ViewChannel };
+        const quint64 mira = 500;
+        Overwrite keptOut{ mira, 0, ViewChannel };
         keptOut.member = true;
-        Overwrite letIn{ misato, ViewChannel, 0 };
+        Overwrite letIn{ mira, ViewChannel, 0 };
         letIn.member = true;
 
-        // Crew may view; Misato, holding Crew, is kept out by name.
+        // Crew may view; Mira, holding Crew, is kept out by name.
         const QVector<Overwrite> closed = { { kEveryoneRoleId, 0, ViewChannel }, { 12, ViewChannel, 0 }, keptOut };
-        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, misato, closed), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, mira, closed), ViewChannel));
         QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, 501, closed), ViewChannel));
 
-        // Nobody may view but Misato, by name.
+        // Nobody may view but Mira, by name.
         const QVector<Overwrite> open = { { kEveryoneRoleId, 0, ViewChannel }, letIn };
-        QVERIFY(hasPermission(channelPermissions(roster(), {}, false, misato, open), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {}, false, mira, open), ViewChannel));
         QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, 501, open), ViewChannel));
 
         // An entry about a member never applies when no member is asked about.

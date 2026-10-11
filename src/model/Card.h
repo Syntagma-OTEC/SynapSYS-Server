@@ -287,10 +287,12 @@ namespace synapsys::model::cards {
             if (!v.isObject()) return fail("INVALID_FORMAT");
 
             const QJsonObject a = v.toObject();
+            // In range before it is made an int: a double past int's range has no int.
             const double qd = a["q"].toDouble(-1);
-            const int q = static_cast<int>(qd);
-            if (!a["q"].isDouble() || qd != std::floor(qd) || q < 0 || q >= spec.questions.size() || seen.contains(q))
+            if (!a["q"].isDouble() || qd != std::floor(qd) || qd < 0 || qd >= spec.questions.size())
                 return fail("INVALID_FORMAT");
+            const int q = static_cast<int>(qd);
+            if (seen.contains(q)) return fail("INVALID_FORMAT");
             seen.insert(q);
 
             const Question& question = spec.questions[q];

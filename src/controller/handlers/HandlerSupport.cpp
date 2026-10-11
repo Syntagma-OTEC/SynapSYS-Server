@@ -5,12 +5,15 @@
 #include "../../model/Card.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Forum.h"
+#include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/dotenv.h"
 
 #include <QDateTime>
 #include <QDebug>
+#include <QRunnable>
+#include <QThreadPool>
 
 #include <atomic>
 
@@ -155,11 +158,19 @@ namespace synapsys::controller {
                 }
             }
 
+            // Queued, not waited for: whoever ends them (a moderator's worker,
+            // the console, a reflex) goes on at once. Each connection's queue
+            // shuts its socket once the notice has left, or after
+            // kFinalFlushMs, and takes no more requests meanwhile.
             for (const auto& target : targets) {
                 if (!target || target->socket() < 0) continue;
                 if (target->layer)
                     target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, {{"error", reasonCode}});
-                ::shutdown(target->socket(), SHUT_RDWR);
+
+                if (target->outbound)
+                    target->outbound->endAfterFlush(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
+                else
+                    ::shutdown(target->socket(), SHUT_RDWR);
             }
             return static_cast<int>(targets.size());
         }
@@ -233,6 +244,12 @@ namespace synapsys::controller {
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));
 
+        // Nor any time-out, lock or invite pause they set as a moderator.
+        if (options.removeMetadata) {
+            ctx.roles.forgetModerator(userId);
+            ctx.services.invitePause.forgetBy(userId);
+        }
+
         for (const QString& channelId : changedChannels) {
             if (channelId.isEmpty()) continue;
             ctx.messageController.broadcastBulkDelete({{"channelId", channelId}, {"hard", true}});
@@ -259,18 +276,22 @@ namespace synapsys::controller {
         if (!ctx.userDatabase.appendAuditEntry(entry))
             qWarning() << "Audit log: could not record" << action;
 
-        // At most once an hour, whichever worker gets there first.
+        // At most once an hour, whichever worker gets there first. The
+        // hourly retention sweep prunes too, for a server nobody moderates.
         static std::atomic<qint64> nextPrune{0};
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         qint64 due = nextPrune.load();
         if (now < due || !nextPrune.compare_exchange_strong(due, now + 3600 * 1000)) return;
 
+        pruneAuditLog(ctx);
+    }
+
+    int pruneAuditLog(ServerContext& ctx) {
         static const int days = std::clamp(dotenv::config.get<int>("AUDIT_LOG_DAYS", 90), 1, 3650);
-        const qint64 cutoffMs = now - qint64(days) * 24 * 3600 * 1000;
+        const qint64 cutoffMs = QDateTime::currentMSecsSinceEpoch() - qint64(days) * 24 * 3600 * 1000;
 
         // The same layout generateSnowflake() writes: milliseconds above bit 22.
-        const int pruned = ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);
-        if (pruned > 0) qInfo() << "Audit log: removed" << pruned << "entries older than" << days << "days";
+        return ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);
     }
 
     // Author names are resolved at read time, from user_id, in one batched
@@ -359,7 +380,8 @@ namespace synapsys::controller {
         return true;
     }
 
-    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving) {
+    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving, uint64_t* lockedIn) {
+        if (lockedIn) *lockedIn = 0;
         using namespace synapsys::model;
 
         // Read live: a role taken away a moment ago still shows on a connection's copy.
@@ -382,6 +404,20 @@ namespace synapsys::controller {
         // One's own roles included: dropping a role that keeps one out
         // of a channel is letting oneself in.
         if (!mayApplyOverwritesOf(ctx, actorId, roleId, giving)) return QStringLiteral("CANNOT_GRANT");
+
+        // A role a lock leaves its channel open to lets in whoever is given it: only for one who could
+        // lift that lock by hand, or who is not kept out by it themselves.
+        if (giving) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            for (uint64_t channel : ctx.messageController.allChannels()) {
+                const auto held = ctx.roles.moderation(channel);
+                if (!held.lockActive(now) || !held.exempt.contains(roleId) || !ctx.roles.lockedOut(actorId, channel)) continue;
+                const quint64 there = ctx.roles.channelPermissions(actorId, channel, ctx.messageController.categoryOf(channel));
+                if (hasPermission(there, ManageChannels)) continue;
+                if (lockedIn) *lockedIn = channel;
+                return QStringLiteral("CANNOT_GRANT");
+            }
+        }
         return {};
     }
 
@@ -496,6 +532,56 @@ namespace synapsys::controller {
         constexpr qint64 kSlowSweepEveryMs = 10 * 60 * 1000;
         constexpr qint64 kSlowForgetAfterMs = 6 * 3600 * 1000 + 60 * 1000;
 
+        /** @brief What is kept only for a while goes once its time is up, not only at a restart. */
+        constexpr qint64 kRetentionSweepEveryMs = 3600 * 1000;
+
+        /** @brief The retention sweep's own thread: one at a time, and never the Scheduler's. */
+        QThreadPool& retentionPool() {
+            static QThreadPool* pool = [] {
+                auto* p = new QThreadPool;
+                p->setMaxThreadCount(1);
+                return p;
+            }();
+            return *pool;
+        }
+
+        std::atomic<bool> retentionSweeping{false};
+        std::atomic<bool> retentionStopped{false};
+
+        /**
+         * @brief Hands the sweep to its own thread and returns at once.
+         *
+         * A first run deletes months of audit log, and any of it may wait on
+         * a pooled connection: on the Scheduler's thread that would hold up
+         * every time-out, lock and pause ending meanwhile. One still running
+         * when the next is due is let finish; the next hour comes anyway.
+         */
+        void sweepRetention(ServerContext& ctx) {
+            if (retentionStopped.load() || retentionSweeping.exchange(true)) return;
+
+            retentionPool().start(QRunnable::create([&ctx] {
+                try {
+                    if (!retentionStopped.load()) {
+                        pruneAuditLog(ctx);
+                        ctx.userDatabase.sweepExpired();
+                        ctx.services.invites.prune();
+                    }
+                } catch (const std::exception& e) {
+                    qWarning() << "The retention sweep failed:" << e.what();
+                } catch (...) {
+                    qWarning() << "The retention sweep failed";
+                }
+                retentionSweeping.store(false);
+            }));
+        }
+
+        void scheduleRetentionSweep(ServerContext& ctx) {
+            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kRetentionSweepEveryMs, QStringLiteral("retention-sweep"), [&ctx] {
+                scheduleRetentionSweep(ctx);
+                sweepRetention(ctx);
+            });
+        }
+
         void scheduleSlowModeSweep(ServerContext& ctx) {
             ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSlowSweepEveryMs, QStringLiteral("slow-sweep"), [&ctx] {
                 ctx.services.slowMode.sweep(QDateTime::currentMSecsSinceEpoch(), kSlowForgetAfterMs);
@@ -512,5 +598,16 @@ namespace synapsys::controller {
         if (!pause.indefinite && pause.untilMs != 0) scheduleInvitePauseEnd(ctx, pause.untilMs);
 
         scheduleSlowModeSweep(ctx);
+
+        // Once now, as the server starts, then hourly.
+        ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch(), QStringLiteral("retention-sweep"), [&ctx] {
+            scheduleRetentionSweep(ctx);
+            sweepRetention(ctx);
+        });
+    }
+
+    void stopRetentionSweeps() {
+        retentionStopped.store(true);
+        retentionPool().waitForDone();
     }
 }

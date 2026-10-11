@@ -259,12 +259,12 @@ private slots:
         QVERIFY2(parts, qPrintable(error));
 
         Values v;
-        v.insert(QStringLiteral("member.mention"), Value{ QStringLiteral("Asuka"), QStringLiteral("<@123>"), {}, {} });
+        v.insert(QStringLiteral("member.mention"), Value{ QStringLiteral("Ada"), QStringLiteral("<@123>"), {}, {} });
         v.insert(QStringLiteral("server.members"), Value{ QStringLiteral("128"), {}, {}, 128 });
         QCOMPARE(render(*parts, v, true), QStringLiteral("Hi <@123>, read <#9> before {anything}. #128"));
 
         // Without pinging, the member is named and nothing more.
-        QCOMPARE(render(*parts, v, false), QStringLiteral("Hi \\@Asuka, read <#9> before {anything}. #128"));
+        QCOMPARE(render(*parts, v, false), QStringLiteral("Hi \\@Ada, read <#9> before {anything}. #128"));
     }
 
     void aValueNeverBecomesMarkup() {
@@ -338,7 +338,7 @@ private slots:
 
         QCOMPARE(formatted(Value{ QStringLiteral("1"), {}, {}, 1 }, QStringLiteral("plural:hug:hugs")), QStringLiteral("1 hug"));
         QCOMPARE(formatted(Value{ QStringLiteral("3"), {}, {}, 3 }, QStringLiteral("plural:hug:hugs")), QStringLiteral("3 hugs"));
-        QCOMPARE(formatted(Value{ QStringLiteral("Asuka"), {}, {}, {} }, QStringLiteral("upper")), QStringLiteral("ASUKA"));
+        QCOMPARE(formatted(Value{ QStringLiteral("Ada"), {}, {}, {} }, QStringLiteral("upper")), QStringLiteral("ADA"));
 
         // Words that do not count stay as they are.
         QCOMPARE(formatted(Value{ QStringLiteral("many"), {}, {}, {} }, QStringLiteral("ordinal")), QStringLiteral("many"));
@@ -526,6 +526,63 @@ private slots:
         QCOMPARE(store.addLine(2, 0, "one too many", 9, 0, 3), QStringLiteral("LIST_FULL"));
         QVERIFY(store.removeLine(2, 0, 0, 7, 4));
         QCOMPARE(store.lines(2, 0).first(), QStringLiteral("1"));
+    }
+
+    void valueWritesGoOutInOrderAndUnlocked() {
+        using namespace synapsys::controller::reflexes;
+        ValueStore store;
+        store.putDefinition({ 1, SavedValue{ "points", true, true, 0, 1000, 0 }, 0 });
+
+        // Every write as it was made, in that order; and while one is written, the store reads on.
+        QVector<qint64> written;
+        bool readWhileWriting = false;
+        store.setPersist([&](uint64_t, uint64_t member, const ValueStore::Entry* e) {
+            written.append(e ? e->number : -1);
+            if (member == 11) readWhileWriting = store.catalog().contains(QStringLiteral("points")) && store.number(1, 11) >= 0;
+        });
+        for (int i = 1; i <= 5; ++i) store.change(1, 11, false, 1, 9, 0, i);
+        store.reset(1, 11);
+        QCOMPARE(written, (QVector<qint64>{ 1, 2, 3, 4, 5, -1 }));
+        QVERIFY(readWhileWriting);
+
+        // Writes from several threads land in the order the changes were made: the last one written is the last made.
+        written.clear();
+        QVector<QThread*> threads;
+        for (int t = 0; t < 4; ++t)
+            threads.append(QThread::create([&store] {
+                for (int i = 0; i < 50; ++i) store.change(1, 12, false, 1, 9, 0, i);
+            }));
+        for (QThread* t : threads) t->start();
+        for (QThread* t : threads) {
+            t->wait();
+            delete t;
+        }
+        QCOMPARE(written.size(), 200);
+        QCOMPARE(written.last(), store.number(1, 12));
+        QCOMPARE(store.number(1, 12), qint64(200));
+        for (int i = 1; i < written.size(); ++i) QVERIFY(written[i] > written[i - 1]);
+    }
+
+    void aValueForgetsWhoChangedItByHand() {
+        using namespace synapsys::controller::reflexes;
+        ValueStore store;
+        store.putDefinition({ 1, SavedValue{ "points", true, true, 0, 100, 0 }, 0 });
+        store.change(1, 11, true, 5, 0, 77, 1);
+        store.change(1, 12, true, 6, 0, 78, 1);
+        QVector<uint64_t> rewritten;
+        store.setPersist([&](uint64_t, uint64_t member, const ValueStore::Entry*) { rewritten.append(member); });
+
+        store.forgetHand(77);
+        QCOMPARE(rewritten, QVector<uint64_t>{ 11 });
+        const auto entries = store.entries(1);
+        for (const auto& [member, e] : entries) QCOMPARE(e.byHand, member == 11 ? uint64_t(0) : uint64_t(78));
+        QCOMPARE(store.number(1, 11), qint64(5));
+
+        // The catalog follows the saved values as they come and go.
+        QVERIFY(store.catalog().contains(QStringLiteral("points")));
+        store.removeDefinition(1);
+        QVERIFY(store.catalog().isEmpty());
+        QCOMPARE(rewritten.size(), 3);   // both entries written away as well
     }
 
     void readsCardsButtonsAndForms() {

@@ -60,6 +60,12 @@ namespace synapsys::services {
         QString pause(qint64 untilMs, bool indefinite, uint64_t by);
 
         /**
+         * @brief Takes a deleted account's id off the pause it set, for one that leaves no trace.
+         * @param userId The account that is gone.
+         */
+        void forgetBy(uint64_t userId);
+
+        /**
          * @brief Resumes invites.
          * @param onlyIfUntil Only if the pause still ends then: an expiry that raced a new pause leaves the new one.
          * @return true if a pause was lifted.

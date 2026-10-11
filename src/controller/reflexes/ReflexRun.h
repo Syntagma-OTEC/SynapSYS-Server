@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QPair>
+#include <QSet>
 #include <QVector>
 
 namespace synapsys::controller {
@@ -40,6 +41,10 @@ namespace synapsys::controller {
 
         QString markNote;             ///< A press: what a mark step says of the decision.
         bool marked = false;
+
+        bool fromPost = false;        ///< A press or a pick: what it meets fails this run only, never pauses the reflex.
+        bool syncLater = false;       ///< Role changes are told to the member once, after the run (a pick).
+        QSet<uint64_t> rolesChanged;  ///< Whose roles a run with syncLater changed.
 
         bool dry = false;
         QJsonArray report;            ///< A dry run's account, line by line.

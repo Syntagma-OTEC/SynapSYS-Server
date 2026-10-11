@@ -94,6 +94,7 @@ void ClientController::begin(network::OutboundQueue::WantWrite wantWrite) {
 }
 
 bool ClientController::onBytes(QByteArray chunk) {
+    heldBack_ = false;
     if (context.state.shuttingDown) return false;
 
     // Usually nothing is left over from the last read, and then the read
@@ -196,8 +197,9 @@ bool ClientController::consumeHandshake() {
 
     {
         auto channel = std::make_shared<model::ClientChannel>();
-        channel->handle = handle_;
-        channel->layer  = secureLayer;
+        channel->handle   = handle_;
+        channel->layer    = secureLayer;
+        channel->outbound = outbound_;
 
         std::lock_guard<std::mutex> lock(context.state.mutex);
         context.state.channels[socket] = std::move(channel);
@@ -653,11 +655,25 @@ bool ClientController::mayWarn() {
 }
 
 bool ClientController::consumeFrames() {
+    // Ended from elsewhere (a ban, a kick, a password changed) and only
+    // waiting for its last notice to leave: nothing it sends is handled now.
+    if (outbound_ && outbound_->ending()) {
+        dataBuffer.clear();
+        return true;
+    }
+
     SecureRequest req;
 
     int offset = 0;
     int consumed = 0;
     for (;;) {
+        // The peer is not taking what it was sent: its next request waits in
+        // the buffer, and the reactor reads nothing more, until it has.
+        if (aheadOfPeer()) {
+            heldBack_ = true;
+            break;
+        }
+
         // The header is checked as soon as it is here, before the body it
         // announces is waited for: refusing a frame by its declared size is
         // only worth anything if the bytes are never buffered.
@@ -723,6 +739,10 @@ bool ClientController::consumeFrames() {
             replyFailed(req.header.magic, "SERVER_ERROR");
         }
         if (!keep) return false;
+
+        // Whatever rest of an answer is handed over now is this request's,
+        // and refused under its name if it fails: none other runs before it.
+        laterMagic_ = req.header.magic;
     }
 
     if (consumed < 0) {
@@ -738,6 +758,31 @@ bool ClientController::consumeFrames() {
             dataBuffer.squeeze();
     }
     return true;
+}
+
+bool ClientController::aheadOfPeer() {
+    if (!outbound_) return false;
+
+    for (;;) {
+        if (outbound_->ahead()) return true;
+
+        // Caught up: the rest of an earlier answer goes before any later request.
+        network::OutboundQueue::Later rest = outbound_->takeLater();
+        if (!rest) return false;
+
+        try {
+            rest();
+        } catch (const services::PoolTimeout& e) {
+            if (mayWarn()) qWarning() << "The rest of an answer on socket" << socket << "gave up:" << e.what();
+            replyFailed(laterMagic_, "SERVER_BUSY");
+        } catch (const std::exception& e) {
+            if (mayWarn()) qWarning() << "The rest of an answer on socket" << socket << "threw:" << e.what();
+            replyFailed(laterMagic_, "SERVER_ERROR");
+        } catch (...) {
+            if (mayWarn()) qWarning() << "The rest of an answer on socket" << socket << "threw a non-standard exception";
+            replyFailed(laterMagic_, "SERVER_ERROR");
+        }
+    }
 }
 
 bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {

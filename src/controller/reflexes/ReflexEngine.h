@@ -29,6 +29,7 @@
 #include "ReflexMatcher.h"
 #include "ReflexValues.h"
 #include "../../model/Reflex.h"
+#include "../../model/User.h"
 #include "../../services/MessageDatabase.h"
 #include "../../services/RateLimiter.h"
 
@@ -39,6 +40,7 @@
 #include <QString>
 #include <QThreadPool>
 
+#include <array>
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -55,8 +57,23 @@ namespace synapsys::controller {
         /** @brief Runs waiting at most; past that a run is dropped, as the server is too busy. */
         static constexpr int kMaxQueued = 256;
 
+        /** @brief Of those, kept for what people use: messages heard are queued only below the rest. */
+        static constexpr int kKeptForUses = 64;
+
         /** @brief Runs of all reflexes together in a minute; past that runs are dropped. */
         static constexpr int kServerRunsPerMinute = 600;
+
+        /**
+         * @brief Of those, what members set off themselves: commands, actions, presses, picks, messages and
+         *        reactions. The rest is kept for protection, schedules and joins, whatever members do.
+         */
+        static constexpr int kMemberRunsPerMinute = 450;
+
+        /** @brief Presses and picks one member makes in a minute, across every post. */
+        static constexpr int kPressesPerMemberPerMinute = 20;
+
+        /** @brief Runs one person may have waiting in one reflex: a wait or a form they set off. */
+        static constexpr int kMaxWaitingPerPerson = 3;
 
         /** @brief How long a member's saved values are kept after they leave, in days. */
         static constexpr int kKeepLeaversDays = 30;
@@ -283,22 +300,43 @@ namespace synapsys::controller {
             static Event fromJson(const QJsonObject& o);
         };
 
+        /** @brief A definition as read once, shared by every run and look at it instead of copied. */
+        using Def = std::shared_ptr<const model::reflex::Definition>;
+
         struct Entry {
             services::MessageDatabase::ReflexRecord rec;
-            std::optional<model::reflex::Definition> def;  ///< nullopt when the stored one no longer opens.
+            Def def;                                      ///< null when the stored one no longer opens.
             QString personaName;
             QString pictureHash;
             int failures = 0;
             std::deque<qint64> recentRuns;                ///< Run starts in the last minute.
-            std::deque<qint64> recentPresses;             ///< Presses of its buttons in the last minute.
             qint64 lastOverall = 0;                       ///< For a cooldown on the whole reflex.
             QHash<uint64_t, qint64> lastByMember;         ///< For a cooldown per member, or per person using it.
+            int lastByMemberKept = 0;                     ///< How many were left after the last prune.
         };
 
         /** @brief A run waiting on the Scheduler, by its id. */
         struct Waiting {
             uint64_t reflex = 0;
             qint64 dueMs = 0;
+            uint64_t person = 0;   ///< Who set it off, or whom its form asks; 0 for nobody.
+            bool form = false;     ///< It waits for a form's answers.
+        };
+
+        /** @brief A post with buttons or a dropdown, as kept beside its message. */
+        struct Posted {
+            services::MessageDatabase::ReflexRow row;
+            uint64_t channel = 0;
+            Def def;                 ///< The definition it was posted with; null when it no longer reads.
+            QJsonArray path;         ///< Where in it the post's step is.
+            QJsonObject event;       ///< What set the run off that posted it.
+            QJsonObject decided;     ///< Who decided it and how; empty while it is not.
+        };
+
+        /** @brief What a step check found on the way, for the confirmation a save asks. */
+        struct StepCheck {
+            bool handsOutRoles = false;   ///< A step gives roles or moderates.
+            bool anyonePresses = false;   ///< Something that does so anyone may press or pick.
         };
 
         /** @brief The message reflexes: their words in one automaton, the rest by where they listen. */
@@ -308,6 +346,7 @@ namespace synapsys::controller {
             QVector<uint64_t> anyWords;        ///< Reflexes that listen to every message.
             QHash<uint64_t, QVector<quint64>> channels;   ///< Where each listens; empty for everywhere.
             QVector<uint64_t> protection;      ///< Reflexes that count floods, mentions or links.
+            bool needsText = false;            ///< Whether any of them reads the words: a flood is only counted.
         };
 
         /** @brief How a run is going: what it has, what it has done. */
@@ -327,15 +366,25 @@ namespace synapsys::controller {
         /** @return Whether @p userId may use what a reflex offers: holds one of its roles. */
         bool mayUse(const model::reflex::Definition& d, uint64_t userId) const;
 
-        /** @brief Counts a use against the reflex's cooldown and rate; the error when it may not run now. */
+        /**
+         * @brief Counts a use against the reflex's cooldown and rate; the error when it may not run now.
+         * @param budgetOnly A press or a pick: only the server's budget, as they are counted per member (admitPress).
+         */
         UseResult admit(uint64_t id, uint64_t personId, bool budgetOnly = false);
+
+        /** @brief A press or a pick: once per post every few seconds and so many a minute per member, then admit(). */
+        UseResult admitPress(uint64_t reflex, uint64_t userId, uint64_t messageId);
 
         /**
          * @brief Reads a command's options into an event, every one by its rules.
+         * @param viewerId Whose sight a channel option is checked against: the user, or for a test the tester.
          * @param lenient For a test: a required option left out is shown by its name, not refused.
          */
-        bool readOptions(const model::reflex::Definition& def, uint64_t userId, const QJsonObject& options, Event& event,
-                         UseResult& refused, bool lenient) const;
+        bool readOptions(const model::reflex::Definition& def, uint64_t userId, uint64_t viewerId, const QJsonObject& options,
+                         Event& event, UseResult& refused, bool lenient) const;
+
+        /** @return An account's public fields, from the members kept in memory; empty for none. */
+        model::User memberOf(uint64_t userId) const;
 
         /** @return Whether a reflex's saver may see a channel: what it hears and quotes is only what they could read. */
         bool saverSees(uint64_t id, uint64_t channelId) const;
@@ -346,14 +395,20 @@ namespace synapsys::controller {
         /** @brief Pauses a reflex, keeps that, tells the managers and the audit log. */
         void pause(uint64_t id, const QString& reason, const QJsonObject& args, qint64 untilMs);
 
-        /** @brief Keeps a reflex's record as the engine has it now. */
-        void persist(uint64_t id);
+        /** @brief Keeps a reflex's record as the engine has it now: whole after a save, else only what runs change. */
+        void persist(uint64_t id, bool whole = false);
 
-        /** @brief Sends the summaries to every manager online, and each person online what they may use. */
+        /** @brief Tells everyone what changed, a moment later, however many changes come at once (broadcastNow). */
         void broadcastChanged();
 
-        /** @brief Sends a frame to every manager online. */
-        void sendToManagers(quint32 magic, const QJsonObject& body);
+        /** @brief Sends the summaries to every manager online, and each person online what they may use. */
+        void broadcastNow();
+
+        /**
+         * @brief Sends a frame to every manager online.
+         * @param channel A channel it names: a manager who can't see it gets the frame without args.channel.
+         */
+        void sendToManagers(quint32 magic, const QJsonObject& body, uint64_t channel = 0);
 
         /** @brief A role given for a while is taken back when the time is up. */
         void armWait(const services::MessageDatabase::ReflexWait& wait);
@@ -364,6 +419,16 @@ namespace synapsys::controller {
         /** @brief Checks the definition against the server and what the saver may do; empty if it passes. */
         QString checkAgainstServer(uint64_t saver, uint64_t id, const model::reflex::Definition& d, bool confirmEveryone,
                                    QJsonObject& details) const;
+
+        /** @brief Checks steps as a save does, as the saver now; empty if they pass. */
+        QString checkSteps(uint64_t saver, const model::reflex::Definition& d, const std::vector<model::reflex::Step>& steps,
+                           const QString& base, StepCheck& found, QJsonObject& details) const;
+
+        /** @brief Checks a condition's roles and channels as a save does; empty if it passes. */
+        QString checkCondition(const model::reflex::Condition& c, const QString& at, QJsonObject& details) const;
+
+        /** @brief Checks that the saver may give and take a dropdown's role, as a save does; empty if they may. */
+        QString checkMenuRole(uint64_t saver, quint64 roleId, QJsonObject& details) const;
 
         /** @brief Reads a definition as Save does: names cleaned, the shape and the persona checked. */
         std::optional<model::reflex::Definition> readDefinition(const QJsonObject& definition, SaveResult& refused) const;
@@ -414,6 +479,25 @@ namespace synapsys::controller {
 
         // --- ReflexActions.cpp ---
         Flow runMore(const model::reflex::Step& step, Run& run, int depth);
+
+        /** @return A post as kept, in either shape; nullopt when there is none. */
+        std::optional<Posted> readPost(uint64_t messageId) const;
+
+        /** @return A definition posts were made with, read once and kept a while; null when it can't be read. */
+        Def postDefinition(uint64_t defId, uint64_t reflex) const;
+
+        /** @brief Keeps the definition a post is made with, once for every post made with it. @return Its id. */
+        uint64_t keepPostDefinition(uint64_t reflex, const QJsonObject& definition);
+
+        /** @brief Takes a post's decision off again: what it was to run did not. */
+        void undecide(uint64_t channelId, uint64_t messageId);
+
+        /** @return The lock a post is decided under: one of a few, by its id. */
+        std::mutex& postLock(uint64_t messageId) { return postLocks_[messageId % postLocks_.size()]; }
+
+        /** @brief Seals and opens a post's decision. */
+        QString sealDecided(const QJsonObject& decided, uint64_t messageId) const;
+        QJsonObject openDecided(const QString& sealed, uint64_t messageId) const;
         bool postLook(Run& run, const model::reflex::Step& step, uint64_t channelId, const QString& text, bool answer);
         void pushPostState(uint64_t channelId, uint64_t messageId, const QJsonObject& state);
         void protect(uint64_t id, const Event& message, const QString& plain);
@@ -428,8 +512,11 @@ namespace synapsys::controller {
         /** @brief Reads which calendar occurrences were already reminded of, from the runs kept. */
         void rememberFiredEvents();
         void eventsDue();
-        void runPress(uint64_t messageId, int button, Event event);
-        void runPick(uint64_t messageId, std::vector<model::reflex::Step> steps, Event event);
+        void runPress(uint64_t messageId, int button, Event event, Def def, QJsonArray path, bool deciding);
+        void runPick(uint64_t messageId, std::vector<model::reflex::Step> steps, Event event, Def def);
+
+        /** @brief Ends a run that waits before its time, and its history says why. */
+        void endWaiting(uint64_t runId, const QString& state, const QString& reason, const QJsonObject& args = {});
         QString form(uint64_t userId, uint64_t runId, const std::optional<QJsonArray>& answers);
         Flow failRun(Run& run, const QString& reason, const QJsonObject& args = {});
         void noteRun(Run& run, const char* what, const QJsonObject& args, const QString& text = QString(), bool ok = true);
@@ -456,6 +543,23 @@ namespace synapsys::controller {
         QString sealRow(const QJsonObject& data, uint64_t rowId) const;
         QJsonObject openRow(const QString& sealed, uint64_t rowId) const;
 
+        /** @return A run in the history, opened, in either shape: {trigger, member, actor, state, ..., event}. */
+        QJsonObject openRun(const services::MessageDatabase::ReflexRow& row) const;
+
+        /** @brief Keeps a run in the history, sealed whole, with the tags of whom it names. */
+        void saveRun(uint64_t runId, uint64_t reflex, qint64 at, const QJsonObject& data);
+
+        /** @brief Reads the key the tags of accounts are made with, or makes one; once, at startup. */
+        void loadTagKey();
+
+        /** @return An account's keyed tag: rows that name it are found by it, and it says nothing without the key. */
+        QString tagOf(uint64_t account) const;
+
+        /** @return The tags of everyone an event names, and of @p also. */
+        QStringList peopleOf(const QJsonObject& event, uint64_t also = 0) const;
+
+        /** @brief Brings rows kept in the first shape to the present one; once, at startup, before anyone connects. */
+        void migrateRows();
         model::ServerContext& ctx_;
         mutable std::shared_mutex mutex_;
         QHash<uint64_t, Entry> entries_;
@@ -467,13 +571,28 @@ namespace synapsys::controller {
         std::atomic<int> queued_{ 0 };
         services::RateLimiter serverBudget_;
 
-        std::mutex pressMutex_;                                 ///< Around deciding a post.
+        // Lock order: manageMutex_ -> persistMutex_ / indexMutex_ -> mutex_; usesMutex_ -> mutex_ (admitPress).
+        // A post's lock is held only around the database and the queue (and postDefsMutex_ and the value store,
+        // which take nothing further). None of them is taken while mutex_ is held, and RoleService, the
+        // database and the client state come after all of them.
+        services::RateLimiter memberBudget_;                    ///< What members set off themselves, within serverBudget_.
+        std::array<std::mutex, 16> postLocks_;                  ///< Around deciding a post, by its id.
         std::mutex persistMutex_;                               ///< Around writing a reflex's record.
         std::mutex indexMutex_;                                 ///< Around building the message index.
-        std::mutex manageMutex_;                                ///< Around saving a reflex or a saved value, or deleting one.
-        QHash<QPair<uint64_t, uint64_t>, qint64> lastPress_;    ///< (post, presser) → when; under pressMutex_.
+        std::mutex manageMutex_;                                ///< Around saving, switching or deleting a reflex, or a saved value.
+        std::mutex usesMutex_;                                  ///< Around the presses below.
+        QHash<QPair<uint64_t, uint64_t>, qint64> lastPress_;    ///< (post, presser) → when.
+        QHash<uint64_t, std::deque<qint64>> memberPresses_;     ///< Member → their presses and picks in the last minute.
+        int pressesKept_ = 0;                                   ///< How many of both were left after the last prune.
+        mutable std::mutex postDefsMutex_;                      ///< Around the definitions below.
+        mutable QHash<uint64_t, Def> postDefs_;                 ///< Definitions posts were made with, read; a few.
+        QHash<uint64_t, qint64> postDefsWritten_;               ///< When each was last kept, so it is kept once a while.
+        QByteArray tagKey_;                                     ///< For tagOf(); set once in load().
+        QByteArray defKey_;                                     ///< For keepPostDefinition(): tagKey_, or one for this run without it.
+        std::atomic<bool> changedQueued_{ false };              ///< A broadcastNow() is on its way.
         std::mutex windowsMutex_;                               ///< Around the windows below.
         QHash<QString, std::deque<qint64>> floodWindows_;       ///< "reflex:member:channel" → message times.
+        int floodWindowsKept_ = 0;                              ///< How many were left after the last prune.
         QHash<uint64_t, std::deque<QPair<qint64, uint64_t>>> joinWindows_;   ///< reflex → (when, who) joined.
         std::atomic<bool> eventsLookQueued_{ false };           ///< A look at the calendars is queued and not yet begun.
         std::mutex eventsMutex_;

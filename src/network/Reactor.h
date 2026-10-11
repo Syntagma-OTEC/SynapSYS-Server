@@ -22,7 +22,9 @@
  * whichever is still wanted after each event. A peer that stops reading
  * therefore costs memory, up to its queue's cap, rather than the thread
  * that was sending to it, and the broadcast that reached it goes on to
- * everyone else.
+ * everyone else. One whose own answers run far ahead of it is not read
+ * again until they have left, so it cannot pile up requests whose answers
+ * have nowhere to go, and no worker waits for it meanwhile.
  *
  * Connections that have not logged in are budgeted separately, because they
  * cost the server something while being owed nothing: a handshake deadline
@@ -164,6 +166,15 @@ namespace synapsys::network {
             /** @brief Pushed out by a newer connection and on its way down. Loop thread only. */
             bool evicted = false;
 
+            /**
+             * @brief Not read while its peer works through what it was sent. Loop thread only.
+             *
+             * Set when a worker finishes with it while its replies are more than
+             * OutboundQueue::kOwnerAheadBytes ahead; cleared from flush() once
+             * they are down to OutboundQueue::kOwnerCaughtUpBytes.
+             */
+            bool outputPaused = false;
+
             /** @brief Guards everything below it. */
             std::mutex mutex;
 
@@ -175,6 +186,12 @@ namespace synapsys::network {
 
             /** @brief The peer went away, or a handler asked to drop it. */
             bool closing = false;
+
+            /**
+             * @brief The controller stopped early, ahead of its peer (ClientController::heldBack()),
+             *        and has requests or the rest of an answer to go on with once it catches up.
+             */
+            bool heldBack = false;
 
             /**
              * @brief Evicted: whatever it sent and has not been handled yet is
@@ -209,6 +226,23 @@ namespace synapsys::network {
 
         /** @brief Asks epoll for one more read event on this socket. Loop thread only. */
         void rearm(model::SocketType socket);
+
+        /**
+         * @brief Takes up a connection that was held back, once its peer has caught up.
+         *
+         * Loop thread only. Hands it to a worker when the controller has more
+         * to go on with, otherwise watches it for input again. The caller
+         * tells epoll afterwards (updateInterest()).
+         *
+         * @param conn The connection.
+         */
+        void resumeIfCaughtUp(const std::shared_ptr<Connection>& conn);
+
+        /**
+         * @brief Gives a connection to a worker. Loop thread only; the caller has set inFlight.
+         * @param conn The connection.
+         */
+        void schedule(const std::shared_ptr<Connection>& conn);
 
         /**
          * @brief Tells epoll what is still wanted from a connection. Loop thread only.
@@ -311,6 +345,9 @@ namespace synapsys::network {
         std::vector<model::SocketType> toRearm_;
         std::vector<std::pair<model::SocketType, const OutboundQueue*>> toWrite_;
         std::vector<model::SocketType> toClose_;
+
+        /** @brief Connections a worker left ahead of their peers, with which connection it was. */
+        std::vector<std::pair<model::SocketType, const Connection*>> toHold_;
 
         /**
          * @brief Set by stop(), under requestMutex_, before the wakeup descriptor closes.

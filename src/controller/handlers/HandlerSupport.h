@@ -150,7 +150,8 @@ namespace synapsys::controller {
      *
      * The entries leave ServerState::clients under the lock first, so
      * requireLogin fails for those sockets before any of them is told; then
-     * each is sent @p reasonCode on MAGIC_ERROR and shut down. A ban, a
+     * each is sent @p reasonCode on MAGIC_ERROR and shut down once it has
+     * left (OutboundQueue::endAfterFlush()), without waiting here. A ban, a
      * deletion and a password reset all need every session gone, not the
      * first one found.
      *
@@ -436,9 +437,12 @@ namespace synapsys::controller {
      * @param targetId Whose role it is.
      * @param roleId The role.
      * @param giving true to give it, false to take it away.
+     * @param lockedIn Set to the channel when CANNOT_GRANT is only for a lock that leaves it open to the role and
+     *                 keeps the actor out: it lifts by itself, so a reflex fails that run rather than pausing. May be null.
      * @return Empty when it may; else the refusal: FORBIDDEN, INSUFFICIENT_RANK, ROLE_NOT_FOUND, BUILTIN or CANNOT_GRANT.
      */
-    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving);
+    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving,
+                              uint64_t* lockedIn = nullptr);
 
     /**
      * @brief Whether a moderator may act on something by its author.
@@ -507,8 +511,20 @@ namespace synapsys::controller {
     /** @brief Sends the invite pause to everyone who may see the Invites page: Create Invites or Ban Members. */
     void broadcastInvitePause(ServerContext& ctx);
 
-    /** @brief At start: a timer for every time-out, lock and pause in force, and the slow-mode sweep. */
+    /**
+     * @brief At start: a timer for every time-out, lock and pause in force, the slow-mode sweep,
+     *        and the hourly retention sweep (audit log, resume chains, released usernames, invite codes).
+     */
     void scheduleModerationTimers(ServerContext& ctx);
+
+    /** @brief At shutdown, once the Scheduler is stopped: no retention sweep starts, and one under way is waited for. */
+    void stopRetentionSweeps();
+
+    /**
+     * @brief Removes audit log entries older than AUDIT_LOG_DAYS.
+     * @return How many went.
+     */
+    int pruneAuditLog(ServerContext& ctx);
 
     /**
      * @return What deleting someone else's message of @p kind takes: an announcement's,

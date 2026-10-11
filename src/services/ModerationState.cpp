@@ -67,6 +67,15 @@ QString InvitePause::pause(qint64 untilMs, bool indefinite, uint64_t by) {
     return {};
 }
 
+void InvitePause::forgetBy(uint64_t userId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (userId == 0 || state_.by != userId) return;
+
+    State next = state_;
+    next.by = 0;
+    if (write(next)) state_ = next;
+}
+
 bool InvitePause::resume(std::optional<qint64> onlyIfUntil) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (onlyIfUntil && (state_.indefinite || state_.untilMs != *onlyIfUntil)) return false;

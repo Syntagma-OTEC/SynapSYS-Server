@@ -31,6 +31,17 @@ namespace {
         return true;
     }
 
+    /**
+     * @brief Ends the per-name login lockout on an account, under each name a login may give for it.
+     *
+     * Keyed as AuthHandler counts password guesses: the name typed, trimmed
+     * and lower-cased; a login may also name the account by its id.
+     */
+    void clearLoginLockouts(ServerContext& ctx, const User& user) {
+        ctx.services.loginLimiter.recordSuccess(user.username().trimmed().toLower());
+        ctx.services.loginLimiter.recordSuccess(user.accountId().trimmed().toLower());
+    }
+
     QString randomChallengeHex() {
         unsigned char challengeBytes[32];
         randombytes_buf(challengeBytes, sizeof(challengeBytes));
@@ -170,6 +181,10 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
     // on the old password.
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
 
+    // Whoever kept the name locked out by guessing at it no longer keeps its
+    // holder out: the new password works at once.
+    clearLoginLockouts(ctx, user);
+
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 
     // A recovery is a new password nobody logged in to choose: if it was not
@@ -180,7 +195,10 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
 
 void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, SocketType clientSocket,
                                                const QString& peerIp, SecureLayer* secureLayer) {
+    // Counted as it comes in, as a recovery request is: each one makes the
+    // server hash, or wait for a slot to, whatever comes of it.
     if (!withinRecoveryBudget(ctx, peerIp, clientSocket, secureLayer, MAGIC_BACKUP_RECOVERY_RESPONSE)) return;
+    ctx.services.recoveryLimiter.recordFailure(peerIp);
 
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
     if (doc.isNull() || !doc.isObject()) {
@@ -214,7 +232,6 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
 
     // Same answer for an unknown account and a wrong code.
     if (!ctx.userDatabase.verifyAndConsumeBackupCode(accountId, verifier)) {
-        ctx.services.recoveryLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
         return;
     }
@@ -231,6 +248,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     }
 
     disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
+    clearLoginLockouts(ctx, user);
 
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 

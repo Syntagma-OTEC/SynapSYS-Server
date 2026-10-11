@@ -2,6 +2,7 @@ cmake-build-debug/
 build/
 .idea/
 .env
+.env.*
 tools/idKeygen
 cmake-build-*/
 *.log

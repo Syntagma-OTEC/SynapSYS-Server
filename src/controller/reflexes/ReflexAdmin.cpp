@@ -16,6 +16,9 @@
 #include <QJsonDocument>
 #include <QTimeZone>
 #include <QRunnable>
+#include <QRegularExpression>
+
+#include <sodium.h>
 
 #include <mutex>
 #include <cmath>
@@ -36,6 +39,144 @@ namespace synapsys::controller {
     QJsonObject ReflexEngine::openRow(const QString& sealed, uint64_t rowId) const {
         const auto plain = ctx_.userDatabase.openField(sealed, kRowColumn, rowId);
         return plain ? QJsonDocument::fromJson(plain->toUtf8()).object() : QJsonObject();
+    }
+
+    QJsonObject ReflexEngine::openRun(const MessageDatabase::ReflexRow& row) const {
+        // Sealed whole; kept first with what happened in the clear and only what set it off sealed.
+        if (row.v >= 2) return openRow(row.data, row.id);
+        QJsonObject data = QJsonDocument::fromJson(row.data.toUtf8()).object();
+        data["event"] = openRow(data.value("event").toString(), row.id);
+        return data;
+    }
+
+    void ReflexEngine::saveRun(uint64_t runId, uint64_t reflex, qint64 at, const QJsonObject& data) {
+        MessageDatabase::ReflexRow row{ runId, reflex, at, sealRow(data, runId) };
+        row.people = peopleOf(data.value("event").toObject());
+        row.v = 2;
+        ctx_.messageController.reflexStore().saveReflexRow(Rows::Runs, row);
+    }
+
+    // --- Tags of accounts, for the rows that name them ---
+
+    void ReflexEngine::loadTagKey() {
+        // Kept sealed among the server's settings, made once: the same account has the same tag after a restart.
+        // A key that is there but does not open (the data key changed) is never replaced, as every tag made with it
+        // would be lost for good: the engine runs without tags until it opens again.
+        const auto opened = [this](const QString& kept) {
+            const auto plain = ctx_.userDatabase.openField(kept, kTagKeyColumn, 0);
+            const QByteArray key = plain ? QByteArray::fromBase64(plain->toLatin1()) : QByteArray();
+            return key.size() == crypto_generichash_KEYBYTES ? key : QByteArray();
+        };
+        QString kept = ctx_.userDatabase.serverSettings().value(kTagKeySetting);
+        if (kept.isEmpty()) {
+            // None read: made, and added only where there is none, so a read that failed never replaces a key.
+            // Used only once it is kept, or the tags made with it would not outlive a restart.
+            QByteArray key(crypto_generichash_KEYBYTES, '\0');
+            randombytes_buf(key.data(), static_cast<size_t>(key.size()));
+            if (ctx_.userDatabase.addServerSetting(kTagKeySetting,
+                                                   ctx_.userDatabase.sealField(QString::fromLatin1(key.toBase64()), kTagKeyColumn, 0)))
+                tagKey_ = key;
+            else
+                kept = ctx_.userDatabase.serverSettings().value(kTagKeySetting);   // there after all, or not writable
+        }
+        if (tagKey_.isEmpty()) {
+            if (!kept.isEmpty()) tagKey_ = opened(kept);
+            if (tagKey_.isEmpty())
+                qWarning() << "The reflexes' tag key does not open or could not be kept: rows naming accounts are not tagged until it does.";
+        }
+
+        // Definitions posts are made with are told apart by the same key; without it, by one for this run only, so
+        // posts still work and the same definition is at worst kept twice.
+        defKey_ = tagKey_;
+        if (defKey_.isEmpty()) {
+            defKey_ = QByteArray(crypto_generichash_KEYBYTES, '\0');
+            randombytes_buf(defKey_.data(), static_cast<size_t>(defKey_.size()));
+        }
+    }
+
+    QString ReflexEngine::tagOf(uint64_t account) const {
+        if (account == 0 || tagKey_.size() != crypto_generichash_KEYBYTES) return {};
+        const QByteArray input = QByteArrayLiteral("person|") + QByteArray::number(static_cast<qulonglong>(account));
+        unsigned char out[12];
+        if (crypto_generichash(out, sizeof(out), reinterpret_cast<const unsigned char*>(input.constData()),
+                               static_cast<unsigned long long>(input.size()),
+                               reinterpret_cast<const unsigned char*>(tagKey_.constData()), static_cast<size_t>(tagKey_.size())) != 0)
+            return {};
+        return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(out), sizeof(out)).toHex());
+    }
+
+    QStringList ReflexEngine::peopleOf(const QJsonObject& event, uint64_t also) const {
+        // Whom it is about and who did it, a command's member options, and the people listed in its values.
+        QSet<uint64_t> ids{ event.value("member").toString().toULongLong(), event.value("actor").toString().toULongLong(), also };
+        const QJsonObject members = event.value("optionMembers").toObject();
+        for (auto it = members.begin(); it != members.end(); ++it) ids.insert(it.value().toString().toULongLong());
+        static const QRegularExpression mention(QStringLiteral("<@([0-9]{1,20})>"));
+        const QJsonObject extra = event.value("extra").toObject();
+        for (auto it = extra.begin(); it != extra.end(); ++it)
+            for (auto m = mention.globalMatch(it.value().toObject().value("mention").toString()); m.hasNext();)
+                ids.insert(m.next().captured(1).toULongLong());
+        ids.remove(0);
+
+        QStringList out;
+        for (uint64_t id : ids)
+            if (const QString tag = tagOf(id); !tag.isEmpty()) out << tag;
+        out.sort();
+        return out;
+    }
+
+    void ReflexEngine::migrateRows() {
+        // Each kind a batch at a time; a row that fails to be written again is not tried twice. Without the tag key
+        // nothing is moved, and a row that does not open is left as it is: under the right data key it opens again.
+        if (tagKey_.isEmpty()) return;
+        auto& store = ctx_.messageController.reflexStore();
+        constexpr int kBatch = 500;
+        QSet<uint64_t> done;
+        const auto batch = [&](Rows where) {
+            std::vector<MessageDatabase::ReflexRow> rows;
+            for (MessageDatabase::ReflexRow& row : store.reflexRowsOfOldShape(where, kBatch))
+                if (!done.contains(row.id)) rows.push_back(std::move(row));
+            for (const MessageDatabase::ReflexRow& row : rows) done.insert(row.id);
+            return rows;
+        };
+
+        // Runs: sealed whole, and tagged with whom they name.
+        for (auto rows = batch(Rows::Runs); !rows.empty(); rows = batch(Rows::Runs))
+            for (const MessageDatabase::ReflexRow& row : rows) {
+                const QJsonObject data = openRun(row);
+                if (data.isEmpty() || data.value("event").toObject().isEmpty()) continue;
+                saveRun(row.id, row.owner, row.at, data);
+            }
+
+        // Waiting runs: tagged.
+        for (auto rows = batch(Rows::Waiting); !rows.empty(); rows = batch(Rows::Waiting))
+            for (MessageDatabase::ReflexRow row : rows) {
+                const QJsonObject data = openRow(row.data, row.id);
+                if (data.isEmpty()) continue;
+                row.people = peopleOf(data.value("event").toObject(), data.value("asked").toString().toULongLong());
+                row.v = 2;
+                store.saveReflexRow(Rows::Waiting, row);
+            }
+
+        // Posts: the definition kept apart, once; the decision in a field of its own, written first, so a post is
+        // never without it; tagged.
+        for (auto rows = batch(Rows::Posts); !rows.empty(); rows = batch(Rows::Posts))
+            for (const MessageDatabase::ReflexRow& row : rows) {
+                const QJsonObject data = openRow(row.data, row.id);
+                if (data.isEmpty()) continue;
+                const uint64_t defId = keepPostDefinition(row.owner, data.value("definition").toObject());
+                if (defId == 0) continue;
+                if (const QJsonObject decided = data.value("decided").toObject(); !decided.isEmpty())
+                    store.setReflexPostDecided(row.id, sealDecided(decided, row.id));
+
+                const QJsonObject event = data.value("event").toObject();
+                MessageDatabase::ReflexRow kept{ row.id, row.owner, row.at,
+                                                 sealRow(QJsonObject{ {"channel", data.value("channel")}, {"path", data.value("path")},
+                                                                      {"event", event} }, row.id) };
+                kept.people = peopleOf(event);
+                kept.v = 2;
+                kept.def = defId;
+                store.saveReflexRow(Rows::Posts, kept);
+            }
     }
 
     // --- Test runs ---
@@ -107,10 +248,11 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("event.going"), tester);
         }
 
-        // A command's options as they would be given; one left out shows by its name.
+        // A command's options as they would be given; one left out shows by its name. A channel option is one the
+        // tester sees, whoever they pretend uses it.
         UseResult options;
         if (def->trigger == rx::Trigger::Command
-            && !readOptions(*def, memberId, pretend.value("options").toObject(), event, options, true)) {
+            && !readOptions(*def, memberId, actorId, pretend.value("options").toObject(), event, options, true)) {
             refused.error = options.error;
             refused.details["option"] = options.option;
             return {};
@@ -137,7 +279,7 @@ namespace synapsys::controller {
     QJsonArray ReflexEngine::history(uint64_t id) const {
         QJsonArray out;
         for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Runs, id, rx::kMaxHistory)) {
-            QJsonObject run = QJsonDocument::fromJson(row.data.toUtf8()).object();
+            QJsonObject run = openRun(row);
             run.remove("event");
             run["id"] = QString::number(row.id);
             run["reflex"] = QString::number(row.owner);
@@ -156,19 +298,8 @@ namespace synapsys::controller {
             waiting_.remove(runId);
             if (const auto e = entries_.constFind(id); e != entries_.constEnd() && e->def) name = e->def->name;
         }
-        ctx_.services.scheduler.cancel(QStringLiteral("reflex-run:") + QString::number(runId));
-        auto& store = ctx_.messageController.reflexStore();
-        store.removeReflexRow(Rows::Waiting, runId);
-
         // Its history says it was stopped, and by whom.
-        if (const auto row = store.reflexRow(Rows::Runs, runId)) {
-            QJsonObject data = QJsonDocument::fromJson(row->data.toUtf8()).object();
-            data["state"] = QStringLiteral("stopped");
-            data["reason"] = QStringLiteral("STOPPED_BY_HAND");
-            data["args"] = QJsonObject{ {"by", QString::number(actorId)} };
-            store.saveReflexRow(Rows::Runs, MessageDatabase::ReflexRow{ row->id, row->owner, row->at,
-                                                                         QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)) });
-        }
+        endWaiting(runId, QStringLiteral("stopped"), QStringLiteral("STOPPED_BY_HAND"), QJsonObject{ {"by", QString::number(actorId)} });
         recordAudit(ctx_, actorId, audit::ReflexStopRun, AuditTarget::None, 0,
                     QJsonObject{ {"reflex", reflexDetail(id, name)}, {"run", QString::number(runId)} });
         broadcastChanged();
@@ -178,11 +309,12 @@ namespace synapsys::controller {
     QString ReflexEngine::runAgain(uint64_t actorId, uint64_t id, uint64_t runId) {
         const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Runs, runId);
         if (!row || row->owner != id) return QStringLiteral("NOT_FOUND");
-        const QJsonObject data = QJsonDocument::fromJson(row->data.toUtf8()).object();
-        const Event event = Event::fromJson(openRow(data.value("event").toString(), runId));
+        const Event event = Event::fromJson(openRun(*row).value("event").toObject());
 
-        // A press ran a button's steps, not the reflex's: there is nothing of its own to run again.
+        // A press ran a button's steps, not the reflex's: there is nothing of its own to run again. A message the
+        // saver can no longer see is not quoted again, as it would not be heard now.
         if (event.pressed) return QStringLiteral("NOT_FOUND");
+        if (event.channelId != 0 && !saverSees(id, event.channelId)) return QStringLiteral("NOT_FOUND");
 
         // On its usual terms: its cooldown, its rate, its pause.
         const UseResult admitted = admit(id, event.actorId ? event.actorId : event.memberId);
@@ -357,11 +489,11 @@ namespace synapsys::controller {
         ctx_.services.scheduler.at(nowMs() + 24LL * 3600 * 1000, QStringLiteral("reflex-values-purge"), [this] {
             if (!stopping_) armValuePurge();
         });
-        pool_.start(QRunnable::create([this] {
+        startGuarded(pool_, "daily purge", [this] {
             if (stopping_) return;
             values_.purgeLeft(nowMs() - static_cast<qint64>(kKeepLeaversDays) * 24 * 3600 * 1000);
             ctx_.messageController.reflexStore().removeReflexPostsWithoutMessage();
-        }));
+        });
     }
 
     QJsonArray ReflexEngine::savedValues() const {
@@ -462,6 +594,11 @@ namespace synapsys::controller {
 
         const qint64 madeMs = created ? nowMs() : values_.definition(id)->createdMs;
         values_.putDefinition({ id, v, madeMs });
+        {
+            // The definitions posts were read with were read against the values there were.
+            std::lock_guard lock(postDefsMutex_);
+            postDefs_.clear();
+        }
         const QJsonObject kept{ {"key", v.key}, {"number", v.number}, {"perMember", v.perMember},
                                 {"min", static_cast<double>(v.min)}, {"max", static_cast<double>(v.max)}, {"start", static_cast<double>(v.start)} };
         ctx_.messageController.reflexStore().saveReflexRow(Rows::Values, MessageDatabase::ReflexRow{
@@ -489,6 +626,10 @@ namespace synapsys::controller {
         if (!users.isEmpty()) return SaveResult{ 0, QStringLiteral("VALUE_IN_USE"), QJsonObject{ {"usedBy", QJsonArray::fromStringList(users)} } };
 
         values_.removeDefinition(id);
+        {
+            std::lock_guard lock(postDefsMutex_);
+            postDefs_.clear();
+        }
         ctx_.messageController.reflexStore().removeReflexRow(Rows::Values, id);
         recordAudit(ctx_, actorId, audit::ReflexValueDelete, AuditTarget::None, 0, QJsonObject{ {"value", d->value.key} });
         result.id = id;
@@ -499,10 +640,10 @@ namespace synapsys::controller {
         const auto d = values_.definition(id);
         if (!d) return QStringLiteral("NOT_FOUND");
         if (d->value.perMember == (member == 0)) return QStringLiteral("INVALID_MEMBER");
-        if (member != 0 && ctx_.userDatabase.getUserAnyStatus(member).userId() == 0) return QStringLiteral("USER_NOT_FOUND");
+        if (member != 0 && memberOf(member).userId() == 0) return QStringLiteral("USER_NOT_FOUND");
 
+        // The member it is about as the entry's target, where an account that leaves no trace is taken out of it.
         QJsonObject details{ {"value", d->value.key} };
-        if (member != 0) details["member"] = QString::number(member);
 
         // One change at a time: set a number, take a line out, or back to the start.
         if (change.value("reset").toBool()) {
@@ -522,7 +663,7 @@ namespace synapsys::controller {
             return QStringLiteral("INVALID_FORMAT");
         }
 
-        recordAudit(ctx_, actorId, audit::ReflexValueSet, AuditTarget::None, 0, details);
+        recordAudit(ctx_, actorId, audit::ReflexValueSet, member != 0 ? AuditTarget::User : AuditTarget::None, member, details);
         return {};
     }
 }

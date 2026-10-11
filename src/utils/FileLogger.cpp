@@ -8,6 +8,10 @@
 
 namespace synapsys::utils {
 
+namespace {
+    constexpr QFile::Permissions kOwnerOnly = QFile::ReadOwner | QFile::WriteOwner;
+}
+
 FileLogger& FileLogger::instance() {
     static FileLogger logger;
     return logger;
@@ -23,11 +27,16 @@ void FileLogger::configure(const QString& path, qint64 maxBytes, int keep) {
 
     // Create the directory rather than failing on a path the operator clearly
     // meant, e.g. LOG_FILE=/var/log/synapsys/server.log on a fresh machine.
+    // The one made for the log is the owner's alone; the ones above it are
+    // ordinary directories.
     const QString dir = QFileInfo(path).absolutePath();
-    if (!dir.isEmpty()) QDir().mkpath(dir);
+    if (!dir.isEmpty() && !QDir(dir).exists()) {
+        QDir().mkpath(QFileInfo(dir).absolutePath());
+        QDir().mkdir(dir, kOwnerOnly | QFile::ExeOwner);
+    }
 
     file_.setFileName(path);
-    if (!file_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+    if (!openOwnerOnly()) {
         // Straight to cerr: this runs before the console exists, and routing it
         // through the log would be asking the thing that just failed to report
         // its own failure.
@@ -36,7 +45,8 @@ void FileLogger::configure(const QString& path, qint64 maxBytes, int keep) {
         return;
     }
 
-    file_.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    // One made before this server kept its logs owner-only.
+    file_.setPermissions(kOwnerOnly);
 
     path_     = path;
     maxBytes_ = maxBytes;
@@ -76,14 +86,20 @@ void FileLogger::rotate() {
         QFile::remove(path_);
     }
 
-    if (!file_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+    if (!openOwnerOnly()) {
         std::cerr << "FileLogger: could not reopen " << path_.toStdString()
                   << " after rotating - file logging is off\n";
         enabled_ = false;
         return;
     }
+}
 
-    file_.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+bool FileLogger::openOwnerOnly() {
+    // Made owner-only as it is created, not narrowed afterwards: in between,
+    // another user on the host could open it and read every later line
+    // through that descriptor. Rotation makes a new file at a time anyone
+    // can predict.
+    return file_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text, kOwnerOnly);
 }
 
 } // namespace synapsys::utils

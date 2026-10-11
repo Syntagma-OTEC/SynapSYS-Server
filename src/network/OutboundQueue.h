@@ -27,11 +27,21 @@
  * reactor's read side then sees the end and tears the connection down the
  * usual way, so this never touches the reactor's bookkeeping itself.
  *
- * Two kinds of sender wait, outside the layer's send lock and never for long:
- * a connection's own handler, when its replies have run far ahead of its peer
- * (a large history page or avatar batch the peer asked for), and anyone else
- * sending MAGIC_ERROR, which the client takes as the end of the connection and
- * which its senders follow with a shutdown of the socket.
+ * No sender waits for a peer, with one exception: drain(), for a connection
+ * ending its own session, bounded by kFinalFlushMs. A connection ended from
+ * elsewhere (a kick, a ban, an account deleted) gets its last notice queued
+ * and endAfterFlush(): the reactor writes it out and the socket is shut once
+ * it has left, or once the budget runs out, and the thread that ended it
+ * goes straight on.
+ *
+ * A connection's own handler never waits for its peer. It used to, once its
+ * replies ran far ahead (a large history page or avatar batch), and a member
+ * who asked for big answers and stopped reading held a shared worker for the
+ * whole stall budget, five sessions an account. Now, once it is more than
+ * @ref kOwnerAheadBytes ahead, the reactor stops reading from it and the
+ * controller stops taking its requests until the queue has drained; an answer
+ * of many frames hands the rest of itself over (finishLaterIfAhead()) and its
+ * worker goes back to the pool.
  *
  * The queue holds the connection's SocketHandle, so the descriptor it writes
  * to stays open, and cannot be reissued to another connection, for as long as
@@ -76,15 +86,33 @@ namespace synapsys::network {
         static constexpr std::size_t kPreLoginCapBytes = 256u * 1024u;
 
         /**
-         * @brief How far a connection's own handler may run ahead of its peer.
+         * @brief How far a connection's own replies may run ahead of its peer.
          *
-         * Past this its next send waits for the peer to catch up, the way a
-         * blocking write would have, so a handler streaming a large answer
-         * costs this much memory rather than the whole answer.
+         * Past this nothing more is read from it or handled for it until the
+         * queue is down to @ref kOwnerCaughtUpBytes, and an answer of many
+         * frames finishes later, so a handler streaming a large answer costs
+         * this much memory rather than the whole answer, and no worker waits.
          */
         static constexpr std::size_t kOwnerAheadBytes = 2u * 1024u * 1024u;
 
-        /** @brief Longest a sender waits for a MAGIC_ERROR to leave before the socket is shut. */
+        /**
+         * @brief Where a connection that ran ahead is taken up again.
+         *
+         * Below the mark it stopped at, so a peer reading steadily is not
+         * stopped and started again for every frame.
+         */
+        static constexpr std::size_t kOwnerCaughtUpBytes = kOwnerAheadBytes / 2;
+
+        /**
+         * @brief The rest of an answer, to run on the connection's own worker once its peer has caught up.
+         *
+         * It runs before any later request of the connection is handled, and
+         * never after the connection has ended. It may hold pointers into the
+         * connection's controller and handlers, which live as long as that.
+         */
+        using Later = std::function<void()>;
+
+        /** @brief Longest a connection's last notice is given to leave before its socket is shut anyway. */
         static constexpr int kFinalFlushMs = 2000;
 
         /**
@@ -118,18 +146,32 @@ namespace synapsys::network {
         bool enqueue(quint32 magic, QByteArray&& frame) override;
 
         /**
-         * @brief Waits, if this sender should, for the queue to drain.
+         * @brief Whether the connection is still there for the frame just queued. Never waits.
          *
-         * A connection's own handler waits while it is more than
-         * @ref kOwnerAheadBytes ahead, under the usual stall and frame
-         * budgets, and the connection ends if they run out. Any other thread
-         * sending MAGIC_ERROR waits up to @ref kFinalFlushMs for everything
-         * to leave. Everyone else returns at once.
+         * Not even for the connection's own handler: see the file comment for
+         * how it is held back instead, and endAfterFlush() for a last notice.
          *
-         * @param magic The magic of the frame just queued.
+         * @param magic The magic of the frame just queued; unused.
          * @return false if the connection is over.
          */
         bool settle(quint32 magic) override;
+
+        /**
+         * @brief Ends the connection once what is queued has left. Never waits.
+         *
+         * Nothing queued after this is taken. The socket is shut both ways
+         * once the queue is empty, which the reactor sees as the end, or by
+         * the reactor's sweep once @p budget has passed.
+         *
+         * @param budget The longest the peer is given to take what is queued.
+         */
+        void endAfterFlush(std::chrono::milliseconds budget);
+
+        /**
+         * @brief Whether endAfterFlush() has been called: the connection only waits for its last frames.
+         * @return true from then on.
+         */
+        bool ending() const;
 
         /**
          * @brief Waits, up to @p budget, for everything queued to leave.
@@ -198,17 +240,49 @@ namespace synapsys::network {
         std::size_t pendingBytes() const;
 
         /**
+         * @brief Whether the connection has run more than @ref kOwnerAheadBytes ahead of its peer.
+         * @return true while it should be held back.
+         */
+        bool ahead() const { return pendingBytes() > kOwnerAheadBytes; }
+
+        /**
+         * @brief Whether the connection whose handler runs on this thread is ahead of its peer.
+         * @return false on any thread that is not running a connection's own handler.
+         */
+        static bool ownerAhead() { return owner_ && owner_->ahead(); }
+
+        /**
+         * @brief Hands the rest of an answer over, if the connection running here is ahead of its peer.
+         *
+         * For a handler that sends many frames: it asks before each, and
+         * returns when this takes the rest. The connection's driver runs it
+         * once the peer has caught up, before any later request, on the
+         * connection's own worker; meanwhile that worker serves others.
+         *
+         * @param rest What is left to send.
+         * @return true if it was taken (or the connection is over, and it was
+         *         dropped); false to go on sending now.
+         */
+        static bool finishLaterIfAhead(Later rest);
+
+        /**
+         * @brief Takes what finishLaterIfAhead() was handed, for the connection's driver to run.
+         * @return The rest of an answer, or an empty function.
+         */
+        Later takeLater();
+
+        /**
          * @class OwnerScope
          * @brief Marks the current thread as running this connection's own handler.
          *
          * Set by the reactor around each hand-off to the controller. It is how
-         * settle() tells the connection's own replies, which may wait for the
-         * peer, from relays and broadcasts, which must not.
+         * finishLaterIfAhead() finds the connection whose answer it is, and
+         * how settle() tells its replies from relays and broadcasts.
          */
         class OwnerScope {
         public:
             /** @param queue The connection being handled on this thread. */
-            explicit OwnerScope(const OutboundQueue* queue) : previous_(owner_) { owner_ = queue; }
+            explicit OwnerScope(OutboundQueue* queue) : previous_(owner_) { owner_ = queue; }
 
             /** @brief Restores whatever was marked before. */
             ~OwnerScope() { owner_ = previous_; }
@@ -218,7 +292,7 @@ namespace synapsys::network {
 
         private:
             /** @brief What was marked when this scope began. */
-            const OutboundQueue* previous_;
+            OutboundQueue* previous_;
         };
 
     private:
@@ -302,11 +376,23 @@ namespace synapsys::network {
         /** @brief The connection is over: nothing more is queued or written. */
         bool closed_ = false;
 
+        /** @brief See endAfterFlush(): nothing more is queued, and once empty the connection is over. */
+        bool ending_ = false;
+
+        /** @brief When an ending connection is ended whatever is still waiting. */
+        std::chrono::steady_clock::time_point endBy_{};
+
+        /** @brief Shuts an ending connection down once nothing waits any more. Caller holds the lock. */
+        void endIfDoneLocked();
+
         /** @brief Whether the connection has logged in, which decides the cap. */
         std::atomic<bool> loggedIn_{false};
 
+        /** @brief The rest of an answer that ran ahead; see finishLaterIfAhead(). Dropped when the connection ends. */
+        Later later_;
+
         /** @brief The queue whose own handler is running on this thread, if any. */
-        static inline thread_local const OutboundQueue* owner_ = nullptr;
+        static inline thread_local OutboundQueue* owner_ = nullptr;
     };
 
 }

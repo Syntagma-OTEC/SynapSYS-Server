@@ -124,13 +124,18 @@ namespace synapsys::model::scheduling {
 
     /** @return The runs in @p a; empty when they are not runs: out of order, overlapping, or too many slots. */
     inline QVector<Run> runsFromJson(const QJsonArray& a) {
+        // Before the year 2200: a start near the end of qint64 would wrap the end it is added to.
+        static constexpr qint64 kLatestStartMs = 7258118400000ll;
+
         QVector<Run> runs;
         qint64 end = 0;
-        int total = 0;
+        qint64 total = 0;
         for (const QJsonValue& v : a) {
             const QJsonObject o = v.toObject();
             const Run r{ o["start"].toInteger(), o["slots"].toInt() };
-            if (r.startMs <= 0 || r.count < 1 || r.startMs < end) return {};
+            // Each run within the cap on its own, the total kept wide: a run
+            // of two billion slots must not wrap the sum back under it.
+            if (r.startMs <= 0 || r.startMs > kLatestStartMs || r.count < 1 || r.count > kMaxSlots || r.startMs < end) return {};
             total += r.count;
             if (total > kMaxSlots) return {};
             end = r.startMs + qint64(r.count) * kSlotMs;
