@@ -227,6 +227,20 @@ instances.
 **Logs** go to the console, which keeps a 1000-line in-memory buffer. Set
 `LOG_FILE` for a persistent, rotated copy.
 
+**Connecting by name.** Members can add the server by its name alone, such as
+`chat.example.org`. The client then looks up a DNS service record under that
+exact name and connects where it points; without one it uses the name on
+port 1644. On another port, publish the record so the port never has to be
+typed:
+```
+_synapsys._tcp.chat.example.org.  SRV  10 5 1676  chat.example.org.
+```
+Several records spread members by priority and weight, and the next is tried
+when one does not answer. A target of `.` says the name has no server. The
+name has to reach the server directly: an HTTP proxy in front of it cannot
+carry the connection. DNS only decides where to connect, never whom to trust:
+the identity key pinned at the first connection is checked every time.
+
 ## Repository layout
 
 ```
