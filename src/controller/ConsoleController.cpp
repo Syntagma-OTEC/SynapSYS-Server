@@ -1,6 +1,7 @@
 #include "ConsoleController.h"
 #include "handlers/HandlerSupport.h"
 #include "handlers/RoleHandler.h"
+#include "reflexes/ReflexEngine.h"
 #include "../model/Role.h"
 #include "../network/IdentityFingerprint.h"
 #include "../utils/FileLogger.h"
@@ -605,7 +606,7 @@ void ConsoleController::kickUser(const QStringList& args) {
     }
 
     if (targetId == 0) {
-        log("[ERR] User not online: " + target.toStdString());
+        logSensitive("[ERR] User not online: " + target.toStdString());
         return;
     }
 
@@ -613,7 +614,8 @@ void ConsoleController::kickUser(const QStringList& args) {
     // a second device connected.
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(targetId), "KICKED_BY_ADMIN");
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberKick, model::AuditTarget::User, static_cast<uint64_t>(targetId));
-    log("[INFO] Kicked user: " + target.toStdString() + " (" + std::to_string(n) + " session(s))");
+    log("[INFO] Kicked a user (" + std::to_string(n) + " session(s))");
+    logSensitive("[INFO] Kicked: " + target.toStdString());
 }
 
 void ConsoleController::broadcastMsg(const QStringList& args) {
@@ -624,7 +626,8 @@ void ConsoleController::broadcastMsg(const QStringList& args) {
     payload["message"] = msg;
     sendToAll(MAGIC_SERVER_BROADCAST, payload);
 
-    log("[INFO] Broadcast sent: " + msg.toStdString());
+    log("[INFO] Broadcast sent");
+    logSensitive("[INFO] Broadcast: " + msg.toStdString());
 }
 
 void ConsoleController::showHelp() {
@@ -724,7 +727,7 @@ void ConsoleController::listUsers(const QStringList& args) {
 void ConsoleController::whois(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /whois <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
 
     std::string sockets;
     {
@@ -753,7 +756,7 @@ void ConsoleController::whois(const QStringList& args) {
 void ConsoleController::banUser(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /ban <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
     if (!u.isActive())   { log("[ERR] Already banned: " + u.username().toStdString()); return; }
     if (ctx_.roles.isOwner(static_cast<uint64_t>(u.userId()))) {
         log("[ERR] The owner cannot be banned; transfer ownership first");
@@ -767,13 +770,14 @@ void ConsoleController::banUser(const QStringList& args) {
 
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "BANNED_BY_ADMIN");
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberBan, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
+    if (ctx_.reflexes) ctx_.reflexes->memberLeft(static_cast<uint64_t>(u.userId()), u.username(), u.displayName(), true, true);
     log("[INFO] Banned " + u.username().toStdString() + " (" + std::to_string(n) + " session(s) ended)");
 }
 
 void ConsoleController::unbanUser(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /unban <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
     if (u.isActive())    { log("[ERR] Not banned: " + u.username().toStdString()); return; }
 
     if (!ctx_.userDatabase.reactivateUser(u.userId())) {
@@ -782,6 +786,7 @@ void ConsoleController::unbanUser(const QStringList& args) {
     }
 
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberUnban, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
+    if (ctx_.reflexes) ctx_.reflexes->memberUnbanned(static_cast<uint64_t>(u.userId()));
     log("[INFO] Unbanned " + u.username().toStdString());
 }
 
@@ -814,12 +819,12 @@ void ConsoleController::demoteUser(const QStringList& args) {
 
 void ConsoleController::changeRole(const QString& who, const QString& roleName, bool give) {
     const auto role = ctx_.roles.roleByName(roleName);
-    if (!role) { log("[ERR] Unknown role: " + roleName.toStdString() + " (see /roles)"); return; }
+    if (!role) { logSensitive("[ERR] Unknown role: " + roleName.toStdString() + " (see /roles)"); return; }
     if (role->isOwner()) { log("[ERR] The owner role moves with /owner, not /promote"); return; }
     if (role->isEveryone()) { log("[ERR] Everyone already has @everyone"); return; }
 
     const model::User u = resolveUser(who);
-    if (u.userId() == 0) { log("[ERR] User not found: " + who.toStdString()); return; }
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + who.toStdString()); return; }
 
     // Not bound by the hierarchy: the console is the way back in when no
     // account is left that could do this from a client.
@@ -834,13 +839,14 @@ void ConsoleController::changeRole(const QString& who, const QString& roleName, 
     RoleHandler::announceRoleChange(ctx_);
     recordAudit(ctx_, model::kAuditConsole, give ? model::audit::MemberRoleAdd : model::audit::MemberRoleRemove,
                 model::AuditTarget::User, id, { {"role", QJsonObject{ {"id", QString::number(role->id)}, {"name", role->name} }} });
+    if (ctx_.reflexes) ctx_.reflexes->roleChanged(id, role->id, give);
     log("[INFO] " + u.username().toStdString() + (give ? " now has " : " no longer has ") + role->name.toStdString());
 }
 
 void ConsoleController::setOwner(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /owner <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
     if (!u.isActive()) { log("[ERR] A banned account cannot own the server"); return; }
 
     const uint64_t previous = ctx_.roles.ownerId();
@@ -860,7 +866,7 @@ void ConsoleController::setOwner(const QStringList& args) {
 void ConsoleController::forcePasswordChange(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /forcepw <user>"); return; }
     const model::User u = resolveUser(args.first());
-    if (u.userId() == 0) { log("[ERR] User not found: " + args.first().toStdString()); return; }
+    if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
 
     if (!ctx_.userDatabase.setMustChangePassword(static_cast<uint64_t>(u.userId()), true)) {
         log("[ERR] Could not flag " + u.username().toStdString());
@@ -891,7 +897,7 @@ void ConsoleController::messageUser(const QStringList& args) {
         }
     }
 
-    if (targets.empty()) { log("[ERR] User not online: " + target.toStdString()); return; }
+    if (targets.empty()) { logSensitive("[ERR] User not online: " + target.toStdString()); return; }
 
     // The prefix also keeps the text clear of "DISCONNECTED" and "ERROR ",
     // which the client treats as control strings on this channel.
@@ -900,7 +906,8 @@ void ConsoleController::messageUser(const QStringList& args) {
     for (auto& channel : targets)
         channel->layer->sendSecure(channel->socket(), MAGIC_SYSTEM_MESSAGE, 0, payload);
 
-    log("[INFO] Sent to " + target.toStdString() + ": " + text.toStdString());
+    log("[INFO] Sent a notice to a user");
+    logSensitive("[INFO] Sent to " + target.toStdString() + ": " + text.toStdString());
 }
 
 void ConsoleController::showStatus() {
@@ -1052,12 +1059,13 @@ void ConsoleController::revokeInvite(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /revoke <code>"); return; }
     const QString code = args.first().toUpper();
     if (!inviteCodeService.revoke(code)) {
-        log("[ERR] No unused code " + code.toStdString());
+        logSensitive("[ERR] No unused code " + code.toStdString());
         return;
     }
 
     recordAudit(ctx_, model::kAuditConsole, model::audit::InviteRevoke, model::AuditTarget::Invite, 0);
-    log("[INFO] Revoked invite code " + code.toStdString());
+    log("[INFO] Revoked an invite code");
+    logSensitive("[INFO] Revoked invite code " + code.toStdString());
 }
 
 void ConsoleController::completeCommand() {

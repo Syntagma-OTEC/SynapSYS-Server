@@ -64,7 +64,9 @@ AttachmentDatabase::AttachmentDatabase() {
 
     // The driver instance is MessageDatabase's, which is always constructed
     // first: there may only be one per process.
-    dbName_ = dotenv::config.get<std::string>("MSG_DB_NAME", "nervchat");
+    dbName_ = dotenv::config.get<std::string>("MSG_DB_NAME", "");
+    if (dbName_.empty())
+        throw std::runtime_error("AttachmentDatabase: MSG_DB_NAME must be set in .env to the MongoDB database the server uses");
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
     // Sized as MessageDatabase's: a connection per handler thread and a few
     // more, and a wait for one that gives up rather than hang.

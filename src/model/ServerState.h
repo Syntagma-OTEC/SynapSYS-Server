@@ -20,6 +20,8 @@
 using synapsys::model::User;
 using synapsys::network::SecureLayer;
 
+namespace synapsys::network { class OutboundQueue; }
+
 namespace synapsys::model {
     /**
      * @brief Alias for socket descriptor type.
@@ -82,6 +84,9 @@ namespace synapsys::model {
     struct ClientChannel {
         std::shared_ptr<SocketHandle> handle; ///< Keeps the descriptor open.
         std::shared_ptr<SecureLayer>  layer;  ///< Session crypto for this connection.
+
+        /** @brief What waits to be written to it, so a connection being ended can be ended once its last frame has left. */
+        std::shared_ptr<network::OutboundQueue> outbound;
 
         /**
          * @brief The descriptor to write to.

@@ -1,14 +1,19 @@
 #include "HandlerSupport.h"
+#include "../PresenceController.h"
+#include "../reflexes/ReflexEngine.h"
 
 #include "../../model/Card.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Forum.h"
+#include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/dotenv.h"
 
 #include <QDateTime>
 #include <QDebug>
+#include <QRunnable>
+#include <QThreadPool>
 
 #include <atomic>
 
@@ -153,11 +158,19 @@ namespace synapsys::controller {
                 }
             }
 
+            // Queued, not waited for: whoever ends them (a moderator's worker,
+            // the console, a reflex) goes on at once. Each connection's queue
+            // shuts its socket once the notice has left, or after
+            // kFinalFlushMs, and takes no more requests meanwhile.
             for (const auto& target : targets) {
                 if (!target || target->socket() < 0) continue;
                 if (target->layer)
                     target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, {{"error", reasonCode}});
-                ::shutdown(target->socket(), SHUT_RDWR);
+
+                if (target->outbound)
+                    target->outbound->endAfterFlush(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
+                else
+                    ::shutdown(target->socket(), SHUT_RDWR);
             }
             return static_cast<int>(targets.size());
         }
@@ -231,6 +244,12 @@ namespace synapsys::controller {
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));
 
+        // Nor any time-out, lock or invite pause they set as a moderator.
+        if (options.removeMetadata) {
+            ctx.roles.forgetModerator(userId);
+            ctx.services.invitePause.forgetBy(userId);
+        }
+
         for (const QString& channelId : changedChannels) {
             if (channelId.isEmpty()) continue;
             ctx.messageController.broadcastBulkDelete({{"channelId", channelId}, {"hard", true}});
@@ -257,18 +276,22 @@ namespace synapsys::controller {
         if (!ctx.userDatabase.appendAuditEntry(entry))
             qWarning() << "Audit log: could not record" << action;
 
-        // At most once an hour, whichever worker gets there first.
+        // At most once an hour, whichever worker gets there first. The
+        // hourly retention sweep prunes too, for a server nobody moderates.
         static std::atomic<qint64> nextPrune{0};
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         qint64 due = nextPrune.load();
         if (now < due || !nextPrune.compare_exchange_strong(due, now + 3600 * 1000)) return;
 
+        pruneAuditLog(ctx);
+    }
+
+    int pruneAuditLog(ServerContext& ctx) {
         static const int days = std::clamp(dotenv::config.get<int>("AUDIT_LOG_DAYS", 90), 1, 3650);
-        const qint64 cutoffMs = now - qint64(days) * 24 * 3600 * 1000;
+        const qint64 cutoffMs = QDateTime::currentMSecsSinceEpoch() - qint64(days) * 24 * 3600 * 1000;
 
         // The same layout generateSnowflake() writes: milliseconds above bit 22.
-        const int pruned = ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);
-        if (pruned > 0) qInfo() << "Audit log: removed" << pruned << "entries older than" << days << "days";
+        return ctx.userDatabase.pruneAuditLog(static_cast<uint64_t>(cutoffMs) << 22);
     }
 
     // Author names are resolved at read time, from user_id, in one batched
@@ -277,15 +300,23 @@ namespace synapsys::controller {
     // the viewer answered on them, again in one lookup; forum posts theirs.
     QJsonArray messagesToJson(ServerContext& ctx, std::vector<model::Message>& messages, uint64_t viewer) {
         QSet<uint64_t> authorIds;
-        std::vector<uint64_t> cardIds, forumIds;
+        std::vector<uint64_t> cardIds, forumIds, postIds;
         for (const auto& msg : messages) {
             if (msg.userId() != 0) authorIds.insert(msg.userId());
+            if (msg.kind() == QLatin1String("rcard") && !msg.deleted()) postIds.push_back(msg.id().toULongLong());
             if (model::cards::isCardKind(msg.kind()) && !msg.deleted()) cardIds.push_back(msg.id().toULongLong());
             if (msg.kind() == model::forum::kForum && !msg.deleted()) forumIds.push_back(msg.id().toULongLong());
         }
 
         if (!cardIds.empty()) {
             const QHash<uint64_t, QJsonObject> states = ctx.messageController.cardStates(cardIds, viewer);
+            for (auto& msg : messages)
+                if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
+        }
+
+        // A reflex's post with buttons: decided, by whom and how.
+        if (!postIds.empty() && ctx.reflexes) {
+            const QHash<uint64_t, QJsonObject> states = ctx.reflexes->postStates(postIds);
             for (auto& msg : messages)
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
         }
@@ -301,6 +332,12 @@ namespace synapsys::controller {
 
         QJsonArray msgArray;
         for (auto& msg : messages) {
+            // A reflex's post, under the name and picture it has now; deleted ones keep theirs.
+            if (!msg.reflexId().isEmpty() && ctx.reflexes) {
+                const auto persona = ctx.reflexes->personaOf(msg.reflexId().toULongLong());
+                msg.setReflex(msg.reflexId(), persona.name, persona.picture);
+            }
+
             auto it = authors.find(msg.userId());
             if (it != authors.end()) {
                 msg.setUsername(it->username());
@@ -343,14 +380,234 @@ namespace synapsys::controller {
         return true;
     }
 
+    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving, uint64_t* lockedIn) {
+        if (lockedIn) *lockedIn = 0;
+        using namespace synapsys::model;
+
+        // Read live: a role taken away a moment ago still shows on a connection's copy.
+        const quint64 actorPerms = ctx.roles.serverPermissions(actorId);
+        if (!hasPermission(actorPerms, ManageRoles)) return QStringLiteral("FORBIDDEN");
+        if (targetId != actorId && !ctx.roles.canTarget(actorId, targetId)) return QStringLiteral("INSUFFICIENT_RANK");
+
+        const auto role = ctx.roles.role(roleId);
+        if (!role) return QStringLiteral("ROLE_NOT_FOUND");
+        if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return QStringLiteral("FORBIDDEN");
+        if (role->isEveryone()) return QStringLiteral("BUILTIN");
+
+        // Handing a role on is handing its permissions on: only ones the
+        // actor holds, however low the role sits.
+        if (giving && !canGrant(actorPerms, role->permissions)) return QStringLiteral("CANNOT_GRANT");
+
+        // And what its overwrites allow in channels and categories, or,
+        // taken away, what they deny: each bounded by what the actor
+        // holds where it lands, as an overwrite set by hand would be.
+        // One's own roles included: dropping a role that keeps one out
+        // of a channel is letting oneself in.
+        if (!mayApplyOverwritesOf(ctx, actorId, roleId, giving)) return QStringLiteral("CANNOT_GRANT");
+
+        // A role a lock leaves its channel open to lets in whoever is given it: only for one who could
+        // lift that lock by hand, or who is not kept out by it themselves.
+        if (giving) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            for (uint64_t channel : ctx.messageController.allChannels()) {
+                const auto held = ctx.roles.moderation(channel);
+                if (!held.lockActive(now) || !held.exempt.contains(roleId) || !ctx.roles.lockedOut(actorId, channel)) continue;
+                const quint64 there = ctx.roles.channelPermissions(actorId, channel, ctx.messageController.categoryOf(channel));
+                if (hasPermission(there, ManageChannels)) continue;
+                if (lockedIn) *lockedIn = channel;
+                return QStringLiteral("CANNOT_GRANT");
+            }
+        }
+        return {};
+    }
+
     bool mayModerateAuthor(ServerContext& ctx, uint64_t actorId, uint64_t authorId) {
         if (authorId == actorId) return true;
         if (authorId == 0 || authorId == static_cast<uint64_t>(model::User::kDeletedUserId)) return true;
+
+        // A reflex's post is answered for by nobody below anyone: whoever may moderate messages may moderate it.
+        if (authorId == model::Message::kReflexAuthorId) return true;
         return ctx.roles.canTarget(actorId, authorId);
     }
 
     uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId) {
         const uint64_t parent = ctx.messageController.parentOf(channelId);
         return parent != 0 ? parent : channelId;
+    }
+
+    // --- Time-outs, locks, slow mode and the invite pause ---
+
+    QString timeoutRefusal(ServerContext& ctx, uint64_t userId) {
+        return ctx.roles.isTimedOut(userId) && !ctx.roles.isOwner(userId)
+                   && !model::hasPermission(ctx.roles.serverPermissions(userId), model::Administrator)
+                   ? QStringLiteral("TIMED_OUT") : QString();
+    }
+
+    QString interactionRefusal(ServerContext& ctx, uint64_t userId, const QString& channelId) {
+        const QString timedOut = timeoutRefusal(ctx, userId);
+        if (!timedOut.isEmpty()) return timedOut;
+
+        bool ok = false;
+        const uint64_t id = channelId.toULongLong(&ok);
+        if (!ok || id == 0) return {};
+        return ctx.roles.lockedOut(userId, ctx.messageController.permissionsFrom(id)) ? QStringLiteral("CHANNEL_LOCKED") : QString();
+    }
+
+    int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms) {
+        if (model::hasPermission(perms, model::ManageMessages) || model::hasPermission(perms, model::ManageChannels)) return 0;
+
+        bool ok = false;
+        const uint64_t id = channelId.toULongLong(&ok);
+        if (!ok || id == 0) return 0;
+
+        const uint64_t channel = ctx.messageController.permissionsFrom(id);
+        const int seconds = ctx.roles.moderation(channel).slowSeconds;
+        return ctx.services.slowMode.take(channel, userId, seconds, QDateTime::currentMSecsSinceEpoch());
+    }
+
+    int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body) {
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& client : ctx.state.clients) {
+                if (static_cast<uint64_t>(client.user.userId()) != userId) continue;
+                auto it = ctx.state.channels.find(client.socket);
+                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
+            }
+        }
+
+        int sent = 0;
+        for (const auto& channel : targets)
+            if (channel->layer && channel->layer->sendSecure(channel->socket(), magic, 0, body)) ++sent;
+        return sent;
+    }
+
+    void announceTimeoutChange(ServerContext& ctx, uint64_t userId) {
+        // Their channels' permissions, from which their client draws what it
+        // offers, and the badge everyone sees on them.
+        ctx.messageController.sendChannelStructureToUser(userId);
+        if (ctx.presence) ctx.presence->refreshUserList();
+    }
+
+    void scheduleTimeoutEnd(ServerContext& ctx, uint64_t userId, qint64 untilMs) {
+        ctx.services.scheduler.at(untilMs, QStringLiteral("timeout:") + QString::number(userId), [&ctx, userId, untilMs] {
+            if (ctx.roles.clearTimeout(userId, untilMs)) announceTimeoutChange(ctx, userId);
+        });
+    }
+
+    void scheduleLockEnd(ServerContext& ctx, uint64_t channelId, qint64 untilMs) {
+        ctx.services.scheduler.at(untilMs, QStringLiteral("lock:") + QString::number(channelId), [&ctx, channelId, untilMs] {
+            if (ctx.roles.liftExpiredLock(channelId, untilMs)) ctx.messageController.broadcastChannelStructure();
+        });
+    }
+
+    void scheduleInvitePauseEnd(ServerContext& ctx, qint64 untilMs) {
+        ctx.services.scheduler.at(untilMs, QStringLiteral("invite-pause"), [&ctx, untilMs] {
+            if (ctx.services.invitePause.resume(untilMs)) broadcastInvitePause(ctx);
+        });
+    }
+
+    void broadcastInvitePause(ServerContext& ctx) {
+        std::vector<std::pair<std::shared_ptr<model::ClientChannel>, uint64_t>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& client : ctx.state.clients) {
+                auto it = ctx.state.channels.find(client.socket);
+                if (it == ctx.state.channels.end() || !it->second || !it->second->usable()) continue;
+                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
+            }
+        }
+
+        // Asked after the lock is dropped, as the roster does.
+        const QJsonObject body = ctx.services.invitePause.json();
+        for (const auto& [channel, userId] : targets) {
+            const quint64 perms = ctx.roles.serverPermissions(userId);
+            if (!model::hasPermission(perms, model::CreateInvites) && !model::hasPermission(perms, model::BanMembers)) continue;
+            if (channel->layer) channel->layer->sendSecure(channel->socket(), MAGIC_INVITE_PAUSE_CHANGED, 0, body);
+        }
+    }
+
+    namespace {
+        /** @brief Every slow mode's writes are forgotten after the longest one, six hours, and a margin. */
+        constexpr qint64 kSlowSweepEveryMs = 10 * 60 * 1000;
+        constexpr qint64 kSlowForgetAfterMs = 6 * 3600 * 1000 + 60 * 1000;
+
+        /** @brief What is kept only for a while goes once its time is up, not only at a restart. */
+        constexpr qint64 kRetentionSweepEveryMs = 3600 * 1000;
+
+        /** @brief The retention sweep's own thread: one at a time, and never the Scheduler's. */
+        QThreadPool& retentionPool() {
+            static QThreadPool* pool = [] {
+                auto* p = new QThreadPool;
+                p->setMaxThreadCount(1);
+                return p;
+            }();
+            return *pool;
+        }
+
+        std::atomic<bool> retentionSweeping{false};
+        std::atomic<bool> retentionStopped{false};
+
+        /**
+         * @brief Hands the sweep to its own thread and returns at once.
+         *
+         * A first run deletes months of audit log, and any of it may wait on
+         * a pooled connection: on the Scheduler's thread that would hold up
+         * every time-out, lock and pause ending meanwhile. One still running
+         * when the next is due is let finish; the next hour comes anyway.
+         */
+        void sweepRetention(ServerContext& ctx) {
+            if (retentionStopped.load() || retentionSweeping.exchange(true)) return;
+
+            retentionPool().start(QRunnable::create([&ctx] {
+                try {
+                    if (!retentionStopped.load()) {
+                        pruneAuditLog(ctx);
+                        ctx.userDatabase.sweepExpired();
+                        ctx.services.invites.prune();
+                    }
+                } catch (const std::exception& e) {
+                    qWarning() << "The retention sweep failed:" << e.what();
+                } catch (...) {
+                    qWarning() << "The retention sweep failed";
+                }
+                retentionSweeping.store(false);
+            }));
+        }
+
+        void scheduleRetentionSweep(ServerContext& ctx) {
+            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kRetentionSweepEveryMs, QStringLiteral("retention-sweep"), [&ctx] {
+                scheduleRetentionSweep(ctx);
+                sweepRetention(ctx);
+            });
+        }
+
+        void scheduleSlowModeSweep(ServerContext& ctx) {
+            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSlowSweepEveryMs, QStringLiteral("slow-sweep"), [&ctx] {
+                ctx.services.slowMode.sweep(QDateTime::currentMSecsSinceEpoch(), kSlowForgetAfterMs);
+                scheduleSlowModeSweep(ctx);
+            });
+        }
+    }
+
+    void scheduleModerationTimers(ServerContext& ctx) {
+        for (const auto& [userId, until] : ctx.roles.timeoutDeadlines()) scheduleTimeoutEnd(ctx, userId, until);
+        for (const auto& [channelId, until] : ctx.roles.lockDeadlines()) scheduleLockEnd(ctx, channelId, until);
+
+        const auto pause = ctx.services.invitePause.state();
+        if (!pause.indefinite && pause.untilMs != 0) scheduleInvitePauseEnd(ctx, pause.untilMs);
+
+        scheduleSlowModeSweep(ctx);
+
+        // Once now, as the server starts, then hourly.
+        ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch(), QStringLiteral("retention-sweep"), [&ctx] {
+            scheduleRetentionSweep(ctx);
+            sweepRetention(ctx);
+        });
+    }
+
+    void stopRetentionSweeps() {
+        retentionStopped.store(true);
+        retentionPool().waitForDone();
     }
 }

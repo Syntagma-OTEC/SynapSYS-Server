@@ -377,13 +377,26 @@ void ListsHandler::handleDelete(const std::string& message, SocketType clientSoc
     if (!access.item || !hasPermission(access.perms, ViewChannel)) { fail("ITEM_NOT_FOUND"); return; }
     if (!access.mayChange) { fail("FORBIDDEN"); return; }
 
+    // Deleting is its maker's, not its assignee's: being given an item to do
+    // is not being given it to throw away. Its comments go with it, so its
+    // maker deletes it alone only while every comment is theirs too; past
+    // either, it is moderation, and goes on the record.
+    const bool moderator = hasPermission(access.perms, ManageListItems);
+    const bool maker = access.item->info.createdBy == userId;
+    const uint64_t threadId = access.item->info.threadId;
+    std::vector<model::Thread> comments;
+    if (threadId != 0)
+        if (auto t = ctx.messageController.thread(threadId)) comments.push_back(std::move(*t));
+    const bool othersComments = ctx.messageController.othersWroteIn(comments, userId);
+    if (!moderator && (!maker || othersComments)) { fail("FORBIDDEN"); return; }
+
     const ListResult result = ctx.messageController.deleteListItem(itemId);
     if (result != ListResult::Done) { fail(errorFor(result)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_LIST_DELETE_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
 
-    // Somebody else's item, gone: on the record.
-    if (access.item->info.createdBy != userId && access.item->info.assignee != userId)
+    // Somebody else's item, or others' comments, gone: on the record.
+    if (!maker || othersComments)
         recordAudit(ctx, userId, audit::MessageItemDelete, AuditTarget::Channel, access.item->channelId,
                     { {"name", ctx.messageController.itemName(access.item->channelId, false)} });
 }

@@ -88,6 +88,9 @@ QJsonObject PresenceController::rosterEntry(const User& user) const {
     // Which accounts are waiting to choose a password is between the server
     // and those accounts; the roster is everyone's.
     entry.remove("mustChangePassword");
+
+    // A time-out is shown on the member, to everyone, until it ends.
+    if (const qint64 until = context.roles.timedOutUntil(id)) entry["timedOutUntil"] = QString::number(until);
     return entry;
 }
 

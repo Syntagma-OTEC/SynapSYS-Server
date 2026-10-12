@@ -65,7 +65,10 @@ cmake --preset linux-release && cmake --build --preset linux-release
 
 4. **Log in as the owner.** On a first start with no accounts, the server
    creates the account `admin`, gives it the Owner role and prints a one-time
-   password to the console — to the screen only, never to `LOG_FILE`. Log in
+   password to the console — to the screen only, never to `LOG_FILE`. Run
+   without a terminal (as a service), it writes the password to
+   `console-secrets.txt` in its working directory instead, readable by the
+   server's user alone: delete that file once you have logged in. Log in
    with it from the client; nothing else works until you have chosen your own
    password. Generate backup codes right after, from Settings → Profile &
    Settings → Security. The username can be changed like any other.
@@ -170,8 +173,14 @@ permissions are the union of theirs.
 
 Server-wide permissions: Administrator (everything, and channel overwrites stop
 applying), Manage Roles, Manage Channels, Manage Permissions, Create Invites,
-Kick, Ban, Delete Accounts, View Account IDs. Per channel: View Channel, Send
+Kick, Ban, Delete Accounts, View Account IDs, View Audit Log, Manage
+Expressions, Time Out Members, Manage Reflexes. Per channel: View Channel, Send
 Messages, Attach Files, Mention @everyone, Manage Messages.
+
+**Reflexes**, the server's built-in automations, act with the permissions of
+whoever saved them last and pause themselves when that person loses what they
+need. What they may do, their limits and what the server keeps of them are in
+[SECURITY.md](SECURITY.md#reflexes).
 
 **Overwrites** allow or deny the per-channel permissions for one role on a
 category or a channel. A channel's overwrite outweighs its category's, and a
@@ -217,6 +226,20 @@ instances.
 
 **Logs** go to the console, which keeps a 1000-line in-memory buffer. Set
 `LOG_FILE` for a persistent, rotated copy.
+
+**Connecting by name.** Members can add the server by its name alone, such as
+`chat.example.org`. The client then looks up a DNS service record under that
+exact name and connects where it points; without one it uses the name on
+port 1644. On another port, publish the record so the port never has to be
+typed:
+```
+_synapsys._tcp.chat.example.org.  SRV  10 5 1676  chat.example.org.
+```
+Several records spread members by priority and weight, and the next is tried
+when one does not answer. A target of `.` says the name has no server. The
+name has to reach the server directly: an HTTP proxy in front of it cannot
+carry the connection. DNS only decides where to connect, never whom to trust:
+the identity key pinned at the first connection is checked every time.
 
 ## Repository layout
 

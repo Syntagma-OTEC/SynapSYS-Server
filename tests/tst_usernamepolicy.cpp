@@ -17,10 +17,10 @@ class TestUsernamePolicy : public QObject {
 
 private slots:
     void usernamesHaveOneShape() {
-        QVERIFY(isValidUsername(QStringLiteral("misato")));
+        QVERIFY(isValidUsername(QStringLiteral("mira")));
         QVERIFY(isValidUsername(QStringLiteral("ri.tsu_ko-1")));
         QVERIFY(!isValidUsername(QStringLiteral("ab")));
-        QVERIFY(!isValidUsername(QStringLiteral(".misato")));
+        QVERIFY(!isValidUsername(QStringLiteral(".mira")));
         QVERIFY(!isValidUsername(QStringLiteral("mis ato")));
         QVERIFY(!isValidUsername(QStringLiteral("0123456789abcdef0123456789abcdef")));
     }
@@ -65,15 +65,30 @@ private slots:
     void namesMixingLookAlikeScriptsAreTold() {
         QVERIFY(mixesLookAlikeScripts(QStringLiteral("аdmin")));                          // Cyrillic а among Latin
         QVERIFY(mixesLookAlikeScripts(QString::fromUcs4(U"b\u0585b")));                    // Armenian o among Latin
-        QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Misato Katsuragi")));
+        QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Mira Kessler")));
         QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Иван Петров")));
         QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Ζωή")));
         QVERIFY(!mixesLookAlikeScripts(QStringLiteral("Mika 日本")));
     }
 
+    void capitalsOfOtherScriptsAreCaughtBeforeLowering() {
+        // Greek capitals whose small letters look like other Latin letters, or none.
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"ΝΟΑΗ")), lookAlikeKey(QStringLiteral("NOAH")));
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"ΜΥΖΕ")), lookAlikeKey(QStringLiteral("myze")));
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"ҮЕЅ")), lookAlikeKey(QStringLiteral("yes")));
+
+        // Cherokee, capitals and small letters alike.
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"ᎪᎠᎷ")), lookAlikeKey(QStringLiteral("adm")));
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"ꭺꭰꮇ")), lookAlikeKey(QStringLiteral("adm")));
+        QCOMPARE(lookAlikeKey(QString::fromUcs4(U"ᎻᎬ")), lookAlikeKey(QStringLiteral("he")));
+
+        // Small Greek letters keep their own look: a lower-case name in Greek is not a Latin one.
+        QVERIFY(lookAlikeKey(QStringLiteral("ζωή")) != lookAlikeKey(QStringLiteral("zoh")));
+    }
+
     void differentNamesStayDifferent() {
         QVERIFY(lookAlikeKey(QStringLiteral("admin")) != lookAlikeKey(QStringLiteral("admins")));
-        QVERIFY(lookAlikeKey(QStringLiteral("Misato Katsuragi")) != lookAlikeKey(QStringLiteral("misato")));
+        QVERIFY(lookAlikeKey(QStringLiteral("Mira Kessler")) != lookAlikeKey(QStringLiteral("mira")));
         QVERIFY(lookAlikeKey(QStringLiteral("日本")) != lookAlikeKey(QStringLiteral("中国")));
 
         // Nothing but marks and punctuation has no key at all.

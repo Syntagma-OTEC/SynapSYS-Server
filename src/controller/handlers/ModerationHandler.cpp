@@ -1,14 +1,17 @@
 #include "ModerationHandler.h"
 
 #include "HandlerSupport.h"
+#include "../reflexes/ReflexEngine.h"
 #include "RoleHandler.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
 
 #include <sys/socket.h>
 #include <mutex>
+#include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
 
 namespace synapsys::controller {
 
@@ -69,6 +72,7 @@ bool ModerationHandler::handleUserManagementAction(
     bool success = false;
     bool shouldDisconnectTarget = false;
     bool rolesChanged = false;
+    bool timeoutChanged = false;
     QString reasonCode;
     QString audited;
     QJsonObject auditDetails;
@@ -80,19 +84,9 @@ bool ModerationHandler::handleUserManagementAction(
             const quint64 roleId = obj["roleId"].toString().toULongLong();
             const auto role = ctx.roles.role(roleId);
             if (!role) return refuse("ROLE_NOT_FOUND");
-            if (!canManageRole(ctx.roles.topPosition(actorId), ctx.roles.isOwner(actorId), *role)) return refuse("FORBIDDEN");
-            if (role->isEveryone()) return refuse("BUILTIN");
-
-            // Handing a role on is handing its permissions on: only ones the
-            // actor holds, however low the role sits.
-            if (action == UserAction::AddRole && !canGrant(actorPerms, role->permissions)) return refuse("CANNOT_GRANT");
-
-            // And what its overwrites allow in channels and categories, or,
-            // taken away, what they deny: each bounded by what the actor
-            // holds where it lands, as an overwrite set by hand would be.
-            // One's own roles included: dropping a role that keeps one out
-            // of a channel is letting oneself in.
-            if (!mayApplyOverwritesOf(ctx, actorId, roleId, action == UserAction::AddRole)) return refuse("CANNOT_GRANT");
+            if (const QString refusal = roleChangeRefusal(ctx, actorId, targetUserId, roleId, action == UserAction::AddRole);
+                !refusal.isEmpty())
+                return refuse(refusal.toLatin1().constData());
 
             const QString result = action == UserAction::AddRole ? ctx.roles.assign(targetUserId, roleId, checkedAt)
                                                                   : ctx.roles.unassign(targetUserId, roleId, checkedAt);
@@ -130,12 +124,62 @@ bool ModerationHandler::handleUserManagementAction(
             audited = audit::MemberDelete;
             break;
 
+        case UserAction::Timeout: {
+            // Nobody stops an administrator writing: they could lift it
+            // themselves, and the permission check never applies it to them.
+            if (ctx.roles.isOwner(targetUserId) || hasPermission(ctx.roles.serverPermissions(targetUserId), Administrator))
+                return refuse("CANNOT_TIME_OUT_ADMIN");
+            if (!target.isActive()) return refuse("USER_NOT_FOUND");
+
+            // value(), not []: on a QJsonObject that is not const, [] adds the key it looks for.
+            const QJsonValue secondsValue = obj.value("seconds");
+            const double seconds = secondsValue.toDouble(-1);
+            if (!secondsValue.isDouble() || seconds < kTimeoutMinSeconds || seconds > kTimeoutMaxSeconds
+                || seconds != std::floor(seconds))
+                return refuse("INVALID_DURATION");
+
+            // One line, nothing invisible: it is shown in the audit log.
+            const QJsonValue reasonValue = obj.value("reason");
+            if (!reasonValue.isUndefined() && !reasonValue.isString()) return refuse("INVALID_REASON");
+            const QString reason = cleanName(reasonValue.toString());
+            if (reason.size() > kTimeoutReasonMaxLength) return refuse("INVALID_REASON");
+
+            const qint64 until = QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(seconds) * 1000;
+            const QString result = ctx.roles.setTimeout(targetUserId, until, actorId);
+            if (!result.isEmpty()) return refuse(result.toLatin1().constData());
+
+            scheduleTimeoutEnd(ctx, targetUserId, until);
+            success = timeoutChanged = true;
+            audited = audit::MemberTimeout;
+            auditDetails["until"] = QString::number(until);
+            auditDetails["seconds"] = static_cast<int>(seconds);
+            if (!reason.isEmpty()) auditDetails["reason"] = reason;
+            break;
+        }
+
+        case UserAction::EndTimeout:
+            if (!ctx.roles.clearTimeout(targetUserId)) return refuse("NOT_TIMED_OUT");
+            ctx.services.scheduler.cancel(QStringLiteral("timeout:") + QString::number(targetUserId));
+            success = timeoutChanged = true;
+            audited = audit::MemberTimeoutEnd;
+            break;
+
         case UserAction::Unknown:
             break; // unreachable, filtered above
     }
 
     if (!success) return refuse("ACTION_FAILED");
     if (!audited.isEmpty()) recordAudit(ctx, actorId, audited, AuditTarget::User, targetUserId, auditDetails);
+
+    // What reflexes wait for: a role given or taken by a person, a member gone or back. A kick is not leaving.
+    if (ctx.reflexes) {
+        if (action == UserAction::AddRole || action == UserAction::RemoveRole)
+            ctx.reflexes->roleChanged(targetUserId, obj.value("roleId").toString().toULongLong(), action == UserAction::AddRole);
+        else if (action == UserAction::Ban || action == UserAction::Delete)
+            ctx.reflexes->memberLeft(targetUserId, target.username(), target.displayName(), true, action == UserAction::Ban);
+        else if (action == UserAction::Unban)
+            ctx.reflexes->memberUnbanned(targetUserId);
+    }
 
     // Every session, not the first one found: a user may be logged in more
     // than once, and a ban that leaves one of them authorised is not a ban.
@@ -149,6 +193,9 @@ bool ModerationHandler::handleUserManagementAction(
     res["action"] = actionStr;
     res["userId"] = targetUserIdStr;
     secureLayer->sendSecure(clientSocket, MAGIC_USER_MGMT_ACTION_RESPONSE, 0, res);
+
+    // Their client offers only what is left, and everyone's roster shows the badge.
+    if (timeoutChanged) announceTimeoutChange(ctx, targetUserId);
 
     if (rolesChanged) {
         syncRolesToLiveClients(ctx, targetUserId);

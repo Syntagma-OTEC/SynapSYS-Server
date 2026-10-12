@@ -86,6 +86,8 @@ namespace synapsys::model {
         inline const QString MemberOwner      = QStringLiteral("member.owner");
         inline const QString MemberForcePassword = QStringLiteral("member.force_password");
         inline const QString MemberRecover    = QStringLiteral("member.recover");
+        inline const QString MemberTimeout    = QStringLiteral("member.timeout");
+        inline const QString MemberTimeoutEnd = QStringLiteral("member.timeout_end");
         // Roles
         inline const QString RoleCreate  = QStringLiteral("role.create");
         inline const QString RoleUpdate  = QStringLiteral("role.update");
@@ -105,6 +107,9 @@ namespace synapsys::model {
         inline const QString ChannelRules    = QStringLiteral("channel.rules");
         inline const QString ChannelForum    = QStringLiteral("channel.forum");
         inline const QString ChannelList     = QStringLiteral("channel.list");
+        inline const QString ChannelSlowMode = QStringLiteral("channel.slowmode");
+        inline const QString ChannelLock     = QStringLiteral("channel.lock");
+        inline const QString ChannelUnlock   = QStringLiteral("channel.unlock");
         inline const QString ThreadRename    = QStringLiteral("thread.rename");
         inline const QString ThreadDelete    = QStringLiteral("thread.delete");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
@@ -114,6 +119,8 @@ namespace synapsys::model {
         // Invites
         inline const QString InviteCreate = QStringLiteral("invite.create");
         inline const QString InviteRevoke = QStringLiteral("invite.revoke");
+        inline const QString InvitePause  = QStringLiteral("invite.pause");
+        inline const QString InviteResume = QStringLiteral("invite.resume");
         // Messages
         inline const QString MessageDelete     = QStringLiteral("message.delete");
         inline const QString MessageBulkDelete = QStringLiteral("message.bulk_delete");
@@ -140,6 +147,25 @@ namespace synapsys::model {
         inline const QString ExpressionAdd     = QStringLiteral("expression.add");
         inline const QString ExpressionRename  = QStringLiteral("expression.rename");
         inline const QString ExpressionDelete  = QStringLiteral("expression.delete");
+        // Reflexes: changes to them, and what they do that is not already a member's action
+        inline const QString ReflexCreate    = QStringLiteral("reflex.create");
+        inline const QString ReflexUpdate    = QStringLiteral("reflex.update");
+        inline const QString ReflexDelete    = QStringLiteral("reflex.delete");
+        inline const QString ReflexEnable    = QStringLiteral("reflex.enable");
+        inline const QString ReflexDisable   = QStringLiteral("reflex.disable");
+        inline const QString ReflexPauseAll  = QStringLiteral("reflex.pause_all");
+        inline const QString ReflexResumeAll = QStringLiteral("reflex.resume_all");
+        inline const QString ReflexPaused    = QStringLiteral("reflex.paused");
+        inline const QString ReflexPost      = QStringLiteral("reflex.post");
+        inline const QString ReflexRestore   = QStringLiteral("reflex.restore");
+        inline const QString ReflexValueCreate = QStringLiteral("reflex.value_create");
+        inline const QString ReflexValueUpdate = QStringLiteral("reflex.value_update");
+        inline const QString ReflexValueDelete = QStringLiteral("reflex.value_delete");
+        inline const QString ReflexValueSet    = QStringLiteral("reflex.value_set");
+        inline const QString ReflexPress       = QStringLiteral("reflex.press");
+        inline const QString ReflexStopRun     = QStringLiteral("reflex.stop_run");
+        inline const QString ReflexRunAgain    = QStringLiteral("reflex.run_again");
+        inline const QString ReflexRunNow      = QStringLiteral("reflex.run_now");
     }
 
     /** @return Every action there is. */
@@ -148,17 +174,21 @@ namespace synapsys::model {
         static const QStringList all = {
             MemberRegister, MemberKick, MemberBan, MemberUnban, MemberDelete, MemberSelfDelete,
             MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword, MemberRecover,
+            MemberTimeout, MemberTimeoutEnd,
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
-            ChannelRules, ChannelForum, ChannelList, ThreadRename, ThreadDelete,
+            ChannelRules, ChannelForum, ChannelList, ChannelSlowMode, ChannelLock, ChannelUnlock, ThreadRename, ThreadDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
-            InviteCreate, InviteRevoke,
+            InviteCreate, InviteRevoke, InvitePause, InviteResume,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
             MessageReactionClear, MessageForumSolve, MessageForumTags, MessageItemEdit,
             EventEdit, EventDelete, EventPollClose, EventPollReplace,
             SettingsUpdate, SettingsTemplateImport,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
+            ReflexCreate, ReflexUpdate, ReflexDelete, ReflexEnable, ReflexDisable, ReflexPauseAll, ReflexResumeAll,
+            ReflexPaused, ReflexPost, ReflexRestore, ReflexValueCreate, ReflexValueUpdate, ReflexValueDelete, ReflexValueSet,
+            ReflexPress, ReflexStopRun, ReflexRunAgain, ReflexRunNow,
         };
         return all;
     }
@@ -168,7 +198,7 @@ namespace synapsys::model {
         static const QStringList groups = {
             QStringLiteral("members"), QStringLiteral("roles"), QStringLiteral("channels"),
             QStringLiteral("invites"), QStringLiteral("messages"), QStringLiteral("settings"),
-            QStringLiteral("expressions"),
+            QStringLiteral("expressions"), QStringLiteral("reflexes"),
         };
         return groups;
     }
@@ -188,6 +218,7 @@ namespace synapsys::model {
             { QStringLiteral("messages"), { QStringLiteral("message."), QStringLiteral("event.") } },
             { QStringLiteral("settings"), { QStringLiteral("settings.") } },
             { QStringLiteral("expressions"), { QStringLiteral("expression.") } },
+            { QStringLiteral("reflexes"), { QStringLiteral("reflex.") } },
         };
 
         QStringList out;

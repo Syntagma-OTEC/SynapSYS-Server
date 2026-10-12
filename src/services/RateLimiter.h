@@ -17,6 +17,7 @@
 #include <QDateTime>
 #include <QVector>
 #include <QPair>
+#include <QRandomGenerator>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -30,7 +31,8 @@ namespace synapsys::services {
          * @param maxAttempts   Failures allowed within windowSeconds before lockout.
          * @param windowSeconds Rolling window during which failures count toward the limit.
          * @param lockoutSeconds How long a key stays locked out once the limit is hit.
-         * @param maxEntries    Most keys tracked at once; past it the one that failed longest ago is forgotten.
+         * @param maxEntries    Most keys tracked at once; past it a spent key makes room, or the new
+         *                      key is counted with every other one that found none (see recordFailure()).
          */
         RateLimiter(int maxAttempts, int windowSeconds, int lockoutSeconds, int maxEntries)
             : maxAttempts_(maxAttempts), windowSeconds_(windowSeconds), lockoutSeconds_(lockoutSeconds),
@@ -79,7 +81,14 @@ namespace synapsys::services {
             prune(key);
 
             auto it = entries_.find(key);
-            if (it == entries_.end()) return true;
+            if (it == entries_.end()) {
+                // Not tracked while the table is full of keys that still
+                // count: it answers as the share of such keys it falls in does.
+                if (refilling_ || entries_.size() < maxEntries_) return true;
+                const auto shared = entries_.find(overflowKeyFor(key));
+                if (shared == entries_.end() || !lockedNow(*shared)) return true;
+                return makeRoomLocked();
+            }
 
             if (refilling_) {
                 refill(*it);
@@ -98,20 +107,19 @@ namespace synapsys::services {
             auto now = QDateTime::currentDateTimeUtc();
 
             // Keys are whatever peers send, names and addresses among them, so
-            // their number is the peers' to choose. Bounded here: the key that
-            // failed longest ago makes room, which is nearly always one whose
-            // window and lockout are long over.
-            auto it = entries_.find(key);
-            if (it == entries_.end()) {
-                while (entries_.size() >= maxEntries_ && !order_.empty())
-                    eraseLocked(entries_.find(order_.begin()->second));
-                it = entries_.insert(key, Entry{});
-            } else {
-                order_.erase(it->seq);
-            }
-            it->seq = nextSeq_++;
-            order_.emplace(it->seq, key);
+            // their number is the peers' to choose. Bounded here: a key whose
+            // window and lockout are over makes room. A lockout, or the memory
+            // of one, is never dropped for a newcomer: a flood of made-up
+            // names must not wipe the lock on a real one. With no room, the
+            // newcomer is counted with the others that found none and fall
+            // in the same of kOverflowBuckets shares: a flood locks out its
+            // own share of newcomers, never all of them.
+            auto it = trackLocked(key, false);
+            if (it == entries_.end()) it = trackLocked(overflowKeyFor(key), true);
 
+            // A shared count never escalates: it speaks for keys that are
+            // not one guesser's, and only while the table is full.
+            const bool shared = isOverflowKey(it.key());
             Entry& entry = *it;
 
             // A budget spends one request; a new key starts full.
@@ -134,11 +142,48 @@ namespace synapsys::services {
             entry.failureCount++;
 
             if (entry.failureCount >= maxAttempts_) {
-                const qint64 doubled = static_cast<qint64>(lockoutSeconds_) << std::min(entry.lockouts, 20);
+                const qint64 doubled = static_cast<qint64>(lockoutSeconds_) << (shared ? 0 : std::min(entry.lockouts, 20));
                 entry.lockedUntil = now.addSecs(std::min<qint64>(doubled, maxLockoutSeconds_));
-                ++entry.lockouts;
-                entry.lastLockout = now;
+                // Nor is one remembered: a spent share makes room like any key.
+                if (!shared) {
+                    ++entry.lockouts;
+                    entry.lastLockout = now;
+                }
             }
+        }
+
+        /**
+         * @brief Spends @p amount of a refilling budget at once, if it holds that much now.
+         *
+         * For budgets counted in something other than requests, such as
+         * characters written. Not for a failure counter.
+         *
+         * @param key Whose budget.
+         * @param amount How much; more than the whole budget never fits.
+         * @param retryAfterSeconds Set, when refused, to how long until it would fit.
+         * @return false, spending nothing, if it does not hold that much.
+         */
+        bool trySpend(const QString& key, double amount, int* retryAfterSeconds = nullptr) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!refilling_) return false;
+
+            auto it = trackLocked(key, false);
+            Entry& entry = *it;
+            if (!entry.refilled) {
+                entry.tokens = maxAttempts_;
+                entry.refilled = steadyMs();
+            }
+            refill(entry);
+
+            if (entry.tokens >= amount) {
+                entry.tokens -= amount;
+                return true;
+            }
+            if (retryAfterSeconds) {
+                const double wait = amount > maxAttempts_ ? windowSeconds_ : (amount - entry.tokens) / perSecond();
+                *retryAfterSeconds = std::max(1, static_cast<int>(std::ceil(wait)));
+            }
+            return false;
         }
 
         /** Clears any tracked failures for `key`, call on a successful attempt. */
@@ -160,6 +205,7 @@ namespace synapsys::services {
         int secondsUntilUnlocked(const QString& key) {
             std::lock_guard<std::mutex> lock(mutex_);
             auto it = entries_.find(key);
+            if (it == entries_.end() && !refilling_ && entries_.size() >= maxEntries_) it = entries_.find(overflowKeyFor(key));
             if (it == entries_.end()) return 0;
             if (refilling_) return secondsUntilNext(*it);
             if (!it->lockedUntil.isValid()) return 0;
@@ -237,6 +283,91 @@ namespace synapsys::services {
             return std::max(1, static_cast<int>(std::ceil((1.0 - entry.tokens) / perSecond())));
         }
 
+        /** @brief How many shares the keys that find no room are counted in. */
+        static constexpr uint kOverflowBuckets = 64;
+
+        /**
+         * @brief Where the failures of a key that found no room are counted, with its share of such keys.
+         *
+         * By a hash seeded per limiter at random, so nobody can aim their keys
+         * at the share a given name or address falls in. No peer can send it.
+         */
+        QString overflowKeyFor(const QString& key) const {
+            return QStringLiteral("\x01overflow:") + QString::number(qHash(key, overflowSeed_) % kOverflowBuckets);
+        }
+
+        /** @return Whether a key is one of the shared counts. */
+        static bool isOverflowKey(const QString& key) {
+            return key.startsWith(QLatin1Char('\x01'));
+        }
+
+        /** @brief How many of the oldest keys are looked at for one that may go, at most, per new key. */
+        static constexpr int kEvictionScan = 16;
+
+        /** @return Whether an entry is locked out now. Caller holds the lock. */
+        static bool lockedNow(const Entry& entry) {
+            return entry.lockedUntil.isValid() && QDateTime::currentDateTimeUtc() < entry.lockedUntil;
+        }
+
+        /** @return Whether an entry holds nothing worth keeping: window and lockout over, no lockout remembered. */
+        bool spentLocked(const Entry& entry, const QDateTime& now) const {
+            const bool lockExpired = !entry.lockedUntil.isValid() || now >= entry.lockedUntil;
+            const bool windowExpired = !entry.windowStart.isValid() || entry.windowStart.secsTo(now) > windowSeconds_;
+
+            // An escalating count is kept for a while after the lockout itself is over.
+            const bool remembered = maxLockoutSeconds_ > lockoutSeconds_ && entry.lockouts > 0
+                                    && entry.lastLockout.secsTo(now) < kForgetLockoutsAfterSeconds;
+            return lockExpired && windowExpired && !remembered;
+        }
+
+        /**
+         * @brief Frees a place for one more key, if one may be freed. Caller holds the lock.
+         *
+         * A budget gives up the key that spent longest ago, which is nearly
+         * always back to full. A failure counter gives up only a key that is
+         * spent (spentLocked()), among the few that failed longest ago, so
+         * the cost per new key stays constant.
+         *
+         * @return false if every key looked at still counts.
+         */
+        bool makeRoomLocked() {
+            if (refilling_) {
+                while (entries_.size() >= maxEntries_ && !order_.empty())
+                    eraseLocked(entries_.find(order_.begin()->second));
+                return true;
+            }
+
+            const auto now = QDateTime::currentDateTimeUtc();
+            int looked = 0;
+            for (auto o = order_.begin(); o != order_.end() && looked < kEvictionScan; ++o, ++looked) {
+                const auto it = entries_.find(o->second);
+                if (it != entries_.end() && spentLocked(*it, now)) {
+                    eraseLocked(it);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * @brief The entry for a key, moved to the young end of the age order; made if there is room.
+         * @param key The key.
+         * @param overCap Make it even past the cap (only for a shared count, so the cap grows by kOverflowBuckets at most).
+         * @return The entry, or end() if there was no room.
+         */
+        QHash<QString, Entry>::iterator trackLocked(const QString& key, bool overCap) {
+            auto it = entries_.find(key);
+            if (it == entries_.end()) {
+                if (!overCap && entries_.size() >= maxEntries_ && !makeRoomLocked()) return entries_.end();
+                it = entries_.insert(key, Entry{});
+            } else {
+                order_.erase(it->seq);
+            }
+            it->seq = nextSeq_++;
+            order_.emplace(it->seq, key);
+            return it;
+        }
+
         /**
          * @brief Forgets one entry and its place in the age order. Caller holds the lock.
          * @param it The entry, or end() for none.
@@ -266,17 +397,7 @@ namespace synapsys::services {
                 return;
             }
 
-            auto now = QDateTime::currentDateTimeUtc();
-            bool lockExpired = !it->lockedUntil.isValid() || now >= it->lockedUntil;
-            bool windowExpired = !it->windowStart.isValid() || it->windowStart.secsTo(now) > windowSeconds_;
-
-            // An escalating count is kept for a while after the lockout itself is over.
-            const bool remembered = maxLockoutSeconds_ > lockoutSeconds_ && it->lockouts > 0
-                                    && it->lastLockout.secsTo(now) < kForgetLockoutsAfterSeconds;
-
-            if (lockExpired && windowExpired && !remembered) {
-                eraseLocked(it);
-            }
+            if (spentLocked(*it, QDateTime::currentDateTimeUtc())) eraseLocked(it);
         }
 
         int maxAttempts_;
@@ -293,6 +414,9 @@ namespace synapsys::services {
         int maxLockoutSeconds_ = lockoutSeconds_;
 
         QHash<QString, Entry> entries_;
+
+        /** @brief Seeds overflowKeyFor(); see there. */
+        size_t overflowSeed_ = static_cast<size_t>(QRandomGenerator::system()->generate64());
 
         /** @brief Every tracked key by when it last failed, oldest first, so the oldest is found without a scan. */
         std::map<quint64, QString> order_;

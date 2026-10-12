@@ -150,7 +150,8 @@ namespace synapsys::controller {
      *
      * The entries leave ServerState::clients under the lock first, so
      * requireLogin fails for those sockets before any of them is told; then
-     * each is sent @p reasonCode on MAGIC_ERROR and shut down. A ban, a
+     * each is sent @p reasonCode on MAGIC_ERROR and shut down once it has
+     * left (OutboundQueue::endAfterFlush()), without waiting here. A ban, a
      * deletion and a password reset all need every session gone, not the
      * first one found.
      *
@@ -423,6 +424,27 @@ namespace synapsys::controller {
     bool mayApplyOverwritesOf(ServerContext& ctx, uint64_t actorId, quint64 roleId, bool giving);
 
     /**
+     * @brief Whether one account may give a role to another, or take it away, as the Members page does it.
+     *
+     * The one set of rules for every way a role changes hands: a person on
+     * the Members page, and a reflex acting with its saver's permissions.
+     * The actor needs Manage Roles, must outrank the member unless it is
+     * themselves, must be above the role, may hand on only permissions they
+     * hold, and only overwrites they could set by hand.
+     *
+     * @param ctx The server.
+     * @param actorId Who gives or takes it.
+     * @param targetId Whose role it is.
+     * @param roleId The role.
+     * @param giving true to give it, false to take it away.
+     * @param lockedIn Set to the channel when CANNOT_GRANT is only for a lock that leaves it open to the role and
+     *                 keeps the actor out: it lifts by itself, so a reflex fails that run rather than pausing. May be null.
+     * @return Empty when it may; else the refusal: FORBIDDEN, INSUFFICIENT_RANK, ROLE_NOT_FOUND, BUILTIN or CANNOT_GRANT.
+     */
+    QString roleChangeRefusal(ServerContext& ctx, uint64_t actorId, uint64_t targetId, quint64 roleId, bool giving,
+                              uint64_t* lockedIn = nullptr);
+
+    /**
      * @brief Whether a moderator may act on something by its author.
      *
      * Their own always. Someone else's only when they outrank its author,
@@ -438,6 +460,71 @@ namespace synapsys::controller {
      * a reader could no longer be told whether its channel is one they see.
      */
     uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId);
+
+    // --- Time-outs, locks, slow mode and the invite pause ---------------------
+
+    /**
+     * @brief Why someone may not add to a channel now, though they may see it.
+     *
+     * Most writes need a bit a time-out or a lock takes away, and are refused
+     * by the permission check. This is for what only needs ViewChannel and
+     * still reaches others: reactions, retagging or renaming one's own post or
+     * thread.
+     *
+     * @return "TIMED_OUT", "CHANNEL_LOCKED", or empty when nothing stands in the way.
+     */
+    QString interactionRefusal(ServerContext& ctx, uint64_t userId, const QString& channelId);
+
+    /** @return "TIMED_OUT" while the account is timed out, else empty. For what is not in a channel. */
+    QString timeoutRefusal(ServerContext& ctx, uint64_t userId);
+
+    /**
+     * @brief Takes someone's turn to write under a channel's slow mode.
+     *
+     * A thread writes under its channel's. Manage Messages and Manage Channels
+     * there are not slowed. Call it once everything else about the write has
+     * passed: the turn is used up.
+     *
+     * @param perms Their permissions in the channel, as checked.
+     * @return 0 if they may write now, else the seconds left to wait.
+     */
+    int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms);
+
+    /**
+     * @brief Sends one frame to every session of an account.
+     * @return How many sessions it went to; 0 when the account is not connected.
+     */
+    int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body);
+
+    /** @brief Tells the clients a time-out began, changed or ended: the account's tree, and everyone's roster. */
+    void announceTimeoutChange(ServerContext& ctx, uint64_t userId);
+
+    /** @brief Ends a time-out at its time, if it is still the same one then. */
+    void scheduleTimeoutEnd(ServerContext& ctx, uint64_t userId, qint64 untilMs);
+
+    /** @brief Lifts a channel's lock at its time, if it is still the same one then. */
+    void scheduleLockEnd(ServerContext& ctx, uint64_t channelId, qint64 untilMs);
+
+    /** @brief Ends the invite pause at its time, if it is still the same one then. */
+    void scheduleInvitePauseEnd(ServerContext& ctx, qint64 untilMs);
+
+    /** @brief Sends the invite pause to everyone who may see the Invites page: Create Invites or Ban Members. */
+    void broadcastInvitePause(ServerContext& ctx);
+
+    /**
+     * @brief At start: a timer for every time-out, lock and pause in force, the slow-mode sweep,
+     *        and the hourly retention sweep (audit log, resume chains, released usernames, invite codes).
+     */
+    void scheduleModerationTimers(ServerContext& ctx);
+
+    /** @brief At shutdown, once the Scheduler is stopped: no retention sweep starts, and one under way is waited for. */
+    void stopRetentionSweeps();
+
+    /**
+     * @brief Removes audit log entries older than AUDIT_LOG_DAYS.
+     * @return How many went.
+     */
+    int pruneAuditLog(ServerContext& ctx);
 
     /**
      * @return What deleting someone else's message of @p kind takes: an announcement's,

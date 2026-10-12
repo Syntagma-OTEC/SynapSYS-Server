@@ -16,6 +16,7 @@
 #include <optional>
 
 #include <QSqlDatabase>
+#include <exception>
 #include <stdexcept>
 #include <QSqlQuery>
 #include <QSqlError>
@@ -91,11 +92,19 @@ namespace synapsys::services {
         class ConnectionGuard {
         public:
             ConnectionGuard(UserDatabase* pool, QSqlDatabase* conn)
-                : pool_(pool), conn_(conn) {}
+                : pool_(pool), conn_(conn), unwinding_(std::uncaught_exceptions()) {}
 
             ~ConnectionGuard() {
-                if (pool_ && conn_)
-                    pool_->release(conn_);
+                if (!pool_ || !conn_) return;
+
+                // Given back while an exception unwinds past it, the
+                // connection may still be inside a transaction its holder
+                // never ended: rolled back here, or the next borrower would
+                // write into it (and wait on its row locks) unknowingly. A
+                // rollback with none open does nothing.
+                if (std::uncaught_exceptions() > unwinding_)
+                    conn_->rollback();
+                pool_->release(conn_);
             }
 
             // Non-copyable
@@ -104,7 +113,7 @@ namespace synapsys::services {
 
             // Movable
             ConnectionGuard(ConnectionGuard&& o) noexcept
-                : pool_(o.pool_), conn_(o.conn_) {
+                : pool_(o.pool_), conn_(o.conn_), unwinding_(o.unwinding_) {
                 o.pool_ = nullptr;
                 o.conn_ = nullptr;
             }
@@ -124,6 +133,7 @@ namespace synapsys::services {
         private:
             UserDatabase* pool_ = nullptr;
             QSqlDatabase* conn_ = nullptr;
+            int unwinding_ = 0;   ///< Exceptions in flight when it was taken.
         };
 
         /**
@@ -209,13 +219,21 @@ namespace synapsys::services {
         /** @brief The member-card fields an update may carry; see services::ProfileExtras. */
         using ProfileExtras = synapsys::services::ProfileExtras;
 
+        /**
+         * @brief Changes an account's name, password, picture or card fields in one transaction.
+         *
+         * A password change is written only while @p checkedHash is still the
+         * stored hash: the caller checks the current password against it
+         * first, outside any transaction, so no row lock or pooled connection
+         * ever waits on password hashing.
+         * @param checkedHash The stored hash the current password was checked against (password changes only).
+         */
         UpdateResult updateUser(
             uint64_t userId,
-            const std::string& oldPassword,
+            const std::string& checkedHash,
             const std::string& newUsername,
             const std::string& newPassword,
             const std::string& newProfilePic,
-            bool skipPasswordVerification = false,
             const ProfileExtras& extras = ProfileExtras()
         );
 
@@ -254,6 +272,18 @@ namespace synapsys::services {
          * @return hash -> base64 image, for those found.
          */
         QHash<QString, QString> getAvatarsByHash(const QSet<QString>& hashes);
+
+        /**
+         * @brief Seals words kept outside the user tables with the same data key, such as a reflex's.
+         * @param plain The words; empty seals to empty.
+         * @param column What they are, bound into the seal.
+         * @param rowId Whose they are, bound into the seal.
+         * @return base64 of nonce and ciphertext.
+         */
+        QString sealField(const QString& plain, const char* column, quint64 rowId) const;
+
+        /** @return Words sealed by sealField(); nullopt if they do not open under these. */
+        std::optional<QString> openField(const QString& sealed, const char* column, quint64 rowId) const;
 
 
         /**
@@ -631,6 +661,14 @@ namespace synapsys::services {
          */
         bool storeServerSetting(const QString& name, const QString& value);
 
+        /**
+         * @brief Keeps a server setting only if it has none yet, never overwriting one that is there.
+         * @param name The setting.
+         * @param value Its value.
+         * @return true if this call stored it; false if one was there already, or on a write error.
+         */
+        bool addServerSetting(const QString& name, const QString& value);
+
         /** @brief What writing an emoji or sticker came to. */
         enum class ExpressionWrite { Done, NameTaken, NotFound, Failed };
 
@@ -822,13 +860,25 @@ namespace synapsys::services {
          */
         int pruneAuditLog(uint64_t beforeId);
 
+        /** @brief How long a username given up by a rename or a deletion stays out of everyone else's reach. */
+        static constexpr int kReleasedUsernameDays = 30;
+
         /**
          * @brief Whether a username would pass for one already taken.
          * @param username The name wanted, valid by policy.
          * @param exceptUserId An account whose own name does not count, for a rename; 0 for none.
-         * @return true if another account's name has the same skeleton (utils::usernameSkeleton()).
+         * @return true if another account's name has the same skeleton (utils::usernameSkeleton()),
+         *         or one with it was given up by any other account in the last kReleasedUsernameDays.
          */
         bool usernameLooksTaken(const QString& username, uint64_t exceptUserId);
+
+        /**
+         * @brief Removes what is kept only for a while and whose time has passed.
+         *
+         * Resume chains unused or too old, and usernames held back past
+         * kReleasedUsernameDays. At startup and hourly.
+         */
+        void sweepExpired();
 
         /**
          * @brief Whether a display name would pass for another account's username.
@@ -887,6 +937,17 @@ namespace synapsys::services {
          * @return 64 hex characters.
          */
         QString skeletonIndex(const QString& username) const;
+
+        /**
+         * @brief Holds back a name an account gave up, and lets go of one it took back.
+         * @param db A connection inside the rename's transaction.
+         * @param releasedSkeleton The skeleton index of the name given up.
+         * @param takenSkeleton The skeleton index of the name taken.
+         * @param userId The account.
+         * @return false on error.
+         */
+        bool reserveReleasedUsername(QSqlDatabase& db, const QString& releasedSkeleton, const QString& takenSkeleton,
+                                     uint64_t userId);
 
         /**
          * @brief Opens a sealed column of the row @p query is on.
@@ -975,10 +1036,32 @@ namespace synapsys::services {
         /** @brief Moved on by every change, so a read that raced one is not kept. */
         uint64_t membersGeneration_ = 0;
 
+        /**
+         * @brief The look-alike keys (utils::lookAlikeKey()) of every account's username and display name.
+         *
+         * Kept with members_, under membersMutex_, so a name checked against
+         * every account is one lookup, not a key worked out per account.
+         */
+        struct LookKeys { QString username; QString displayName; };
+        QHash<uint64_t, LookKeys> lookKeysOf_;
+        QHash<QString, QSet<uint64_t>> byUsernameLook_;
+        QHash<QString, QSet<uint64_t>> byDisplayLook_;
+
+        /** @brief Files an account's keys, or takes them out (@p user nullptr). Call with membersMutex_ held. */
+        void indexLookKeysLocked(uint64_t userId, const User* user);
+
+        /**
+         * @brief Whether an account other than @p exceptUserId has a name with this look-alike key.
+         * @param key The key.
+         * @param usernames Count usernames.
+         * @param displayNames Count display names.
+         */
+        bool lookAlikeTaken(const QString& key, uint64_t exceptUserId, bool usernames, bool displayNames);
+
         std::mutex membersMutex_;
 
         /**
-         * @brief Ends the chains past their time, at startup.
+         * @brief Ends the chains past their time, at startup and from sweepExpired().
          * @param db The connection the migrations ran on.
          */
         void purgeExpiredResumeChains(QSqlDatabase& db);

@@ -6,6 +6,7 @@
 #include <bsoncxx/builder/stream/document.hpp>
 #include <bsoncxx/types.hpp>
 #include <mongocxx/client.hpp>
+#include <mongocxx/options/count.hpp>
 #include <mongocxx/options/find.hpp>
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/options/find_one_and_update.hpp>
@@ -81,6 +82,20 @@ namespace {
         return make_document(kvp("_id", asB64(id)));
     }
 
+    /**
+     * @brief What a soft delete takes off a message besides its content.
+     *
+     * A tombstone keeps who wrote it, where and when, and nothing else: not
+     * who pinned or reacted, whom it mentioned, that or when it was edited,
+     * what kind of item it was, nor a reflex's run (who invoked it and with
+     * what options).
+     */
+    bsoncxx::document::value tombstoneUnset() {
+        return make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", ""), kvp("invocation", ""),
+                             kvp("mentionRoles", ""), kvp("mentionEveryone", ""), kvp("edited", ""), kvp("editedAt", ""),
+                             kvp("kind", ""), kvp("target", ""), kvp("reflex", ""));
+    }
+
     bool parseId(const QString& s, int64_t& out) {
         bool ok = false;
         out = s.toLongLong(&ok);
@@ -148,6 +163,16 @@ namespace {
             msg.setKind(kind, getStr(doc, "target"));
         if (const uint64_t thread = getU64(doc, "threadId"); thread != 0)
             msg.setThreadId(QString::number(thread));
+
+        // A reflex's post keeps only which reflex: its name and picture are filled in as it is sent.
+        if (const uint64_t reflex = getU64(doc, "reflex"); reflex != 0 && msg.userId() == Message::kReflexAuthorId) {
+            msg.setReflex(QString::number(reflex), QString(), QString());
+            if (auto e = doc["invocation"]; e && e.type() == bsoncxx::type::k_document) {
+                const auto inv = e.get_document().view();
+                if (const uint64_t invoker = getU64(inv, "user"); invoker != 0)
+                    msg.setInvocation(invoker, getStr(inv, "kind"), getStr(inv, "name"), getStr(inv, "args"));
+            }
+        }
 
         if (auto e = doc["reactions"]; e && e.type() == bsoncxx::type::k_array) {
             QVector<synapsys::model::Reaction> reactions;
@@ -277,7 +302,11 @@ MessageDatabase::MessageDatabase() {
 
     mongoInstance();
 
-    dbName_   = dotenv::config.get<std::string>("MSG_DB_NAME", "nervchat");
+    // Named, never guessed: a server that came up on a database of a default name would look as if everything
+    // it held were gone.
+    dbName_   = dotenv::config.get<std::string>("MSG_DB_NAME", "");
+    if (dbName_.empty())
+        throw std::runtime_error("MessageDatabase: MSG_DB_NAME must be set in .env to the MongoDB database the server uses");
     collName_ = dotenv::config.get<std::string>("MSG_DB_COLL", "messages");
 
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
@@ -366,6 +395,66 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 void MessageDatabase::ensureIndexes() {
+    // What reflexes keep beside themselves, by whose and newest first: a history, versions, a value's entries.
+    for (const char* name : { "reflex_runs", "reflex_versions", "reflex_value_entries", "reflex_posts", "reflex_undo", "reflex_post_defs" }) {
+        try {
+            withCollection(*pool_, dbName(), name, [&](auto coll) {
+                mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+                opts.name("by_owner");
+SYNAPSYS_MONGO_OPTIONS_END
+                coll.create_index(make_document(kvp("owner", 1), kvp("at", -1)).view(), opts);
+            });
+        } catch (const std::exception& e) {
+            qWarning() << "Could not create the index of" << name << "by owner:" << e.what();
+        }
+    }
+
+    // The runs, waits and posts that name an account, by its keyed tag: an account that leaves no trace is found at once.
+    for (const char* name : { "reflex_runs", "reflex_runs_waiting", "reflex_posts" }) {
+        try {
+            withCollection(*pool_, dbName(), name, [&](auto coll) {
+                mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+                opts.name("by_people");
+                opts.sparse(true);
+SYNAPSYS_MONGO_OPTIONS_END
+                coll.create_index(make_document(kvp("people", 1)).view(), opts);
+            });
+        } catch (const std::exception& e) {
+            qWarning() << "Could not create the index of" << name << "by people:" << e.what();
+        }
+    }
+
+    // A role given for a while, by member and role: giving it again replaces the one kept.
+    try {
+        withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+            mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.name("by_user_role");
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("user", 1), kvp("role", 1)).view(), opts);
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the index of reflex_waits by member:" << e.what();
+    }
+
+    // Who pinned a message and who used the command a reflex answered: found, not scanned for, when an account goes.
+    for (const char* field : { "pinnedBy", "invocation.user" }) {
+        try {
+            withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+                mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+                opts.name(std::string("by_") + field);
+                opts.sparse(true);
+SYNAPSYS_MONGO_OPTIONS_END
+                coll.create_index(make_document(kvp(std::string(field), 1)).view(), opts);
+            });
+        } catch (const std::exception& e) {
+            qWarning() << "Could not create the index of messages by" << field << ":" << e.what();
+        }
+    }
+
     // A channel's messages, newest first: every page of history, in either
     // direction, its newest message, and a thread's messages.
     try {
@@ -628,6 +717,13 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
             doc.append(kvp("kind", message.kind().toStdString()));
             doc.append(kvp("target", message.target().toStdString()));
         }
+        if (const uint64_t reflex = message.reflexId().toULongLong(); reflex != 0)
+            doc.append(kvp("reflex", asB64(reflex)));
+        if (message.invokerId() != 0)
+            doc.append(kvp("invocation", make_document(kvp("user", asB64(message.invokerId())),
+                                                       kvp("kind", message.invocationKind().toStdString()),
+                                                       kvp("name", message.invocationName().toStdString()),
+                                                       kvp("args", message.invocationArgs().toStdString()))));
 
         coll.insert_one(doc.view());
     });
@@ -655,6 +751,14 @@ uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
         auto filter = make_document(kvp("_id", asB64(msgId)));
         auto result = coll.find_one(filter.view());
         return result ? getU64(result->view(), "user_id") : 0;
+    });
+}
+
+std::optional<Message> MessageDatabase::messageById(uint64_t id) {
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> std::optional<Message> {
+        const auto doc = coll.find_one(make_document(kvp("_id", asB64(id)), kvp("deleted", false)).view());
+        if (!doc) return std::nullopt;
+        return messageFromDoc(doc->view());
     });
 }
 
@@ -709,6 +813,7 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
     // Where it was and whether it counted, read in the same step that removes it.
     std::string channel;
     bool counted = false;
+    bool reflexPost = false;
 
     const bool deleted = withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         // Not one already withdrawn: deleting twice changes nothing.
@@ -733,7 +838,7 @@ SYNAPSYS_MONGO_OPTIONS_END
                     kvp("deleted", true),
                     kvp("content", std::string{})
                 )),
-                kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", "")))
+                kvp("$unset", tombstoneUnset())
             );
             mongocxx::options::find_one_and_update opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -745,10 +850,13 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         channel = getStr(was->view(), "channelId").toStdString();
         counted = getStr(was->view(), "kind") != QLatin1String("pin");
+        reflexPost = getStr(was->view(), "kind") == QLatin1String("rcard");
         return true;
     });
 
     if (deleted) {
+        // A reflex's post takes what its buttons would run with it.
+        if (reflexPost) removeReflexRow(ReflexRows::Posts, static_cast<uint64_t>(msgId));
         search_->remove(static_cast<uint64_t>(msgId));
         if (counted && !channel.empty()) adjustThreadCounts({ { channel, -1 } });
         // A withdrawn message stays, and so does the channel's newest.
@@ -758,7 +866,8 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata,
-                                                          bool hardDelete, uint64_t anonymousId) {
+                                                          bool hardDelete, uint64_t anonymousId,
+                                                          const std::vector<uint64_t>& keep) {
     AuthorPurge purge;
     if (userId == 0 || (!removeMessages && !removeMetadata)) return purge;
 
@@ -767,6 +876,18 @@ MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool 
 
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         const auto byAuthor = make_document(kvp("user_id", asB64(userId)));
+
+        // What others' replies hang from stays, as a message of a removed
+        // author does: no longer theirs, and out of everything below.
+        // (The search index learns the new author for all of them: the ones
+        // that go are taken out of it below.)
+        if (!keep.empty()) {
+            bsoncxx::builder::basic::array kept;
+            for (uint64_t id : keep) kept.append(asB64(id));
+            coll.update_many(make_document(kvp("_id", make_document(kvp("$in", kept))), kvp("user_id", asB64(userId))).view(),
+                             make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view());
+            search_->reassignAuthor(userId, anonymousId);
+        }
 
         // Read first, to know which messages and channels are affected.
         mongocxx::options::find opts{};
@@ -788,7 +909,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             coll.update_many(
                 make_document(kvp("user_id", asB64(userId)), kvp("deleted", false)).view(),
                 make_document(kvp("$set", make_document(kvp("deleted", true), kvp("content", std::string{}))),
-                              kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", ""))))
+                              kvp("$unset", tombstoneUnset()))
                     .view());
         } else {
             // Kept, but no longer anybody's. Earlier tombstones say nothing
@@ -804,6 +925,22 @@ SYNAPSYS_MONGO_OPTIONS_END
         adjustThreadCounts(leaving);
     } else {
         search_->reassignAuthor(userId, anonymousId);
+    }
+
+    // A forum post that stays names its author on its record too: no longer
+    // them, as on its message. Kept on purpose, or all of theirs when their
+    // messages stay. (A media item is its message alone.)
+    if (!keep.empty() || !removeMessages) {
+        withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+            bsoncxx::builder::basic::document filter;
+            filter.append(kvp("authorId", asB64(userId)));
+            if (removeMessages) {
+                bsoncxx::builder::basic::array kept;
+                for (uint64_t id : keep) kept.append(asB64(id));
+                filter.append(kvp("_id", make_document(kvp("$in", kept))));
+            }
+            coll.update_many(filter.view(), make_document(kvp("$set", make_document(kvp("authorId", asB64(anonymousId))))).view());
+        });
     }
 
     // Whatever went, from wherever: rare enough to read every channel again.
@@ -944,6 +1081,10 @@ SYNAPSYS_MONGO_OPTIONS_END
         auto result = coll.find_one(filter.view(), opts);
         return result ? getIdStr(result->view()) : QString();
     });
+
+    // Only a channel id as the server writes it is kept: any other spelling
+    // of the same number would be a new key each time, and the map grows.
+    if (QString::number(channelIdStr.toULongLong()) != channelIdStr) return read;
 
     // Kept only if nothing was written to the channel meanwhile: otherwise
     // what was read may already be behind.
@@ -1358,6 +1499,69 @@ SYNAPSYS_MONGO_OPTIONS_END
     return removed;
 }
 
+bool MessageDatabase::othersWroteIn(const std::vector<uint64_t>& channelIds, uint64_t author) {
+    if (channelIds.empty()) return false;
+
+    return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        // channelId is stored as text on messages.
+        bsoncxx::builder::basic::array ids;
+        for (uint64_t id : channelIds) ids.append(std::to_string(id));
+
+        bsoncxx::builder::basic::array notOthers;
+        notOthers.append(asB64(author));
+        notOthers.append(asB64(Message::kReflexAuthorId));
+
+        mongocxx::options::count opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.limit(1);
+SYNAPSYS_MONGO_OPTIONS_END
+        return coll.count_documents(make_document(
+            kvp("channelId", make_document(kvp("$in", ids))),
+            kvp("user_id", make_document(kvp("$nin", notOthers))),
+            kvp("deleted", make_document(kvp("$ne", true))),
+            kvp("kind", make_document(kvp("$ne", "pin")))).view(), opts) > 0;
+    });
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> MessageDatabase::containersBy(uint64_t userId) {
+    std::vector<std::pair<uint64_t, uint64_t>> found;
+    if (userId == 0) return found;
+
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        bsoncxx::builder::basic::array kinds;
+        kinds.append(model::forum::kForum.toStdString());
+        kinds.append(model::media::kMedia.toStdString());
+
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto filter = make_document(kvp("user_id", asB64(userId)), kvp("kind", make_document(kvp("$in", kinds))),
+                                          kvp("deleted", make_document(kvp("$ne", true))));
+        for (const auto& doc : coll.find(filter.view(), opts))
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
+                found.emplace_back(static_cast<uint64_t>(e.get_int64().value), getStr(doc, "channelId").toULongLong());
+    });
+    return found;
+}
+
+std::vector<uint64_t> MessageDatabase::authorsIn(uint64_t channelId) {
+    std::vector<uint64_t> authors;
+    if (channelId == 0) return authors;
+
+    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        const auto filter = make_document(kvp("channelId", std::to_string(channelId)),
+                                          kvp("deleted", make_document(kvp("$ne", true))));
+        for (const auto& doc : coll.distinct("user_id", filter.view())) {
+            const auto values = doc["values"];
+            if (!values || values.type() != bsoncxx::type::k_array) continue;
+            for (const auto& v : values.get_array().value)
+                if (v.type() == bsoncxx::type::k_int64) authors.push_back(static_cast<uint64_t>(v.get_int64().value));
+        }
+    });
+    return authors;
+}
+
 QJsonArray MessageDatabase::getChannelStructure() {
     return withDb(*pool_, dbName(), [&](auto db) {
         QJsonArray catArray;
@@ -1703,7 +1907,10 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsByIds(uint64_t chan
     });
 }
 
-std::vector<synapsys::model::Thread> MessageDatabase::threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom) {
+std::vector<synapsys::model::Thread> MessageDatabase::threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom,
+                                                                     const std::vector<uint64_t>& onlyIn) {
+    if (onlyIn.empty()) return {};
+
     return withDb(*pool_, dbName(), [&](auto db) {
         const QDateTime since = QDateTime::currentDateTimeUtc().addSecs(-model::kThreadActiveSeconds);
         bsoncxx::builder::basic::array either;
@@ -1720,8 +1927,13 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(static_cast<int64_t>(model::kMaxShownThreads));
 SYNAPSYS_MONGO_OPTIONS_END
 
+        // Only where they look: threads in channels hidden from them would
+        // otherwise fill the cap and push their own out.
+        bsoncxx::builder::basic::array within;
+        for (uint64_t channel : onlyIn) within.append(asB64(channel));
+
         std::vector<model::Thread> out;
-        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart))));
+        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))));
         for (const auto& doc : db["threads"].find(filter.view(), opts)) {
             out.push_back(threadFromDoc(doc));
         }
@@ -1730,7 +1942,10 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 std::vector<synapsys::model::Thread> MessageDatabase::threadsShownToAny(const std::vector<uint64_t>& userIds,
-                                                                        const std::vector<uint64_t>& apartFrom) {
+                                                                        const std::vector<uint64_t>& apartFrom,
+                                                                        const std::vector<uint64_t>& onlyIn) {
+    if (onlyIn.empty()) return {};
+
     return withDb(*pool_, dbName(), [&](auto db) {
         const QDateTime since = QDateTime::currentDateTimeUtc().addSecs(-model::kThreadActiveSeconds);
 
@@ -1752,8 +1967,12 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(static_cast<int64_t>(kMaxThreadsRead));
 SYNAPSYS_MONGO_OPTIONS_END
 
+        // Only where one of them looks, as threadsShownTo() reads for one.
+        bsoncxx::builder::basic::array within;
+        for (uint64_t channel : onlyIn) within.append(asB64(channel));
+
         std::vector<model::Thread> out;
-        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart))));
+        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))));
         for (const auto& doc : db["threads"].find(filter.view(), opts)) out.push_back(threadFromDoc(doc));
 
         if (out.size() >= static_cast<size_t>(kMaxThreadsRead))
@@ -2643,6 +2862,19 @@ void MessageDatabase::removeDocPages(const std::vector<uint64_t>& ids) {
     });
 }
 
+bool MessageDatabase::docsEditedByOthers(const std::vector<uint64_t>& ids, uint64_t by) {
+    if (ids.empty()) return false;
+
+    return withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) {
+        mongocxx::options::count opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.limit(1);
+SYNAPSYS_MONGO_OPTIONS_END
+        return coll.count_documents(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids)))),
+                                                  kvp("editedBy", make_document(kvp("$ne", asB64(by))))).view(), opts) > 0;
+    });
+}
+
 std::vector<uint64_t> MessageDatabase::removeDocs(const std::vector<uint64_t>& channelIds) {
     std::vector<uint64_t> pages;
     if (channelIds.empty()) return pages;
@@ -2725,6 +2957,10 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
     withDb(*pool_, dbName(), [&](auto db) {
         const auto pinned = renamed("pinnedBy");
         db[collName()].update_many(pinned.first.view(), pinned.second.view());
+
+        // Who used the command a reflex answered.
+        const auto invoked = renamed("invocation.user");
+        db[collName()].update_many(invoked.first.view(), invoked.second.view());
 
         const auto started = renamed("createdBy");
         db["threads"].update_many(started.first.view(), started.second.view());
@@ -3530,4 +3766,335 @@ void MessageDatabase::anonymizeScheduling(uint64_t userId, uint64_t anonymousId,
         db["sched_polls"].update_many(make_document(kvp("createdBy", asB64(userId))).view(),
                                       make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
     });
+}
+
+// --- Reflexes ---
+
+std::vector<MessageDatabase::ReflexRecord> MessageDatabase::reflexes() {
+    return withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
+        std::vector<ReflexRecord> out;
+        for (const auto& v : coll.find({})) {
+            ReflexRecord r;
+            r.id = getU64(v, "_id");
+            if (r.id == 0) continue;
+            r.sealed = getStr(v, "sealed");
+            r.enabled = getBool(v, "enabled");
+            r.deleted = getBool(v, "deleted");
+            r.persona = getStr(v, "persona");
+            r.picture = getStr(v, "picture");
+            r.saver = getU64(v, "saver");
+            r.createdMs = getI64(v, "createdMs");
+            r.updatedMs = getI64(v, "updatedMs");
+            r.pausedUntil = v["pausedUntil"] ? getI64(v, "pausedUntil") : -1;
+            r.pauseReason = getStr(v, "pauseReason");
+            r.pauseArgs = getJsonObject(v, "pauseArgs");
+            r.lastRunMs = getI64(v, "lastRunMs");
+            r.runs = getJsonArray(v, "runs");
+            out.push_back(std::move(r));
+        }
+        return out;
+    });
+}
+
+void MessageDatabase::saveReflex(const ReflexRecord& r) {
+    withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
+        mongocxx::options::update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
+            kvp("sealed", r.sealed.toStdString()), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
+            kvp("persona", r.persona.toStdString()), kvp("picture", r.picture.toStdString()),
+            kvp("saver", asB64(r.saver)), kvp("createdMs", asI64(r.createdMs)), kvp("updatedMs", asI64(r.updatedMs)),
+            kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", r.pauseReason.toStdString()),
+            kvp("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact).toStdString()),
+            kvp("lastRunMs", asI64(r.lastRunMs)),
+            kvp("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact).toStdString())))).view(), opts);
+    });
+}
+
+std::vector<MessageDatabase::ReflexWait> MessageDatabase::reflexWaits() {
+    return withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+        std::vector<ReflexWait> out;
+        for (const auto& v : coll.find({})) {
+            ReflexWait w{ getU64(v, "_id"), getU64(v, "reflex"), getU64(v, "user"), getU64(v, "role"), getI64(v, "due") };
+            if (w.id != 0 && w.userId != 0 && w.roleId != 0) out.push_back(w);
+        }
+        return out;
+    });
+}
+
+void MessageDatabase::addReflexWait(const ReflexWait& w) {
+    withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+        // One per member and role: giving it again for a while starts the time over.
+        coll.delete_many(make_document(kvp("user", asB64(w.userId)), kvp("role", asB64(w.roleId))).view());
+        coll.insert_one(make_document(kvp("_id", asB64(w.id)), kvp("reflex", asB64(w.reflex)), kvp("user", asB64(w.userId)),
+                                      kvp("role", asB64(w.roleId)), kvp("due", asI64(w.dueMs))).view());
+    });
+}
+
+void MessageDatabase::removeReflexWait(uint64_t id) {
+    withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+        coll.delete_one(idFilter(id).view());
+    });
+}
+
+void MessageDatabase::saveReflexState(const ReflexRecord& r) {
+    // What a run or a pause changes; the definition, persona and picture are written only by a save.
+    withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
+        coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
+            kvp("enabled", r.enabled), kvp("deleted", r.deleted), kvp("saver", asB64(r.saver)),
+            kvp("updatedMs", asI64(r.updatedMs)), kvp("pausedUntil", asI64(r.pausedUntil)),
+            kvp("pauseReason", r.pauseReason.toStdString()),
+            kvp("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact).toStdString()),
+            kvp("lastRunMs", asI64(r.lastRunMs)),
+            kvp("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact).toStdString())))).view());
+    });
+}
+
+namespace {
+    const char* reflexRowsCollection(MessageDatabase::ReflexRows where) {
+        switch (where) {
+            case MessageDatabase::ReflexRows::Runs:         return "reflex_runs";
+            case MessageDatabase::ReflexRows::Versions:     return "reflex_versions";
+            case MessageDatabase::ReflexRows::Waiting:      return "reflex_runs_waiting";
+            case MessageDatabase::ReflexRows::Values:       return "reflex_values";
+            case MessageDatabase::ReflexRows::ValueEntries: return "reflex_value_entries";
+            case MessageDatabase::ReflexRows::Posts:        return "reflex_posts";
+            case MessageDatabase::ReflexRows::Undo:         return "reflex_undo";
+            case MessageDatabase::ReflexRows::PostDefs:     return "reflex_post_defs";
+        }
+        return "reflex_runs";
+    }
+
+    /** @return Whether rows of a collection name accounts by their tags. */
+    bool namesPeople(MessageDatabase::ReflexRows where) {
+        return where == MessageDatabase::ReflexRows::Runs || where == MessageDatabase::ReflexRows::Waiting
+            || where == MessageDatabase::ReflexRows::Posts;
+    }
+
+    /** @return A row as kept, with what a run, a wait or a post keeps beside its data. */
+    MessageDatabase::ReflexRow reflexRowFrom(const bsoncxx::document::view& v) {
+        MessageDatabase::ReflexRow r{ getU64(v, "_id"), getU64(v, "owner"), getI64(v, "at"), getStr(v, "data") };
+        if (auto e = v["people"]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& p : e.get_array().value)
+                if (p.type() == bsoncxx::type::k_string) r.people << QString::fromStdString(std::string(p.get_string().value));
+        r.v = getInt(v, "v");
+        r.def = getU64(v, "def");
+        r.decided = getStr(v, "decided");
+        return r;
+    }
+
+    std::vector<MessageDatabase::ReflexRow> reflexRowsFrom(mongocxx::cursor cursor) {
+        std::vector<MessageDatabase::ReflexRow> out;
+        for (const auto& v : cursor) {
+            MessageDatabase::ReflexRow r = reflexRowFrom(v);
+            if (r.id != 0) out.push_back(std::move(r));
+        }
+        return out;
+    }
+}
+
+std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRows(ReflexRows where, uint64_t owner, int limit) {
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("at", -1)));
+        if (limit > 0) opts.limit(limit);
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto filter = owner != 0 ? make_document(kvp("owner", asB64(owner))) : make_document();
+        return reflexRowsFrom(coll.find(filter.view(), opts));
+    });
+}
+
+std::optional<MessageDatabase::ReflexRow> MessageDatabase::reflexRow(ReflexRows where, uint64_t id) {
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) -> std::optional<ReflexRow> {
+        const auto v = coll.find_one(idFilter(id).view());
+        if (!v) return std::nullopt;
+        return reflexRowFrom(v->view());
+    });
+}
+
+std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsById(ReflexRows where, const std::vector<uint64_t>& ids) {
+    if (ids.empty()) return {};
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : ids) in.append(asB64(id));
+        return reflexRowsFrom(coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view()));
+    });
+}
+
+std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsNaming(ReflexRows where, const QString& tag) {
+    if (tag.isEmpty() || !namesPeople(where)) return {};
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        return reflexRowsFrom(coll.find(make_document(kvp("people", tag.toStdString())).view()));
+    });
+}
+
+std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsOfOldShape(ReflexRows where, int limit) {
+    return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        if (limit > 0) opts.limit(limit);
+SYNAPSYS_MONGO_OPTIONS_END
+        return reflexRowsFrom(coll.find(make_document(kvp("v", make_document(kvp("$exists", false)))).view(), opts));
+    });
+}
+
+std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexPostDecisions(const std::vector<uint64_t>& ids) {
+    if (ids.empty()) return {};
+
+    // Only who decided each: the steps and what set it off stay in the database.
+    std::vector<ReflexRow> out;
+    std::vector<uint64_t> whole;
+    withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : ids) in.append(asB64(id));
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1), kvp("owner", 1), kvp("decided", 1), kvp("v", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (ReflexRow& r : reflexRowsFrom(coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts))) {
+            if (r.v == 0) whole.push_back(r.id);
+            else out.push_back(std::move(r));
+        }
+    });
+
+    // A post kept before its decision had a field of its own carries it inside its data.
+    for (ReflexRow& r : reflexRowsById(ReflexRows::Posts, whole)) out.push_back(std::move(r));
+    return out;
+}
+
+void MessageDatabase::setReflexPostDecided(uint64_t id, const QString& decided) {
+    withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
+        if (decided.isEmpty())
+            coll.update_one(idFilter(id).view(), make_document(kvp("$unset", make_document(kvp("decided", "")))).view());
+        else
+            coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("decided", decided.toStdString())))).view());
+    });
+}
+
+void MessageDatabase::saveReflexRow(ReflexRows where, const ReflexRow& r) {
+    withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        mongocxx::options::update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        bsoncxx::builder::basic::document set;
+        set.append(kvp("owner", asB64(r.owner)), kvp("at", asI64(r.at)), kvp("data", r.data.toStdString()));
+        if (r.v > 0) set.append(kvp("v", r.v));
+        if (r.def != 0) set.append(kvp("def", asB64(r.def)));
+
+        // Whom it names, by their tags; a row that names nobody keeps no list. A post's decision is
+        // never written here, so a row written again never undoes one made meanwhile.
+        bsoncxx::builder::basic::document update;
+        if (!r.people.isEmpty()) {
+            bsoncxx::builder::basic::array people;
+            for (const QString& tag : r.people) people.append(tag.toStdString());
+            set.append(kvp("people", people));
+            update.append(kvp("$set", set.extract()));
+        } else {
+            update.append(kvp("$set", set.extract()));
+            if (namesPeople(where)) update.append(kvp("$unset", make_document(kvp("people", ""))));
+        }
+        coll.update_one(idFilter(r.id).view(), update.view(), opts);
+    });
+}
+
+void MessageDatabase::removeReflexRow(ReflexRows where, uint64_t id) {
+    withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        coll.delete_one(idFilter(id).view());
+    });
+}
+
+int MessageDatabase::removeReflexPostsWithoutMessage() {
+    // The post rows a page at a time, each page against the messages still there and not withdrawn.
+    std::vector<uint64_t> ids;
+    QSet<uint64_t> defsUsed;
+    withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1), kvp("def", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& v : coll.find(make_document().view(), opts))
+            if (const uint64_t id = getU64(v, "_id"); id != 0) {
+                ids.push_back(id);
+                if (const uint64_t def = getU64(v, "def"); def != 0) defsUsed.insert(def);
+            }
+    });
+
+    int removed = 0;
+    constexpr size_t kPage = 500;
+    for (size_t from = 0; from < ids.size(); from += kPage) {
+        const size_t to = std::min(ids.size(), from + kPage);
+        QSet<uint64_t> alive;
+        withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+            bsoncxx::builder::basic::array in;
+            for (size_t i = from; i < to; ++i) in.append(asB64(ids[i]));
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+            const auto filter = make_document(kvp("_id", make_document(kvp("$in", in.view()))),
+                                              kvp("deleted", make_document(kvp("$ne", true))));
+            for (const auto& v : coll.find(filter.view(), opts)) alive.insert(getU64(v, "_id"));
+        });
+        for (size_t i = from; i < to; ++i) {
+            if (alive.contains(ids[i])) continue;
+            removeReflexRow(ReflexRows::Posts, ids[i]);
+            ++removed;
+        }
+    }
+
+    // Definitions no post uses any more. Only those kept a while ago: a post is written after its
+    // definition, and one written now refreshes the time of the definition it uses.
+    std::vector<uint64_t> unused;
+    withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::PostDefs), [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& v : coll.find(make_document().view(), opts))
+            if (const uint64_t id = getU64(v, "_id"); id != 0 && !defsUsed.contains(id)) unused.push_back(id);
+
+        const qint64 settled = QDateTime::currentMSecsSinceEpoch() - 3600LL * 1000;
+        for (size_t from = 0; from < unused.size(); from += kPage) {
+            bsoncxx::builder::basic::array in;
+            for (size_t i = from; i < std::min(unused.size(), from + kPage); ++i) in.append(asB64(unused[i]));
+            coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", in.view()))),
+                                           kvp("at", make_document(kvp("$lt", asI64(settled))))).view());
+        }
+    });
+    return removed;
+}
+
+void MessageDatabase::trimReflexRows(ReflexRows where, uint64_t owner, int keep) {
+    if (owner == 0) return;
+    withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
+        if (keep <= 0) {
+            coll.delete_many(make_document(kvp("owner", asB64(owner))).view());
+            return;
+        }
+
+        // The newest kept, by their time: the first one past them says where the older ones start.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("at", -1)));
+        opts.skip(keep);
+        opts.limit(1);
+        opts.projection(make_document(kvp("_id", 1), kvp("at", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        uint64_t edge = 0;
+        qint64 edgeAt = 0;
+        for (const auto& v : coll.find(make_document(kvp("owner", asB64(owner))).view(), opts)) {
+            edge = getU64(v, "_id");
+            edgeAt = getI64(v, "at");
+        }
+        if (edge == 0) return;
+        coll.delete_many(make_document(kvp("owner", asB64(owner)), kvp("at", make_document(kvp("$lt", asI64(edgeAt))))).view());
+        coll.delete_one(idFilter(edge).view());
+    });
+
+    // A reflex's posts gone, the definitions they were made with go too.
+    if (where == ReflexRows::Posts && keep <= 0) trimReflexRows(ReflexRows::PostDefs, owner, 0);
 }

@@ -18,6 +18,8 @@
 
 #include "../../model/ServerContext.h"
 
+#include <QJsonArray>
+
 #include <string>
 
 using synapsys::model::ServerContext;
@@ -145,6 +147,15 @@ namespace synapsys::controller {
                                  SocketType clientSocket, SecureLayer* secureLayer);
 
     private:
+        /**
+         * @brief Applies a batch of set_slowmode and set_lock operations, and nothing else.
+         *
+         * Each needs Manage Channels in a channel the actor sees, never a
+         * thread. All are checked before any is applied. Answers on
+         * MAGIC_CHANNEL_RESPONSE, then sends everyone their tree.
+         */
+        void applyModerationOps(const QJsonArray& ops, uint64_t actorId, SocketType clientSocket, SecureLayer* secureLayer);
+
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
     };

@@ -69,6 +69,8 @@ namespace synapsys::model {
         ViewAccountIds    = 1ull << 8,   ///< See account ids in the member list.
         ViewAuditLog      = 1ull << 9,   ///< Read what was done to the server, and by whom.
         ManageExpressions = 1ull << 10,  ///< Add, rename and remove the server's emoji and stickers.
+        TimeoutMembers    = 1ull << 11,  ///< Stop someone below one's own roles from writing anywhere, for a while.
+        ManageReflexes    = 1ull << 12,  ///< Make, change and switch the server's reflexes, which act with their saver's permissions.
 
         ViewChannel       = 1ull << 16,  ///< See the channel, its history and its messages.
         SendMessages      = 1ull << 17,  ///< Write in it.
@@ -104,7 +106,8 @@ namespace synapsys::model {
     /** @brief Every permission there is. */
     inline constexpr quint64 kAllPermissions =
         Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
-        | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions
+        | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions | TimeoutMembers
+        | ManageReflexes
         | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages
         | kContentPermissions;
 
@@ -128,7 +131,71 @@ namespace synapsys::model {
      * has, that is the same as having no roles at all.
      */
     inline constexpr quint64 kNeverOnEveryone = Administrator | ManageRoles | ManagePermissions | DeleteAccounts
-                                              | ManageChannels | KickMembers | BanMembers | ViewAccountIds | ViewAuditLog;
+                                              | ManageChannels | KickMembers | BanMembers | ViewAccountIds | ViewAuditLog
+                                              | TimeoutMembers | ManageReflexes;
+
+    /**
+     * @brief What a lock takes from a member in a channel: everything that adds to it.
+     *
+     * Reading stays, and so does what a moderator does to others' things
+     * (Manage Messages and the Manage content bits), so they can clean up
+     * while it lasts. Reactions, votes and answers are View-gated; the
+     * server stops those separately for a locked channel.
+     */
+    inline constexpr quint64 kLockedOut = SendMessages | AttachFiles | MentionEveryone | CreateEvents
+                                        | CreateAnnouncements | CreateForumPosts | CreateListItems | CreatePages
+                                        | CreateMedia;
+
+    /** @brief What a timed-out member keeps: reading, and what reading needs. */
+    inline constexpr quint64 kTimedOutKeeps = ViewChannel | ViewAccountIds | ViewAuditLog;
+
+    /** @brief The shortest time-out, in seconds. */
+    inline constexpr int kTimeoutMinSeconds = 60;
+
+    /** @brief The longest time-out, in seconds: 28 days. */
+    inline constexpr int kTimeoutMaxSeconds = 28 * 24 * 3600;
+
+    /** @brief The longest reason a time-out may carry, in characters. */
+    inline constexpr int kTimeoutReasonMaxLength = 200;
+
+    /** @brief The longest lock with an end, in minutes: 24 hours. A lock may also last until it is lifted. */
+    inline constexpr int kLockMaxMinutes = 24 * 60;
+
+    /** @brief How many roles a lock may leave a channel open to. */
+    inline constexpr int kLockMaxExempt = 25;
+
+    /**
+     * @brief Whether a slow mode length is one the settings offer.
+     * @param seconds The length; 0 is off.
+     * @return true for 0 and the fixed choices up to six hours.
+     */
+    inline bool isSlowModeChoice(int seconds) {
+        static constexpr int kChoices[] = { 0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600 };
+        for (int c : kChoices)
+            if (c == seconds) return true;
+        return false;
+    }
+
+    /**
+     * @brief Applies a time-out and a lock to what someone may do.
+     *
+     * The one place both are decided, on the server for every request and
+     * in the channel tree the client draws its controls from. Administrator
+     * and the owner are never restricted: nobody can lock them out of
+     * undoing a mistake.
+     *
+     * @param perms What their roles and the overwrites allow.
+     * @param owner Whether they own the server.
+     * @param timedOut Whether they are timed out now.
+     * @param lockedOut Whether the channel is locked now and none of their roles is exempt.
+     * @return What is left.
+     */
+    inline quint64 restricted(quint64 perms, bool owner, bool timedOut, bool lockedOut) {
+        if (owner || (perms & Administrator)) return perms;
+        if (timedOut) perms &= kTimedOutKeeps;
+        if (lockedOut) perms &= ~kLockedOut;
+        return perms;
+    }
 
     /** @brief Id of the @everyone role, fixed so both sides know it without a lookup. */
     inline constexpr quint64 kEveryoneRoleId = 1;
@@ -511,6 +578,8 @@ namespace synapsys::model {
         Delete,      ///< Remove the account entirely.
         AddRole,     ///< Give the target a role.
         RemoveRole,  ///< Take a role away.
+        Timeout,     ///< Stop the target from writing anywhere until a time.
+        EndTimeout,  ///< Lift a time-out before it ends.
         Unknown      ///< Unrecognised, always refused.
     };
 
@@ -526,6 +595,8 @@ namespace synapsys::model {
         if (s == "delete") return UserAction::Delete;
         if (s == "add_role") return UserAction::AddRole;
         if (s == "remove_role") return UserAction::RemoveRole;
+        if (s == "timeout") return UserAction::Timeout;
+        if (s == "end_timeout") return UserAction::EndTimeout;
         return UserAction::Unknown;
     }
 
@@ -542,6 +613,8 @@ namespace synapsys::model {
             case UserAction::Delete:     return "delete";
             case UserAction::AddRole:    return "add_role";
             case UserAction::RemoveRole: return "remove_role";
+            case UserAction::Timeout:    return "timeout";
+            case UserAction::EndTimeout: return "end_timeout";
             case UserAction::Unknown:    break;
         }
         return "unknown";
@@ -560,6 +633,8 @@ namespace synapsys::model {
             case UserAction::Delete:     return DeleteAccounts;
             case UserAction::AddRole:
             case UserAction::RemoveRole: return ManageRoles;
+            case UserAction::Timeout:
+            case UserAction::EndTimeout: return TimeoutMembers;
             case UserAction::Unknown:    break;
         }
         return 0;
@@ -575,6 +650,7 @@ namespace synapsys::model {
             case UserAction::Kick:
             case UserAction::Ban:
             case UserAction::Delete:
+            case UserAction::Timeout:
                 return true;
             default:
                 return false;
@@ -591,7 +667,8 @@ namespace synapsys::model {
      * @return true if canTarget applies.
      */
     inline bool actionNeedsRank(UserAction a) {
-        return a == UserAction::Kick || a == UserAction::Ban || a == UserAction::Unban || a == UserAction::Delete;
+        return a == UserAction::Kick || a == UserAction::Ban || a == UserAction::Unban || a == UserAction::Delete
+            || a == UserAction::Timeout || a == UserAction::EndTimeout;
     }
 
     /**
@@ -600,7 +677,8 @@ namespace synapsys::model {
      */
     inline QVector<Permission> allPermissions() {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
-                 KickMembers, BanMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
+                 KickMembers, BanMembers, TimeoutMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
+                 ManageReflexes,
                  ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages,
                  CreateAnnouncements, ManageAnnouncements, CreateForumPosts, ManageForumPosts, CreateListItems,
                  ManageListItems, CreatePages, ManagePages, CreateMedia, ManageMedia, CreateEvents, ManageEvents };
@@ -624,6 +702,8 @@ namespace synapsys::model {
             case ViewAccountIds:    return "view_account_ids";
             case ViewAuditLog:      return "view_audit_log";
             case ManageExpressions: return "manage_expressions";
+            case TimeoutMembers:    return "timeout_members";
+            case ManageReflexes:    return "manage_reflexes";
             case ViewChannel:       return "view_channel";
             case SendMessages:      return "send_messages";
             case AttachFiles:       return "attach_files";

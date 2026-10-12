@@ -66,6 +66,9 @@ namespace synapsys::utils {
         /** @brief Shifts foo.log to foo.log.1, .1 to .2, and so on. Call with the lock held. */
         void rotate();
 
+        /** @brief Opens path_ (file_'s name) for appending, created readable by the owner only. Call with the lock held. */
+        bool openOwnerOnly();
+
         std::mutex mutex_;
         QFile      file_;
         QString    path_;

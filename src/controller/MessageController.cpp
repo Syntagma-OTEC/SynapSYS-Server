@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <sys/socket.h>
 #include <QDateTime>
 #include <QJsonArray>
@@ -64,6 +65,11 @@ MessageController::MessageController(ServerState& ctx) : context(ctx) {
 }
 
 MessageController::~MessageController() {
+    // First, while everything it touches is still whole. It waits for a role
+    // change in flight (a reflex, a timer) to finish telling this controller;
+    // none reaches it afterwards.
+    if (roles_) roles_->setHoldersChanged({});
+
     stopTreePushes();
 }
 
@@ -120,7 +126,22 @@ void MessageController::refreshChannelCache() {
 
 void MessageController::setRoles(services::RoleService& roles) {
     roles_ = &roles;
+    roles_->setHoldersChanged([this](uint64_t userId) { holdersChanged(userId); });
     roles_->foldPendingChannels([this](uint64_t channel) { return categoryOf(channel); });
+}
+
+void MessageController::holdersChanged(uint64_t userId) {
+    // Called with RoleService's writers' lock held, after the change is in
+    // memory: whatever is worked out from here on sees it.
+    std::lock_guard<std::mutex> lock(visibleMutex_);
+    const uint64_t at = ++holdersAt_;
+    holderChangedAt_.insert(userId, at);
+
+    holderLog_.emplace_back(at, userId);
+    if (holderLog_.size() > kHolderLog) holderLog_.pop_front();
+
+    // Only theirs: everyone else sees what they saw.
+    visible_.remove(userId);
 }
 
 uint64_t MessageController::categoryOf(uint64_t channelId) {
@@ -144,8 +165,11 @@ std::vector<uint64_t> MessageController::allChannels() {
 std::vector<uint64_t> MessageController::channelsIn(uint64_t categoryId) {
     std::vector<uint64_t> channels;
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    // Threads carry their parent's category in the cache but are not in it
+    // themselves: judged as a channel, one would be judged by the
+    // category's set, not by its parent's.
     for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
-        if (it->category == categoryId) channels.push_back(it.key());
+        if (it->category == categoryId && it->parent == 0) channels.push_back(it.key());
     return channels;
 }
 
@@ -170,9 +194,11 @@ bool MessageController::seesNow(uint64_t userId, uint64_t from, uint64_t categor
     return hasPermission(roles_->channelPermissions(userId, from, category), ViewChannel);
 }
 
-void MessageController::rememberSeen(uint64_t userId, uint64_t from, bool sees, uint64_t rolesAt, uint64_t channelsAt) {
+void MessageController::rememberSeen(uint64_t userId, uint64_t from, bool sees, uint64_t rolesAt, uint64_t channelsAt,
+                                     uint64_t holderAt) {
     // Worked out across a change: not kept, and worked out again next time.
-    if (roles_->generation() != rolesAt || channelsGeneration_.load(std::memory_order_acquire) != channelsAt) return;
+    if (roles_->rolesGeneration() != rolesAt || channelsGeneration_.load(std::memory_order_acquire) != channelsAt) return;
+    if (holderChangedAt_.value(userId) != holderAt) return;
 
     VisibleChannels& known = visible_[userId];
     if (known.roles != rolesAt || known.channels != channelsAt) known = VisibleChannels{ rolesAt, channelsAt, {} };
@@ -204,7 +230,7 @@ void MessageController::broadcastMessage(const std::string& message) {
 }
 
 // Handle a new chat message from a client (now encrypted broadcast)
-bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds) {
+bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds, uint64_t* madeId) {
     if (incoming.username().isEmpty() || incoming.content().isEmpty()) {
         std::cerr << "Invalid message received\n";
         return false;
@@ -233,6 +259,7 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
     broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
+    if (madeId) *madeId = msgId;
     return true;
 }
 
@@ -644,6 +671,12 @@ bool MessageController::applySetLayout(const QJsonObject& op, const QHash<QStrin
     bool reordered = false;
     if (!msgDb.applyLayout(layout, error, &moves, &reordered)) return false;
 
+    // Known where they now are before their permissions are settled: a
+    // channel following its new category would otherwise be judged by the
+    // old one's set until the batch ends, and its messages reach that
+    // audience meanwhile.
+    if (!moves.empty()) refreshChannelCache();
+
     // A moved channel keeps what applied to it, as its own copy of where it
     // was, or follows where it went: as it was asked. Each move has an entry
     // of its own. A plain reorder is one entry, and only when nothing moved:
@@ -704,8 +737,14 @@ QString MessageController::treeKey(uint64_t userId) {
     for (quint64 role : held) parts << QString::number(role);
     parts << (mustAgreeToRules(userId) ? QStringLiteral("held") : QStringLiteral("free"));
 
-    // Someone a category or channel names as a member sees a tree of their own.
-    if (roles_ && roles_->hasMemberOverwrites(userId)) parts << QStringLiteral("member:") + QString::number(userId);
+    // Someone a category or channel names as a member sees a tree of their
+    // own, shared with whoever is named the same way: by what it says, not
+    // by whom, so a private channel's ten members are one tree, not ten.
+    const QString named = roles_ ? roles_->memberOverwritesKey(userId) : QString();
+    if (!named.isEmpty()) parts << QStringLiteral("member:") + named;
+
+    // And someone timed out, whose permissions everywhere are cut down to reading.
+    if (roles_ && roles_->isTimedOut(userId)) parts << QStringLiteral("out");
     return parts.join(u',');
 }
 
@@ -724,7 +763,13 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
     if (!roles_) return whole;
 
     // The threads the channel list shows them, under their channels; a forum's posts are in the forum.
-    return withThreads(filteredTree(whole, userId), msgDb.threadsShownTo(userId, threadsApart()));
+    // Read from the channels their tree holds only, so the cap counts what they may see.
+    const QJsonArray tree = filteredTree(whole, userId);
+    std::vector<uint64_t> shown;
+    for (const QJsonValue& cat : tree)
+        for (const QJsonValue& ch : cat.toObject()["channels"].toArray())
+            shown.push_back(ch.toObject()["id"].toString().toULongLong());
+    return withThreads(tree, msgDb.threadsShownTo(userId, threadsApart(), shown));
 }
 
 QJsonArray MessageController::filteredTree(const QJsonArray& whole, uint64_t userId) {
@@ -749,6 +794,11 @@ QJsonArray MessageController::filteredTree(const QJsonArray& whole, uint64_t use
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
             if (manages) ch["synced"] = roles_->synced(chId);
+
+            // Slow mode and a lock, for everyone who sees the channel: their
+            // client says why it waits or why it cannot write.
+            const QJsonObject moderation = roles_->moderationJson(chId);
+            for (auto it = moderation.constBegin(); it != moderation.constEnd(); ++it) ch.insert(it.key(), it.value());
             visible.append(ch);
         }
         // An empty category is shown to whoever may fill it and could see
@@ -882,47 +932,109 @@ void MessageController::broadcastToSome(const QJsonObject& payload, quint32 magi
     }
 }
 
+QJsonObject MessageController::viewersJson(const ViewerAnswer& answer) {
+    if (!answer.listsViewers && answer.listed.isEmpty()) return QJsonObject{ {"all", true} };
+
+    QJsonArray ids;
+    for (uint64_t id : answer.listed) ids.append(QString::number(id));
+    return QJsonObject{ {answer.listsViewers ? QStringLiteral("viewers") : QStringLiteral("hidden"), ids} };
+}
+
 QJsonObject MessageController::channelViewers(uint64_t channelId, uint64_t membersAt,
                                               const std::function<std::vector<uint64_t>()>& members) {
     if (!roles_) return {};
 
     // Read first, as viewersAmong() does: an answer worked out across a change is not kept.
-    const uint64_t rolesAt = roles_->generation();
+    const uint64_t rolesAt = roles_->rolesGeneration();
     const uint64_t channelsAt = channelsGeneration_.load(std::memory_order_acquire);
+
+    std::optional<ViewerAnswer> kept;
     {
         std::lock_guard<std::mutex> lock(viewerAnswersMutex_);
         const auto it = viewerAnswers_.constFind(channelId);
         if (it != viewerAnswers_.constEnd() && it->rolesAt == rolesAt && it->channelsAt == channelsAt && it->membersAt == membersAt)
-            return it->answer;
+            kept = *it;
     }
 
-    const std::vector<uint64_t> everyone = members();
-    const QSet<uint64_t> seeing = viewersAmong(everyone, channelId);
+    // Who had their held roles changed since it was worked out, if that is still on record.
+    uint64_t holdersAt = 0;
+    std::vector<uint64_t> changed;
+    bool onRecord = false;
+    {
+        std::lock_guard<std::mutex> lock(visibleMutex_);
+        holdersAt = holdersAt_;
+        if (kept && kept->holdersAt == holdersAt) return kept->answer;
 
-    // Whichever says it in fewer ids.
-    QJsonObject answer;
-    if (seeing.size() == static_cast<qsizetype>(everyone.size())) {
-        answer["all"] = true;
-    } else if (seeing.size() * 2 <= static_cast<qsizetype>(everyone.size())) {
-        QJsonArray viewers;
-        for (uint64_t id : seeing) viewers.append(QString::number(id));
-        answer["viewers"] = viewers;
+        onRecord = kept && !holderLog_.empty() && holderLog_.front().first <= kept->holdersAt + 1;
+        if (onRecord) {
+            QSet<uint64_t> seen;
+            for (auto it = holderLog_.crbegin(); it != holderLog_.crend() && it->first > kept->holdersAt; ++it)
+                if (!seen.contains(it->second)) {
+                    seen.insert(it->second);
+                    changed.push_back(it->second);
+                }
+        }
+    }
+
+    // Patched for each of them, which is what a role picked from a menu
+    // costs: one check, not one per member. Past a few, worked out again.
+    static constexpr std::size_t kMostPatched = 256;
+    ViewerAnswer answer;
+    if (onRecord && changed.size() <= kMostPatched) {
+        answer = *kept;
+
+        uint64_t from = channelId, category = 0;
+        {
+            std::lock_guard<std::mutex> lock(channelCacheMutex_);
+            const auto it = channels_.constFind(channelId);
+            if (it != channels_.constEnd()) {
+                category = it->category;
+                if (it->parent != 0) {
+                    from = it->parent;
+                    category = channels_.value(from).category;
+                }
+            }
+        }
+
+        for (uint64_t id : changed) {
+            const bool sees = seesNow(id, from, category);
+
+            // {all} is a hidden list with nobody on it; a member who stops
+            // seeing it starts one. The lists stay right if not the shortest.
+            if (answer.listsViewers == sees) answer.listed.insert(id);
+            else answer.listed.remove(id);
+        }
+        answer.answer = viewersJson(answer);
     } else {
-        QJsonArray hidden;
-        for (uint64_t id : everyone)
-            if (!seeing.contains(id)) hidden.append(QString::number(id));
-        answer["hidden"] = hidden;
+        const std::vector<uint64_t> everyone = members();
+        const QSet<uint64_t> seeing = viewersAmong(everyone, channelId);
+
+        // Whichever says it in fewer ids.
+        if (seeing.size() * 2 <= static_cast<qsizetype>(everyone.size()) && seeing.size() != static_cast<qsizetype>(everyone.size())) {
+            answer.listsViewers = true;
+            answer.listed = seeing;
+        } else {
+            for (uint64_t id : everyone)
+                if (!seeing.contains(id)) answer.listed.insert(id);
+        }
+        answer.answer = viewersJson(answer);
     }
+
+    answer.rolesAt = rolesAt;
+    answer.channelsAt = channelsAt;
+    answer.membersAt = membersAt;
+    answer.holdersAt = holdersAt;
 
     // Kept only if nothing moved meanwhile; the table is one entry per channel
-    // asked about, threads included, and starts over past a bound.
+    // asked about, threads included, and starts over past a bound. A held
+    // role changed meanwhile is after holdersAt, and patched next time.
     static constexpr qsizetype kMaxKept = 4096;
     std::lock_guard<std::mutex> lock(viewerAnswersMutex_);
-    if (roles_->generation() == rolesAt && channelsGeneration_.load(std::memory_order_acquire) == channelsAt) {
+    if (roles_->rolesGeneration() == rolesAt && channelsGeneration_.load(std::memory_order_acquire) == channelsAt) {
         if (viewerAnswers_.size() >= kMaxKept) viewerAnswers_.clear();
-        viewerAnswers_.insert(channelId, ViewerAnswer{ rolesAt, channelsAt, membersAt, answer });
+        viewerAnswers_.insert(channelId, answer);
     }
-    return answer;
+    return answer.answer;
 }
 
 QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId) {
@@ -931,7 +1043,7 @@ QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& user
 
     // Read before anything is looked up: a change made after this is never
     // answered for by what is remembered with these.
-    const uint64_t rolesAt = roles_->generation();
+    const uint64_t rolesAt = roles_->rolesGeneration();
     const uint64_t channelsAt = channelsGeneration_.load(std::memory_order_acquire);
 
     // A thread is seen by whoever sees its channel.
@@ -947,16 +1059,22 @@ QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& user
         }
     }
 
-    // What is remembered and current answers; the rest is worked out outside the lock.
+    // What is remembered and current answers; the rest is worked out outside
+    // the lock, each with where its held roles stood before it was.
     std::vector<uint64_t> unknown;
+    QHash<uint64_t, uint64_t> holderAt;
     {
         std::lock_guard<std::mutex> lock(visibleMutex_);
         for (uint64_t id : userIds) {
             const auto it = visible_.constFind(id);
             const bool current = it != visible_.constEnd() && it->roles == rolesAt && it->channels == channelsAt;
             const auto seen = current ? it->sees.constFind(from) : QHash<uint64_t, bool>::const_iterator();
-            if (!current || seen == it->sees.constEnd()) unknown.push_back(id);
-            else if (*seen) yes.insert(id);
+            if (current && seen != it->sees.constEnd()) {
+                if (*seen) yes.insert(id);
+                continue;
+            }
+            unknown.push_back(id);
+            holderAt.insert(id, holderChangedAt_.value(id));
         }
     }
     if (unknown.empty()) return yes;
@@ -970,7 +1088,8 @@ QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& user
     }
 
     std::lock_guard<std::mutex> lock(visibleMutex_);
-    for (auto it = worked.constBegin(); it != worked.constEnd(); ++it) rememberSeen(it.key(), from, it.value(), rolesAt, channelsAt);
+    for (auto it = worked.constBegin(); it != worked.constEnd(); ++it)
+        rememberSeen(it.key(), from, it.value(), rolesAt, channelsAt, holderAt.value(it.key()));
     return yes;
 }
 
@@ -1041,55 +1160,112 @@ void MessageController::pushTreesNow() {
         return;
     }
 
-    // Every account's threads in one read, each account's picked from it below.
+    // Each account's tree first, filtered once per set of held roles: the
+    // read below is only of channels one of them sees, and each account is
+    // given only threads its own tree shows, so channels hidden from it can
+    // never fill its cap.
+    struct View {
+        QJsonArray tree;
+        QSet<uint64_t> channels;     ///< Every channel the tree holds.
+        std::vector<int> active;     ///< Threads active now in those channels, in the read's order.
+    };
+    QHash<QString, View> views;
+    std::vector<QString> keys;
+    keys.reserve(targets.size());
+
     std::vector<uint64_t> users;
     users.reserve(targets.size());
-    for (const Target& t : targets) users.push_back(t.userId);
+    for (const Target& t : targets) {
+        users.push_back(t.userId);
+        keys.push_back(treeKey(t.userId));
+        if (views.contains(keys.back())) continue;
+
+        View view;
+        view.tree = filteredTree(whole, t.userId);
+        for (const QJsonValue& cat : std::as_const(view.tree))
+            for (const QJsonValue& ch : cat.toObject()["channels"].toArray())
+                view.channels.insert(ch.toObject()["id"].toString().toULongLong());
+        views.insert(keys.back(), std::move(view));
+    }
     std::sort(users.begin(), users.end());
     users.erase(std::unique(users.begin(), users.end()), users.end());
-    const std::vector<model::Thread> threads = msgDb.threadsShownToAny(users, threadsApart());
+
+    // Every account's threads in one read, each account's picked from it below.
+    QSet<uint64_t> seenByAnyone;
+    for (const View& view : std::as_const(views)) seenByAnyone.unite(view.channels);
+    const std::vector<uint64_t> onlyIn(seenByAnyone.cbegin(), seenByAnyone.cend());
+    const std::vector<model::Thread> threads = msgDb.threadsShownToAny(users, threadsApart(), onlyIn);
     const QDateTime now = QDateTime::currentDateTimeUtc();
 
-    // Filtered once per set of held roles, and serialised once per tree:
-    // members who see the same channels and threads get the same bytes.
-    QHash<QString, QJsonArray> filtered;
-    QHash<QString, QByteArray> serialised;
-
-    for (const Target& t : targets) {
-        const QString key = treeKey(t.userId);
-        auto tree = filtered.constFind(key);
-        if (tree == filtered.constEnd()) tree = filtered.insert(key, filteredTree(whole, t.userId));
-
-        std::vector<model::Thread> mine;
-        QString shown = key;
-        for (const model::Thread& thread : threads) {
-            if (!thread.shownTo(t.userId, now)) continue;
-            mine.push_back(thread);
-            shown += u'|' + QString::number(thread.id);
-            if (mine.size() == static_cast<size_t>(model::kMaxShownThreads)) break;
+    // Split once: a thread active now is shown to everyone who sees its
+    // channel, any other only to those following it. Each account's list is
+    // the two merged in the read's order, as Thread::shownTo() per account
+    // and thread had it, without asking every account about every thread.
+    std::vector<int> active;
+    QHash<uint64_t, std::vector<int>> followed;
+    for (int i = 0; i < static_cast<int>(threads.size()); ++i) {
+        const model::Thread& thread = threads[static_cast<size_t>(i)];
+        if (thread.lastActivity.isValid() && thread.lastActivity.secsTo(now) <= model::kThreadActiveSeconds) {
+            active.push_back(i);
+            continue;
         }
 
+        // Only those this round is for; a thread's followers can be many more.
+        for (quint64 follower : thread.followers) {
+            if (!std::binary_search(users.begin(), users.end(), static_cast<uint64_t>(follower))) continue;
+            std::vector<int>& list = followed[follower];
+            if (list.empty() || list.back() != i) list.push_back(i);
+        }
+    }
+
+    for (View& view : views)
+        for (int i : active)
+            if (view.channels.contains(threads[static_cast<size_t>(i)].channelId)) view.active.push_back(i);
+
+    // An account's first kMaxShownThreads of the merge, counting only what its
+    // tree shows. Two accounts with one tree that follow the same of those
+    // see the same list, so that is all its key needs.
+    const std::vector<int> nothingFollowed;
+    const auto pick = [&](const View& view, const std::vector<int>& own, QString* key, std::vector<model::Thread>* mine) {
+        size_t a = 0, f = 0;
+        for (int count = 0; count < model::kMaxShownThreads; ++count) {
+            while (f < own.size() && !view.channels.contains(threads[static_cast<size_t>(own[f])].channelId)) ++f;
+
+            const bool fromOwn = f < own.size() && (a >= view.active.size() || own[f] < view.active[a]);
+            if (!fromOwn && a >= view.active.size()) break;
+
+            const int index = fromOwn ? own[f++] : view.active[a++];
+            if (fromOwn && key) *key += QString::number(index) + u',';
+            if (mine) mine->push_back(threads[static_cast<size_t>(index)]);
+        }
+    };
+
+    // Serialised once per tree and list: members who see the same channels
+    // and threads get the same bytes.
+    QHash<QString, QByteArray> serialised;
+
+    for (size_t i = 0; i < targets.size(); ++i) {
+        const Target& t = targets[i];
+        const QString& key = keys[i];
+        const View& view = *views.constFind(key);
+
+        const auto own = followed.constFind(t.userId);
+        const std::vector<int>& theirs = own != followed.constEnd() ? *own : nothingFollowed;
+
+        QString shown = key + u'|';
+        if (!theirs.empty()) pick(view, theirs, &shown, nullptr);
+
         auto json = serialised.constFind(shown);
-        if (json == serialised.constEnd())
-            json = serialised.insert(shown, QJsonDocument(QJsonObject{ {"channels", withThreads(*tree, mine)} })
+        if (json == serialised.constEnd()) {
+            std::vector<model::Thread> mine;
+            pick(view, theirs, nullptr, &mine);
+            json = serialised.insert(shown, QJsonDocument(QJsonObject{ {"channels", withThreads(view.tree, mine)} })
                                                 .toJson(QJsonDocument::Compact));
+        }
 
         if (!t.channel->layer || !t.channel->layer->sendSecureJson(t.channel->socket(), MAGIC_CHANNEL_STRUCTURE, 0, *json))
             std::cerr << "Failed sending the channel tree to socket " << t.channel->socket() << std::endl;
     }
-}
-
-void MessageController::saveMessage(const std::string& message) {
-    QByteArray jsonBytes = QByteArray::fromStdString(message);
-
-    Message msg = Message::fromJson(jsonBytes);
-
-    if (msg.username().isEmpty() || msg.content().isEmpty()) {
-        std::cerr << "Failed to parse message for MongoDB storage: " << message << std::endl;
-        return;
-    }
-
-    msgDb.insertMessage(msg);
 }
 
 bool MessageController::editMessage(const QString& messageId, const QString& newContent, uint64_t authorUserId) {
@@ -1173,7 +1349,16 @@ void MessageController::postPinNotice(const QString& channelId, uint64_t pinner,
 
 QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessages, bool removeMetadata, bool hardDelete) {
     const uint64_t anonymous = static_cast<uint64_t>(model::User::kDeletedUserId);
-    const auto purge = msgDb.purgeAuthor(userId, removeMessages, removeMetadata, hardDelete, anonymous);
+
+    // Their forum posts and media items go with the replies under them only
+    // when every reply is theirs too: others' words are not theirs to take.
+    // The rest stay, no longer anybody's, as a removed author's messages do.
+    std::vector<uint64_t> keep;
+    if (removeMessages)
+        for (const auto& [id, channel] : msgDb.containersBy(userId))
+            if (othersWroteIn(threadsGoingWith(id, channel), userId)) keep.push_back(id);
+
+    const auto purge = msgDb.purgeAuthor(userId, removeMessages, removeMetadata, hardDelete, anonymous, keep);
 
     QVector<uint64_t> removed(purge.removedIds.begin(), purge.removedIds.end());
     attachmentDb.removeForMessages(removed);
@@ -1409,9 +1594,19 @@ void MessageController::forgetRuleAgreement(uint64_t userId) {
 }
 
 void MessageController::broadcastRulesUpdate() {
+    // Everyone learns the versions; only those who see the rules channel
+    // learn which it is: to anyone else it is not even an id.
     const RulesState state = rulesState();
-    broadcastWhere(QJsonObject{ {"channelId", QString::number(state.channel)}, {"version", state.version},
-                                {"requiredVersion", state.required} }, MAGIC_RULES_UPDATE, nullptr);
+    const QJsonObject versions{ {"version", state.version}, {"requiredVersion", state.required} };
+
+    QJsonObject named = versions;
+    named["channelId"] = QString::number(state.channel);
+    QJsonObject unnamed = versions;
+    unnamed["channelId"] = QStringLiteral("0");
+
+    const uint64_t channel = state.channel;
+    broadcastWhere(named, MAGIC_RULES_UPDATE, [this, channel](uint64_t userId) { return channel != 0 && canView(userId, channel); });
+    broadcastWhere(unnamed, MAGIC_RULES_UPDATE, [this, channel](uint64_t userId) { return channel == 0 || !canView(userId, channel); });
 }
 
 void MessageController::sendChannelStructureToUser(uint64_t userId) {
@@ -1472,6 +1667,29 @@ void MessageController::forgetForumMessage(uint64_t id, uint64_t channel) {
     // A reply: one fewer, and no longer what solved its post, if it was.
     const auto thread = msgDb.thread(channel);
     if (const auto post = msgDb.noteForumReplies(channel, thread ? thread->messageCount : 0, false, id)) broadcastForumState(*post);
+}
+
+std::vector<model::Thread> MessageController::threadsGoingWith(uint64_t messageId, uint64_t channelId) {
+    std::vector<model::Thread> threads;
+    if (messageId == 0 || channelId == 0 || parentOf(channelId) != 0) return threads;
+
+    // As forgetForumMessage() and forgetMediaItems() take them.
+    const model::ChannelType type = channelType(channelId);
+    if (type == model::ChannelType::Forum) {
+        if (const auto post = msgDb.forumPost(messageId); post && post->state.threadId != 0)
+            if (auto t = msgDb.thread(post->state.threadId)) threads.push_back(std::move(*t));
+    } else if (type == model::ChannelType::Media) {
+        for (model::Thread& t : msgDb.threadsStartedFrom({ messageId }))
+            if (t.channelId == channelId) threads.push_back(std::move(t));
+    }
+    return threads;
+}
+
+bool MessageController::othersWroteIn(const std::vector<model::Thread>& threads, uint64_t author) {
+    std::vector<uint64_t> ids;
+    ids.reserve(threads.size());
+    for (const model::Thread& t : threads) ids.push_back(t.id);
+    return msgDb.othersWroteIn(ids, author);
 }
 
 void MessageController::forgetMediaItems(const std::vector<uint64_t>& ids, uint64_t channel) {
@@ -1851,6 +2069,13 @@ MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, 
         if (onlyBy && by != *onlyBy) return DocsResult::NotOwned;
         someoneElses = someoneElses || by != actor;
     }
+
+    // Pages they made can still hold others' writing: any kept version
+    // saved by someone else is their work, and it goes with the page.
+    if (!someoneElses && msgDb.docsEditedByOthers(gone, onlyBy.value_or(actor))) {
+        if (onlyBy) return DocsResult::NotOwned;
+        someoneElses = true;
+    }
     if (others) *others = someoneElses;
 
     msgDb.removeDocPages(gone);
@@ -2194,6 +2419,27 @@ void MessageController::broadcastEvents(uint64_t channelId, const QString& chang
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;
     broadcastToChannel(payload, MAGIC_EVENT_UPDATE, channelId);
+}
+
+void MessageController::broadcastEvent(const model::events::EventInfo& info) {
+    const uint64_t channel = info.channelId;
+    const uint64_t place = info.placeChannelId;
+    QJsonObject event = info.toJson();
+    if (place == 0) {
+        broadcastEvents(channel, QStringLiteral("event"), QJsonObject{ {"event", event} });
+        return;
+    }
+
+    const QJsonObject named{ {"channelId", QString::number(channel)}, {"change", QStringLiteral("event")}, {"event", event} };
+    event.remove(QStringLiteral("placeChannelId"));
+    const QJsonObject unnamed{ {"channelId", QString::number(channel)}, {"change", QStringLiteral("event")}, {"event", event} };
+
+    broadcastToSome(named, MAGIC_EVENT_UPDATE, [this, channel, place](const std::vector<uint64_t>& users) {
+        return viewersAmong(users, channel).intersect(viewersAmong(users, place));
+    });
+    broadcastToSome(unnamed, MAGIC_EVENT_UPDATE, [this, channel, place](const std::vector<uint64_t>& users) {
+        return viewersAmong(users, channel).subtract(viewersAmong(users, place));
+    });
 }
 
 std::optional<model::scheduling::PollInfo> MessageController::currentPoll(uint64_t channelId) {

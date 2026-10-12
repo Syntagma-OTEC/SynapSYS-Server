@@ -1,9 +1,11 @@
 #include "DMHandler.h"
 
 #include "HandlerSupport.h"
+#include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
 
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <sodium.h>
 #include <QDateTime>
@@ -17,6 +19,59 @@
 namespace synapsys::controller {
 
 namespace {
+    /** @brief What a mailbox held for someone logging in, and how much of it has gone. */
+    struct HeldForLogin {
+        QVector<UserDatabase::DmControlMessage> control;
+        QVector<UserDatabase::MailboxedDmMessage> messages;
+        qsizetype nextControl = 0;
+        qsizetype nextMessage = 0;
+    };
+
+    /**
+     * @brief Sends what is left of what was held, or hands the rest over while the peer is behind.
+     *
+     * A full mailbox is megabytes. Once the connection is ahead of its peer,
+     * the rest goes from its own worker after the peer has caught up, before
+     * anything else it asks for, and the worker serves others meanwhile. The
+     * layer lives as long as the connection, which is as long as the rest can run.
+     */
+    void sendHeld(const std::shared_ptr<HeldForLogin>& held, SocketType clientSocket, SecureLayer* secureLayer) {
+        const auto later = [&] {
+            return network::OutboundQueue::finishLaterIfAhead([held, clientSocket, secureLayer] {
+                sendHeld(held, clientSocket, secureLayer);
+            });
+        };
+
+        while (held->nextControl < held->control.size()) {
+            if (later()) return;
+
+            const auto& m = held->control[held->nextControl++];
+            quint32 magic = 0;
+            if (m.kind == "REQUEST")     magic = MAGIC_DM_REQUEST;
+            else if (m.kind == "ACCEPT") magic = MAGIC_DM_REQUEST_ACCEPT;
+            else if (m.kind == "REJECT") magic = MAGIC_DM_REQUEST_REJECT;
+            else if (m.kind == "END")    magic = MAGIC_DM_SESSION_END;
+            else if (m.kind == "EDIT")   magic = MAGIC_DM_MESSAGE_EDIT_RECEIVE;
+            if (magic == 0) continue;   // a kind this server no longer queues
+            secureLayer->sendSecure(clientSocket, magic, 0, m.payload);
+        }
+
+        while (held->nextMessage < held->messages.size()) {
+            if (later()) return;
+
+            const auto& m = held->messages[held->nextMessage++];
+            QJsonObject relayPayload;
+            relayPayload["fromUserId"] = QString::number(m.fromUserId);
+            relayPayload["ciphertext"] = m.ciphertext;
+            relayPayload["nonce"]      = m.nonce;
+            relayPayload["timestamp"]  = QString::number(m.timestampMs);
+            relayPayload["ratchetKey"] = m.ratchetKey;
+            relayPayload["prevChain"]  = QString::number(m.previousChainLength);
+            relayPayload["msgNum"]     = QString::number(m.messageNumber);
+            secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
+        }
+    }
+
     /**
      * @brief Spends one write from the account's budget, quietly.
      *
@@ -432,30 +487,10 @@ void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, Sec
     int opkCount = ctx.userDatabase.countOneTimePrekeys(userId);
     secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
 
-    auto pendingControl = ctx.userDatabase.drainDmControlMailbox(userId);
-    for (const auto& m : pendingControl) {
-        quint32 magic = 0;
-        if (m.kind == "REQUEST")     magic = MAGIC_DM_REQUEST;
-        else if (m.kind == "ACCEPT") magic = MAGIC_DM_REQUEST_ACCEPT;
-        else if (m.kind == "REJECT") magic = MAGIC_DM_REQUEST_REJECT;
-        else if (m.kind == "END")    magic = MAGIC_DM_SESSION_END;
-        else if (m.kind == "EDIT")   magic = MAGIC_DM_MESSAGE_EDIT_RECEIVE;
-        if (magic == 0) continue;   // a kind this server no longer queues
-        secureLayer->sendSecure(clientSocket, magic, 0, m.payload);
-    }
-
-    auto pendingMessages = ctx.userDatabase.drainDmMessageMailbox(userId);
-    for (const auto& m : pendingMessages) {
-        QJsonObject relayPayload;
-        relayPayload["fromUserId"] = QString::number(m.fromUserId);
-        relayPayload["ciphertext"] = m.ciphertext;
-        relayPayload["nonce"]      = m.nonce;
-        relayPayload["timestamp"]  = QString::number(m.timestampMs);
-        relayPayload["ratchetKey"] = m.ratchetKey;
-        relayPayload["prevChain"]  = QString::number(m.previousChainLength);
-        relayPayload["msgNum"]     = QString::number(m.messageNumber);
-        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
-    }
+    auto held = std::make_shared<HeldForLogin>();
+    held->control  = ctx.userDatabase.drainDmControlMailbox(userId);
+    held->messages = ctx.userDatabase.drainDmMessageMailbox(userId);
+    sendHeld(held, clientSocket, secureLayer);
 }
 
 void DMHandler::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
@@ -495,6 +530,13 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
 
     // Someone who is there to answer: not a banned account, not an id nobody has.
     if (ctx.userDatabase.getUser(toUserId).userId() == 0) return;
+
+    // A timed-out member starts no new conversations; ones already accepted
+    // go on, end to end, between the two of them.
+    if (!timeoutRefusal(ctx, fromUserId).isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "TIMED_OUT"}});
+        return;
+    }
 
     if (!ctx.userDatabase.upsertDmSessionRequest(fromUserId, toUserId)) {
         qWarning() << "Could not record a DM request from" << fromUserId << "to" << toUserId;

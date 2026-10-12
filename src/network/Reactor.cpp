@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <utility>
 #include <cerrno>
 #include <cstring>
 
@@ -171,6 +172,9 @@ void Reactor::loop() {
             if (conn->writeArmed && (got & kWritableEvents))
                 conn->writeArmed = conn->outbound->flush();
 
+            // And one held back while its peer caught up may go on now.
+            if (conn->outputPaused) resumeIfCaughtUp(conn);
+
             // Read even on RDHUP or ERR. A peer that closed its write side may
             // still have left a whole frame in the buffer, and recv() reporting
             // 0 or -1 is how the connection learns it is over anyway.
@@ -189,11 +193,13 @@ void Reactor::drainRequests() {
     std::vector<std::pair<SocketType, std::string>> adopting;
     std::vector<SocketType> rearming, closing;
     std::vector<std::pair<SocketType, const OutboundQueue*>> writing;
+    std::vector<std::pair<SocketType, const Connection*>> holding;
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
         adopting.swap(toAdopt_);
         rearming.swap(toRearm_);
         writing.swap(toWrite_);
+        holding.swap(toHold_);
         closing.swap(toClose_);
     }
 
@@ -209,6 +215,19 @@ void Reactor::drainRequests() {
         if (it->second->writeArmed) continue;
         it->second->writeArmed = true;
         updateInterest(it->second);
+    }
+
+    // After the writes, so a connection held back is already watched for the
+    // room that lets it go on; it may have caught up meanwhile, too.
+    for (const auto& [fd, which] : holding) {
+        auto it = connections_.find(fd);
+        // Gone, or its descriptor already another connection's: nothing to hold.
+        if (it == connections_.end() || it->second.get() != which) continue;
+
+        const std::shared_ptr<Connection> conn = it->second;
+        conn->outputPaused = true;
+        resumeIfCaughtUp(conn);
+        updateInterest(conn);
     }
 
     // Last, so a socket that was re-armed and then closed in the same round
@@ -361,6 +380,7 @@ void Reactor::sweepIdle() {
     const auto loginBudget = std::chrono::seconds(preLoginTimeoutSecs_);
 
     std::vector<std::pair<std::shared_ptr<Connection>, const char*>> expired;
+    std::vector<std::shared_ptr<Connection>> paused;
     for (auto& [socket, conn] : connections_) {
         const bool loggedIn = conn->controller->loggedIn();
 
@@ -368,6 +388,10 @@ void Reactor::sweepIdle() {
         // queue, which shuts the socket down; the read side sees the end and
         // the connection comes down like any other that hung up.
         conn->outbound->expireIfStalled(now, loggedIn ? stall : preLoginStall);
+
+        // Taken up from flush() as a rule; looked at here as well, so one
+        // whose queue emptied some other way is never left unread.
+        if (conn->outputPaused) paused.push_back(conn);
 
         if (loggedIn || conn->evicted) continue;
         {
@@ -393,6 +417,12 @@ void Reactor::sweepIdle() {
         if (closeNowOrSoon(conn))
             qWarning() << "Dropping socket" << socket << "-" << why << "in time";
     }
+
+    for (const auto& conn : paused) {
+        if (!conn->outputPaused || connections_.find(conn->socket) == connections_.end()) continue;
+        resumeIfCaughtUp(conn);
+        if (!conn->outputPaused) updateInterest(conn);
+    }
 }
 
 void Reactor::rearm(SocketType socket) {
@@ -401,6 +431,25 @@ void Reactor::rearm(SocketType socket) {
 
     it->second->readArmed = true;
     updateInterest(it->second);
+}
+
+void Reactor::resumeIfCaughtUp(const std::shared_ptr<Connection>& conn) {
+    if (!conn->outputPaused || conn->outbound->pendingBytes() > OutboundQueue::kOwnerCaughtUpBytes) return;
+    conn->outputPaused = false;
+
+    // Requests left in its buffer, or the rest of an answer, come before
+    // anything new is read; the worker asks for reads back when it is done.
+    bool run = false;
+    {
+        std::lock_guard<std::mutex> lock(conn->mutex);
+        if (conn->heldBack && !conn->inFlight && !conn->closing) {
+            conn->inFlight = true;
+            run = true;
+        }
+    }
+
+    if (run) schedule(conn);
+    else conn->readArmed = true;
 }
 
 void Reactor::updateInterest(const std::shared_ptr<Connection>& conn) {
@@ -416,7 +465,12 @@ void Reactor::updateInterest(const std::shared_ptr<Connection>& conn) {
 
     if (epoll_ctl(epollFd_, EPOLL_CTL_MOD, conn->socket, &ev) != 0) {
         qWarning() << "Reactor: could not re-arm socket" << conn->socket << ":" << strerror(errno);
-        teardown(conn->socket);
+
+        // Not torn down under a worker that may have just been handed it:
+        // with one on it, the worker asks for the teardown when it is done.
+        // A copy, because the caller's reference may be the map's own.
+        const std::shared_ptr<Connection> keep = conn;
+        closeNowOrSoon(keep);
     }
 }
 
@@ -458,7 +512,7 @@ void Reactor::handleReadable(const std::shared_ptr<Connection>& conn) {
     // one thread every connection depends on.
     const int got = ::recv(conn->socket, buffer, sizeof(buffer), MSG_DONTWAIT);
 
-    bool schedule = false;
+    bool start = false;
     {
         std::lock_guard<std::mutex> lock(conn->mutex);
 
@@ -470,24 +524,26 @@ void Reactor::handleReadable(const std::shared_ptr<Connection>& conn) {
 
         if (!conn->inFlight) {
             conn->inFlight = true;
-            schedule = true;
+            start = true;
         }
     }
 
     // Deliberately not re-armed here. EPOLLONESHOT has disarmed the socket and
     // the worker asks for it back once it has caught up, so a client cannot
     // outrun its own handler and pile bytes up without bound.
+    if (start) schedule(conn);
+}
+
+void Reactor::schedule(const std::shared_ptr<Connection>& conn) {
     // TSAN flags this hand-off. QThreadPool does order it. The lock is a futex
     // inside an uninstrumented libQt6Core, which TSAN cannot see. Do not add a
     // suppression - every worker stack passes through qrunnable.h, so it would
     // hide real races too.
-    if (schedule) {
-        auto held = conn;
-        // Not logged in yet, and so maybe about to check a password: on the
-        // login pool, where a crowd doing that waits behind itself alone.
-        const bool loginPool = !conn->controller->loggedIn();
-        (loginPool ? loginWorkers_ : workers_).start(QRunnable::create([this, held, loginPool] { runConnection(held, loginPool); }));
-    }
+    auto held = conn;
+    // Not logged in yet, and so maybe about to check a password: on the
+    // login pool, where a crowd doing that waits behind itself alone.
+    const bool loginPool = !conn->controller->loggedIn();
+    (loginPool ? loginWorkers_ : workers_).start(QRunnable::create([this, held, loginPool] { runConnection(held, loginPool); }));
 }
 
 void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginPool) {
@@ -495,21 +551,39 @@ void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginP
     // holds up nobody but other logins; on the shared one it answers busy soon.
     const synapsys::auth_detail::HashGate::WaitScope wait(loginPool ? synapsys::auth_detail::HashGate::kWaitSeconds
                                                           : synapsys::auth_detail::HashGate::kMemberWaitSeconds);
+    // Lock order here: conn->mutex, then the queue's own (pendingBytes()),
+    // then requestMutex_. Nothing takes them the other way round.
+    const auto finishRun = [this, &conn] {
+        conn->inFlight = false;
+
+        // Left ahead of its peer: not read again until that has caught up,
+        // which the loop sees from flush(). Its socket stays unwatched for
+        // input meanwhile, and no worker waits on it.
+        const bool closing = conn->closing;
+        const bool hold = !closing && (conn->heldBack || conn->outbound->ahead());
+
+        std::lock_guard<std::mutex> requestLock(requestMutex_);
+        if (closing)   toClose_.push_back(conn->socket);
+        else if (hold) toHold_.emplace_back(conn->socket, conn.get());
+        else           toRearm_.push_back(conn->socket);
+    };
+
     for (;;) {
         QByteArray chunk;
-        bool closing = false;
 
         {
             std::lock_guard<std::mutex> lock(conn->mutex);
             chunk.swap(conn->pending);
-            closing = conn->closing;
-            if (conn->dropInput) chunk.clear();
+            if (conn->dropInput) {
+                chunk.clear();
+                conn->heldBack = false;
+            }
 
-            if (chunk.isEmpty()) {
-                conn->inFlight = false;
-
-                std::lock_guard<std::mutex> requestLock(requestMutex_);
-                (closing ? toClose_ : toRearm_).push_back(conn->socket);
+            // Taken up again after its peer caught up: the controller goes on
+            // with what it kept, though nothing new was read.
+            const bool resume = std::exchange(conn->heldBack, false);
+            if (chunk.isEmpty() && !resume) {
+                finishRun();
                 break;
             }
         }
@@ -517,7 +591,7 @@ void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginP
         bool keep = false;
         try {
             // Marks this thread as the connection's own, which is what lets
-            // its replies wait for its peer when they have run far ahead.
+            // an answer that ran ahead of its peer hand the rest of itself over.
             OutboundQueue::OwnerScope owner(conn->outbound.get());
             keep = conn->controller->onBytes(std::move(chunk));
         } catch (const std::exception& e) {
@@ -526,9 +600,14 @@ void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginP
             qWarning() << "Connection on socket" << conn->socket << "failed with a non-standard exception";
         }
 
-        if (!keep) {
-            std::lock_guard<std::mutex> lock(conn->mutex);
-            conn->closing = true;
+        std::lock_guard<std::mutex> lock(conn->mutex);
+        if (!keep) conn->closing = true;
+
+        // Stopped early: the run ends here and goes on once its peer has caught up.
+        if (keep && conn->controller->heldBack()) {
+            conn->heldBack = true;
+            finishRun();
+            break;
         }
     }
 

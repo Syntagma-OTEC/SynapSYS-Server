@@ -200,14 +200,14 @@ Extract it wherever you like (on Chimera, `tar` comes from
 `libarchive-progs`):
 
 ```bash
-tar -xzf synapsys-server-0.9.1-linux-x86_64.tar.gz
-cd synapsys-server-0.9.1-linux-x86_64
+tar -xzf synapsys-server-1.0.0-linux-x86_64.tar.gz
+cd synapsys-server-1.0.0-linux-x86_64
 ```
 
 That gives you a single flat directory:
 
 ```
-synapsys-server-0.9.1-linux-x86_64/
+synapsys-server-1.0.0-linux-x86_64/
 ├── SynapSYS-Server
 ├── idKeygen
 ├── env.example
@@ -316,7 +316,7 @@ such as the loopback behind a proxy, set `BIND_ADDRESS` in `.env`.
 ### Uninstalling
 
 ```bash
-rm -rf synapsys-server-0.9.1-linux-x86_64
+rm -rf synapsys-server-1.0.0-linux-x86_64
 ```
 
 That's the whole footprint. Nothing else on the system gets touched.

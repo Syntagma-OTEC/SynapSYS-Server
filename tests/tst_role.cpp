@@ -103,20 +103,20 @@ private slots:
     }
 
     void aMembersOwnEntryWinsOverEveryRole() {
-        const quint64 misato = 500;
-        Overwrite keptOut{ misato, 0, ViewChannel };
+        const quint64 mira = 500;
+        Overwrite keptOut{ mira, 0, ViewChannel };
         keptOut.member = true;
-        Overwrite letIn{ misato, ViewChannel, 0 };
+        Overwrite letIn{ mira, ViewChannel, 0 };
         letIn.member = true;
 
-        // Crew may view; Misato, holding Crew, is kept out by name.
+        // Crew may view; Mira, holding Crew, is kept out by name.
         const QVector<Overwrite> closed = { { kEveryoneRoleId, 0, ViewChannel }, { 12, ViewChannel, 0 }, keptOut };
-        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, misato, closed), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, mira, closed), ViewChannel));
         QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, 501, closed), ViewChannel));
 
-        // Nobody may view but Misato, by name.
+        // Nobody may view but Mira, by name.
         const QVector<Overwrite> open = { { kEveryoneRoleId, 0, ViewChannel }, letIn };
-        QVERIFY(hasPermission(channelPermissions(roster(), {}, false, misato, open), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {}, false, mira, open), ViewChannel));
         QVERIFY(!hasPermission(channelPermissions(roster(), {}, false, 501, open), ViewChannel));
 
         // An entry about a member never applies when no member is asked about.
@@ -323,6 +323,50 @@ private slots:
         QCOMPARE(dividerNameFrom(QStringLiteral("-----| ABOUT |-----")), QStringLiteral("ABOUT"));
         QCOMPARE(dividerNameFrom(QStringLiteral("──────| MISC. |──────")), QStringLiteral("MISC"));
         QCOMPARE(dividerNameFrom(QStringLiteral("==  Two   words  ==")), QStringLiteral("Two words"));
+    }
+
+    // --- Time-outs and locks (Phase 11a) ---
+
+    void aTimeOutLeavesOnlyReading() {
+        const quint64 everything = kAllPermissions & ~quint64(Administrator);
+        const quint64 left = restricted(everything, false, true, false);
+        QCOMPARE(left, quint64(ViewChannel | ViewAccountIds | ViewAuditLog));
+
+        // Nothing a timed-out moderator could still do to others.
+        for (const Permission p : { ManageRoles, ManageChannels, ManagePermissions, CreateInvites, KickMembers, BanMembers,
+                                    DeleteAccounts, ManageExpressions, TimeoutMembers, ManageMessages, PinMessages, SendMessages })
+            QVERIFY2(!(left & p), qPrintable(permissionKey(p)));
+    }
+
+    void aLockTakesOnlyWhatAdds() {
+        const quint64 member = ViewChannel | SendMessages | AttachFiles | MentionEveryone | CreateForumPosts | ManageMessages;
+        const quint64 left = restricted(member, false, false, true);
+        QCOMPARE(left, quint64(ViewChannel | ManageMessages));
+        QCOMPARE(restricted(member, false, false, false), member);
+    }
+
+    void neitherBindsTheOwnerOrAnAdministrator() {
+        QCOMPARE(restricted(kAllPermissions, true, true, true), kAllPermissions);
+        QCOMPARE(restricted(Administrator | SendMessages, false, true, true), quint64(Administrator | SendMessages));
+    }
+
+    void timeOutMembersIsAServerWidePermission() {
+        QVERIFY(kAllPermissions & TimeoutMembers);
+        QVERIFY(!(kChannelPermissions & TimeoutMembers));
+        QVERIFY(kNeverOnEveryone & TimeoutMembers);
+        QVERIFY(allPermissions().contains(TimeoutMembers));
+        QCOMPARE(permissionFromKey(QStringLiteral("timeout_members")), quint64(TimeoutMembers));
+
+        QCOMPARE(permissionFor(userActionFromString(QStringLiteral("timeout"))), quint64(TimeoutMembers));
+        QCOMPARE(permissionFor(userActionFromString(QStringLiteral("end_timeout"))), quint64(TimeoutMembers));
+        QVERIFY(actionNeedsRank(UserAction::Timeout));
+        QVERIFY(actionNeedsRank(UserAction::EndTimeout));
+        QVERIFY(isSelfLockoutAction(UserAction::Timeout));
+    }
+
+    void slowModeTakesOnlyTheOfferedLengths() {
+        for (int s : { 0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600 }) QVERIFY(isSlowModeChoice(s));
+        for (int s : { -5, 1, 7, 45, 21601, 86400 }) QVERIFY(!isSlowModeChoice(s));
     }
 };
 

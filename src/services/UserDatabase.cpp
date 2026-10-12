@@ -678,11 +678,20 @@ QHash<uint64_t, User> UserDatabase::members() {
         if (!loaded) {
             members_ = fresh;
             membersLoaded_ = true;
+            lookKeysOf_.clear();
+            byUsernameLook_.clear();
+            byDisplayLook_.clear();
+            for (auto it = members_.constBegin(); it != members_.constEnd(); ++it) indexLookKeysLocked(it.key(), &*it);
         } else {
             // One not read back is gone.
             for (uint64_t id : stale) {
-                if (const auto it = fresh.constFind(id); it != fresh.constEnd()) members_.insert(id, *it);
-                else members_.remove(id);
+                if (const auto it = fresh.constFind(id); it != fresh.constEnd()) {
+                    members_.insert(id, *it);
+                    indexLookKeysLocked(id, &*it);
+                } else {
+                    members_.remove(id);
+                    indexLookKeysLocked(id, nullptr);
+                }
             }
         }
         membersStale_.clear();
@@ -692,6 +701,53 @@ QHash<uint64_t, User> UserDatabase::members() {
     return readMembers(nullptr);
 }
 
+void UserDatabase::indexLookKeysLocked(uint64_t userId, const User* user) {
+    const auto drop = [userId](QHash<QString, QSet<uint64_t>>& index, const QString& key) {
+        if (key.isEmpty()) return;
+        auto it = index.find(key);
+        if (it == index.end()) return;
+        it->remove(userId);
+        if (it->isEmpty()) index.erase(it);
+    };
+
+    if (const auto was = lookKeysOf_.constFind(userId); was != lookKeysOf_.constEnd()) {
+        drop(byUsernameLook_, was->username);
+        drop(byDisplayLook_, was->displayName);
+        lookKeysOf_.erase(was);
+    }
+    if (!user) return;
+
+    LookKeys keys;
+    keys.username = utils::lookAlikeKey(user->username());
+    if (!user->displayName().isEmpty()) keys.displayName = utils::lookAlikeKey(user->displayName());
+    if (!keys.username.isEmpty()) byUsernameLook_[keys.username].insert(userId);
+    if (!keys.displayName.isEmpty()) byDisplayLook_[keys.displayName].insert(userId);
+    lookKeysOf_.insert(userId, keys);
+}
+
+bool UserDatabase::lookAlikeTaken(const QString& key, uint64_t exceptUserId, bool usernames, bool displayNames) {
+    const auto someoneElse = [exceptUserId](const QHash<QString, QSet<uint64_t>>& index, const QString& k) {
+        const auto it = index.constFind(k);
+        return it != index.constEnd() && (it->size() > 1 || !it->contains(exceptUserId));
+    };
+
+    // Brought up to date first; answered from the index while it matches
+    // what is known, and by going through every account when it could not be.
+    const QHash<uint64_t, User> all = members();
+    {
+        std::lock_guard<std::mutex> lock(membersMutex_);
+        if (membersLoaded_ && membersStale_.isEmpty())
+            return (usernames && someoneElse(byUsernameLook_, key)) || (displayNames && someoneElse(byDisplayLook_, key));
+    }
+
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.key() == exceptUserId) continue;
+        if (usernames && utils::lookAlikeKey(it->username()) == key) return true;
+        if (displayNames && !it->displayName().isEmpty() && utils::lookAlikeKey(it->displayName()) == key) return true;
+    }
+    return false;
+}
+
 bool UserDatabase::displayNameLooksLikeSomeone(const QString& displayName, uint64_t exceptUserId) {
     const QString key = utils::lookAlikeKey(displayName);
     if (key.isEmpty()) return false;
@@ -699,13 +755,7 @@ bool UserDatabase::displayNameLooksLikeSomeone(const QString& displayName, uint6
     // Every account, banned ones too: a name worn by nobody now may be back
     // tomorrow. Nor another member's display name: two people shown alike
     // are as confusing as a display name passing for a username.
-    const QHash<uint64_t, User> all = members();
-    for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
-        if (it.key() == exceptUserId) continue;
-        if (utils::lookAlikeKey(it->username()) == key) return true;
-        if (!it->displayName().isEmpty() && utils::lookAlikeKey(it->displayName()) == key) return true;
-    }
-    return false;
+    return lookAlikeTaken(key, exceptUserId, true, true);
 }
 
 uint64_t UserDatabase::membersGeneration() {
@@ -724,12 +774,7 @@ std::vector<uint64_t> UserDatabase::memberIds() {
 bool UserDatabase::usernameLooksLikeADisplayName(const QString& username, uint64_t exceptUserId) {
     const QString key = utils::lookAlikeKey(username);
     if (key.isEmpty()) return false;
-
-    const QHash<uint64_t, User> all = members();
-    for (auto it = all.constBegin(); it != all.constEnd(); ++it)
-        if (it.key() != exceptUserId && !it->displayName().isEmpty() && utils::lookAlikeKey(it->displayName()) == key)
-            return true;
-    return false;
+    return lookAlikeTaken(key, exceptUserId, false, true);
 }
 
 void UserDatabase::memberChanged(uint64_t userId) {
@@ -800,6 +845,14 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
     }
 
     return result;
+}
+
+QString UserDatabase::sealField(const QString& plain, const char* column, quint64 rowId) const {
+    return cipher_->seal(plain, column, rowId);
+}
+
+std::optional<QString> UserDatabase::openField(const QString& sealed, const char* column, quint64 rowId) const {
+    return cipher_->open(sealed, column, rowId);
 }
 
 QHash<QString, QString> UserDatabase::getAvatarsByHash(
@@ -883,6 +936,23 @@ bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
         return false;
     }
 
+    // Its name is held from everyone for a while, by its skeleton alone: no
+    // longer anybody's to take back, and nothing in it names the account.
+    QSqlQuery reserve(db);
+    reserve.prepare(R"SQL(
+        INSERT INTO released_usernames (username_skeleton, released_by, released_ms)
+        SELECT username_skeleton, 0, :now FROM users
+        WHERE user_id = :user_id AND username_skeleton IS NOT NULL
+        ON DUPLICATE KEY UPDATE released_ms = VALUES(released_ms)
+    )SQL");
+    reserve.bindValue(":now", QDateTime::currentMSecsSinceEpoch());
+    reserve.bindValue(":user_id", userId);
+    if (!reserve.exec()) {
+        qWarning() << "deleteUser: could not hold the name back:" << reserve.lastError().text();
+        db.rollback();
+        return false;
+    }
+
     // ON DELETE CASCADE takes the prekeys and both mailboxes with it.
     QSqlQuery query(db);
     query.prepare(
@@ -904,16 +974,69 @@ QString UserDatabase::skeletonIndex(const QString& username) const {
     return cipher_->usernameIndex(QStringLiteral("skeleton:") + utils::usernameSkeleton(username));
 }
 
+bool UserDatabase::reserveReleasedUsername(QSqlDatabase& db, const QString& releasedSkeleton, const QString& takenSkeleton,
+                                           uint64_t userId) {
+    QSqlQuery release(db);
+    release.prepare(R"SQL(
+        INSERT INTO released_usernames (username_skeleton, released_by, released_ms)
+        VALUES (:skeleton, :by, :now)
+        ON DUPLICATE KEY UPDATE released_ms = VALUES(released_ms)
+    )SQL");
+    release.bindValue(":skeleton", releasedSkeleton);
+    release.bindValue(":by", QVariant::fromValue<quint64>(userId));
+    release.bindValue(":now", QDateTime::currentMSecsSinceEpoch());
+
+    QSqlQuery takenBack(db);
+    takenBack.prepare("DELETE FROM released_usernames WHERE username_skeleton = :skeleton AND released_by = :by");
+    takenBack.bindValue(":skeleton", takenSkeleton);
+    takenBack.bindValue(":by", QVariant::fromValue<quint64>(userId));
+
+    // Only a name that looks different is given up: "Alice" to "alice" keeps it.
+    if (releasedSkeleton != takenSkeleton && !release.exec()) {
+        qWarning() << "Holding back a released username failed:" << release.lastError().text();
+        return false;
+    }
+    if (!takenBack.exec()) {
+        qWarning() << "Clearing a username taken back failed:" << takenBack.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+void UserDatabase::sweepExpired() {
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+
+    purgeExpiredResumeChains(db);
+
+    QSqlQuery released(db);
+    released.prepare("DELETE FROM released_usernames WHERE released_ms <= :since");
+    released.bindValue(":since", QDateTime::currentMSecsSinceEpoch() - qint64(kReleasedUsernameDays) * 24 * 3600 * 1000);
+    if (!released.exec()) qWarning() << "Clearing released usernames failed:" << released.lastError().text();
+}
+
 bool UserDatabase::usernameLooksTaken(const QString& username, uint64_t exceptUserId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
+
+    // Held now, or given up lately by somebody else: a name people know is
+    // not free to the next taker the moment its holder lets it go. The
+    // account that gave it up may take it back.
     query.prepare(R"SQL(
         SELECT 1 FROM users
         WHERE username_skeleton = :skeleton AND user_id <> :except
+        UNION ALL
+        SELECT 1 FROM released_usernames
+        WHERE username_skeleton = :released AND released_ms > :since
+          AND (released_by = 0 OR released_by <> :exceptReleased)
         LIMIT 1
     )SQL");
-    query.bindValue(":skeleton", skeletonIndex(username));
+    const QString skeleton = skeletonIndex(username);
+    query.bindValue(":skeleton", skeleton);
     query.bindValue(":except", QVariant::fromValue<quint64>(exceptUserId));
+    query.bindValue(":released", skeleton);
+    query.bindValue(":since", QDateTime::currentMSecsSinceEpoch() - qint64(kReleasedUsernameDays) * 24 * 3600 * 1000);
+    query.bindValue(":exceptReleased", QVariant::fromValue<quint64>(exceptUserId));
 
     if (!query.exec()) {
         qWarning() << "usernameLooksTaken failed:" << query.lastError().text();
@@ -926,11 +1049,10 @@ bool UserDatabase::usernameLooksTaken(const QString& username, uint64_t exceptUs
 
 UserDatabase::UpdateResult UserDatabase::updateUser(
     uint64_t userId,
-    const std::string &oldPassword,
+    const std::string &checkedHash,
     const std::string &newUsername,
     const std::string &newPassword,
     const std::string &newProfilePic,
-    bool skipPasswordVerification,
     const ProfileExtras &extras) {
     // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, userId };
@@ -981,22 +1103,13 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
 
     const bool passwordChange = !qNewPassword.isEmpty();
 
-    if (passwordChange && !skipPasswordVerification) {
-        if (oldPassword.empty()) {
-            qWarning() << "updateUser: old password required";
-            db.rollback();
-            return UpdateResult::WrongPassword;
-        }
-
-        if (!validateUser(
-            oldPassword,
-            existingPassword.toStdString())) {
-            qWarning()
-                    << "updateUser: invalid current password for userId:"
-                    << userId;
-            db.rollback();
-            return UpdateResult::WrongPassword;
-        }
+    // The current password was checked against this hash before the row was
+    // locked; changed since (another session's new password), it no longer
+    // speaks for the account.
+    if (passwordChange && (checkedHash.empty() || existingPassword.toStdString() != checkedHash)) {
+        qWarning() << "updateUser: current password not checked against the stored one for userId:" << userId;
+        db.rollback();
+        return UpdateResult::WrongPassword;
     }
 
     QStringList fields;
@@ -1095,6 +1208,14 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         qWarning() << "updateUser: UPDATE failed:"
                 << update.lastError().text();
 
+        db.rollback();
+        return UpdateResult::Failed;
+    }
+
+    // A name given up stays this account's to take back, and nobody else's,
+    // for kReleasedUsernameDays; one taken back is no longer held for it.
+    if (!qNewUsername.isEmpty() && qNewUsername != existingUsername
+        && !reserveReleasedUsername(db, skeletonIndex(existingUsername), skeletonIndex(qNewUsername), userId)) {
         db.rollback();
         return UpdateResult::Failed;
     }
@@ -2134,6 +2255,25 @@ bool UserDatabase::storeServerSetting(const QString& name, const QString& value)
     return true;
 }
 
+bool UserDatabase::addServerSetting(const QString& name, const QString& value) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        INSERT IGNORE INTO server_settings (name, value) VALUES (:name, :value)
+    )SQL");
+
+    query.bindValue(":name", name);
+    query.bindValue(":value", value);
+
+    if (!query.exec()) {
+        qWarning() << "addServerSetting failed:" << query.lastError().text();
+        return false;
+    }
+
+    // One row when it was not there; none when it was, which is left as it is.
+    return query.numRowsAffected() == 1;
+}
+
 namespace {
     using synapsys::model::expressions::Expression;
     using synapsys::model::expressions::Kind;
@@ -3165,8 +3305,26 @@ bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
     )SQL");
     member.bindValue(":user_id", QString::number(userId));
 
-    if (!actor.exec() || !target.exec() || !member.exec()) {
-        qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text() << member.lastError().text();
+    // Entries of any kind that name them by id alone: a member as plain text
+    // (a reflex's saved value, as older entries wrote it), or a value among
+    // a step's arguments (a reflex paused over what it did to them).
+    QSqlQuery memberId(db);
+    memberId.prepare(R"SQL(
+        UPDATE audit_log SET details = JSON_REPLACE(details, '$.member', JSON_OBJECT('forgotten', true))
+        WHERE JSON_VALUE(details, '$.member') = :user_id
+    )SQL");
+    memberId.bindValue(":user_id", QString::number(userId));
+
+    QSqlQuery args(db);
+    args.prepare(R"SQL(
+        UPDATE audit_log SET details = JSON_REPLACE(details, '$.args', JSON_OBJECT('forgotten', true))
+        WHERE JSON_SEARCH(details, 'one', :user_id, NULL, '$.args') IS NOT NULL
+    )SQL");
+    args.bindValue(":user_id", QString::number(userId));
+
+    if (!actor.exec() || !target.exec() || !member.exec() || !memberId.exec() || !args.exec()) {
+        qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text() << member.lastError().text()
+                   << memberId.lastError().text() << args.lastError().text();
         return false;
     }
     return true;

@@ -82,6 +82,7 @@ ClientController::ClientController(
     events_(context),
     scheduling_(context),
     templates_(context),
+    reflexes_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -93,6 +94,7 @@ void ClientController::begin(network::OutboundQueue::WantWrite wantWrite) {
 }
 
 bool ClientController::onBytes(QByteArray chunk) {
+    heldBack_ = false;
     if (context.state.shuttingDown) return false;
 
     // Usually nothing is left over from the last read, and then the read
@@ -195,8 +197,9 @@ bool ClientController::consumeHandshake() {
 
     {
         auto channel = std::make_shared<model::ClientChannel>();
-        channel->handle = handle_;
-        channel->layer  = secureLayer;
+        channel->handle   = handle_;
+        channel->layer    = secureLayer;
+        channel->outbound = outbound_;
 
         std::lock_guard<std::mutex> lock(context.state.mutex);
         context.state.channels[socket] = std::move(channel);
@@ -234,6 +237,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_GIF_SEARCH:              return MAGIC_GIF_SEARCH_RESPONSE;
         case MAGIC_ROLE_MANAGE:             return MAGIC_ROLE_MANAGE_RESPONSE;
         case MAGIC_INVITE_CREATE:           return MAGIC_INVITE_CREATE_RESPONSE;
+        case MAGIC_INVITE_PAUSE:            return MAGIC_INVITE_PAUSE_RESPONSE;
+        case MAGIC_INVITE_PAUSE_GET:        return MAGIC_INVITE_PAUSE_GET_RESPONSE;
         case MAGIC_AUDIT_LOG_REQUEST:       return MAGIC_AUDIT_LOG_RESPONSE;
         case MAGIC_SETTINGS_REQUEST:        return MAGIC_SETTINGS_RESPONSE;
         case MAGIC_SETTINGS_UPDATE:         return MAGIC_SETTINGS_UPDATE_RESPONSE;
@@ -275,6 +280,33 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_SCHED_REMIND:            return MAGIC_SCHED_REMIND_RESPONSE;
         case MAGIC_TEMPLATE_STATE:          return MAGIC_TEMPLATE_STATE_RESPONSE;
         case MAGIC_TEMPLATE_IMPORT:         return MAGIC_TEMPLATE_IMPORT_RESPONSE;
+        case MAGIC_REFLEX_LIST:             return MAGIC_REFLEX_LIST_RESPONSE;
+        case MAGIC_REFLEX_GET:              return MAGIC_REFLEX_GET_RESPONSE;
+        case MAGIC_REFLEX_SAVE:             return MAGIC_REFLEX_SAVE_RESPONSE;
+        case MAGIC_REFLEX_DELETE:           return MAGIC_REFLEX_DELETE_RESPONSE;
+        case MAGIC_REFLEX_ENABLE:           return MAGIC_REFLEX_ENABLE_RESPONSE;
+        case MAGIC_REFLEX_PAUSE_ALL:        return MAGIC_REFLEX_PAUSE_ALL_RESPONSE;
+        case MAGIC_REFLEX_COMMANDS:         return MAGIC_REFLEX_COMMANDS_RESPONSE;
+        case MAGIC_REFLEX_COMMAND:          return MAGIC_REFLEX_COMMAND_RESPONSE;
+        case MAGIC_REFLEX_ACTIONS:          return MAGIC_REFLEX_ACTIONS_RESPONSE;
+        case MAGIC_REFLEX_ACTION:           return MAGIC_REFLEX_ACTION_RESPONSE;
+        case MAGIC_REFLEX_TEST:                  return MAGIC_REFLEX_TEST_RESPONSE;
+        case MAGIC_REFLEX_HISTORY:               return MAGIC_REFLEX_HISTORY_RESPONSE;
+        case MAGIC_REFLEX_STOP_RUN:              return MAGIC_REFLEX_STOP_RUN_RESPONSE;
+        case MAGIC_REFLEX_RUN_AGAIN:             return MAGIC_REFLEX_RUN_AGAIN_RESPONSE;
+        case MAGIC_REFLEX_RUN_NOW:               return MAGIC_REFLEX_RUN_NOW_RESPONSE;
+        case MAGIC_REFLEX_VERSIONS:              return MAGIC_REFLEX_VERSIONS_RESPONSE;
+        case MAGIC_REFLEX_VERSION:               return MAGIC_REFLEX_VERSION_RESPONSE;
+        case MAGIC_REFLEX_RESTORE:               return MAGIC_REFLEX_RESTORE_RESPONSE;
+        case MAGIC_REFLEX_VALUES:                return MAGIC_REFLEX_VALUES_RESPONSE;
+        case MAGIC_REFLEX_VALUE_ENTRIES:         return MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE;
+        case MAGIC_REFLEX_VALUE_SAVE:            return MAGIC_REFLEX_VALUE_SAVE_RESPONSE;
+        case MAGIC_REFLEX_VALUE_DELETE:          return MAGIC_REFLEX_VALUE_DELETE_RESPONSE;
+        case MAGIC_REFLEX_VALUE_SET:             return MAGIC_REFLEX_VALUE_SET_RESPONSE;
+        case MAGIC_REFLEX_BUTTON:                return MAGIC_REFLEX_BUTTON_RESPONSE;
+        case MAGIC_REFLEX_PICK:                  return MAGIC_REFLEX_PICK_RESPONSE;
+        case MAGIC_REFLEX_FORM_ANSWER:           return MAGIC_REFLEX_FORM_ANSWER_RESPONSE;
+        case MAGIC_REFLEX_FORM_CANCEL:           return MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
         case MAGIC_FORUM_SOLVE:             return MAGIC_FORUM_SOLVE_RESPONSE;
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
@@ -353,7 +385,9 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
 
-        // A resume token; a channel id; a presence.
+        // A resume token; a channel id; a presence; an invite pause.
+        case MAGIC_INVITE_PAUSE:
+        case MAGIC_INVITE_PAUSE_GET:
         case MAGIC_LOGIN_RESUME:
         case MAGIC_TYPING_START:
         case MAGIC_TYPING_STOP:
@@ -461,6 +495,49 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // them, at the most a plan may hold.
         case MAGIC_TEMPLATE_IMPORT:
             return 1024 * KiB;
+
+        // A reflex: forty steps, each text at its longest escaped, and a picture beside them.
+        case MAGIC_REFLEX_SAVE:
+            return 1024 * KiB;
+
+        // Nothing, an id, a flag.
+        case MAGIC_REFLEX_LIST:
+        case MAGIC_REFLEX_GET:
+        case MAGIC_REFLEX_DELETE:
+        case MAGIC_REFLEX_ENABLE:
+        case MAGIC_REFLEX_PAUSE_ALL:
+        case MAGIC_REFLEX_COMMANDS:
+        case MAGIC_REFLEX_ACTIONS:
+        case MAGIC_REFLEX_ACTION:
+            return 4 * KiB;
+
+        // A command and its options: ten at most, a text at its longest escaped.
+        case MAGIC_REFLEX_COMMAND:
+            return 64 * KiB;
+
+        // A reflex to test, as large as one to save but without a picture; a saved value's range.
+        case MAGIC_REFLEX_TEST:
+            return 512 * KiB;
+        case MAGIC_REFLEX_HISTORY:
+        case MAGIC_REFLEX_STOP_RUN:
+        case MAGIC_REFLEX_RUN_AGAIN:
+        case MAGIC_REFLEX_RUN_NOW:
+        case MAGIC_REFLEX_VERSIONS:
+        case MAGIC_REFLEX_VERSION:
+        case MAGIC_REFLEX_RESTORE:
+        case MAGIC_REFLEX_VALUES:
+        case MAGIC_REFLEX_VALUE_ENTRIES:
+        case MAGIC_REFLEX_VALUE_SAVE:
+        case MAGIC_REFLEX_VALUE_DELETE:
+        case MAGIC_REFLEX_VALUE_SET:
+        case MAGIC_REFLEX_BUTTON:
+        case MAGIC_REFLEX_PICK:
+        case MAGIC_REFLEX_FORM_CANCEL:
+            return 4 * KiB;
+
+        // A form's answers: twenty paragraphs at their longest, escaped.
+        case MAGIC_REFLEX_FORM_ANSWER:
+            return 256 * KiB;
 
         // Ids, a version, an index, a flag.
         case MAGIC_DOCS_LIST:
@@ -578,11 +655,25 @@ bool ClientController::mayWarn() {
 }
 
 bool ClientController::consumeFrames() {
+    // Ended from elsewhere (a ban, a kick, a password changed) and only
+    // waiting for its last notice to leave: nothing it sends is handled now.
+    if (outbound_ && outbound_->ending()) {
+        dataBuffer.clear();
+        return true;
+    }
+
     SecureRequest req;
 
     int offset = 0;
     int consumed = 0;
     for (;;) {
+        // The peer is not taking what it was sent: its next request waits in
+        // the buffer, and the reactor reads nothing more, until it has.
+        if (aheadOfPeer()) {
+            heldBack_ = true;
+            break;
+        }
+
         // The header is checked as soon as it is here, before the body it
         // announces is waited for: refusing a frame by its declared size is
         // only worth anything if the bytes are never buffered.
@@ -648,6 +739,10 @@ bool ClientController::consumeFrames() {
             replyFailed(req.header.magic, "SERVER_ERROR");
         }
         if (!keep) return false;
+
+        // Whatever rest of an answer is handed over now is this request's,
+        // and refused under its name if it fails: none other runs before it.
+        laterMagic_ = req.header.magic;
     }
 
     if (consumed < 0) {
@@ -663,6 +758,31 @@ bool ClientController::consumeFrames() {
             dataBuffer.squeeze();
     }
     return true;
+}
+
+bool ClientController::aheadOfPeer() {
+    if (!outbound_) return false;
+
+    for (;;) {
+        if (outbound_->ahead()) return true;
+
+        // Caught up: the rest of an earlier answer goes before any later request.
+        network::OutboundQueue::Later rest = outbound_->takeLater();
+        if (!rest) return false;
+
+        try {
+            rest();
+        } catch (const services::PoolTimeout& e) {
+            if (mayWarn()) qWarning() << "The rest of an answer on socket" << socket << "gave up:" << e.what();
+            replyFailed(laterMagic_, "SERVER_BUSY");
+        } catch (const std::exception& e) {
+            if (mayWarn()) qWarning() << "The rest of an answer on socket" << socket << "threw:" << e.what();
+            replyFailed(laterMagic_, "SERVER_ERROR");
+        } catch (...) {
+            if (mayWarn()) qWarning() << "The rest of an answer on socket" << socket << "threw a non-standard exception";
+            replyFailed(laterMagic_, "SERVER_ERROR");
+        }
+    }
 }
 
 bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
@@ -733,6 +853,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_GIF_SEARCH:             gifs_.handleSearch(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_ROLE_MANAGE:            roleHandler_.handleManage(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_INVITE_CREATE:          roleHandler_.handleInviteCreate(messageStr, socket, client, secureLayer.get());       break;
+        case MAGIC_INVITE_PAUSE:           roleHandler_.handleInvitePause(messageStr, socket, client, secureLayer.get());        break;
+        case MAGIC_INVITE_PAUSE_GET:       roleHandler_.handleInvitePauseGet(messageStr, socket, client, secureLayer.get());     break;
         case MAGIC_SETTINGS_REQUEST:       roleHandler_.handleSettingsRequest(messageStr, socket, client, secureLayer.get());    break;
         case MAGIC_SETTINGS_UPDATE:        roleHandler_.handleSettingsUpdate(messageStr, socket, client, secureLayer.get());     break;
         case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;
@@ -770,6 +892,33 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_SCHED_REMIND:           scheduling_.handleRemind(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_TEMPLATE_STATE:         templates_.handleState(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_TEMPLATE_IMPORT:        templates_.handleImport(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_REFLEX_LIST:            reflexes_.handleList(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_REFLEX_GET:             reflexes_.handleGet(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_REFLEX_SAVE:            reflexes_.handleSave(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_REFLEX_DELETE:          reflexes_.handleDelete(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_REFLEX_ENABLE:          reflexes_.handleEnable(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_REFLEX_PAUSE_ALL:       reflexes_.handlePauseAll(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_REFLEX_COMMANDS:        reflexes_.handleCommands(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_REFLEX_COMMAND:         reflexes_.handleCommand(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_REFLEX_ACTIONS:         reflexes_.handleActions(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_REFLEX_ACTION:          reflexes_.handleAction(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_REFLEX_TEST:                 reflexes_.handleTest(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_REFLEX_HISTORY:              reflexes_.handleHistory(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_REFLEX_STOP_RUN:             reflexes_.handleStopRun(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_REFLEX_RUN_AGAIN:            reflexes_.handleRunAgain(messageStr, socket, client, secureLayer.get());        break;
+        case MAGIC_REFLEX_RUN_NOW:              reflexes_.handleRunNow(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_REFLEX_VERSIONS:             reflexes_.handleVersions(messageStr, socket, client, secureLayer.get());        break;
+        case MAGIC_REFLEX_VERSION:              reflexes_.handleVersion(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_REFLEX_RESTORE:              reflexes_.handleRestore(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_REFLEX_VALUES:               reflexes_.handleValues(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_REFLEX_VALUE_ENTRIES:        reflexes_.handleValueEntries(messageStr, socket, client, secureLayer.get());    break;
+        case MAGIC_REFLEX_VALUE_SAVE:           reflexes_.handleValueSave(messageStr, socket, client, secureLayer.get());       break;
+        case MAGIC_REFLEX_VALUE_DELETE:         reflexes_.handleValueDelete(messageStr, socket, client, secureLayer.get());     break;
+        case MAGIC_REFLEX_VALUE_SET:            reflexes_.handleValueSet(messageStr, socket, client, secureLayer.get());        break;
+        case MAGIC_REFLEX_BUTTON:               reflexes_.handleButton(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_REFLEX_PICK:                 reflexes_.handlePick(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_REFLEX_FORM_ANSWER:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), true);      break;
+        case MAGIC_REFLEX_FORM_CANCEL:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), false);     break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SOLVE:            forum_.handleSolve(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;

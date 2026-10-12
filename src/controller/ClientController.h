@@ -48,6 +48,7 @@
 #include "handlers/EventsHandler.h"
 #include "handlers/SchedulingHandler.h"
 #include "handlers/TemplateHandler.h"
+#include "handlers/ReflexHandler.h"
 #include "handlers/RulesHandler.h"
 
 #include <QByteArray>
@@ -132,6 +133,15 @@ public:
      */
     const std::shared_ptr<network::OutboundQueue>& outbound() const { return outbound_; }
 
+    /**
+     * @brief Whether the last onBytes() stopped early because its replies ran ahead of the peer.
+     *
+     * Requests may still be buffered, or the rest of an answer waiting. The
+     * driver calls onBytes() again, with nothing new, once the peer has
+     * caught up. Only for the thread driving this connection.
+     */
+    bool heldBack() const { return heldBack_; }
+
 private:
     /**
      * @brief Tries to complete the handshake from what is buffered.
@@ -144,9 +154,23 @@ private:
 
     /**
      * @brief Decrypts and dispatches every whole frame in the buffer.
+     *
+     * Stops early, leaving the rest buffered, while this connection's replies
+     * are too far ahead of its peer; see heldBack().
+     *
      * @return false if the connection should be dropped.
      */
     bool consumeFrames();
+
+    /**
+     * @brief Whether to stop handling requests for now because the peer has fallen behind.
+     *
+     * Once it has caught up, this first runs whatever rest of an answer was
+     * handed over (network::OutboundQueue::finishLaterIfAhead()), in order.
+     *
+     * @return true while the replies are too far ahead.
+     */
+    bool aheadOfPeer();
 
     /**
      * @brief The response a request expects, if it expects one.
@@ -337,6 +361,7 @@ private:
     EventsHandler events_;
     SchedulingHandler scheduling_;
     TemplateHandler templates_;
+    ReflexHandler reflexes_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;
@@ -378,6 +403,12 @@ private:
 
     /** @brief Guards finish() against being run twice for one connection. */
     bool finished_ = false;
+
+    /** @brief See heldBack(). */
+    bool heldBack_ = false;
+
+    /** @brief The request whose answer is being finished later, for a refusal if the rest fails. */
+    quint32 laterMagic_ = 0;
 
     /** @brief Set once a login succeeds; see loggedIn(). */
     std::atomic<bool> loggedIn_{false};

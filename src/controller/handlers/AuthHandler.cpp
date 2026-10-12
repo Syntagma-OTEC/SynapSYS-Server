@@ -2,6 +2,8 @@
 
 #include "AttachmentHandler.h"
 #include "HandlerSupport.h"
+#include "../reflexes/ReflexEngine.h"
+#include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
@@ -13,6 +15,7 @@
 #include <sodium.h>
 #include <sys/socket.h>
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <chrono>
 #include <condition_variable>
@@ -435,9 +438,12 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["motd"] = QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
     // Where this account stands with the rules: whether it must agree before writing.
     {
+        // Which channel holds them, only to one who sees it.
         const auto rules = ctx.messageController.rulesState();
+        const bool seesRules = rules.channel != 0 && ctx.messageController.canView(static_cast<uint64_t>(userId), rules.channel);
         payload["rules"] = QJsonObject{
-            {"channelId", QString::number(rules.channel)}, {"version", rules.version}, {"requiredVersion", rules.required},
+            {"channelId", seesRules ? QString::number(rules.channel) : QStringLiteral("0")},
+            {"version", rules.version}, {"requiredVersion", rules.required},
             {"agreedVersion", ctx.messageController.agreedVersion(userId)},
             {"mustAgree", ctx.messageController.mustAgreeToRules(userId)},
         };
@@ -545,6 +551,13 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
+    // Paused by a moderator, often against a raid: refused before the invite
+    // is looked at, so it is neither spent nor counted as a wrong guess.
+    if (ctx.services.invitePause.paused()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "INVITES_PAUSED"}});
+        return;
+    }
+
     // Chosen before the invite is spent, so the invite records the account by
     // id: a name is personal data, and the invite file is not sealed.
     const uint64_t userId = generateSnowflake();
@@ -563,12 +576,24 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
+    // From here the invite is given back on every way out but an account
+    // made, a thrown error included (a database too busy to answer): a
+    // single-use code must not be burned on a registration that never was.
+    struct GiveBackUnlessUsed {
+        InviteCodeService& invites;
+        const QString& code;
+        bool used = false;
+        ~GiveBackUnlessUsed() {
+            if (used) return;
+            try { invites.release(code); } catch (...) {}
+        }
+    } inviteBack{ ctx.services.invites, inviteCode };
+
     // A taken name gives the invite back, but not the address's budget: a
     // valid code is not a way to probe names for free.
     // A name that passes for one already taken counts as taken.
     if (ctx.userDatabase.getUser(0, username.toStdString()).userId() != 0
         || ctx.userDatabase.usernameLooksTaken(username, 0) || ctx.userDatabase.usernameLooksLikeADisplayName(username, 0)) {
-        ctx.services.invites.release(inviteCode);
         ctx.services.inviteLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
         return;
@@ -580,7 +605,6 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         argon2Hash = hashPassword(passwordHash.toStdString());
     } catch (const std::exception& e) {
         qWarning() << "Password hashing failed: " << e.what() << "\n";
-        ctx.services.invites.release(inviteCode);
         const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
         return;
@@ -621,6 +645,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
                           && !ctx.userDatabase.usernameLooksLikeADisplayName(username, 0);
     const bool inserted = nameFree && ctx.userDatabase.insertUser(user);
     claim.unlock();
+    inviteBack.used = inserted;
 
     if (inserted) {
         // Store recovery public key
@@ -648,8 +673,10 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         // code, which someone reading the log could otherwise try elsewhere.
         recordAudit(ctx, static_cast<uint64_t>(userId), synapsys::model::audit::MemberRegister,
                     synapsys::model::AuditTarget::User, static_cast<uint64_t>(userId));
+
+        // The reflexes waiting for a member to join hear of it now, with the account in place.
+        if (ctx.reflexes) ctx.reflexes->memberJoined(static_cast<uint64_t>(userId));
     } else {
-        ctx.services.invites.release(inviteCode);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
         // No close() here: ClientController owns this socket and closes it once
         // its loop ends. Closing it from under itself risks a double close, and
@@ -678,6 +705,19 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     QString currentPwd = obj.value("current").toString();
     QString newPwd = obj.value("new").toString();
     QString avatar = obj.value("avatar").toString();
+
+    // What everyone sees of an account is writing too: a timed-out member
+    // changes none of it until the time-out ends. Their password, and
+    // clearing what they had, stay possible.
+    if (!timeoutRefusal(ctx, static_cast<uint64_t>(userId)).isEmpty()) {
+        const auto setsText = [&](const char* key) { return !obj.value(key).toString().isEmpty(); };
+        const bool renames = !username.isEmpty() && username != client.user.username();
+        if (renames || !avatar.isEmpty() || setsText("banner") || setsText("bio") || setsText("customStatus")
+            || setsText("displayName")) {
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "TIMED_OUT"}});
+            return false;
+        }
+    }
 
     // An account that still has to choose its password does that first.
     if (client.user.mustChangePassword() && newPwd.isEmpty()) {
@@ -813,6 +853,30 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         return false;
     }
 
+    // The current password is checked before the new one is hashed, and
+    // before the database is touched: a wrong guess costs one hash, and no
+    // pooled connection or row lock waits on a hashing slot. updateUser()
+    // then writes only while the hash checked here is still the stored one.
+    std::string checkedHash;
+    if (!newPwd.isEmpty()) {
+        const User current = ctx.userDatabase.getUser(static_cast<uint64_t>(userId));
+        bool matches = false;
+        try {
+            matches = !currentPwd.isEmpty() && !current.hashedPassword().isEmpty()
+                      && validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString());
+        } catch (const std::exception& e) {
+            const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
+            return false;
+        }
+        if (!matches) {
+            ctx.services.loginLimiter.recordFailure(limiterKey);
+            secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "WRONG_PASSWORD"}});
+            return false;
+        }
+        checkedHash = current.hashedPassword().toStdString();
+    }
+
     std::string argon2NewPwd = "";
     if (!newPwd.isEmpty()) {
         try {
@@ -844,11 +908,10 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
 
     const UserDatabase::UpdateResult result = ctx.userDatabase.updateUser(
        userId,
-       currentPwd.toStdString(),
+       checkedHash,
        username.isEmpty()  ? "" : username.toStdString(),
        newPwd.isEmpty()    ? "" : argon2NewPwd,
        avatar.isEmpty()    ? "" : avatar.toStdString(),
-       false,
        extras
     );
 
@@ -896,6 +959,96 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     return false;
 }
 
+namespace {
+    // An animated picture is megabytes, so an answer is read a few at a time
+    // and sent in frames of about kAvatarFrameBytes. Past kAvatarRequestBytes
+    // the rest are named as deferred, for the client to ask for again,
+    // instead of all of them riding on one request.
+    constexpr qsizetype kAvatarReadBatch    = 8;
+    constexpr qsizetype kAvatarFrameBytes   = 2 * 1024 * 1024;
+    constexpr qsizetype kAvatarRequestBytes = 32 * 1024 * 1024;
+
+    /** @brief An avatar answer on its way: what it is to carry and how far it has got. */
+    struct AvatarAnswer {
+        QStringList order;      ///< The hashes asked for, in the order they are read.
+        qsizetype next = 0;     ///< The first not read yet.
+        qsizetype total = 0;    ///< Bytes of pictures sent so far.
+        QJsonArray deferred;    ///< Left for the client to ask for again.
+    };
+
+    /**
+     * @brief Sends what is left of an avatar answer, or hands the rest over while the peer is behind.
+     *
+     * Its peer may be slow to take megabytes: once the connection is ahead
+     * of it, the rest goes from the connection's own worker after the peer
+     * has caught up, and the worker serves others meanwhile. The context
+     * outlives every connection; the layer lives as long as this one.
+     */
+    void sendAvatars(ServerContext& ctx, const std::shared_ptr<AvatarAnswer>& answer, SocketType clientSocket,
+                     SecureLayer* secureLayer) {
+        QJsonObject frame;
+        qsizetype frameBytes = 0;
+
+        while (answer->next < answer->order.size()) {
+            if (answer->total >= kAvatarRequestBytes) {
+                for (qsizetype i = answer->next; i < answer->order.size(); ++i) answer->deferred.append(answer->order[i]);
+                answer->next = answer->order.size();
+                break;
+            }
+
+            // Behind: what is gathered goes now, the rest once the peer has taken it.
+            if (network::OutboundQueue::ownerAhead()) {
+                if (!frame.isEmpty()) {
+                    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", frame}});
+                    frame = QJsonObject();
+                    frameBytes = 0;
+                }
+
+                if (network::OutboundQueue::finishLaterIfAhead([&ctx, answer, clientSocket, secureLayer] {
+                        sendAvatars(ctx, answer, clientSocket, secureLayer);
+                    }))
+                    return;
+            }
+
+            const QStringList batch = answer->order.mid(answer->next, kAvatarReadBatch);
+            answer->next += batch.size();
+
+            const QSet<QString> asked(batch.cbegin(), batch.cend());
+            QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(asked);
+
+            // A reflex's picture is asked for the same way, by the hash its posts carry.
+            if (ctx.reflexes && found.size() < asked.size()) found.insert(ctx.reflexes->picturesByHash(asked));
+
+            for (const QString& hash : batch) {
+                const auto it = found.constFind(hash);
+                if (it == found.constEnd()) continue;
+
+                const qsizetype size = it.value().size();
+                if (answer->total > 0 && answer->total + size > kAvatarRequestBytes) {
+                    answer->deferred.append(hash);
+                    continue;
+                }
+
+                if (!frame.isEmpty() && frameBytes + size > kAvatarFrameBytes) {
+                    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", frame}});
+                    frame = QJsonObject();
+                    frameBytes = 0;
+                }
+                frame[hash] = it.value();
+                frameBytes += size;
+                answer->total += size;
+            }
+        }
+
+        // Hashes with no row are simply left out. The client records what it asked
+        // for and does not ask again, so an avatar that has since been replaced
+        // costs one unanswered request rather than a loop.
+        QJsonObject last{{"avatars", frame}};
+        if (!answer->deferred.isEmpty()) last["deferred"] = answer->deferred;
+        secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, last);
+    }
+}
+
 void AuthHandler::handleAvatarRequest(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_AVATAR_RESPONSE)) return;
 
@@ -921,50 +1074,9 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
         if (wanted.size() >= kMaxAvatarRequest) break;
     }
 
-    // An animated picture is megabytes, so the answer is read a few at a
-    // time and sent in frames of about kAvatarFrameBytes, letting the
-    // outbound queue hold this handler back between them. Past
-    // kAvatarRequestBytes the rest are named as deferred, for the client to
-    // ask for again, instead of all of them riding on one request.
-    static constexpr qsizetype kAvatarReadBatch    = 8;
-    static constexpr qsizetype kAvatarFrameBytes   = 2 * 1024 * 1024;
-    static constexpr qsizetype kAvatarRequestBytes = 32 * 1024 * 1024;
-
-    const QStringList order(wanted.cbegin(), wanted.cend());
-    QJsonObject frame;
-    QJsonArray deferred;
-    qsizetype frameBytes = 0, total = 0;
-    for (qsizetype start = 0; start < order.size(); start += kAvatarReadBatch) {
-        if (total >= kAvatarRequestBytes) {
-            for (qsizetype i = start; i < order.size(); ++i) deferred.append(order[i]);
-            break;
-        }
-
-        const QStringList batch = order.mid(start, kAvatarReadBatch);
-        const QHash<QString, QString> found = ctx.userDatabase.getAvatarsByHash(QSet<QString>(batch.cbegin(), batch.cend()));
-
-        for (const QString& hash : batch) {
-            const auto it = found.constFind(hash);
-            if (it == found.constEnd()) continue;
-            const qsizetype size = it.value().size();
-            if (total > 0 && total + size > kAvatarRequestBytes) { deferred.append(hash); continue; }
-            if (!frame.isEmpty() && frameBytes + size > kAvatarFrameBytes) {
-                secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, {{"avatars", frame}});
-                frame = QJsonObject();
-                frameBytes = 0;
-            }
-            frame[hash] = it.value();
-            frameBytes += size;
-            total += size;
-        }
-    }
-
-    // Hashes with no row are simply left out. The client records what it asked
-    // for and does not ask again, so an avatar that has since been replaced
-    // costs one unanswered request rather than a loop.
-    QJsonObject last{{"avatars", frame}};
-    if (!deferred.isEmpty()) last["deferred"] = deferred;
-    secureLayer->sendSecure(clientSocket, MAGIC_AVATAR_RESPONSE, 0, last);
+    auto answer = std::make_shared<AvatarAnswer>();
+    answer->order = QStringList(wanted.cbegin(), wanted.cend());
+    sendAvatars(ctx, answer, clientSocket, secureLayer);
 }
 
 bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
@@ -1028,6 +1140,10 @@ void AuthHandler::handleAccountDelete(const std::string& message, SocketType cli
     // That an account went, by and to whom only if they let their traces stay.
     const uint64_t named = options.removeMetadata ? 0 : userId;
     recordAudit(ctx, named, synapsys::model::audit::MemberSelfDelete, synapsys::model::AuditTarget::User, named);
+
+    // Reflexes hear that a member left, but not who, when they asked to leave no trace.
+    if (ctx.reflexes)
+        ctx.reflexes->memberLeft(userId, account.username(), account.displayName(), !options.removeMetadata, false);
 
     // This connection is nobody's now: no "has logged out" for an account
     // that asked to leave no trace.

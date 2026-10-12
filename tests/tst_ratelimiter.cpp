@@ -25,11 +25,13 @@ private slots:
     void successClearsAccumulatedFailures();
     void keysAreTrackedIndependently();
     void windowExpiryResetsTheCount();
-    void aFullTableForgetsTheKeyThatFailedLongestAgo();
+    void aFullTableNeverDropsALockout();
+    void aSpentKeyMakesRoom();
     void manyKeysStayWithinTheCap();
     void aBudgetAllowsABurstThenRefuses();
     void aBudgetRefillsStepByStepWithoutLockout();
     void aBudgetBackToFullIsForgotten();
+    void aBudgetSpendsAnAmountOrNothing();
 };
 
 void TestRateLimiter::unseenKeyIsAllowed() {
@@ -121,25 +123,47 @@ void TestRateLimiter::windowExpiryResetsTheCount() {
     QVERIFY(limiter.isAllowed(key));
 }
 
-void TestRateLimiter::aFullTableForgetsTheKeyThatFailedLongestAgo() {
+void TestRateLimiter::aFullTableNeverDropsALockout() {
     RateLimiter limiter(2, 300, 60, 3);
+
+    // A real name locked out, then a flood of made-up ones.
+    limiter.recordFailure(QStringLiteral("victim"));
+    limiter.recordFailure(QStringLiteral("victim"));
+    QVERIFY(!limiter.isAllowed(QStringLiteral("victim")));
+
+    limiter.recordFailure(QStringLiteral("second"));
+    limiter.recordFailure(QStringLiteral("third"));
+    for (int i = 0; i < 100; ++i) limiter.recordFailure(QStringLiteral("made-up-%1").arg(i));
+
+    // Still locked, and the newcomers were counted in shares: a newcomer
+    // that keeps failing is refused with its share...
+    QVERIFY(!limiter.isAllowed(QStringLiteral("victim")));
+    limiter.recordFailure(QStringLiteral("again"));
+    limiter.recordFailure(QStringLiteral("again"));
+    QVERIFY(!limiter.isAllowed(QStringLiteral("again")));
+    QVERIFY(limiter.secondsUntilUnlocked(QStringLiteral("again")) > 0);
+
+    // ...but the flood does not shut out every newcomer at once.
+    int allowed = 0;
+    for (int i = 0; i < 200; ++i) allowed += limiter.isAllowed(QStringLiteral("never-seen-%1").arg(i)) ? 1 : 0;
+    QVERIFY(allowed > 0);
+    QVERIFY(limiter.size() <= 3 + 64);
+}
+
+void TestRateLimiter::aSpentKeyMakesRoom() {
+    RateLimiter limiter(5, 1, 1, 3);          // 1s window, 1s lockout (counted in whole seconds)
 
     limiter.recordFailure(QStringLiteral("first"));
     limiter.recordFailure(QStringLiteral("second"));
     limiter.recordFailure(QStringLiteral("third"));
+    QTest::qWait(2100);
 
-    // Failing again moves a key to the young end, so it is not the one to go.
-    limiter.recordFailure(QStringLiteral("first"));
-    QVERIFY(!limiter.isAllowed(QStringLiteral("first")));
-
-    limiter.recordFailure(QStringLiteral("fourth"));
+    // Their windows are over: a newcomer gets a place of its own.
+    for (int i = 0; i < 4; ++i) limiter.recordFailure(QStringLiteral("fourth"));
     QCOMPARE(limiter.size(), 3);
-
-    // "second" failed longest ago, so it was forgotten; one more failure is
-    // its first again, not the one that locks it out.
-    limiter.recordFailure(QStringLiteral("second"));
-    QVERIFY(limiter.isAllowed(QStringLiteral("second")));
-    QVERIFY(!limiter.isAllowed(QStringLiteral("first")));
+    limiter.recordFailure(QStringLiteral("fourth"));
+    QVERIFY(!limiter.isAllowed(QStringLiteral("fourth")));
+    QVERIFY(limiter.isAllowed(QStringLiteral("other")));
 }
 
 void TestRateLimiter::manyKeysStayWithinTheCap() {
@@ -149,9 +173,11 @@ void TestRateLimiter::manyKeysStayWithinTheCap() {
 
     for (int i = 0; i < 200000; ++i)
         limiter.recordFailure(QStringLiteral("made-up-%1").arg(i));
-    QCOMPARE(limiter.size(), 1000);
 
-    // Every failure past the cap used to walk the whole table; this is a
+    // The cap, and the shared counts past it.
+    QVERIFY(limiter.size() <= 1000 + 64);
+
+    // Each failure past the cap looks at a few keys at most; this is a
     // generous bound for 200k constant-time insertions on any machine.
     QVERIFY2(clock.elapsed() < 10000, qPrintable(QStringLiteral("%1 ms").arg(clock.elapsed())));
 }
@@ -210,6 +236,27 @@ void TestRateLimiter::aBudgetBackToFullIsForgotten() {
     QVERIFY(!budget.isAllowed(QStringLiteral("spent")));
     budget.recordSuccess(QStringLiteral("spent"));
     QVERIFY(budget.isAllowed(QStringLiteral("spent")));
+}
+
+void TestRateLimiter::aBudgetSpendsAnAmountOrNothing() {
+    RateLimiter budget = RateLimiter::refilling(1000, 3600);
+
+    QVERIFY(budget.trySpend(QStringLiteral("writer"), 600));
+    int retry = 0;
+    QVERIFY(!budget.trySpend(QStringLiteral("writer"), 600, &retry));
+    QVERIFY(retry > 0);
+
+    // Refused spends nothing: what is left still goes.
+    QVERIFY(budget.trySpend(QStringLiteral("writer"), 400));
+    QVERIFY(!budget.trySpend(QStringLiteral("writer"), 1));
+
+    // Each key its own; more than the whole never fits.
+    QVERIFY(!budget.trySpend(QStringLiteral("other"), 1001));
+    QVERIFY(budget.trySpend(QStringLiteral("other"), 1000));
+
+    // Not for a failure counter.
+    RateLimiter counter(3, 60, 60);
+    QVERIFY(!counter.trySpend(QStringLiteral("x"), 1));
 }
 
 QTEST_APPLESS_MAIN(TestRateLimiter)

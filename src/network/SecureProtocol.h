@@ -79,6 +79,11 @@
 // another category keeps what applied to it unless sync names it.
 // The tree gives managers each category's "overwrites" and each channel's
 // "synced" and own "overwrites"; see Role.h.
+// Moderation operations, Manage Channels in the channel:
+//   set_slowmode {id, seconds}: 0 or one of model::isSlowModeChoice's lengths
+//   set_lock     {id, locked, minutes, exempt: [roleId]}: minutes 0 lasts until unlocked, else at most a day
+// Every channel in the tree carries "slowSeconds" while slow mode is on and
+// "lock" {until (0: until unlocked), by, exempt} while a lock holds.
 #define MAGIC_CHANNEL_UPDATE            0x00050001  // client -> server
 #define MAGIC_CHANNEL_UNREAD_QUERY      0x00050002  // client -> server, per channel: what arrived after a given message. Nothing is stored
 #define MAGIC_CHANNEL_RESPONSE          0x10050001  // server -> client
@@ -138,6 +143,11 @@
 #define MAGIC_INVITE_CREATE_RESPONSE     0x100B0003  // server -> client, {code, expiresAt} or {error}
 #define MAGIC_AUDIT_LOG_REQUEST          0x000B0004  // client -> server, {ref?, before?, limit?, group?, action?, actorId?}; View Audit Log only
 #define MAGIC_AUDIT_LOG_RESPONSE         0x100B0004  // server -> client, {ref, entries: [...], hasMore} or {ref, error}
+#define MAGIC_INVITE_PAUSE               0x000B0005  // client -> server, Ban Members: {action: pause, minutes: 0 = until resumed, else at most a day} or {action: resume}
+#define MAGIC_INVITE_PAUSE_RESPONSE      0x100B0005  // server -> client, {status, paused, until, indefinite, by} or {error}
+#define MAGIC_INVITE_PAUSE_CHANGED       0x200B0005  // server -> holders of Create Invites or Ban Members, {paused, until, indefinite, by}
+#define MAGIC_INVITE_PAUSE_GET           0x000B0006  // client -> server, Create Invites or Ban Members: {}
+#define MAGIC_INVITE_PAUSE_GET_RESPONSE  0x100B0006  // server -> client, {status, paused, until, indefinite, by} or {error}
 
 // --- Server settings (0x0C) ------------------------------------------------------
 #define MAGIC_SETTINGS_REQUEST           0x000C0001  // client -> server, administrators: {}
@@ -364,6 +374,91 @@
 #define MAGIC_TEMPLATE_IMPORT            0x00170002  // client -> server, the owner: a Plan
 #define MAGIC_TEMPLATE_IMPORT_RESPONSE   0x10170002  // server -> client, {status, roles, categories, channels: {ref: id}, replaced} or {error, name?, retryAfterSeconds?}
 
+// --- Reflexes (0x18) ---------------------------------------------------------
+// Things the server does on its own when something happens (model/Reflex.h).
+// Everything here needs Manage Reflexes. A reflex acts with the permissions of
+// whoever saved it last; saving checks the saver may do every step, and every
+// run checks again. A summary is a reflex without its message texts:
+//   {id, name, persona, picture, enabled, trigger: {kind, role?, cooldown?},
+//    steps: [{kind, channel?, role?, seconds?}], saver, updatedAt,
+//    pausedUntil?, pause?: {reason, args}, lastRun?, runs7d}
+// pausedUntil is ms since the epoch, 0 for "until saved again"; a pause is
+// absent while it runs normally. A reason is RATE (ran too often), FAILING
+// (three failed runs in a row), SAVER_LEFT, SAVER_BANNED or SAVER_LOST (args:
+// {permission} or {role}, what the saver can no longer do).
+#define MAGIC_REFLEX_LIST                0x00180001  // client -> server, {}
+#define MAGIC_REFLEX_LIST_RESPONSE       0x10180001  // server -> client, {status, reflexes: [summary], pausedAll, limit} or {error}
+#define MAGIC_REFLEX_GET                 0x00180002  // client -> server, {id}
+#define MAGIC_REFLEX_GET_RESPONSE        0x10180002  // server -> client, {status, id, definition, summary} or {id, error}
+#define MAGIC_REFLEX_SAVE                0x00180003  // client -> server, {id?, definition, enabled, picture?, confirmEveryone?, ref?}: no id makes one;
+                                                     //   picture is a PNG as base64, "" for the standard one, absent to keep it;
+                                                     //   ref, the client's own name for the request, comes back in the answer
+#define MAGIC_REFLEX_SAVE_RESPONSE       0x10180003  // server -> client, {status, id, ref?} or {error, where?, permission?, role?, channel?, ref?}
+#define MAGIC_REFLEX_DELETE              0x00180004  // client -> server, {id}
+#define MAGIC_REFLEX_DELETE_RESPONSE     0x10180004  // server -> client, {status, id} or {id, error}
+#define MAGIC_REFLEX_ENABLE              0x00180005  // client -> server, {id, enabled, confirmEveryone?}: switching one on also lifts its pause,
+                                                     //   and is checked as a save is (NEEDS_CONFIRM)
+#define MAGIC_REFLEX_ENABLE_RESPONSE     0x10180005  // server -> client, {status, id, enabled} or {id, error, where?, ...}
+#define MAGIC_REFLEX_PAUSE_ALL           0x00180006  // client -> server, {paused}
+#define MAGIC_REFLEX_PAUSE_ALL_RESPONSE  0x10180006  // server -> client, {status, paused} or {error}
+#define MAGIC_REFLEX_CHANGED             0x20180001  // server -> everyone online with Manage Reflexes, {reflexes: [summary], pausedAll, limit}
+#define MAGIC_REFLEX_NOTICE              0x20180002  // server -> everyone online with Manage Reflexes, {id, name, reason, args}: one paused itself
+// Using them, for anyone: commands and actions are offered only to those who
+// may use them, and every use is checked again. Option values are checked
+// against the option's rules each time: {name: value}, value a string (text,
+// choice, an id for member/role/channel), a number, or a bool (yes/no).
+#define MAGIC_REFLEX_COMMANDS            0x00180007  // client -> server, {channelId}
+#define MAGIC_REFLEX_COMMANDS_RESPONSE   0x10180007  // server -> client, {status, channelId, commands: [{name, description, options}]} or {channelId, error}
+#define MAGIC_REFLEX_COMMAND             0x00180008  // client -> server, {channelId, name, options: {}}
+#define MAGIC_REFLEX_COMMAND_RESPONSE    0x10180008  // server -> client, {status, name} or {name, error, option?, retryAfter?}
+#define MAGIC_REFLEX_ACTIONS             0x00180009  // client -> server, {}
+#define MAGIC_REFLEX_ACTIONS_RESPONSE    0x10180009  // server -> client, {status, messages: [{id, label}], members: [{id, label}]} or {error}; also sent to everyone online when reflexes change
+#define MAGIC_REFLEX_ACTION              0x0018000A  // client -> server, {id, messageId} or {id, userId}
+#define MAGIC_REFLEX_ACTION_RESPONSE     0x1018000A  // server -> client, {status, id} or {id, error, retryAfter?}
+#define MAGIC_REFLEX_EPHEMERAL           0x20180003  // server -> the one who used it, {channelId, reflex: {id, name, picture}, text, at, invocation?}:
+                                                     //   an answer only they see; never kept
+
+// Phase 11d: test runs and history, schedules, versions, saved values. Managers only (Manage Reflexes).
+#define MAGIC_REFLEX_TEST                0x0018000B  // client -> server, {definition, pretend: {member?, options?, text?}}: run dry
+#define MAGIC_REFLEX_TEST_RESPONSE       0x1018000B  // server -> client, {status, results: [{where, step?, what, args, text?}]} or {error, where?, ...}
+#define MAGIC_REFLEX_HISTORY             0x0018000C  // client -> server, {id}; no id for the last runs of every reflex
+#define MAGIC_REFLEX_HISTORY_RESPONSE    0x1018000C  // server -> client, {status, id, runs: [{id, reflex, at, trigger, member, actor, state, step?, reason?, args?, due?}]} or {id, error}
+#define MAGIC_REFLEX_STOP_RUN            0x0018000D  // client -> server, {id, runId}: a waiting run stops
+#define MAGIC_REFLEX_STOP_RUN_RESPONSE   0x1018000D  // server -> client, {status, id, runId} or {error}
+#define MAGIC_REFLEX_RUN_AGAIN           0x0018000E  // client -> server, {id, runId}: what set it off, once more
+#define MAGIC_REFLEX_RUN_AGAIN_RESPONSE  0x1018000E  // server -> client, {status, id} or {error}
+#define MAGIC_REFLEX_RUN_NOW             0x0018000F  // client -> server, {id}: a schedule, now
+#define MAGIC_REFLEX_RUN_NOW_RESPONSE    0x1018000F  // server -> client, {status, id} or {error}
+#define MAGIC_REFLEX_VERSIONS            0x00180010  // client -> server, {id}
+#define MAGIC_REFLEX_VERSIONS_RESPONSE   0x10180010  // server -> client, {status, id, versions: [{n, at, saver, enabled, changes}]} or {error}
+#define MAGIC_REFLEX_VERSION             0x00180011  // client -> server, {id, n}
+#define MAGIC_REFLEX_VERSION_RESPONSE    0x10180011  // server -> client, {status, id, n, definition, enabled} or {error}
+#define MAGIC_REFLEX_RESTORE             0x00180012  // client -> server, {id, n, confirmEveryone?}: saved again as a new version
+#define MAGIC_REFLEX_RESTORE_RESPONSE    0x10180012  // server -> client, {status, id} or {error, where?, ...}
+#define MAGIC_REFLEX_VALUES              0x00180013  // client -> server, {}
+#define MAGIC_REFLEX_VALUES_RESPONSE     0x10180013  // server -> client, {status, values: [{id, key, kind, scope, min, max, start, count, usedBy}], limit} or {error}
+#define MAGIC_REFLEX_VALUE_ENTRIES       0x00180014  // client -> server, {id}
+#define MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE 0x10180014  // server -> client, {status, id, entries: [{user, number?, lines?, changedMs, by}]} or {error}
+#define MAGIC_REFLEX_VALUE_SAVE          0x00180015  // client -> server, {id?, key, kind, scope, min?, max?, start?, ref?}
+#define MAGIC_REFLEX_VALUE_SAVE_RESPONSE 0x10180015  // server -> client, {status, id, ref?} or {error, usedBy?, ref?}
+#define MAGIC_REFLEX_VALUE_DELETE        0x00180016  // client -> server, {id}
+#define MAGIC_REFLEX_VALUE_DELETE_RESPONSE 0x10180016  // server -> client, {status, id} or {error, usedBy?}
+#define MAGIC_REFLEX_VALUE_SET           0x00180017  // client -> server, {id, user, number? | removeLine? | reset?}: by hand, audited
+#define MAGIC_REFLEX_VALUE_SET_RESPONSE  0x10180017  // server -> client, {status, id, user} or {error}
+// Protocol 13: buttons under reflex posts, forms a reflex asks with.
+// Protocol 14: saves name themselves (ref), switching a reflex on asks what saving it does (confirmEveryone).
+#define MAGIC_REFLEX_BUTTON              0x00180018  // client -> server, {messageId, button}: a press, checked against who may press
+#define MAGIC_REFLEX_BUTTON_RESPONSE     0x10180018  // server -> client, {status, messageId} or {error, retryAfterSeconds?}
+#define MAGIC_REFLEX_FORM_ANSWER         0x00180019  // client -> server, {runId, answers: [{q, text|picks|number|date|scale}]}
+#define MAGIC_REFLEX_FORM_ANSWER_RESPONSE 0x10180019 // server -> client, {status, runId} or {error}
+#define MAGIC_REFLEX_FORM_CANCEL         0x0018001A  // client -> server, {runId}: closed unanswered
+#define MAGIC_REFLEX_FORM_CANCEL_RESPONSE 0x1018001A // server -> client, {status, runId} or {error}
+#define MAGIC_REFLEX_FORM                0x20180004  // server -> whom it asks, {runId, reflex: {id, name, picture}, form, until}
+#define MAGIC_REFLEX_POST_UPDATE         0x20180005  // server -> the channel's viewers, {channelId, messageId, card: {decided?}}
+// Protocol 15: a dropdown of roles under a reflex post (card.menu {placeholder, multiple, roles, who}).
+#define MAGIC_REFLEX_PICK                0x0018001B  // client -> server, {messageId, roles: [ids]}: what they want of its roles now
+#define MAGIC_REFLEX_PICK_RESPONSE       0x1018001B  // server -> client, {status, messageId} or {error, messageId, retryAfterSeconds?}
+
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create
@@ -411,7 +506,7 @@
 #define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, {status} or {error}
 
 // --- User management, admin only (0xDD) -----------------------------------------------
-#define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, kick/ban/unban/delete/add_role/remove_role, {action, userId, roleId?}
+#define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, kick/ban/unban/delete/add_role/remove_role/timeout/end_timeout, {action, userId, roleId?, seconds?, reason?}
 #define MAGIC_USER_MGMT_ACTION_RESPONSE  0x10DD0001  // server -> acting admin
 
 // --- DM / E2E crypto (0xEE) --------------------------------------------------------
@@ -475,7 +570,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 8;
+    constexpr quint8 kProtocolVersion = 15;
 
     /**
      * @brief Largest body a frame may declare.

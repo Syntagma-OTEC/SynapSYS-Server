@@ -54,7 +54,8 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
     if (ctx.messageController.mustAgreeToRules(actorId)) { fail("RULES_NOT_AGREED"); return; }
     if (ctx.messageController.parentOf(channel) != 0 || !holdsMessages(ctx.messageController.channelType(channel))
         || !hasPermission(perms, SendMessages)) {
-        fail("FORBIDDEN");
+        const QString held = interactionRefusal(ctx, actorId, QString::number(channel));
+        fail(held.isEmpty() ? "FORBIDDEN" : held.toLatin1().constData());
         return;
     }
 
@@ -64,6 +65,12 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
     const ChannelType type = ctx.messageController.channelType(channel);
     if (((type == ChannelType::Announcements || type == ChannelType::Media) && starter == 0) || type == ChannelType::Forum) {
         fail("FORBIDDEN");
+        return;
+    }
+
+    // A thread is a write under the channel's slow mode, and the last check: the turn is used when taken.
+    if (const int wait = takeSlowModeTurn(ctx, actorId, QString::number(channel), perms); wait > 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_THREAD_CREATE_RESPONSE, 1, {{"error", "SLOW_MODE"}, {"retryAfterSeconds", wait}});
         return;
     }
 
@@ -149,6 +156,15 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
     if (thread->createdBy != actorId && !hasPermission(perms, ManageMessages)) { fail("FORBIDDEN"); return; }
 
+    // Somebody else's only if the moderator outranks whoever started it, as for their messages.
+    if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) { fail("FORBIDDEN"); return; }
+
+    // Renaming one's own is writing for everyone to read: not while timed out or locked out.
+    if (thread->createdBy == actorId && !hasPermission(perms, ManageMessages)) {
+        const QString held = interactionRefusal(ctx, actorId, QString::number(thread->channelId));
+        if (!held.isEmpty()) { fail(held.toLatin1().constData()); return; }
+    }
+
     if (!ctx.messageController.renameThread(id, name)) { fail("THREAD_NOT_FOUND"); return; }
     const QString before = thread->name;
     thread->name = name;
@@ -183,6 +199,12 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     // A forum post's replies go with the post, not on their own.
     const ChannelType type = ctx.messageController.channelType(thread->channelId);
     if (type == ChannelType::Forum) { fail("FORBIDDEN"); return; }
+
+    // Everything in it goes: only if the moderator could delete each of its
+    // messages one by one, so outranks its starter and every author in it.
+    if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) { fail("FORBIDDEN"); return; }
+    for (const uint64_t author : ctx.messageController.authorsIn(id))
+        if (!mayModerateAuthor(ctx, actorId, author)) { fail("FORBIDDEN"); return; }
 
     // A list item's comments may go; the item stays, and its next comment starts a new thread.
     if (type == ChannelType::List) ctx.messageController.detachListThread(id);

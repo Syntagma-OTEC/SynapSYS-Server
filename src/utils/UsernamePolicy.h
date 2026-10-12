@@ -110,6 +110,49 @@ namespace synapsys::utils {
     }
 
     /**
+     * @brief The Latin letter a capital of another script passes for, if any.
+     *
+     * Asked before the case is lowered: some capitals look Latin while their
+     * small letters look like a different Latin letter, or none (Greek Mu,
+     * Eta, Nu and Upsilon lower to letters drawn as u, n, v and u; Zeta to
+     * one drawn as nothing Latin). Cherokee is all capitals to the eye, its
+     * small letters included, and none of it lowers to Latin.
+     *
+     * Kept byte-identical in the client, like latinLookAlike().
+     *
+     * @param c Any character.
+     * @return Its Latin look-alike in lower case, or @p c itself.
+     */
+    inline QChar capitalLookAlike(QChar c) {
+        static const QHash<char16_t, char16_t> table = {
+            // Greek capitals
+            { 0x0391, 'a' }, { 0x0392, 'b' }, { 0x0395, 'e' }, { 0x0396, 'z' }, { 0x0397, 'h' }, { 0x0399, 'i' },
+            { 0x039A, 'k' }, { 0x039C, 'm' }, { 0x039D, 'n' }, { 0x039F, 'o' }, { 0x03A1, 'p' }, { 0x03A4, 't' },
+            { 0x03A5, 'y' }, { 0x03A7, 'x' }, { 0x03F9, 'c' }, { 0x037F, 'j' },
+            // Cyrillic capitals
+            { 0x0410, 'a' }, { 0x0412, 'b' }, { 0x0415, 'e' }, { 0x041A, 'k' }, { 0x041C, 'm' }, { 0x041D, 'h' },
+            { 0x041E, 'o' }, { 0x0420, 'p' }, { 0x0421, 'c' }, { 0x0422, 't' }, { 0x0423, 'y' }, { 0x0425, 'x' },
+            { 0x0405, 's' }, { 0x0406, 'i' }, { 0x0408, 'j' }, { 0x04AE, 'y' }, { 0x04AF, 'y' }, { 0x051A, 'q' },
+            { 0x051C, 'w' }, { 0x04BA, 'h' }, { 0x04C0, 'l' }, { 0x0500, 'd' },
+            // Armenian capitals
+            { 0x054D, 'u' }, { 0x0555, 'o' }, { 0x053C, 'l' },
+            // Cherokee
+            { 0x13A0, 'd' }, { 0x13A1, 'r' }, { 0x13A2, 't' }, { 0x13A9, 'y' }, { 0x13AA, 'a' }, { 0x13AB, 'j' },
+            { 0x13AC, 'e' }, { 0x13B3, 'w' }, { 0x13B7, 'm' }, { 0x13BB, 'h' }, { 0x13C0, 'g' }, { 0x13C3, 'z' },
+            { 0x13CF, 'b' }, { 0x13D2, 'r' }, { 0x13D4, 'w' }, { 0x13D5, 's' }, { 0x13D9, 'v' }, { 0x13DA, 's' },
+            { 0x13DE, 'l' }, { 0x13DF, 'c' }, { 0x13E2, 'p' }, { 0x13E6, 'k' }, { 0x13F4, 'b' },
+        };
+
+        // Cherokee's small letters are its capitals drawn smaller.
+        char16_t u = c.unicode();
+        if (u >= 0xAB70 && u <= 0xABBF) u = static_cast<char16_t>(u - 0xAB70 + 0x13A0);
+        else if (u >= 0x13F8 && u <= 0x13FD) u = static_cast<char16_t>(u - 8);
+
+        const auto it = table.constFind(u);
+        return it == table.constEnd() ? c : QChar(*it);
+    }
+
+    /**
      * @brief Whether a name mixes Latin letters with letters of a script that has Latin look-alikes.
      *
      * A name written in one script is a name; one that puts a Cyrillic,
@@ -140,9 +183,10 @@ namespace synapsys::utils {
      *
      * For display names, which may be anything, against usernames, which
      * are plain ASCII: compatibility forms unfolded (full-width, bold
-     * mathematical letters), accents dropped, case lowered, other scripts'
-     * look-alikes made Latin, and everything that is not a letter or digit
-     * left out, spaces and dots included. Then usernameSkeleton(). Two
+     * mathematical letters), accents dropped, other scripts' look-alike
+     * capitals made Latin before the case is lowered and their small letters
+     * after, and everything that is not a letter or digit left out, spaces
+     * and dots included. Then usernameSkeleton(). Two
      * names with the same key pass for each other on screen.
      *
      * @param name Any name.
@@ -154,7 +198,8 @@ namespace synapsys::utils {
         QString out;
         out.reserve(unfolded.size());
         for (const QChar c : unfolded) {
-            const QChar folded = latinLookAlike(c.toLower());
+            const QChar capital = capitalLookAlike(c);
+            const QChar folded = capital != c ? capital : latinLookAlike(c.toLower());
             if (folded.isMark() || !folded.isLetterOrNumber()) continue;
             out += folded;
         }

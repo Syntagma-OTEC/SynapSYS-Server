@@ -42,6 +42,15 @@ namespace synapsys::model {
      */
     class Message {
     public:
+        /**
+         * @brief Author of every message a reflex posts.
+         *
+         * No account has it: real ids are snowflakes, 1 is a deleted account's
+         * messages and 2 the console in the audit log. Who posted it is the
+         * reflex(), whose name and picture the server sends with the message.
+         */
+        static constexpr quint64 kReflexAuthorId = 3;
+
         /** @brief Constructs an empty message. */
         Message() {}
 
@@ -148,6 +157,47 @@ namespace synapsys::model {
          *         "post", "forum" or "media" for an announcement, a forum post or a media item.
          */
         QString kind() const { return kind_; }
+
+        /** @return The reflex that posted it; empty for anything a person wrote. */
+        QString reflexId() const { return reflexId_; }
+
+        /** @return The reflex's name as it posted: always shown with the REFLEX badge, never as a member's. */
+        QString personaName() const { return personaName_; }
+
+        /** @return The hash of the reflex's picture; empty for the standard one. */
+        QString personaPicture() const { return personaPicture_; }
+
+        /**
+         * @brief Marks the message as a reflex's, under its name and picture.
+         * @param id The reflex.
+         * @param name Its name.
+         * @param picture Its picture's hash; empty for the standard one.
+         */
+        void setReflex(const QString& id, const QString& name, const QString& picture) {
+            reflexId_ = id;
+            personaName_ = name;
+            personaPicture_ = picture;
+        }
+
+        /** @return Who used the command or action this answers; 0 for anything else. */
+        quint64 invokerId() const { return invokerId_; }
+
+        /** @return "command" or "action", for what invokerId() used. */
+        QString invocationKind() const { return invocationKind_; }
+
+        /** @return The command's name or the action's label. */
+        QString invocationName() const { return invocationName_; }
+
+        /** @return What they gave it, "option: value · …", sealed like the content. */
+        QString invocationArgs() const { return invocationArgs_; }
+
+        /** @brief Marks it as the answer to a command or an action someone used. */
+        void setInvocation(quint64 invoker, const QString& kind, const QString& name, const QString& sealedArgs) {
+            invokerId_ = invoker;
+            invocationKind_ = kind;
+            invocationName_ = name;
+            invocationArgs_ = sealedArgs;
+        }
 
         /** @return Whether it is a notice the server wrote, with no text of its own. */
         bool isNotice() const { return kind_ == QLatin1String("pin"); }
@@ -271,6 +321,11 @@ namespace synapsys::model {
                 obj["target"] = target_;
             }
             if (!card_.isEmpty()) obj["card"] = card_;
+            if (!reflexId_.isEmpty())
+                obj["reflex"] = QJsonObject{ {"id", reflexId_}, {"name", personaName_}, {"picture", personaPicture_} };
+            if (invokerId_ != 0)
+                obj["invocation"] = QJsonObject{ {"userId", QString::number(invokerId_)}, {"kind", invocationKind_},
+                                                 {"name", invocationName_}, {"args", invocationArgs_} };
 
             if (!reactions_.isEmpty()) {
                 QJsonArray reactions;
@@ -347,6 +402,24 @@ namespace synapsys::model {
                 msg.card_ = obj["card"].toObject();
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);
+
+            // Only on the author no account has: a person's message never passes for a reflex's.
+            if (msg.userId_ == kReflexAuthorId && obj["reflex"].isObject()) {
+                const QJsonObject reflex = obj["reflex"].toObject();
+                if (const quint64 id = reflex["id"].toString().toULongLong(); id != 0) {
+                    msg.reflexId_ = QString::number(id);
+                    msg.personaName_ = reflex["name"].toString();
+                    msg.personaPicture_ = reflex["picture"].toString();
+                }
+                const QJsonObject invocation = obj["invocation"].toObject();
+                if (const quint64 invoker = invocation["userId"].toString().toULongLong(); invoker != 0) {
+                    msg.invokerId_ = invoker;
+                    msg.invocationKind_ = invocation["kind"].toString() == QLatin1String("action") ? QStringLiteral("action")
+                                                                                                    : QStringLiteral("command");
+                    msg.invocationName_ = invocation["name"].toString();
+                    msg.invocationArgs_ = invocation["args"].toString();
+                }
+            }
 
             for (const QJsonValue& v : obj["reactions"].toArray()) {
                 Reaction r;
@@ -430,5 +503,20 @@ namespace synapsys::model {
 
         /** @brief See threadId(). */
         QString threadId_;
+
+        /** @brief See reflexId(). */
+        QString reflexId_;
+
+        /** @brief See personaName(). */
+        QString personaName_;
+
+        /** @brief See personaPicture(). */
+        QString personaPicture_;
+
+        /** @brief See invokerId() and the rest. */
+        quint64 invokerId_ = 0;
+        QString invocationKind_;
+        QString invocationName_;
+        QString invocationArgs_;
     };
 }
