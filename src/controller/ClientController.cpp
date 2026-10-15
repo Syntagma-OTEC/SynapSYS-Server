@@ -225,6 +225,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_BACKUP_RECOVERY:         return MAGIC_BACKUP_RECOVERY_RESPONSE;
         case MAGIC_BACKUP_REGENERATE:       return MAGIC_BACKUP_REGENERATE_RESPONSE;
         case MAGIC_ACCOUNT_DELETE:          return MAGIC_ACCOUNT_DELETE_RESPONSE;
+        case MAGIC_BLOCK_SET:               return MAGIC_BLOCK_SET_RESPONSE;
         case MAGIC_RECOVERY_PROVISION:      return MAGIC_RECOVERY_PROVISION_RESPONSE;
         case MAGIC_USER_MGMT_ACTION:        return MAGIC_USER_MGMT_ACTION_RESPONSE;
         case MAGIC_PREKEY_BUNDLE_REQUEST:   return MAGIC_PREKEY_BUNDLE_RESPONSE;
@@ -832,6 +833,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DM_REQUEST:             dm_.handleDmRequest(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DM_REQUEST_ACCEPT:      dm_.handleDmRequestAccept(messageStr, socket, client, secureLayer.get());             break;
         case MAGIC_DM_REQUEST_REJECT:      dm_.handleDmRequestReject(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_BLOCK_SET:              dm_.handleBlockSet(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_DM_SESSION_END:         dm_.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_DM_MESSAGE_EDIT:        dm_.handleDmMessageEdit(messageStr, socket, client, secureLayer.get());               break;
 

@@ -43,6 +43,7 @@ synapsys_add_test(tst_authutils)          # header-only
 synapsys_add_test(tst_usernamepolicy)     # header-only
 synapsys_add_test(tst_modelbounds)        # header-only
 synapsys_add_test(tst_role)             # header-only
+synapsys_add_test(tst_blockset)         # header-only
 synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)

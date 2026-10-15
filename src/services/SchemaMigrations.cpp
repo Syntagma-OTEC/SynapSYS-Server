@@ -518,11 +518,36 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                27,
+                "blocked users",
+                {
+                    // Who blocked whom, and when. Goes with either account.
+                    // The second key answers "who blocked this one" when an
+                    // account is deleted; the server keeps all of it in memory.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS user_blocks (
+                            blocker_id  BIGINT UNSIGNED NOT NULL,
+                            blocked_id  BIGINT UNSIGNED NOT NULL,
+                            created_ms  BIGINT          NOT NULL,
+                            PRIMARY KEY (blocker_id, blocked_id),
+                            KEY idx_user_blocks_blocked (blocked_id),
+                            CONSTRAINT fk_user_blocks_blocker
+                                FOREIGN KEY (blocker_id) REFERENCES users(user_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_user_blocks_blocked
+                                FOREIGN KEY (blocked_id) REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     27,
+            //     28,
             //     "short description",
             //     {
             //         R"SQL(

@@ -243,6 +243,7 @@ namespace synapsys::controller {
 
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));
+        ctx.services.blocks.forgetUser(userId);
 
         // Nor any time-out, lock or invite pause they set as a moderator.
         if (options.removeMetadata) {

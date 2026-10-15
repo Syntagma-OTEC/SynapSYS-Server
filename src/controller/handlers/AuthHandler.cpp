@@ -436,6 +436,8 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["expressions"] = expressions;
     // The message of the day, shown under the server's name.
     payload["motd"] = QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
+    // Whom this account blocked, before any history arrives that would show them.
+    payload["blocks"] = ctx.services.blocks.json(userId);
     // Where this account stands with the rules: whether it must agree before writing.
     {
         // Which channel holds them, only to one who sees it.

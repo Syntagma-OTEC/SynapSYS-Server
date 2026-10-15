@@ -15,6 +15,7 @@
 #include "../services/ServerSettings.h"
 #include "../services/ModerationState.h"
 #include "../services/Scheduler.h"
+#include "../services/BlockList.h"
 
 using synapsys::network::ServerIdentity;
 using synapsys::services::InviteCodeService;
@@ -101,6 +102,7 @@ namespace synapsys::model {
 
         /** @brief When each member last wrote in each slow channel. */
         services::SlowModeTracker& slowMode;
+        services::BlockList& blocks;
     };
 }
 

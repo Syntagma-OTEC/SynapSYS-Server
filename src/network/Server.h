@@ -165,6 +165,7 @@ private:
     std::unique_ptr<synapsys::services::Scheduler> scheduler_;
     std::unique_ptr<synapsys::services::InvitePause> invitePause_;
     std::unique_ptr<synapsys::services::SlowModeTracker> slowMode_;
+    std::unique_ptr<synapsys::services::BlockList> blocks_;
     std::unique_ptr<synapsys::controller::ReflexEngine> reflexes_;
 
     std::unique_ptr<ServerIcon> serverIcon_;

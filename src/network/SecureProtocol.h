@@ -60,6 +60,9 @@
 #define MAGIC_UPDATE_RESPONSE           0x10030001  // server -> client, result of either update above
 #define MAGIC_ACCOUNT_DELETE            0x00030003  // client -> server, {current, removeMessages, removeMetadata}: delete this account
 #define MAGIC_ACCOUNT_DELETE_RESPONSE   0x10030003  // server -> client, {status} or {error}; the session is logged out after success
+#define MAGIC_BLOCK_SET                 0x00030004  // client -> server, {userId, blocked}: block or unblock someone
+#define MAGIC_BLOCK_SET_RESPONSE        0x10030004  // server -> client, {status, userId} or {error, userId}
+#define MAGIC_BLOCKS_CHANGED            0x20030004  // server -> every session of the account, {userId, blocked, at}
 
 // --- Chat / messaging (0x04) --------------------------------------------------
 #define MAGIC_CHAT_SEND                 0x00040001  // client -> server, send a message
@@ -571,7 +574,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 16;
+    constexpr quint8 kProtocolVersion = 17;
 
     /**
      * @brief Largest body a frame may declare.

@@ -182,6 +182,24 @@ namespace {
         ctx.services.chatLimiter.recordFailure(key);
         return 0;
     }
+
+    /**
+     * @brief Why two people may not exchange direct messages, if one blocked the other.
+     *
+     * Asked on every path that starts, answers or carries a conversation, both
+     * ways, whether or not the two share a channel.
+     *
+     * @return BLOCKED_BY_YOU if @p from blocked @p to, BLOCKED if @p to blocked
+     *         @p from, empty when neither did.
+     */
+    QString blockRefusal(ServerContext& ctx, uint64_t from, uint64_t to) {
+        switch (ctx.services.blocks.between(from, to)) {
+            case services::BlockList::Between::First:  return QStringLiteral("BLOCKED_BY_YOU");
+            case services::BlockList::Between::Second: return QStringLiteral("BLOCKED");
+            case services::BlockList::Between::None:   break;
+        }
+        return {};
+    }
 }
 
 DMHandler::DMHandler(ServerContext& context)
@@ -323,6 +341,13 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
         return;
     }
 
+    // A bundle starts a conversation, and spends one of the target's keys.
+    if (const QString refusal = blockRefusal(ctx, client.user.userId(), targetUserId); !refusal.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1,
+            {{"error", refusal}, {"userId", QString::number(targetUserId)}});
+        return;
+    }
+
     // Bounded for the target as well: each answer spends one of their
     // one-time keys, and a pool anyone could drain would be no pool. Past
     // that, the bundle comes without one rather than not at all: refused,
@@ -410,6 +435,12 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     }
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
+
+    if (const QString refusal = blockRefusal(ctx, fromUserId, toUserId); !refusal.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 1,
+            {{"error", refusal}, {"toUserId", QString::number(toUserId)}});
+        return;
+    }
 
     // Only between two people who agreed to talk. Without this any account
     // could push ciphertext, and fill the mailbox, of anyone on the server.
@@ -531,6 +562,11 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     // Someone who is there to answer: not a banned account, not an id nobody has.
     if (ctx.userDatabase.getUser(toUserId).userId() == 0) return;
 
+    if (const QString refusal = blockRefusal(ctx, fromUserId, toUserId); !refusal.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", refusal}, {"toUserId", QString::number(toUserId)}});
+        return;
+    }
+
     // A timed-out member starts no new conversations; ones already accepted
     // go on, end to end, between the two of them.
     if (!timeoutRefusal(ctx, fromUserId).isEmpty()) {
@@ -567,6 +603,12 @@ void DMHandler::handleDmRequestAccept(const std::string& message, SocketType cli
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
     if (!dmControlBudget(ctx, client)) return;
+
+    // A request sent before the block is left waiting; rejecting it still works.
+    if (const QString refusal = blockRefusal(ctx, fromUserId, toUserId); !refusal.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", refusal}, {"toUserId", QString::number(toUserId)}});
+        return;
+    }
 
     // Only the person the request was sent to can accept it, and only once.
     if (!ctx.userDatabase.acceptDmSession(fromUserId, toUserId)) {
@@ -649,6 +691,7 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
 
     uint64_t fromUserId = static_cast<uint64_t>(client.user.userId());
     if (dmMessageWait(ctx, client) != 0) return;
+    if (!blockRefusal(ctx, fromUserId, toUserId).isEmpty()) return;
     if (!ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) return;
 
     QJsonObject relayPayload;
@@ -666,6 +709,62 @@ void DMHandler::handleDmMessageEdit(const std::string& message, SocketType clien
     relayPayload["msgNum"]     = QString::number(static_cast<quint32>(obj["msgNum"].toString().toUInt()));
 
     relayOrQueueDmControl(toUserId, fromUserId, "EDIT", MAGIC_DM_MESSAGE_EDIT_RECEIVE, relayPayload);
+}
+
+void DMHandler::handleBlockSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_BLOCK_SET_RESPONSE)) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    const QJsonObject obj = doc.object();
+    if (!doc.isObject() || !obj["blocked"].isBool()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, {{"error", "INVALID_JSON"}});
+        return;
+    }
+
+    const QString userIdStr = obj["userId"].toString().trimmed();
+    bool ok = false;
+    const uint64_t who = userIdStr.size() <= 20 ? userIdStr.toULongLong(&ok) : 0;
+    if (!ok || who == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, {{"error", "INVALID_USER_ID"}});
+        return;
+    }
+
+    const QString whoStr = QString::number(who);
+    const uint64_t by = static_cast<uint64_t>(client.user.userId());
+
+    // Each change reaches every device of the account; a loop of them would
+    // be a way to make all of them redraw everything over and over.
+    const QString key = QStringLiteral("block:") + QString::number(by);
+    if (!ctx.services.chatLimiter.isAllowed(key)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1,
+            {{"error", "RATE_LIMITED"}, {"retryAfter", std::max(1, ctx.services.chatLimiter.secondsUntilUnlocked(key))},
+             {"userId", whoStr}});
+        return;
+    }
+    ctx.services.chatLimiter.recordFailure(key);
+
+    const bool blocked = obj["blocked"].toBool();
+    qint64 atMs = 0;
+    QString error;
+    if (!blocked) {
+        error = ctx.services.blocks.unblock(by, who);
+    } else if (who != by && ctx.userDatabase.getUser(who).userId() == 0) {
+        // Only someone who is there: not an id nobody has, which would only fill the list.
+        error = QStringLiteral("INVALID_USER_ID");
+    } else {
+        error = ctx.services.blocks.block(by, who, atMs);
+    }
+
+    if (!error.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, {{"error", error}, {"userId", whoStr}});
+        return;
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 0, {{"status", "success"}, {"userId", whoStr}});
+
+    // Every device of the account hides them, or shows them again, at once.
+    deliverToSessions(ctx, by, MAGIC_BLOCKS_CHANGED,
+                      {{"userId", whoStr}, {"blocked", blocked}, {"at", QString::number(atMs)}});
 }
 
 } // namespace synapsys::controller

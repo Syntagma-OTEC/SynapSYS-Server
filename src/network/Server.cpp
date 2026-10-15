@@ -214,6 +214,7 @@ int Server::run(QCoreApplication& app) {
     serverSettings_ = std::make_unique<synapsys::services::ServerSettings>(userDatabase_);
     try {
         invitePause_ = std::make_unique<synapsys::services::InvitePause>(userDatabase_);
+        blocks_ = std::make_unique<synapsys::services::BlockList>(userDatabase_);
     } catch (const std::exception& e) {
         std::cerr << "FATAL: " << e.what() << "\n";
         return -1;
@@ -247,7 +248,8 @@ int Server::run(QCoreApplication& app) {
         *loginAttemptLimiter_,
         *scheduler_,
         *invitePause_,
-        *slowMode_
+        *slowMode_,
+        *blocks_
     });
 
     serverSocket_ = SocketUtils::createSocket();

@@ -155,6 +155,19 @@ namespace synapsys::controller {
         void handleDmMessageEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
+         * @brief MAGIC_BLOCK_SET: blocks or unblocks someone for this account.
+         *
+         * Answers the asking session, then tells every session of the
+         * account, which hide that person or show them again.
+         *
+         * @param message      Decrypted request body: {userId, blocked}.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to reply.
+         */
+        void handleBlockSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Called once after a successful login: pushes the remaining
          *        one-time-prekey count and drains both offline mailboxes.
          *
