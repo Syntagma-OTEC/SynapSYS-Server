@@ -98,6 +98,19 @@ BlockList::Between BlockList::between(uint64_t first, uint64_t second) const {
     return Between::None;
 }
 
+std::vector<uint64_t> BlockList::blockedBy(uint64_t by) const {
+    std::vector<BlockSet::Entry> entries;
+    {
+        std::shared_lock<std::shared_mutex> read(mutex_);
+        entries = set_.of(by);
+    }
+
+    std::vector<uint64_t> out;
+    out.reserve(entries.size());
+    for (const auto& e : entries) out.push_back(e.userId);
+    return out;
+}
+
 QJsonArray BlockList::json(uint64_t by) const {
     std::vector<BlockSet::Entry> entries;
     {

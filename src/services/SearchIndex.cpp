@@ -23,6 +23,9 @@ namespace {
     std::string authorWord(uint64_t id)  { return "\x01" "a" + std::to_string(id); }
     std::string mentionWord(uint64_t id) { return "\x01" "m" + std::to_string(id); }
     std::string hasWord(int bit)         { return "\x01" "h" + std::to_string(bit); }
+    std::string replyWord(uint64_t id)   { return "\x01" "p" + std::to_string(id); }
+    std::string roleWord(uint64_t id)    { return "\x01" "r" + std::to_string(id); }
+    const std::string kEveryoneWord = "\x01" "e";
 
     /** @brief A list of message numbers, or the union of several as bits. */
     struct Set {
@@ -124,6 +127,14 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
     p.words.reserve(static_cast<size_t>(words.size() + s.mentions.size()) + 4);
     for (const QString& w : words) p.words.push_back(w.toStdString());
     for (quint64 m : s.mentions) p.words.push_back(mentionWord(m));
+
+    // Pings, as the inbox finds them: a reply's, and only the roles and the
+    // @everyone the server let its author ping when it was sent.
+    if (s.replyTo != 0) p.words.push_back(replyWord(s.replyTo));
+    for (quint64 r : s.roles)
+        if (std::find(entry.mentionRoles.begin(), entry.mentionRoles.end(), r) != entry.mentionRoles.end())
+            p.words.push_back(roleWord(r));
+    if (s.everyone && entry.mayPingAny) p.words.push_back(kEveryoneWord);
     for (int bit = 0; bit < 8; ++bit)
         if (s.has & (1 << bit)) p.words.push_back(hasWord(bit));
     return p;
@@ -138,6 +149,7 @@ void SearchIndex::beginBuild(int64_t expected) {
     docs_.clear();
     numberOf_.clear();
     postings_.clear();
+    stampedRoles_.clear();
     retired_ = 0;
     expected_ = std::max<int64_t>(expected, 0);
     built_ = 0;
@@ -250,6 +262,10 @@ void SearchIndex::applyEdit(uint64_t id, const QString& content) {
         if (it == numberOf_.end()) return;   // deleted meanwhile, or never a channel message
         const Doc& d = docs_[it->second];
         e = Entry{ d.id, d.channelId, d.authorId, d.timestampMs, d.pinned, content };
+
+        // What it was let ping when sent holds for the edit's words too.
+        e.mayPingAny = d.mayPingAny;
+        if (const auto roles = stampedRoles_.find(id); roles != stampedRoles_.end()) e.mentionRoles = roles->second;
     }
 
     Prepared p = prepare(e);
@@ -306,8 +322,10 @@ void SearchIndex::insertLocked(const Prepared& p) {
     retireLocked(p.entry.id);
     if (docs_.size() >= UINT32_MAX - 1) compactLocked(true);
     const auto n = static_cast<uint32_t>(docs_.size());
-    docs_.push_back(Doc{ p.entry.id, p.entry.channelId, p.entry.authorId, p.entry.timestampMs, true, p.entry.pinned });
+    docs_.push_back(Doc{ p.entry.id, p.entry.channelId, p.entry.authorId, p.entry.timestampMs, true, p.entry.pinned,
+                         p.entry.mayPingAny });
     numberOf_[p.entry.id] = n;
+    if (!p.entry.mentionRoles.empty()) stampedRoles_[p.entry.id] = p.entry.mentionRoles;
 
     // The newest number there is, so it goes on the end of every list.
     for (const std::string& w : p.words) postings_[w].push_back(n);
@@ -319,6 +337,7 @@ void SearchIndex::retireLocked(uint64_t id) {
     if (it == numberOf_.end()) return;
     docs_[it->second].alive = false;
     numberOf_.erase(it);
+    stampedRoles_.erase(id);
     ++retired_;
 }
 
@@ -395,6 +414,24 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
 
     if (!anyOf(query.authors, authorWord) || !anyOf(query.mentions, mentionWord)) return result;
 
+    // The inbox: pinging the asker in any of the ways asked for, as one set.
+    if (query.pings) {
+        std::vector<std::string> words;
+        if (query.pings->user != 0) {
+            words.push_back(mentionWord(query.pings->user));
+            words.push_back(replyWord(query.pings->user));
+        }
+        for (uint64_t role : query.pings->roles) words.push_back(roleWord(role));
+        if (query.pings->everyone) words.push_back(kEveryoneWord);
+
+        std::vector<const std::vector<uint32_t>*> lists;
+        for (const std::string& w : words)
+            if (const auto it = postings_.find(w); it != postings_.end()) lists.push_back(&it->second);
+        Set s;
+        if (!unite(lists, universe, s)) return result;
+        sets.push_back(std::move(s));
+    }
+
     for (int bit = 0; bit < 8; ++bit) {
         if (!(query.has & (1 << bit))) continue;
         const auto it = postings_.find(hasWord(bit));
@@ -418,6 +455,7 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
         if (!d.alive || d.timestampMs <= query.afterMs || d.timestampMs >= query.beforeMs) return;
         if (query.pinned && d.pinned != *query.pinned) return;
         if (!query.channels.count(d.channelId)) return;
+        if (!query.skipAuthors.empty() && query.skipAuthors.count(d.authorId)) return;
         for (Set& s : sets)
             if (&s != lead && !contains(s, n)) return;
         ++result.total;

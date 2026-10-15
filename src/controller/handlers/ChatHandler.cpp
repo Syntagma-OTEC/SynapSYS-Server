@@ -1745,20 +1745,109 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
         return;
     }
 
+    sendFound(clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE, requestId, *found, query.channels, userId);
+}
+
+void ChatHandler::handleInbox(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INBOX_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    // Echoed, so the client can tell the answer to its latest question from older ones.
+    const int requestId = obj.value("requestId").toInt();
+    auto fail = [&](const char* error, QJsonObject extra = {}) {
+        extra["requestId"] = requestId;
+        extra["error"] = error;
+        secureLayer->sendSecure(clientSocket, MAGIC_INBOX_RESPONSE, 1, extra);
+    };
+
+    // Which pings, and the places left out (muted on the asker's device): real ids, not too many.
+    const int pings = obj.value("pings").toInt() & search::PingAll;
+    const QJsonValue skipped = obj.value("skipChannelIds");
+    std::unordered_set<uint64_t> skip;
+    if (!skipped.isUndefined() && !skipped.isNull()) {
+        if (!skipped.isArray() || skipped.toArray().size() > search::kInboxMaxSkipped) {
+            fail("BAD_QUERY");
+            return;
+        }
+        for (const QJsonValue& v : skipped.toArray()) {
+            const QString id = v.toString();
+            if (!isMessageId(id)) {
+                fail("BAD_QUERY");
+                return;
+            }
+            skip.insert(id.toULongLong());
+        }
+    }
+    if (pings == 0) {
+        fail("EMPTY_QUERY");
+        return;
+    }
+
+    const uint64_t userId = userIdOn(ctx, clientSocket);
+    if (!requestBudget(ctx.services.searchLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_INBOX_RESPONSE)) return;
+
+    // Whom it pings: the asker, their roles as the server has them, @everyone.
+    services::SearchIndex::Query query;
+    services::SearchIndex::Pings wanted;
+    if (pings & search::PingYou) wanted.user = userId;
+    if (pings & search::PingRoles)
+        for (quint64 role : ctx.roles.rolesOf(userId)) wanted.roles.push_back(role);
+    wanted.everyone = pings & search::PingEveryone;
+    query.pings = std::move(wanted);
+
+    // Never their own, nor anyone they blocked; the last 30 days, a page at a time.
+    query.skipAuthors.insert(userId);
+    for (const auto& blocked : ctx.services.blocks.blockedBy(userId)) query.skipAuthors.insert(blocked);
+    query.afterMs = QDateTime::currentMSecsSinceEpoch() - static_cast<int64_t>(search::kInboxDays) * 24 * 3600 * 1000;
+
+    // Only those since a moment, for how many are new: never further back than the window.
+    if (const QJsonValue after = obj.value("after"); after.isDouble()) {
+        const double d = after.toDouble();
+        if (!std::isfinite(d) || d < 0 || d > 1e15) {
+            fail("BAD_QUERY");
+            return;
+        }
+        query.afterMs = std::max<int64_t>(query.afterMs, static_cast<int64_t>(d));
+    }
+    const QString olderThan = obj.value("olderThan").toString();
+    if (isMessageId(olderThan)) query.olderThan = olderThan.toULongLong();
+    query.limit = search::kPageSize;
+
+    // Only where they may read, decided now; a skipped channel takes its threads with it.
+    for (uint64_t channel : ctx.messageController.allChannels()) {
+        if (skip.count(channel)) continue;
+        const uint64_t parent = ctx.messageController.parentOf(channel);
+        if (parent != 0 && skip.count(parent)) continue;
+        if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+    }
+
+    services::SearchIndex& index = ctx.messageController.searchIndex();
+    const auto found = index.search(query);
+    if (!found) {
+        fail("INDEXING", QJsonObject{ {"progress", index.progress()} });
+        return;
+    }
+
+    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query.channels, userId);
+}
+
+void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
+                            const services::SearchIndex::Result& found, const std::unordered_set<uint64_t>& channels,
+                            uint64_t userId) {
     // In the order found; any deleted between the query and now are left out.
     QVector<int64_t> ids;
-    for (uint64_t id : found->ids) ids.append(static_cast<int64_t>(id));
+    for (uint64_t id : found.ids) ids.append(static_cast<int64_t>(id));
     std::vector<Message> fetched = ctx.messageController.returnMessagesByIds(ids);
     QHash<QString, size_t> at;
     for (size_t i = 0; i < fetched.size(); ++i) at.insert(fetched[i].id(), i);
 
     std::vector<Message> messages;
     messages.reserve(fetched.size());
-    for (uint64_t id : found->ids) {
+    for (uint64_t id : found.ids) {
         const auto it = at.constFind(QString::number(id));
         if (it == at.constEnd()) continue;
         const Message& m = fetched[*it];
-        if (m.deleted() || !query.channels.count(m.channelId().toULongLong())) continue;
+        if (m.deleted() || !channels.count(m.channelId().toULongLong())) continue;
         messages.push_back(m);
     }
 
@@ -1771,11 +1860,11 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
         if (const auto t = ctx.messageController.thread(channel)) threads[m.channelId()] = t->toJson();
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_SEARCH_RESPONSE, 0, {
+    secureLayer->sendSecure(clientSocket, magic, 0, {
         {"requestId", requestId},
         {"status", "success"},
-        {"total", static_cast<double>(found->total)},
-        {"more", found->more},
+        {"total", static_cast<double>(found.total)},
+        {"more", found.more},
         {"messages", messagesToJson(ctx, messages, userId)},
         {"threads", threads}
     });

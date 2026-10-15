@@ -246,6 +246,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_PIN_SET:                 return MAGIC_PIN_SET_RESPONSE;
         case MAGIC_PIN_LIST:                return MAGIC_PIN_LIST_RESPONSE;
         case MAGIC_SEARCH:                  return MAGIC_SEARCH_RESPONSE;
+        case MAGIC_INBOX:                   return MAGIC_INBOX_RESPONSE;
         case MAGIC_REACTION_SET:            return MAGIC_REACTION_SET_RESPONSE;
         case MAGIC_EXPRESSION_ADD:          return MAGIC_EXPRESSION_ADD_RESPONSE;
         case MAGIC_EXPRESSION_RENAME:       return MAGIC_EXPRESSION_RENAME_RESPONSE;
@@ -407,6 +408,10 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // A query: a few hundred characters and up to 200 channel ids.
         case MAGIC_SEARCH:
             return 16 * KiB;
+
+        // Which pings, and up to 500 muted places' ids.
+        case MAGIC_INBOX:
+            return 24 * KiB;
 
         // A sticker of up to 512 KiB, in base64, and its name.
         case MAGIC_EXPRESSION_ADD:
@@ -862,6 +867,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_PIN_LIST:               chat_.handlePinList(messageStr, socket, secureLayer.get());                           break;
         case MAGIC_SEARCH:                 chat_.handleSearch(messageStr, socket, secureLayer.get());                            break;
+        case MAGIC_INBOX:                  chat_.handleInbox(messageStr, socket, secureLayer.get());                             break;
         case MAGIC_REACTION_SET:           chat_.handleReactionSet(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_THREAD_CREATE:          threads_.handleCreate(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_THREAD_LIST:            threads_.handleList(messageStr, socket, secureLayer.get());                           break;

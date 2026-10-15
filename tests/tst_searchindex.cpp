@@ -133,6 +133,54 @@ private slots:
         QCOMPARE(index->search(everywhere(QStringLiteral("deploy")))->total, 3);
     }
 
+    void findsWhatPingsSomeone() {
+        // Carol (9) is pinged by name, by a reply, by a role she has (40) and by @everyone; only where
+        // the server let the author ping is a role or @everyone a ping at all.
+        constexpr uint64_t kCarol = 9, kRole = 40, kOtherRole = 41;
+        auto stamped = [](SearchIndex::Entry e, bool any, std::vector<uint64_t> roles) {
+            e.mayPingAny = any;
+            e.mentionRoles = std::move(roles);
+            return e;
+        };
+        auto index = built({
+            entry(1, kGeneral, kAlice, QStringLiteral("hi <@9>")),
+            entry(2, kGeneral, kAlice, QStringLiteral("<reply:1@9>thanks")),
+            stamped(entry(3, kGeneral, kAlice, QStringLiteral("<@&40> meeting")), false, { kRole }),
+            entry(4, kGeneral, kAlice, QStringLiteral("<@&40> not let ping")),
+            stamped(entry(5, kGeneral, kAlice, QStringLiteral("<@everyone> lunch")), true, {}),
+            entry(6, kGeneral, kAlice, QStringLiteral("<@here> just words")),
+            stamped(entry(7, kGeneral, kAlice, QStringLiteral("<@&41> others")), false, { kOtherRole }),
+            entry(8, kGeneral, kBob,   QStringLiteral("<@9> from bob")),
+            entry(9, kGeneral, kAlice, QStringLiteral("nothing for carol")),
+        });
+
+        SearchIndex::Query q = everywhere();
+        q.pings = SearchIndex::Pings{ kCarol, { kRole }, true };
+        QCOMPARE(ids(*index, q), (std::vector<uint64_t>{ 8, 5, 3, 2, 1 }));
+
+        // Each kind alone.
+        q.pings = SearchIndex::Pings{ kCarol, {}, false };
+        QCOMPARE(ids(*index, q), (std::vector<uint64_t>{ 8, 2, 1 }));
+        q.pings = SearchIndex::Pings{ 0, { kRole }, false };
+        QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 3 });
+        q.pings = SearchIndex::Pings{ 0, {}, true };
+        QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 5 });
+
+        // Not from someone left out, as a block leaves them.
+        q.pings = SearchIndex::Pings{ kCarol, { kRole }, true };
+        q.skipAuthors = { kBob };
+        QCOMPARE(ids(*index, q), (std::vector<uint64_t>{ 5, 3, 2, 1 }));
+
+        // An edit keeps what the message was let ping when sent; words it drops stop pinging.
+        index->edit(3, sealed(kGeneral, QStringLiteral("<@&40> moved to 3pm")));
+        index->edit(5, sealed(kGeneral, QStringLiteral("lunch, no ping now")));
+        QCOMPARE(ids(*index, q), (std::vector<uint64_t>{ 3, 2, 1 }));
+
+        // Nothing pings nobody.
+        q.pings = SearchIndex::Pings{};
+        QCOMPARE(ids(*index, q), std::vector<uint64_t>{});
+    }
+
     void onlyWhereAllowed() {
         auto index = built({
             entry(1, kGeneral, kAlice, QStringLiteral("plans")),

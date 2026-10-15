@@ -49,6 +49,23 @@ namespace synapsys::model::search {
     /** @brief Results to a page. */
     inline constexpr int kPageSize = 25;
 
+    /** @brief The most roles a message is found by, as many as the server lets one ping. */
+    inline constexpr int kMaxRoleWords = 20;
+
+    /** @brief How far back the inbox looks, in days. */
+    inline constexpr int kInboxDays = 30;
+
+    /** @brief The most places an inbox query may leave out (muted channels and categories). */
+    inline constexpr int kInboxMaxSkipped = 500;
+
+    /** @brief What the inbox lists. Bits, as the protocol sends them. */
+    enum Pings : int {
+        PingYou      = 1, ///< Mentions of the asker, and replies to them that ping.
+        PingRoles    = 2, ///< Mentions of the asker's roles that the server let ping.
+        PingEveryone = 4, ///< @everyone and @here from someone allowed to use them.
+        PingAll      = PingYou | PingRoles | PingEveryone
+    };
+
     /** @brief What a message holds besides its text. Bits, as the protocol sends them. */
     enum Has : std::uint8_t {
         HasLink  = 1 << 0, ///< A link, in its text or as a preview.
@@ -169,6 +186,9 @@ namespace synapsys::model::search {
         QString          text;     ///< What can be found by its words.
         std::uint8_t     has = 0;  ///< Has bits.
         QVector<quint64> mentions; ///< The accounts it mentions, each once.
+        QVector<quint64> roles;    ///< The roles it names, each once; whether they ping is the server's say.
+        bool             everyone = false; ///< Whether it says @everyone or @here; the same.
+        quint64          replyTo = 0;      ///< Whom it replies to with a ping, if anyone.
     };
 
     namespace detail {
@@ -227,7 +247,10 @@ namespace synapsys::model::search {
         Searchable out;
         QStringList parts;
         int pos = 0;
-        if (const auto m = replyHeader().match(content); m.hasMatch()) pos = static_cast<int>(m.capturedEnd(0));
+        if (const auto m = replyHeader().match(content); m.hasMatch()) {
+            out.replyTo = m.captured(2).toULongLong();
+            pos = static_cast<int>(m.capturedEnd(0));
+        }
 
         for (auto m = at(imageToken(), content, pos); m.hasMatch(); m = at(imageToken(), content, pos)) {
             out.has |= HasImage;
@@ -273,6 +296,10 @@ namespace synapsys::model::search {
             bool ok = false;
             const quint64 user = m.captured(1).toULongLong(&ok);
             if (ok && user != 0 && !out.mentions.contains(user)) out.mentions.append(user);
+            if (!ok && m.capturedLength(1) > 0) out.everyone = true;
+
+            const quint64 role = m.captured(3).toULongLong(&ok);
+            if (ok && role != 0 && !out.roles.contains(role) && out.roles.size() < kMaxRoleWords) out.roles.append(role);
         }
 
         text += QStringView(body).mid(last);

@@ -58,6 +58,9 @@ namespace synapsys::services {
         /** @return [{userId, at}] for everyone @p by blocked, newest first, as their sessions get it at login. */
         QJsonArray json(uint64_t by) const;
 
+        /** @return Everyone @p by blocked, in no order. */
+        std::vector<uint64_t> blockedBy(uint64_t by) const;
+
         /** @brief Takes a deleted account out of memory; the rows went with it by cascade. */
         void forgetUser(uint64_t userId);
 

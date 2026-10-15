@@ -366,7 +366,8 @@ void MessageDatabase::buildIndex() {
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
         opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("user_id", 1),
-                                      kvp("timestamp", 1), kvp("content", 1), kvp("pinnedAt", 1), kvp("kind", 1)));
+                                      kvp("timestamp", 1), kvp("content", 1), kvp("pinnedAt", 1), kvp("kind", 1),
+                                      kvp("mentionEveryone", 1), kvp("mentionRoles", 1)));
         opts.batch_size(2000);
 SYNAPSYS_MONGO_OPTIONS_END
 
@@ -384,6 +385,8 @@ SYNAPSYS_MONGO_OPTIONS_END
             e.content = getStr(doc, "content");
             e.card = model::cards::isCardKind(getStr(doc, "kind")) || getStr(doc, "kind") == model::posts::kPost
                   || getStr(doc, "kind") == model::forum::kForum || getStr(doc, "kind") == model::media::kMedia;
+            e.mayPingAny = getBool(doc, "mentionEveryone");
+            for (quint64 role : getU64Array(doc, "mentionRoles")) e.mentionRoles.push_back(role);
             if (e.channelId != 0) search_->buildAdd(e);
         }
     });
@@ -735,12 +738,16 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         adjustThreadCounts({ { message.channelId().toStdString(), 1 } });
 
     // A channel message people wrote is searched, a card by its words; a notice or a conversation's is not.
-    if (!message.isNotice() && !message.channelId().isEmpty())
-        search_->add(SearchIndex::Entry{ msgId, message.channelId().toULongLong(), message.userId(),
-                                         message.timestamp().toMSecsSinceEpoch(), false, message.content(),
-                                         model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost
-                                             || message.kind() == model::forum::kForum
-                                             || message.kind() == model::media::kMedia });
+    if (!message.isNotice() && !message.channelId().isEmpty()) {
+        SearchIndex::Entry entry{ msgId, message.channelId().toULongLong(), message.userId(),
+                                  message.timestamp().toMSecsSinceEpoch(), false, message.content(),
+                                  model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost
+                                      || message.kind() == model::forum::kForum
+                                      || message.kind() == model::media::kMedia };
+        entry.mayPingAny = message.mentionEveryone();
+        for (quint64 role : message.mentionRoles()) entry.mentionRoles.push_back(role);
+        search_->add(entry);
+    }
 }
 
 uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {

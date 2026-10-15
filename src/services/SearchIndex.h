@@ -70,6 +70,15 @@ namespace synapsys::services {
             bool     pinned = false;  ///< Whether it is pinned.
             QString  content;         ///< Its text as stored, obfuscated under the channel's key.
             bool     card = false;    ///< A poll or a form: its words are a card's, not text (model/Card.h).
+            bool     mayPingAny = false;             ///< Stamped when sent: its author could ping everyone here.
+            std::vector<uint64_t> mentionRoles;      ///< Stamped when sent: the roles it was let ping.
+        };
+
+        /** @brief Whom a message pings, for the inbox: any of these. */
+        struct Pings {
+            uint64_t user = 0;            ///< The asker: mentioned, or replied to with a ping.
+            std::vector<uint64_t> roles;  ///< Roles of theirs, pinged where the server let the author.
+            bool everyone = false;        ///< @everyone or @here, from authors who could ping everyone.
         };
 
         /** @brief What to look for. */
@@ -84,6 +93,8 @@ namespace synapsys::services {
             int64_t beforeMs = INT64_MAX;          ///< Sent before this moment.
             uint64_t olderThan = 0;                ///< A page further on: only ids below this one; 0 for the first.
             int limit = 25;                        ///< The most ids to give.
+            std::optional<Pings> pings;            ///< Pinging any of these; unset for no matter.
+            std::unordered_set<uint64_t> skipAuthors; ///< Not written by any of these.
         };
 
         /** @brief What a query found. */
@@ -142,6 +153,7 @@ namespace synapsys::services {
             int64_t  timestampMs;
             bool     alive;
             bool     pinned;
+            bool     mayPingAny;
         };
 
         /** @brief A message split into the words it is found by, its author's aside. */
@@ -189,6 +201,8 @@ namespace synapsys::services {
         std::vector<Doc> docs_;
         std::unordered_map<uint64_t, uint32_t> numberOf_;
         std::map<std::string, std::vector<uint32_t>> postings_;
+        /// The roles a message was let ping, by its id: kept for an edit to find it by them again. Only the few that have any.
+        std::unordered_map<uint64_t, std::vector<uint64_t>> stampedRoles_;
         int64_t retired_ = 0;
 
         bool building_ = false;

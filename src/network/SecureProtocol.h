@@ -494,6 +494,8 @@
 #define MAGIC_REACTION_BROADCAST         0x20CC0009  // server -> clients that see the channel, {channelId, messageId, key, userId, on}
 #define MAGIC_SEARCH                     0x00CC0008  // client -> server, {requestId, text?, channelIds?, authorIds?, mentionIds?, has?, pinned?, after?, before?, olderThan?}
 #define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more, threads} or {requestId, error, progress?}
+#define MAGIC_INBOX                      0x00CC000A  // client -> server, {requestId, pings, skipChannelIds?, olderThan?, after?}: messages that ping the asker
+#define MAGIC_INBOX_RESPONSE             0x10CC000A  // server -> client, as MAGIC_SEARCH_RESPONSE
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID
@@ -574,7 +576,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 17;
+    constexpr quint8 kProtocolVersion = 18;
 
     /**
      * @brief Largest body a frame may declare.

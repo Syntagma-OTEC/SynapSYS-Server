@@ -17,6 +17,7 @@
 #pragma once
 
 #include "../../model/ServerContext.h"
+#include "../../services/SearchIndex.h"
 
 #include <QJsonArray>
 
@@ -128,6 +129,16 @@ namespace synapsys::controller {
         void handleSearch(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
 
         /**
+         * @brief The asker's inbox: messages that ping them, newest first, from the last 30 days.
+         *
+         * {pings, skipChannelIds?, olderThan?, after?}: pings is model::search::Pings bits, the skipped places
+         * are those muted on the asker's device (their threads go with them), after (ms) asks only for newer
+         * ones (the total is how many are new). Never their own messages, nor
+         * those of anyone they blocked. Answers on MAGIC_INBOX_RESPONSE as handleSearch() does.
+         */
+        void handleInbox(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer);
+
+        /**
          * @brief Adds or takes back a reaction to a channel message, for those who see the channel.
          *
          * An emoji written as text, or one of the server's emoji that is
@@ -155,6 +166,15 @@ namespace synapsys::controller {
          * MAGIC_CHANNEL_RESPONSE, then sends everyone their tree.
          */
         void applyModerationOps(const QJsonArray& ops, uint64_t actorId, SocketType clientSocket, SecureLayer* secureLayer);
+
+        /**
+         * @brief Sends a page of what the search index found, as handleSearch() and handleInbox() answer.
+         * @param magic The response's magic.
+         * @param channels Where the asker may read: anything found elsewhere since is left out.
+         */
+        void sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
+                       const services::SearchIndex::Result& found, const std::unordered_set<uint64_t>& channels,
+                       uint64_t userId);
 
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
