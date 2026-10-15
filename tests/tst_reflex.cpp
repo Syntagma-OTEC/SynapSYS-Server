@@ -242,6 +242,35 @@ private slots:
         o["trigger"] = QJsonObject{ {"kind", "member_action"}, {"roles", QJsonArray{ "1" }}, {"label", "Greet"} };
         o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "{message.text}"} } };
         QTest::newRow("message on a member action") << o << "TEMPLATE_VALUE";
+
+        o["trigger"] = QJsonObject{ {"kind", "member_action"}, {"roles", QJsonArray{ "1" }}, {"label", "Greet"}, {"icon", "skull"} };
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "Hi"} } };
+        QTest::newRow("icon not on the list") << o << "INVALID_ICON";
+
+        o["trigger"] = QJsonObject{ {"kind", "member_action"}, {"roles", QJsonArray{ "1" }}, {"label", "Greet"}, {"icon", 3} };
+        QTest::newRow("icon not a name") << o << "INVALID_ICON";
+
+        o["trigger"] = QJsonObject{ {"kind", "member_join"}, {"icon", "flag"} };
+        QTest::newRow("icon on a join") << o << "UNKNOWN_FIELD";
+    }
+
+    void keepsAnActionIcon() {
+        QJsonObject o{ {"name", "Report"}, {"persona", "Reporter"},
+                       {"trigger", QJsonObject{ {"kind", "message_action"}, {"roles", QJsonArray{ "1" }}, {"label", "Report"}, {"icon", "flag"} }},
+                       {"steps", QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "Thanks"} } }} };
+        QString error, where;
+        const auto d = parse(o, error, where);
+        QVERIFY2(d, qPrintable(error + " " + where));
+        QCOMPARE(d->icon, QStringLiteral("flag"));
+        QCOMPARE(toJson(*d)["trigger"].toObject()["icon"].toString(), QStringLiteral("flag"));
+
+        // The bolt is the default, and kept as none.
+        o["trigger"] = QJsonObject{ {"kind", "message_action"}, {"roles", QJsonArray{ "1" }}, {"label", "Report"}, {"icon", "bolt"} };
+        const auto bolt = parse(o, error, where);
+        QVERIFY(bolt);
+        QVERIFY(bolt->icon.isEmpty());
+        QVERIFY(!toJson(*bolt)["trigger"].toObject().contains("icon"));
+        QCOMPARE(kActionIcons.size(), 24);
     }
 
     void refusesWhatIsNotExactlyAsExpected() {

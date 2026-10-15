@@ -39,6 +39,13 @@ namespace synapsys::controller {
 
     namespace {
         constexpr int kRunsKeptDays = 7;
+
+        /** @return A menu action as the clients' menus list it: its id, label and icon, if it has one. */
+        QJsonObject actionItem(quint64 id, const model::reflex::Definition& def) {
+            QJsonObject item{ {"id", QString::number(id)}, {"label", def.label} };
+            if (!def.icon.isEmpty()) item["icon"] = def.icon;
+            return item;
+        }
         const QString kPausedAllSetting = QStringLiteral("reflexes_paused");
 
         /** @return Whether a pause holds now: -1 never, 0 until saved again, else until then. */
@@ -620,7 +627,7 @@ namespace synapsys::controller {
             if (e.rec.deleted || !e.rec.enabled || !e.def) continue;
             if (e.def->trigger != rx::Trigger::MessageAction && e.def->trigger != rx::Trigger::MemberAction) continue;
             if (!mayUse(*e.def, userId)) continue;
-            const QJsonObject item{ {"id", QString::number(e.rec.id)}, {"label", e.def->label} };
+            const QJsonObject item = actionItem(e.rec.id, *e.def);
             if (e.def->trigger == rx::Trigger::MessageAction) messages.append(item);
             else if (e.def->trigger == rx::Trigger::MemberAction) members.append(item);
         }
@@ -1743,7 +1750,7 @@ namespace synapsys::controller {
             for (const Entry& e : entries_) {
                 if (e.rec.deleted || !e.rec.enabled || !e.def) continue;
                 if (e.def->trigger != rx::Trigger::MessageAction && e.def->trigger != rx::Trigger::MemberAction) continue;
-                actions.push_back(Action{ QJsonObject{ {"id", QString::number(e.rec.id)}, {"label", e.def->label} },
+                actions.push_back(Action{ actionItem(e.rec.id, *e.def),
                                           e.def->trigger == rx::Trigger::MessageAction, e.def->roles.contains(kEveryoneRoleId),
                                           e.def->roles });
             }

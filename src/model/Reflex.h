@@ -70,6 +70,21 @@ namespace synapsys::model::reflex {
     inline constexpr qint64 kMaxOptionNumber = 1000000000;
     inline constexpr int kMaxLabel = 40;
 
+    /**
+     * @brief The icons an action may show beside its label, by name; the client draws its own.
+     *
+     * Only a name from this list is kept, so a reflex never puts a picture of its own into anyone's
+     * menu. The same 24 names as the client's Menu::reflexIcons(); none for the bolt.
+     */
+    inline const QStringList kActionIcons{
+        QStringLiteral("bolt"), QStringLiteral("flag"), QStringLiteral("quote"), QStringLiteral("star"),
+        QStringLiteral("heart"), QStringLiteral("trophy"), QStringLiteral("gift"), QStringLiteral("check"),
+        QStringLiteral("ticket"), QStringLiteral("dice"), QStringLiteral("shield"), QStringLiteral("bell"),
+        QStringLiteral("note"), QStringLiteral("pin"), QStringLiteral("link"), QStringLiteral("user"),
+        QStringLiteral("roles"), QStringLiteral("timeout"), QStringLiteral("save"), QStringLiteral("thread"),
+        QStringLiteral("react"), QStringLiteral("copy"), QStringLiteral("read"), QStringLiteral("gear")
+    };
+
     /** @brief Roles and channels one trigger or condition may name. */
     inline constexpr int kMaxListed = 25;
 
@@ -346,6 +361,7 @@ namespace synapsys::model::reflex {
         QString description;            ///< Command: what the list says it does.
         QVector<Option> options;        ///< Command.
         QString label;                  ///< Action: what the menu says.
+        QString icon;                   ///< Action: one of kActionIcons; empty for the bolt.
         QVector<quint64> roles;         ///< Command, action: who may use it.
         QVector<quint64> channels;      ///< Command, message, reaction: where; empty for everywhere.
 
@@ -1886,7 +1902,7 @@ namespace synapsys::model::reflex {
             case Trigger::MessageAction:
             case Trigger::MemberAction: {
                 if (d.trigger != Trigger::Command) {
-                    if (!onlyKeys(t, { "kind", "label", "roles", "cooldown" })) {
+                    if (!onlyKeys(t, { "kind", "label", "icon", "roles", "cooldown" })) {
                         r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
                         return fail();
                     }
@@ -1894,6 +1910,16 @@ namespace synapsys::model::reflex {
                     if (!t["label"].isString() || d.label.trimmed().isEmpty() || d.label.size() > kMaxLabel) {
                         r.refuse("INVALID_LABEL", QStringLiteral("trigger.label"));
                         return fail();
+                    }
+
+                    // A name from the list or nothing; the bolt is the same as nothing.
+                    if (t.contains("icon")) {
+                        d.icon = t["icon"].toString();
+                        if (!t["icon"].isString() || !kActionIcons.contains(d.icon)) {
+                            r.refuse("INVALID_ICON", QStringLiteral("trigger.icon"));
+                            return fail();
+                        }
+                        if (d.icon == QLatin1String("bolt")) d.icon.clear();
                     }
                 }
 
@@ -2141,7 +2167,10 @@ namespace synapsys::model::reflex {
             trigger["options"] = options;
             trigger["channels"] = ids(d.channels);
         }
-        if (d.trigger == Trigger::MessageAction || d.trigger == Trigger::MemberAction) trigger["label"] = d.label;
+        if (d.trigger == Trigger::MessageAction || d.trigger == Trigger::MemberAction) {
+            trigger["label"] = d.label;
+            if (!d.icon.isEmpty()) trigger["icon"] = d.icon;
+        }
         if (d.trigger == Trigger::Schedule) {
             const Schedule& sc = d.schedule;
             trigger["every"] = sc.every;

@@ -458,6 +458,7 @@
 // Protocol 15: a dropdown of roles under a reflex post (card.menu {placeholder, multiple, roles, who}).
 #define MAGIC_REFLEX_PICK                0x0018001B  // client -> server, {messageId, roles: [ids]}: what they want of its roles now
 #define MAGIC_REFLEX_PICK_RESPONSE       0x1018001B  // server -> client, {status, messageId} or {error, messageId, retryAfterSeconds?}
+// Protocol 16: a menu action's icon (trigger.icon, a name from a fixed list; ACTIONS items carry it).
 
 // --- Media (0x14) ------------------------------------------------------------
 // A media channel's pictures, videos and links (model/Media.h). An item is
@@ -570,7 +571,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 15;
+    constexpr quint8 kProtocolVersion = 16;
 
     /**
      * @brief Largest body a frame may declare.
