@@ -13,7 +13,9 @@
  * finds "deployment"; a word in quotes must be a whole word. All of them must
  * be there, in any order.
  *
- * The markup a message carries is not its text. Images, files and videos
+ * The markup a message carries is not its text. A forward's header (see
+ * Forward.h) is skipped like a reply's, and a forward's mentions count for
+ * nothing. Images, files and videos
  * count by their file names; a link preview by its site and title; the
  * server's emoji and stickers by their names; mentions and channel links by
  * nothing. The tokens also carry the keys the blobs are
@@ -199,6 +201,11 @@ namespace synapsys::model::search {
             static const QRegularExpression re(QStringLiteral("\\A<reply:([0-9]{1,20})(?:@([0-9]{1,20}))?>"));
             return re;
         }
+        inline const QRegularExpression& forwardHeader() {
+            static const QRegularExpression re(QStringLiteral(
+                "\\A<fwd:(?:c:([0-9]{1,20}):([0-9]{1,20}):([0-9]{1,20})|(d)):([0-9]{1,15}):([A-Za-z0-9%._~-]{0,300})>"));
+            return re;
+        }
         inline const QRegularExpression& imageToken() {
             static const QRegularExpression re(QStringLiteral(
                 "<img:([0-9a-f]{32}):([A-Za-z0-9_-]{43}):(png|jpeg|webp|gif):([0-9]{1,5})x([0-9]{1,5}):([0-9]{1,9}):([A-Za-z0-9%._~-]{0,300})>"));
@@ -247,9 +254,13 @@ namespace synapsys::model::search {
         Searchable out;
         QStringList parts;
         int pos = 0;
-        if (const auto m = replyHeader().match(content); m.hasMatch()) {
-            out.replyTo = m.captured(2).toULongLong();
+        bool forwarded = false;
+        if (const auto m = forwardHeader().match(content); m.hasMatch()) {
+            forwarded = true;
             pos = static_cast<int>(m.capturedEnd(0));
+        } else if (const auto r = replyHeader().match(content); r.hasMatch()) {
+            out.replyTo = r.captured(2).toULongLong();
+            pos = static_cast<int>(r.capturedEnd(0));
         }
 
         for (auto m = at(imageToken(), content, pos); m.hasMatch(); m = at(imageToken(), content, pos)) {
@@ -305,6 +316,13 @@ namespace synapsys::model::search {
         text += QStringView(body).mid(last);
         parts << text;
         out.text = parts.join(QLatin1Char(' '));
+
+        // A forward's mentions were someone else's, in another place: they ping nobody here.
+        if (forwarded) {
+            out.mentions.clear();
+            out.roles.clear();
+            out.everyone = false;
+        }
         return out;
     }
 }

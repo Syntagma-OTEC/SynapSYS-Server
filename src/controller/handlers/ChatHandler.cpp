@@ -9,6 +9,7 @@
 #include "HandlerSupport.h"
 #include "../reflexes/ReflexEngine.h"
 #include "../../model/ChannelType.h"
+#include "../../model/Forward.h"
 #include "../../model/Role.h"
 #include "../../model/SearchText.h"
 #include "../../model/Expressions.h"
@@ -524,6 +525,84 @@ namespace {
         for (const Move& m : moves) draft.move(m.channel, m.to, following.contains(m.channel));
         return {};
     }
+
+    /** @return @p sealed opened with the key of @p channelId; empty when it does not open. */
+    QString opened(ServerContext& ctx, uint64_t channelId, const QString& sealed) {
+        try {
+            NCCrypt crypt(ctx.messageController.channelKey(channelId));
+            return QString::fromStdString(crypt.msgDecrypt(sealed.toStdString()));
+        } catch (const std::exception&) {
+            return QString();
+        }
+    }
+
+    /**
+     * @brief Checks a forward into a channel, and says what to stamp it with.
+     *
+     * Only the server holds both channels' keys, so only it can tell that the
+     * copy is the message it says it is (model/Forward.h): one the author can
+     * see, word for word and file for file, its files their own new uploads.
+     * One from a direct message cannot be checked against anything; it is
+     * stamped as only that, and shows no more.
+     *
+     * @param asked The request's "forward".
+     * @param sealed The copy, as sent.
+     * @return The stamp; nothing when it is not a true forward.
+     */
+    std::optional<QJsonObject> checkedForward(ServerContext& ctx, const QJsonValue& asked, const QString& sealed,
+                                              uint64_t channelId, uint64_t authorId, const QVector<QString>& attachmentIds) {
+        namespace fwd = synapsys::model::forward;
+        if (!asked.isObject() || asked.toObject().size() != 1) return std::nullopt;
+        const QJsonObject o = asked.toObject();
+
+        const QString copy = opened(ctx, channelId, sealed);
+        const auto written = fwd::header(copy);
+        if (!written) return std::nullopt;
+
+        // The ids it names must be the ones the message carries, no more and no fewer.
+        const auto namesItsFiles = [&attachmentIds](const QStringList& named) {
+            return named.size() == attachmentIds.size()
+                && QSet<QString>(named.begin(), named.end()) == QSet<QString>(attachmentIds.begin(), attachmentIds.end());
+        };
+
+        if (o.value("dm").toBool(false)) {
+            if (!written->dm) return std::nullopt;
+
+            const fwd::Parts parts = fwd::parts(copy);
+            QStringList named;
+            for (const QStringList& image : parts.images) named << image.value(1);
+            for (const QStringList& file : parts.files) named << file.value(2);
+            if (!namesItsFiles(named)) return std::nullopt;
+            return fwd::stamp(*written);
+        }
+
+        // A person's plain message, there to see for the author.
+        const QString sourceId = o.value("messageId").toString();
+        if (!isMessageId(sourceId)) return std::nullopt;
+        const auto source = ctx.messageController.message(sourceId.toULongLong());
+        if (!source || source->deleted() || !source->kind().isEmpty() || source->userId() == Message::kReflexAuthorId)
+            return std::nullopt;
+
+        const uint64_t sourceChannel = source->channelId().toULongLong();
+        if (sourceChannel == 0 || !ctx.messageController.canView(authorId, sourceChannel)) return std::nullopt;
+
+        QStringList named;
+        const QString original = opened(ctx, sourceChannel, source->content());
+        if (original.isEmpty() || !fwd::isCopyOf(copy, original, &named) || !namesItsFiles(named)) return std::nullopt;
+
+        // Where it came from: this message, or, for a forward of a forward, where that one did.
+        fwd::Header from;
+        if (const auto earlier = fwd::fromStamp(source->forward())) {
+            from = *earlier;
+        } else {
+            from.channelId = sourceChannel;
+            from.messageId = sourceId.toULongLong();
+            from.authorId = source->userId();
+            from.sentMs = source->timestamp().toMSecsSinceEpoch();
+        }
+        if (!fwd::agree(from, *written)) return std::nullopt;
+        return fwd::stamp(from);
+    }
 }
 
 ChatHandler::ChatHandler(ServerContext& context)
@@ -546,10 +625,13 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     }
     ctx.services.chatLimiter.recordFailure(limiterKey);
 
+    // A forward's header may take it past the usual length (model/Forward.h).
+    const bool forwarding = obj.contains("forward");
+    const int longest = kMaxChatContentLength + (forwarding ? model::forward::kHeaderMax : 0);
     const QString content = obj["content"].toString();
-    if (!isAcceptableChatContent(content)) {
+    if (!isAcceptableChatContent(content, longest)) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1,
-            {{"error", content.size() > kMaxChatContentLength ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"}});
+            {{"error", content.size() > longest ? "MESSAGE_TOO_LONG" : "CONTENT_INVALID"}});
         return;
     }
 
@@ -589,7 +671,8 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
                         : forumPost ? topLevel && type == model::ChannelType::Forum && hasPermission(perms, CreateForumPosts)
                         : mediaItem ? topLevel && type == model::ChannelType::Media && hasPermission(perms, CreateMedia)
                                     : hasPermission(perms, SendMessages) && (!topLevel || model::takesChat(type));
-    if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post && !forumPost && !mediaItem)) {
+    if (!hasPermission(perms, ViewChannel) || !mayWrite || (obj.contains("kind") && !post && !forumPost && !mediaItem)
+        || (forwarding && obj.contains("kind"))) {
         // Told why when a time-out or a lock is what stands in the way, so the
         // client can say until when; anything else is just forbidden.
         const QString held = hasPermission(perms, ViewChannel) ? interactionRefusal(ctx, authorId, channelId) : QString();
@@ -669,13 +752,24 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         }
     }
 
+    // A forward is a true copy of something its author can see, or nothing.
+    std::optional<QJsonObject> forwardStamp;
+    if (forwarding) {
+        forwardStamp = checkedForward(ctx, obj.value("forward"), content, channelNumber, authorId, attachmentIds);
+        if (!forwardStamp) {
+            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "FORWARD_INVALID"}});
+            return;
+        }
+    }
+
     // The roles it may ping, out of the ones it says it names: each must
     // exist and be mentionable, unless the author may ping everyone here.
     // The text is opaque to the server, so this is the only say it has.
+    // A forward pings nobody: its mentions were someone else's.
     static constexpr int kMaxRoleMentions = 20;
     QVector<quint64> mentionRoles;
-    const bool mayPingAny = hasPermission(perms, MentionEveryone);
-    for (const QJsonValue& v : obj["mentionRoles"].toArray()) {
+    const bool mayPingAny = hasPermission(perms, MentionEveryone) && !forwarding;
+    for (const QJsonValue& v : forwarding ? QJsonArray() : obj["mentionRoles"].toArray()) {
         if (mentionRoles.size() >= kMaxRoleMentions) break;
         const quint64 id = v.toString().toULongLong();
         if (id == 0 || mentionRoles.contains(id)) continue;
@@ -699,6 +793,7 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     msg.setAuthorRole(ctx.roles.topRole(authorId).name);
     msg.setMentionEveryone(mayPingAny);
     msg.setMentionRoles(mentionRoles);
+    if (forwardStamp) msg.setForward(*forwardStamp);
 
     if (forumPost) {
         switch (ctx.messageController.createForumPost(msg, attachmentIds, forumTags, forumThreadName, nullptr)) {
@@ -721,9 +816,9 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
-    // What reflexes listen for: a chat message in a channel of its own, not a post, an item or a thread's.
+    // What reflexes listen for: a chat message in a channel of its own, not a post, an item, a forward or a thread's.
     const uint64_t where = channelId.toULongLong();
-    if (ctx.reflexes && !post && !mediaKind && ctx.messageController.channelExists(where)
+    if (ctx.reflexes && !post && !mediaKind && !forwarding && ctx.messageController.channelExists(where)
         && model::takesChat(ctx.messageController.channelType(where)))
         ctx.reflexes->messagePosted(authorId, where, made, content);
 }

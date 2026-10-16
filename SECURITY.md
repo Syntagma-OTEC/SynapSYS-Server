@@ -97,6 +97,16 @@ Messages in channels are **not** end-to-end encrypted.
   intended as one.
 - Channel messages are stored server-side in MongoDB.
 
+A forward into a channel is a copy of another message, and the server checks
+it before keeping it: the forwarder must be able to see the source, and the
+copy must be the source word for word, its files sealed again under new keys
+and uploaded again by the forwarder. Only then is it stamped with where it
+came from, which is what readers are shown. A forward out of a direct message
+cannot be checked by anyone but the two people in it, so it only ever says it
+came "from a direct message"; the client warns before one goes into a channel,
+since that copies it out of the end-to-end encrypted conversation and the
+server can read it from then on. A forward pings nobody.
+
 **In plain terms: the operator of a SynapSYS server can read every channel
 message on it, and cannot read any direct message.** If you are self-hosting,
 you are that operator. If you are joining someone else's server, you are
@@ -160,6 +170,7 @@ random 32-byte master key, except where the table says otherwise:
 | `read_state_<accountId>.json` | Where you stopped reading in each channel (not sealed) |
 | `wallpaper.jpg` | Your wallpaper, re-encoded when you chose it (not secret, not sealed) |
 | `gifs/<accountId>/` | Your favourite GIFs and their list |
+| `saved_messages_<accountId>.json` | The messages you saved, each with a copy of its words, where and by whom it was, and its reminder |
 | `attachments/files/`, `attachments/cache/` | Channel files and pictures you opened, kept as the sealed blobs the server holds; each opens only under the key its message carries (sealed per file, not under the master key) |
 | `attachments/dm/<accountId>/` | Files and pictures of your direct messages, kept the same way; their keys are in the sealed DM history. They are fetched without a click up to 16 MB each and 1 GB in all; past that one waits on the server until you open it |
 | `attachments/ephemeral/`, `attachments/outgoing/` | Files of ephemeral conversations, kept for one login only, and sealed files on their way out, emptied at every start (sealed per file) |

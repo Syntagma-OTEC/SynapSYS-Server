@@ -65,6 +65,9 @@
 #define MAGIC_BLOCKS_CHANGED            0x20030004  // server -> every session of the account, {userId, blocked, at}
 
 // --- Chat / messaging (0x04) --------------------------------------------------
+// A forward (model/Forward.h) is MAGIC_CHAT_SEND with forward: {messageId} for
+// a channel's message or {dm: true} for a direct message's; the server checks the
+// copy against its source and stamps the message's "forward". Refused: FORWARD_INVALID.
 #define MAGIC_CHAT_SEND                 0x00040001  // client -> server, send a message
 #define MAGIC_CHAT_MESSAGE              0x10040001  // server -> client, single incoming message
 #define MAGIC_CHAT_HISTORY              0x10040002  // server -> client, recent history push after login
@@ -576,7 +579,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 18;
+    constexpr quint8 kProtocolVersion = 19;
 
     /**
      * @brief Largest body a frame may declare.

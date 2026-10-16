@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "Forward.h"
+
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -202,6 +204,15 @@ namespace synapsys::model {
         /** @return Whether it is a notice the server wrote, with no text of its own. */
         bool isNotice() const { return kind_ == QLatin1String("pin"); }
 
+        /**
+         * @brief Where a forward came from, as the server checked it (model/Forward.h).
+         * @return The stamp; empty for a message that is not a forward.
+         */
+        const QJsonObject& forward() const { return forward_; }
+
+        /** @brief Stamps it as a forward; see forward(). */
+        void setForward(const QJsonObject& stamp) { forward_ = stamp; }
+
         /** @return A card's state as the server sent it for whoever asked; empty for anything else. */
         const QJsonObject& card() const { return card_; }
 
@@ -321,6 +332,7 @@ namespace synapsys::model {
                 obj["target"] = target_;
             }
             if (!card_.isEmpty()) obj["card"] = card_;
+            if (!forward_.isEmpty()) obj["forward"] = forward_;
             if (!reflexId_.isEmpty())
                 obj["reflex"] = QJsonObject{ {"id", reflexId_}, {"name", personaName_}, {"picture", personaPicture_} };
             if (invokerId_ != 0)
@@ -402,6 +414,7 @@ namespace synapsys::model {
                 msg.card_ = obj["card"].toObject();
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);
+            if (const auto from = forward::fromStamp(obj["forward"])) msg.forward_ = forward::stamp(*from);
 
             // Only on the author no account has: a person's message never passes for a reflex's.
             if (msg.userId_ == kReflexAuthorId && obj["reflex"].isObject()) {
@@ -500,6 +513,9 @@ namespace synapsys::model {
 
         /** @brief See reactions(). */
         QVector<Reaction> reactions_;
+
+        /** @brief See forward(). */
+        QJsonObject forward_;
 
         /** @brief See threadId(). */
         QString threadId_;

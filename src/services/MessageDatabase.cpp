@@ -87,13 +87,13 @@ namespace {
      *
      * A tombstone keeps who wrote it, where and when, and nothing else: not
      * who pinned or reacted, whom it mentioned, that or when it was edited,
-     * what kind of item it was, nor a reflex's run (who invoked it and with
-     * what options).
+     * what kind of item it was, where it was forwarded from, nor a reflex's
+     * run (who invoked it and with what options).
      */
     bsoncxx::document::value tombstoneUnset() {
         return make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", ""), kvp("invocation", ""),
                              kvp("mentionRoles", ""), kvp("mentionEveryone", ""), kvp("edited", ""), kvp("editedAt", ""),
-                             kvp("kind", ""), kvp("target", ""), kvp("reflex", ""));
+                             kvp("kind", ""), kvp("target", ""), kvp("reflex", ""), kvp("forward", ""));
     }
 
     bool parseId(const QString& s, int64_t& out) {
@@ -163,6 +163,20 @@ namespace {
             msg.setKind(kind, getStr(doc, "target"));
         if (const uint64_t thread = getU64(doc, "threadId"); thread != 0)
             msg.setThreadId(QString::number(thread));
+
+        // A forward's stamp, as the server checked it when it was sent.
+        if (auto e = doc["forward"]; e && e.type() == bsoncxx::type::k_document) {
+            const auto f = e.get_document().view();
+            synapsys::model::forward::Header from;
+            from.dm = getBool(f, "dm");
+            from.channelId = getU64(f, "channel");
+            from.messageId = getU64(f, "message");
+            from.authorId = getU64(f, "author");
+            const QDateTime sent = getDate(f, "sent");
+            from.sentMs = sent.isValid() ? sent.toMSecsSinceEpoch() : 0;
+            if (from.dm || (from.channelId != 0 && from.messageId != 0 && from.authorId != 0 && from.sentMs > 0))
+                msg.setForward(synapsys::model::forward::stamp(from));
+        }
 
         // A reflex's post keeps only which reflex: its name and picture are filled in as it is sent.
         if (const uint64_t reflex = getU64(doc, "reflex"); reflex != 0 && msg.userId() == Message::kReflexAuthorId) {
@@ -720,6 +734,16 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
             doc.append(kvp("kind", message.kind().toStdString()));
             doc.append(kvp("target", message.target().toStdString()));
         }
+        if (const auto from = synapsys::model::forward::fromStamp(message.forward())) {
+            if (from->dm)
+                doc.append(kvp("forward", make_document(kvp("dm", true))));
+            else
+                doc.append(kvp("forward", make_document(kvp("channel", asB64(from->channelId)),
+                                                        kvp("message", asB64(from->messageId)),
+                                                        kvp("author", asB64(from->authorId)),
+                                                        kvp("sent", bsoncxx::types::b_date{
+                                                            std::chrono::milliseconds{from->sentMs}}))));
+        }
         if (const uint64_t reflex = message.reflexId().toULongLong(); reflex != 0)
             doc.append(kvp("reflex", asB64(reflex)));
         if (message.invokerId() != 0)
@@ -789,12 +813,14 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
 
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         // Not a deleted one: an edit is not a way to bring back what a
-        // moderator took down.
+        // moderator took down. Nor a forward, which stays the copy it was
+        // checked to be.
         auto filter = make_document(
             kvp("_id", asB64(msgId)),
             kvp("user_id", asB64(authorUserId)),
             kvp("deleted", make_document(kvp("$ne", true))),
-            kvp("kind", editableKind())
+            kvp("kind", editableKind()),
+            kvp("forward", make_document(kvp("$exists", false)))
         );
         if (!coll.find_one(filter.view())) return false;
 

@@ -258,8 +258,8 @@ namespace synapsys::controller {
         return true;
     }
 
-    bool isAcceptableChatContent(const QString& content) {
-        if (content.isEmpty() || content.size() > kMaxChatContentLength) return false;
+    bool isAcceptableChatContent(const QString& content, int maxLength) {
+        if (content.isEmpty() || content.size() > maxLength) return false;
         // Code points, not UTF-16 units: one astral character is two units but
         // still one code point to the transform.
         return content.toUcs4().size() >= 2;

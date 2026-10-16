@@ -385,9 +385,10 @@ namespace synapsys::controller {
      * rather than let one message take every client down.
      *
      * @param content The content as sent.
+     * @param maxLength The longest it may be; a forward's header may take it past the usual.
      * @return true if it is within bounds.
      */
-    bool isAcceptableChatContent(const QString& content);
+    bool isAcceptableChatContent(const QString& content, int maxLength = kMaxChatContentLength);
 
     /**
      * @brief Messages as clients get them: each named by its author's name and top role as they are
