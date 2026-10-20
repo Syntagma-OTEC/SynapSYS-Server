@@ -7,6 +7,7 @@
 #include <bsoncxx/types.hpp>
 #include <mongocxx/client.hpp>
 #include <mongocxx/options/index.hpp>
+#include <mongocxx/options/update.hpp>
 #include <mongocxx/pipeline.hpp>
 #include <mongocxx/uri.hpp>
 
@@ -23,6 +24,7 @@ using bsoncxx::builder::basic::make_document;
 namespace {
     constexpr const char* kFiles  = "attachments";
     constexpr const char* kChunks = "attachment_chunks";
+    constexpr const char* kUses   = "attachment_uses";   // {a: blob, c: channel, m: message} or a grant {a, u: user, m: 0}
 
     bsoncxx::types::b_int64 asB64(uint64_t v) {
         return bsoncxx::types::b_int64{static_cast<int64_t>(v)};
@@ -91,6 +93,11 @@ void AttachmentDatabase::ensureIndexes() {
     db[kFiles].create_index(make_document(kvp("owner", 1)));
     db[kFiles].create_index(make_document(kvp("recipient", 1)));
     db[kChunks].create_index(make_document(kvp("attachmentId", 1)));
+    db[kFiles].create_index(make_document(kvp("reflex", 1)));
+    db[kUses].create_index(make_document(kvp("a", 1), kvp("m", 1)));
+    db[kUses].create_index(make_document(kvp("a", 1), kvp("c", 1)));
+    db[kUses].create_index(make_document(kvp("m", 1)));
+    db[kUses].create_index(make_document(kvp("a", 1), kvp("u", 1)));
 }
 
 bool AttachmentDatabase::putChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt) {
@@ -181,6 +188,7 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
     r.owner     = getU64(v, "owner");
     r.recipient = getU64(v, "recipient");
     r.messageId = getU64(v, "messageId");
+    r.reflexId  = getU64(v, "reflex");
 
     if (auto e = v["scope"]; e && e.type() == bsoncxx::type::k_string)
         r.dm = std::string(e.get_string().value) == "dm";
@@ -284,11 +292,173 @@ int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
     for (const auto& doc : db[kFiles].find(filter.view()))
         if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
             ids.append(QString::fromStdString(std::string(e.get_string().value)));
-    if (ids.isEmpty()) return 0;
+    if (!ids.isEmpty()) {
+        db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+        db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+    }
 
-    db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
-    db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+    // A reflex's blobs these messages showed: no longer kept by them, and gone if nothing else keeps them.
+    QVector<QString> shown;
+    const auto uses = make_document(kvp("m", make_document(kvp("$in", msgs.view()))));
+    for (const auto& doc : db[kUses].find(uses.view()))
+        if (auto e = doc["a"]; e && e.type() == bsoncxx::type::k_string) {
+            const QString id = QString::fromStdString(std::string(e.get_string().value));
+            if (!shown.contains(id)) shown.append(id);
+        }
+    if (!shown.isEmpty()) {
+        db[kUses].delete_many(uses.view());
+        collectUnheld(shown);
+    }
     return static_cast<int>(ids.size());
+}
+
+bool AttachmentDatabase::areShowableByReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId) {
+    if (ids.isEmpty()) return true;
+
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+
+    auto unsent = make_document(kvp("$and", make_array(
+        make_document(kvp("owner", asB64(saver)), kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false)))),
+        notExpired())));
+    auto filter = make_document(
+        kvp("_id", make_document(kvp("$in", idArray(ids)))),
+        kvp("$or", make_array(make_document(kvp("scope", "reflex"), kvp("reflex", asB64(reflexId))), unsent.view())));
+    return coll.count_documents(filter.view()) == ids.size();
+}
+
+bool AttachmentDatabase::takeForReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId) {
+    if (ids.isEmpty()) return true;
+
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    try {
+        auto unsent = make_document(kvp("$and", make_array(
+            make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(saver)),
+                          kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false)))),
+            notExpired())));
+        db[kFiles].update_many(unsent.view(),
+            make_document(kvp("$set", make_document(kvp("scope", "reflex"), kvp("reflex", asB64(reflexId)), kvp("held", true))),
+                          kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+
+        // Its chunks live as long as it now: only those of blobs that are the reflex's.
+        QVector<QString> owned;
+        for (const auto& doc : db[kFiles].find(make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))),
+                                                             kvp("scope", "reflex"), kvp("reflex", asB64(reflexId))).view()))
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+                owned.append(QString::fromStdString(std::string(e.get_string().value)));
+        if (!owned.isEmpty())
+            db[kChunks].update_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(owned))))).view(),
+                                    make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+        return owned.size() == ids.size();
+    } catch (const std::exception& e) {
+        qWarning() << "Giving attachments to reflex" << reflexId << "failed:" << e.what();
+        return false;
+    }
+}
+
+void AttachmentDatabase::setHeldByReflex(uint64_t reflexId, const QSet<QString>& held) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    try {
+        const QVector<QString> keep(held.begin(), held.end());
+        const auto mine = [&](bool kept) {
+            return make_document(kvp("scope", "reflex"), kvp("reflex", asB64(reflexId)),
+                                 kvp("_id", make_document(kvp(std::string(kept ? "$in" : "$nin"), idArray(keep)))));
+        };
+        db[kFiles].update_many(mine(true).view(), make_document(kvp("$set", make_document(kvp("held", true)))).view());
+        db[kFiles].update_many(mine(false).view(), make_document(kvp("$set", make_document(kvp("held", false)))).view());
+
+        QVector<QString> letGo;
+        for (const auto& doc : db[kFiles].find(mine(false).view()))
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+                letGo.append(QString::fromStdString(std::string(e.get_string().value)));
+        collectUnheld(letGo);
+    } catch (const std::exception& e) {
+        // What is not collected now is collected with the next save, or when its messages go.
+        qWarning() << "Updating what reflex" << reflexId << "holds failed:" << e.what();
+    }
+}
+
+void AttachmentDatabase::collectUnheld(const QVector<QString>& ids) {
+    if (ids.isEmpty()) return;
+
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    QVector<QString> unheld;
+    for (const auto& doc : db[kFiles].find(make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))),
+                                                         kvp("scope", "reflex"), kvp("held", false)).view()))
+        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+            unheld.append(QString::fromStdString(std::string(e.get_string().value)));
+
+    for (const QString& id : unheld) {
+        const auto shownByMessage = db[kUses].find_one(
+            make_document(kvp("a", id.toStdString()), kvp("m", make_document(kvp("$gt", asB64(0))))).view());
+        if (shownByMessage) continue;
+
+        remove(id);
+        db[kUses].delete_many(make_document(kvp("a", id.toStdString())).view());
+    }
+}
+
+bool AttachmentDatabase::noteShown(const QVector<QString>& ids, uint64_t channelId, uint64_t messageId) {
+    if (ids.isEmpty()) return true;
+
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    try {
+        for (const QString& id : ids)
+            db[kUses].insert_one(make_document(kvp("a", id.toStdString()), kvp("c", asB64(channelId)), kvp("m", asB64(messageId))).view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Noting where reflex attachments are shown failed:" << e.what();
+        return false;
+    }
+}
+
+void AttachmentDatabase::grantTo(const QVector<QString>& ids, uint64_t userId) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    try {
+        // Once per person, however often they are answered with it.
+        mongocxx::options::update upsert;
+        upsert.upsert(true);
+        for (const QString& id : ids) {
+            const auto grant = make_document(kvp("a", id.toStdString()), kvp("u", asB64(userId)), kvp("m", asB64(0)));
+            db[kUses].update_one(grant.view(), make_document(kvp("$setOnInsert", grant.view())).view(), upsert);
+        }
+    } catch (const std::exception& e) {
+        qWarning() << "Granting reflex attachments to" << userId << "failed:" << e.what();
+    }
+}
+
+bool AttachmentDatabase::isGrantedTo(const QString& id, uint64_t userId) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kUses];
+    return static_cast<bool>(coll.find_one(make_document(kvp("a", id.toStdString()), kvp("u", asB64(userId))).view()));
+}
+
+QVector<uint64_t> AttachmentDatabase::channelsShowing(const QString& id) {
+    QVector<uint64_t> out;
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kUses];
+
+    try {
+        for (const auto& doc : coll.distinct("c", make_document(kvp("a", id.toStdString()), kvp("m", make_document(kvp("$gt", asB64(0))))).view())) {
+            const auto values = doc["values"];
+            if (!values || values.type() != bsoncxx::type::k_array) continue;
+            for (const auto& v : values.get_array().value)
+                if (v.type() == bsoncxx::type::k_int64) out.append(static_cast<uint64_t>(v.get_int64().value));
+        }
+    } catch (const std::exception& e) {
+        qWarning() << "Reading where attachment" << id << "is shown failed:" << e.what();
+    }
+    return out;
 }
 
 void AttachmentDatabase::remove(const QString& id) {
@@ -307,7 +477,7 @@ int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t ano
     auto filter = make_document(kvp("$or", make_array(
         make_document(kvp("scope", "dm"), kvp("owner", asB64(userId))),
         make_document(kvp("scope", "dm"), kvp("recipient", asB64(userId))),
-        make_document(kvp("owner", asB64(userId)), kvp("messageId", make_document(kvp("$exists", false))))
+        make_document(kvp("owner", asB64(userId)), kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false))))
     )));
 
     QVector<QString> ids;

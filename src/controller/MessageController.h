@@ -115,9 +115,11 @@ namespace synapsys::controller {
          * @param attachmentIds The uploads it names, already checked to be the author's
          *        own unsent ones. They are kept for as long as the message is.
          * @param madeId Set to the new message's id; null when nobody asks.
+         * @param reflexShown A reflex's blobs it shows, which it keeps while it lasts and lets its readers fetch.
          * @return false if the message was refused: malformed, or an attachment could not be claimed.
          */
-        bool handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {}, uint64_t* madeId = nullptr);
+        bool handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {}, uint64_t* madeId = nullptr,
+                                 const QVector<QString>& reflexShown = {});
 
         /** @return The attachment store. */
         services::AttachmentDatabase& attachments() { return attachmentDb; }

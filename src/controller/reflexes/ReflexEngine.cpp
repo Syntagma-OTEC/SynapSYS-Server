@@ -1258,6 +1258,19 @@ namespace synapsys::controller {
                         details["channel"] = channel;
                         return QStringLiteral("FORBIDDEN");
                     }
+                    if (!s.media.empty() && !hasPermission(perms, AttachFiles)) {
+                        details["where"] = at + QStringLiteral(".media");
+                        details["permission"] = permissionKey(AttachFiles);
+                        details["channel"] = channel;
+                        return QStringLiteral("FORBIDDEN");
+                    }
+                }
+
+                // An answer with pictures, wherever it is used: the saver attaches files at all; the channel is checked as it runs.
+                if (s.kind == rx::StepKind::Reply && !s.media.empty() && !hasPermission(serverPerms, AttachFiles)) {
+                    details["where"] = at + QStringLiteral(".media");
+                    details["permission"] = permissionKey(AttachFiles);
+                    return QStringLiteral("FORBIDDEN");
                 }
 
                 // A dropdown: each role one the saver may give and take, as a role step needs; who may pick, roles there are.
@@ -1468,6 +1481,19 @@ namespace synapsys::controller {
         if (picture && !picture->isEmpty() && !normalizeAvatarBase64(*picture, normalized))
             return refuse(QStringLiteral("PICTURE_INVALID"), QStringLiteral("picture"));
 
+        // Its pictures and videos: its own already, or ones the saver has just uploaded and not sent anywhere, taken
+        // now, under the id it will have. A save refused from here on lets go of what it took.
+        const uint64_t target = id != 0 ? id : generateSnowflake();
+        const QSet<QString> media = rx::mediaIdsOf(*def);
+        const QVector<QString> mediaIds(media.begin(), media.end());
+        const auto letGo = [&](const QString& error) {
+            holdMedia(target);
+            return refuse(error);
+        };
+        if (!ctx_.messageController.attachments().areShowableByReflex(mediaIds, actorId, target)
+            || !ctx_.messageController.attachments().takeForReflex(mediaIds, actorId, target))
+            return letGo(QStringLiteral("MEDIA_INVALID"));
+
         const qint64 now = nowMs();
         const QJsonObject kept = rx::toJson(*def);
         bool created = false;
@@ -1478,8 +1504,8 @@ namespace synapsys::controller {
                 int count = 0;
                 for (const Entry& e : entries_)
                     if (!e.rec.deleted) ++count;
-                if (count >= rx::kMaxReflexes) return refuse(QStringLiteral("TOO_MANY_REFLEXES"));
-                id = generateSnowflake();
+                if (count >= rx::kMaxReflexes) return letGo(QStringLiteral("TOO_MANY_REFLEXES"));
+                id = target;
                 created = true;
                 Entry e;
                 e.rec.id = id;
@@ -1488,7 +1514,7 @@ namespace synapsys::controller {
             }
 
             const auto it = entries_.find(id);
-            if (it == entries_.end() || it->rec.deleted) return refuse(QStringLiteral("NOT_FOUND"));
+            if (it == entries_.end() || it->rec.deleted) return letGo(QStringLiteral("NOT_FOUND"));
 
             Entry& e = it.value();
             e.def = def;
@@ -1521,6 +1547,9 @@ namespace synapsys::controller {
         if (picture) changes.append(QStringLiteral("picture"));
         if (restoredFrom > 0) changes = QJsonArray{ QStringLiteral("restored:%1").arg(restoredFrom) };
         addVersion(id, actorId, kept, enabled, changes);
+
+        // Held while it or a version of it shows them; what no version names goes.
+        holdMedia(id);
 
         recordAudit(ctx_, actorId, restoredFrom > 0 ? audit::ReflexRestore : created ? audit::ReflexCreate : audit::ReflexUpdate,
                     AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, def->name)}, {"enabled", enabled} });
@@ -1566,6 +1595,7 @@ namespace synapsys::controller {
         store.trimReflexRows(Rows::Runs, id, 0);
         store.trimReflexRows(Rows::Versions, id, 0);
         store.trimReflexRows(Rows::Posts, id, 0);
+        holdMedia(id);
         ctx_.services.scheduler.cancel(QStringLiteral("reflex-schedule:") + QString::number(id));
 
         recordAudit(ctx_, actorId, audit::ReflexDelete, AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, name)} });

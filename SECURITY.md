@@ -435,6 +435,16 @@ open form. The whole server runs at most 600 a minute, of which what members
 set off may use 450, so protection and schedules always have room; at most 256
 wait at any moment, and past that, runs are dropped.
 
+**A reflex's pictures and videos are files like any other.** Its editor
+prepares, seals and uploads them as the composer does, and their keys are kept
+in the definition, sealed with it. A reflex takes only uploads its saver made
+and sent nowhere, and its saver must be allowed to attach files where it shows
+them. They are kept while the reflex, or one of its kept versions, shows them,
+and after that while a post still does; then they are deleted. Anyone who
+manages reflexes may fetch them, and so may anyone who can see a channel where
+a post showed them, or who was answered with them in words only they saw.
+Templates never carry them.
+
 **The operator sees reflexes as they see channels.** Definitions, their
 versions, what set each run off and the answers given to a reflex's forms are
 sealed in the database with the server's data key, like usernames, so a
@@ -471,6 +481,7 @@ is what the software does, not a promise about any particular server.
 | Channel messages: text, author, channel, time sent, whether and when it was edited, whom it mentions, whether, when and by whom it was pinned, and who reacted to it with what. A pin also leaves a notice in the channel saying who pinned which message | Until the message is deleted; its notices and reactions go with it. Reactions with a server emoji go when the emoji is removed | Channel history, pins and reactions |
 | The server's emoji and stickers: each picture, its name, whether it moves, who uploaded it (by user id) and when | Until removed; the uploader is forgotten when that account is deleted | Shown to every account on the server, which fetches the pictures by hash |
 | Channel attachments: the encrypted file, who uploaded it, when, its size and the message it belongs to | Until the message is deleted | Channel history. The file's key travels in the message text, so the server can open a channel attachment just as it can read the message |
+| A reflex's pictures and videos: the encrypted file, who uploaded it, when, its size, the reflex, and which messages show it in which channels (and whom it answered in words only they saw) | While the reflex or one of its last 20 versions shows it, then until the last message showing it is deleted | Reflex posts. The key is in the reflex's sealed definition and in the posts' text, so the server can open it as it can a channel attachment |
 | Channels, categories, roles and their permissions | Until deleted | The server's structure |
 | The audit log: what was done to the server, when, by which account (by user id) and to what: registrations, kicks, bans, role changes, channel and permission changes, invites made, moderators deleting or moving other people's messages, pins and unpins (which message, by id), the server's emoji and stickers added, renamed or removed (by name), and changes to the server's limits. Channel, category and role names as they were, and words people chose for what they did: the reason given for a time-out, thread and forum titles, template names, reflex button labels and saved-value names; never a username, an invite code, a password, an address or what a message said | 90 days, or as AUDIT_LOG_DAYS sets, swept every hour; an account deleted without its metadata is taken out of every entry at once | Letting those with View Audit Log see who changed what. Nothing in the protocol edits or removes an entry |
 | Resume tokens: for each device that stays logged in, a random id, the account it belongs to, digests of its current token and of the next one handed out, and when it logged in with its password and last came back | Until it goes unused for 30 days (RESUME_DAYS), 90 days after the password was typed, or until it is ended (expired ones are swept every hour): by a password change on another device, a recovery, a kick, a ban, the account's deletion, or a used-up token presented again | Logging a device back in without its password |

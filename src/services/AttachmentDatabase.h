@@ -14,6 +14,12 @@
  * a channel upload that never gets sent, or a DM file its recipient never
  * collects, disappears on its own. Sending a channel message clears the expiry
  * of the files it names; they live until that message is deleted.
+ *
+ * A reflex's pictures and videos are shown by many messages, so they belong to
+ * the reflex instead: held while it, or one of its kept versions, names them,
+ * and kept after that while a message still shows them. A third collection,
+ * of uses, says which messages show them and in which channels, which is also
+ * who may fetch them.
  */
 
 #pragma once
@@ -22,6 +28,7 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QSet>
 #include <QString>
 #include <QVector>
 #include <memory>
@@ -42,6 +49,7 @@ namespace synapsys::services {
         qint64   size = 0;        ///< Blob size in bytes.
         int      chunkCount = 0;  ///< How many chunks it is stored in.
         uint64_t messageId = 0;   ///< The channel message it belongs to, 0 until sent.
+        uint64_t reflexId = 0;    ///< The reflex whose posts show it; 0 for any other file.
         QDateTime expiresAt;      ///< When it goes if nothing keeps it; invalid once kept.
     };
 
@@ -126,6 +134,66 @@ namespace synapsys::services {
         bool bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
 
         /**
+         * @brief Whether every id is one a reflex may show: already its own, or one of the saver's unsent channel uploads.
+         * @param ids The blobs its definition names.
+         * @param saver Who is saving it.
+         * @param reflexId The reflex.
+         * @return true if all of them are.
+         */
+        bool areShowableByReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId);
+
+        /**
+         * @brief Gives the saver's unsent uploads among @p ids to the reflex, held, so they no longer expire.
+         *
+         * Those it already has stay as they are. The filter is the check, as
+         * in bindToMessage(): an upload a message took meanwhile is not taken.
+         *
+         * @param ids The blobs its definition names.
+         * @param saver Who saved it.
+         * @param reflexId The reflex.
+         * @return false if any id is now neither the reflex's nor taken by it.
+         */
+        bool takeForReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId);
+
+        /**
+         * @brief Says which of a reflex's blobs it still holds, and deletes those it does not that no message shows.
+         * @param reflexId The reflex.
+         * @param held What its definition and its kept versions name; empty once it is deleted.
+         */
+        void setHeldByReflex(uint64_t reflexId, const QSet<QString>& held);
+
+        /**
+         * @brief Writes down that a message shows a reflex's blobs, which keeps them and lets its readers fetch them.
+         * @param ids The blobs.
+         * @param channelId Where it is.
+         * @param messageId The message.
+         * @return false if the write failed.
+         */
+        bool noteShown(const QVector<QString>& ids, uint64_t channelId, uint64_t messageId);
+
+        /**
+         * @brief Lets one person fetch a reflex's blobs it answered them with, in words only they see; keeps nothing.
+         * @param ids The blobs.
+         * @param userId Who was answered.
+         */
+        void grantTo(const QVector<QString>& ids, uint64_t userId);
+
+        /**
+         * @brief Whether a reflex once answered this person with this blob.
+         * @param id The blob.
+         * @param userId Who asks for it.
+         * @return true if it did.
+         */
+        bool isGrantedTo(const QString& id, uint64_t userId);
+
+        /**
+         * @brief The channels a reflex's blob has been shown in.
+         * @param id The blob.
+         * @return Them, each once.
+         */
+        QVector<uint64_t> channelsShowing(const QString& id);
+
+        /**
          * @brief How many bytes of blobs one account has stored, sent or waiting.
          * @param owner The uploader.
          * @return The sum of their sizes.
@@ -133,7 +201,7 @@ namespace synapsys::services {
         qint64 bytesStoredForOwner(uint64_t owner);
 
         /**
-         * @brief Deletes the files that belong to these messages.
+         * @brief Deletes the files that belong to these messages, and lets go of the reflex blobs they showed.
          * @param messageIds The messages being deleted.
          * @return How many attachments went.
          */
@@ -178,6 +246,12 @@ namespace synapsys::services {
     private:
         /** @brief Creates the TTL and lookup indexes; harmless when they exist. */
         void ensureIndexes();
+
+        /**
+         * @brief Deletes those of the blobs that no reflex holds and no message shows any more.
+         * @param ids Reflex blobs that may have been let go.
+         */
+        void collectUnheld(const QVector<QString>& ids);
 
         std::unique_ptr<mongocxx::pool> pool_;
         std::string dbName_;

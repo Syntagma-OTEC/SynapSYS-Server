@@ -28,6 +28,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 
 #include <cmath>
 #include <QVector>
@@ -156,6 +157,16 @@ namespace synapsys::model::reflex {
     inline constexpr int kMaxFieldName = 64;
     inline constexpr int kMaxCardTitle = 256;
     inline constexpr int kMaxMarkText = 200;
+
+    /** @brief Pictures and videos one post shows, a video with its poster counting once; and one reflex in all. */
+    inline constexpr int kMaxMediaPerStep = 4;
+    inline constexpr int kMaxMediaPerReflex = 10;
+
+    /** @brief A picture's or a video's name, before and after it is percent-encoded, as a message's tokens allow. */
+    inline constexpr int kMaxImageName = 64;
+    inline constexpr int kMaxImageNameEncoded = 300;
+    inline constexpr int kMaxVideoName = 128;
+    inline constexpr int kMaxVideoNameEncoded = 1600;
 
     // A whole reflex, as compact JSON: each part has its limit, and so has the sum of them.
     inline constexpr int kMaxDefinitionBytes = 64 * 1024;
@@ -307,6 +318,28 @@ namespace synapsys::model::reflex {
         QVector<quint64> who;           ///< Who may pick; empty for anyone who sees it.
     };
 
+    /**
+     * @brief A sealed file a post shows, as a message names it: the server's id for the blob, and the key that opens
+     *        it, which is kept sealed with the rest of the definition and is never used here.
+     */
+    struct MediaFile {
+        QString id;                     ///< 32 hex characters.
+        QString key;                    ///< 32 bytes, base64url without padding.
+        QString type;                   ///< A picture's format: png, jpeg, webp or gif; empty for a video.
+        int width = 0;                  ///< In pixels; 0 for a video that does not know.
+        int height = 0;
+        qint64 bytes = 0;               ///< The file itself, before sealing.
+        QString name;                   ///< As it was picked.
+    };
+
+    /** @brief A picture or a video a post shows; a video's poster is a picture of its own. */
+    struct Media {
+        bool video = false;
+        MediaFile file;
+        qint64 durationMs = 0;          ///< A video's length; 0 if unknown.
+        std::optional<MediaFile> poster;
+    };
+
     /** @brief One step, with only the fields its kind uses set. */
     struct Step {
         StepKind kind = StepKind::Post;
@@ -314,6 +347,7 @@ namespace synapsys::model::reflex {
         QString text;                   ///< Post, Reply: the template.
         QStringList choices;            ///< Post, Reply: templates to pick one of at random, in place of text.
         bool pingMember = true;         ///< Post, Reply: whether mentions ping, or only name.
+        std::vector<Media> media;       ///< Post, Reply: pictures and videos it shows with its words.
         bool toUser = true;             ///< Reply: only to whoever used it, or in the channel it was used in.
         quint64 role = 0;               ///< Give or take a role: which.
         QString target = QStringLiteral("member");  ///< Give or take a role: whose, as a condition's subject.
@@ -902,6 +936,7 @@ namespace synapsys::model::reflex {
             QString error;
             QString where;
             int steps = 0;
+            int media = 0;                      ///< Pictures and videos so far, in every step.
             const Catalog* catalog = nullptr;   ///< The saved values there are; null knows of none.
             bool inButton = false;              ///< Reading a button's steps: whoever pressed it is the user.
             bool again = false;                 ///< That button may be pressed again: nothing it runs decides the post.
@@ -1119,12 +1154,103 @@ namespace synapsys::model::reflex {
             return true;
         }
 
-        /** @brief A post's or a reply's look: its words, plain or as a card, and its buttons. */
+        /**
+         * @brief One file a post shows, every field the shape a message's token takes, so the tokens written from it
+         *        are always well-formed. Whether the blob exists and may be shown is the engine's to check.
+         */
+        inline bool readMediaFile(const QJsonObject& o, bool video, MediaFile& f, Reader& r, const QString& at) {
+            static const QRegularExpression id(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+            static const QRegularExpression key(QStringLiteral("\\A[A-Za-z0-9_-]{43}\\z"));
+            static const QStringList types{ QStringLiteral("png"), QStringLiteral("jpeg"), QStringLiteral("webp"), QStringLiteral("gif") };
+
+            f.id = o["id"].toString();
+            f.key = o["key"].toString();
+            if (!id.match(f.id).hasMatch() || !key.match(f.key).hasMatch()) return r.refuse("INVALID_MEDIA", at);
+
+            if (!video) {
+                f.type = o["type"].toString();
+                if (!types.contains(f.type)) return r.refuse("INVALID_MEDIA", at + QStringLiteral(".type"));
+            }
+
+            // As large as a picture is ever made, and not absurdly thin; a video may not know its size.
+            const auto width = intIn(o["w"], 0, 16384);
+            const auto height = intIn(o["h"], 0, 16384);
+            if (!width || !height) return r.refuse("INVALID_MEDIA", at + QStringLiteral(".w"));
+            f.width = static_cast<int>(*width);
+            f.height = static_cast<int>(*height);
+            const bool unknown = video && f.width == 0 && f.height == 0;
+            if (!unknown && (f.width == 0 || f.height == 0 || f.width > 20 * f.height || f.height > 20 * f.width))
+                return r.refuse("INVALID_MEDIA", at + QStringLiteral(".w"));
+
+            const auto bytes = intIn(o["bytes"], video ? 0 : 1, video ? 9999999999999ll : 999999999ll);
+            if (!bytes) return r.refuse("INVALID_MEDIA", at + QStringLiteral(".bytes"));
+            f.bytes = *bytes;
+
+            // A name of one line, short enough that its encoding fits the token.
+            f.name = o["name"].toString();
+            const int most = video ? kMaxVideoName : kMaxImageName;
+            const int encoded = video ? kMaxVideoNameEncoded : kMaxImageNameEncoded;
+            static const QRegularExpression control(QStringLiteral("[\\x00-\\x1f\\x7f]"));
+            if (!o["name"].isString() || f.name.size() > most || control.match(f.name).hasMatch()
+                || QUrl::toPercentEncoding(f.name).size() > encoded)
+                return r.refuse("INVALID_MEDIA", at + QStringLiteral(".name"));
+            return true;
+        }
+
+        /** @brief The pictures and videos a post or a reply shows. */
+        inline bool readMedia(const QJsonValue& value, Step& step, Reader& r, const QString& at) {
+            const QJsonArray list = value.toArray();
+            if (!value.isArray() || list.isEmpty() || list.size() > kMaxMediaPerStep) return r.refuse("INVALID_MEDIA", at);
+            r.media += static_cast<int>(list.size());
+            if (r.media > kMaxMediaPerReflex) return r.refuse("TOO_MANY_MEDIA", at);
+
+            QSet<QString> seen;
+            for (int i = 0; i < list.size(); ++i) {
+                const QString here = at + QStringLiteral(".%1").arg(i);
+                const QJsonObject o = list[i].toObject();
+                const QString kind = o["kind"].toString();
+                Media m;
+                m.video = kind == QLatin1String("video");
+                if (!list[i].isObject() || (!m.video && kind != QLatin1String("image"))) return r.refuse("INVALID_MEDIA", here);
+
+                if (m.video) {
+                    if (!onlyKeys(o, { "kind", "id", "key", "w", "h", "ms", "bytes", "name", "poster" })) return r.refuse("UNKNOWN_FIELD", here);
+                    const auto ms = intIn(o["ms"], 0, 9999999999ll);
+                    if (!ms) return r.refuse("INVALID_MEDIA", here + QStringLiteral(".ms"));
+                    m.durationMs = *ms;
+                    if (o.contains("poster")) {
+                        const QJsonObject p = o["poster"].toObject();
+                        if (!o["poster"].isObject() || !onlyKeys(p, { "id", "key", "type", "w", "h", "bytes", "name" }))
+                            return r.refuse("INVALID_MEDIA", here + QStringLiteral(".poster"));
+                        MediaFile poster;
+                        if (!readMediaFile(p, false, poster, r, here + QStringLiteral(".poster"))) return false;
+                        m.poster = poster;
+                    }
+                } else if (!onlyKeys(o, { "kind", "id", "key", "type", "w", "h", "bytes", "name" })) {
+                    return r.refuse("UNKNOWN_FIELD", here);
+                }
+                if (!readMediaFile(o, m.video, m.file, r, here)) return false;
+
+                // Each blob once: a poster is not also a picture of its own.
+                for (const MediaFile* f : { &m.file, m.poster ? &*m.poster : nullptr }) {
+                    if (!f) continue;
+                    if (seen.contains(f->id)) return r.refuse("INVALID_MEDIA", here);
+                    seen.insert(f->id);
+                }
+                step.media.push_back(m);
+            }
+            return true;
+        }
+
+        /** @brief A post's or a reply's look: its words, plain or as a card, its pictures and videos, and its buttons. */
         inline bool readLook(const QJsonObject& s, const Definition& d, Step& step, Reader& r, const QString& at, int depth) {
             const QString style = s["style"].toString(QStringLiteral("plain"));
             if (style != QLatin1String("plain") && style != QLatin1String("card")) return r.refuse("INVALID_STYLE", at + QStringLiteral(".style"));
             step.card = style == QLatin1String("card");
-            if (!readWords(s, d, step, r, at, step.card)) return false;
+            if (s.contains("media") && !readMedia(s["media"], step, r, at + QStringLiteral(".media"))) return false;
+
+            // Words may be left out where a card or a picture says it.
+            if (!readWords(s, d, step, r, at, step.card || !step.media.empty())) return false;
 
             if (!step.card) {
                 for (const char* key : { "title", "fields", "color", "footer", "progress" })
@@ -1371,7 +1497,7 @@ namespace synapsys::model::reflex {
             switch (step.kind) {
                 case StepKind::Post:
                     if (!onlyKeys(s, { "kind", "channel", "text", "choices", "pings", "style", "title", "fields", "color",
-                                       "footer", "progress", "buttons", "menu" }))
+                                       "footer", "progress", "buttons", "menu", "media" }))
                         return r.refuse("UNKNOWN_FIELD", at);
                     step.channel = idOf(s["channel"]);
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
@@ -1379,7 +1505,7 @@ namespace synapsys::model::reflex {
 
                 case StepKind::Reply: {
                     if (!onlyKeys(s, { "kind", "to", "text", "choices", "pings", "style", "title", "fields", "color", "footer",
-                                       "progress", "buttons", "menu" }))
+                                       "progress", "buttons", "menu", "media" }))
                         return r.refuse("UNKNOWN_FIELD", at);
                     // Only to what someone did: there is someone to answer, and for the channel somewhere.
                     if (!r.user(d)) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
@@ -1996,6 +2122,23 @@ namespace synapsys::model::reflex {
             return out;
         };
         const auto look = [&] {
+            if (!s.media.empty()) {
+                const auto file = [](const MediaFile& f, bool video) {
+                    QJsonObject out{ {"id", f.id}, {"key", f.key}, {"w", f.width}, {"h", f.height},
+                                     {"bytes", static_cast<double>(f.bytes)}, {"name", f.name} };
+                    if (!video) out["type"] = f.type;
+                    return out;
+                };
+                QJsonArray media;
+                for (const Media& m : s.media) {
+                    QJsonObject item = file(m.file, m.video);
+                    item["kind"] = m.video ? QStringLiteral("video") : QStringLiteral("image");
+                    if (m.video) item["ms"] = static_cast<double>(m.durationMs);
+                    if (m.poster) item["poster"] = file(*m.poster, false);
+                    media.append(item);
+                }
+                o["media"] = media;
+            }
             if (s.card) {
                 o["style"] = QStringLiteral("card");
                 if (!s.title.isEmpty()) o["title"] = s.title;
@@ -2225,6 +2368,42 @@ namespace synapsys::model::reflex {
         }
     }
 
+    /**
+     * @brief The tokens a message names a step's pictures and videos with, as the app writes them: pictures and
+     *        posters first, then videos. Every field was checked by readMedia(), so each token is well-formed.
+     */
+    inline QString mediaTokens(const std::vector<Media>& media) {
+        const auto encoded = [](const QString& name) { return QString::fromLatin1(QUrl::toPercentEncoding(name)); };
+        const auto picture = [&](const MediaFile& f) {
+            return QStringLiteral("<img:%1:%2:%3:%4x%5:%6:%7>")
+                .arg(f.id, f.key, f.type, QString::number(f.width), QString::number(f.height), QString::number(f.bytes), encoded(f.name));
+        };
+
+        QString pictures, videos;
+        for (const Media& m : media) {
+            if (!m.video) {
+                pictures += picture(m.file);
+                continue;
+            }
+            if (m.poster) pictures += picture(*m.poster);
+            videos += QStringLiteral("<video:%1:%2:%3x%4:%5:%6:%7:%8>")
+                .arg(m.file.id, m.file.key, QString::number(m.file.width), QString::number(m.file.height),
+                     QString::number(m.durationMs), QString::number(m.file.bytes), m.poster ? m.poster->id : QString(),
+                     encoded(m.file.name));
+        }
+        return pictures + videos;
+    }
+
+    /** @return The blobs a step shows: its pictures, videos and their posters. */
+    inline QSet<QString> mediaIdsOf(const Step& s) {
+        QSet<QString> out;
+        for (const Media& m : s.media) {
+            out.insert(m.file.id);
+            if (m.poster) out.insert(m.poster->id);
+        }
+        return out;
+    }
+
     /** @return Every template a reflex holds, with where it is, for the checks made against the server. */
     inline QStringList templatesOf(const Step& s) {
         QStringList out = s.choices;
@@ -2246,6 +2425,13 @@ namespace synapsys::model::reflex {
         if (someone && (parts[parts.size() - 2] == QLatin1String("value") || parts[parts.size() - 2] == QLatin1String("rank")))
             return parts.last();
         return {};
+    }
+
+    /** @return The blobs a whole reflex shows, in every step: what it holds on to. */
+    inline QSet<QString> mediaIdsOf(const Definition& d) {
+        QSet<QString> out;
+        forEachStep(d.steps, [&](const Step& s) { out.unite(mediaIdsOf(s)); });
+        return out;
     }
 
     /** @return The saved values a reflex changes or names, by key: so one in use is not deleted. */

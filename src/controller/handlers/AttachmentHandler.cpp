@@ -36,6 +36,10 @@ namespace {
      */
     qint64 maxAnnouncedPerUser() { return 2 * synapsys::controller::maxAttachmentBlobBytes() + kAttachmentChunkBytes; }
 
+    /** @brief How long a reflex file a connection was let fetch stays let, and how many it remembers. */
+    constexpr qint64 kReflexAllowedMs = 30 * 1000;
+    constexpr int kRememberedReflexFiles = 64;
+
     /** @brief How long an upload may go without a chunk before it is dropped. */
     constexpr qint64 kUploadIdleMs = 120 * 1000;
 
@@ -309,6 +313,21 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
         allowed = record->recipient == userId;
     } else if (record->owner == userId) {
         allowed = true;
+    } else if (record->reflexId != 0) {
+        // A reflex's: for whoever manages reflexes, and wherever one of its posts went; decided once a short while.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        allowed = reflexAllowed_.value(id, 0) > now;
+        if (!allowed) allowed = model::hasPermission(ctx.roles.serverPermissions(userId), model::ManageReflexes);
+        if (!allowed) {
+            const QVector<uint64_t> shownIn = ctx.messageController.attachments().channelsShowing(id);
+            allowed = std::any_of(shownIn.cbegin(), shownIn.cend(),
+                                  [&](uint64_t channel) { return ctx.messageController.canView(userId, channel); })
+                   || ctx.messageController.attachments().isGrantedTo(id, userId);
+        }
+        if (allowed && reflexAllowed_.value(id, 0) <= now) {
+            if (reflexAllowed_.size() >= kRememberedReflexFiles) reflexAllowed_.clear();
+            reflexAllowed_.insert(id, now + kReflexAllowedMs);
+        }
     } else if (record->messageId != 0) {
         // A channel file goes only where the channel goes: its message's, or its page's.
         uint64_t channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
@@ -345,8 +364,9 @@ void AttachmentHandler::handleRelease(const std::string& message, SocketType cli
     if (!record) return;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    // Never a reflex's: an editor closed after its save lets go of what it had attached, which the reflex now keeps.
     const bool mayRelease = record->dm ? (record->recipient == userId || record->owner == userId)
-                                       : (record->owner == userId && record->messageId == 0);
+                                       : (record->owner == userId && record->messageId == 0 && record->reflexId == 0);
     if (mayRelease) ctx.messageController.attachments().remove(id);
 }
 

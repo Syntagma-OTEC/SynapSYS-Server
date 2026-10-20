@@ -20,6 +20,7 @@
 
 #include <sodium.h>
 
+#include <functional>
 #include <mutex>
 #include <cmath>
 
@@ -395,6 +396,30 @@ namespace synapsys::controller {
                                 {"definition", definition} };
         store.saveReflexRow(Rows::Versions, MessageDatabase::ReflexRow{ rowId, id, nowMs(), sealRow(data, rowId) });
         store.trimReflexRows(Rows::Versions, id, rx::kMaxVersions);
+    }
+
+    void ReflexEngine::holdMedia(uint64_t id) {
+        // Each version as saved: the definition is the server's own JSON, so its media are where toJson() put them.
+        QSet<QString> held;
+        std::function<void(const QJsonValue&)> collect = [&](const QJsonValue& v) {
+            if (v.isArray()) {
+                for (const QJsonValue& e : v.toArray()) collect(e);
+                return;
+            }
+            if (!v.isObject()) return;
+            const QJsonObject o = v.toObject();
+            for (const QJsonValue& m : o.value("media").toArray()) {
+                held.insert(m.toObject().value("id").toString());
+                if (const QString poster = m.toObject().value("poster").toObject().value("id").toString(); !poster.isEmpty())
+                    held.insert(poster);
+            }
+            for (const char* nested : { "steps", "then", "else", "buttons" }) collect(o.value(QLatin1String(nested)));
+        };
+
+        for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, rx::kMaxVersions))
+            collect(openRow(row.data, row.id).value("definition").toObject().value("steps"));
+        held.remove(QString());
+        ctx_.messageController.attachments().setHeldByReflex(id, held);
     }
 
     QJsonArray ReflexEngine::versions(uint64_t id) const {

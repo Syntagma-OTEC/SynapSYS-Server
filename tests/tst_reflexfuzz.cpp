@@ -146,7 +146,19 @@ namespace {
             {"steps", QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "Pick"},
                 {"menu", QJsonObject{ {"placeholder", "Region"}, {"multiple", true}, {"roles", QJsonArray{ "7", "8", "9" }}, {"who", QJsonArray()} }} } }},
         };
-        return { welcome, hug, warn, weekly, apply, raid, flood, soon, listen, reacted, regions };
+        const QString key(43, QLatin1Char('k'));
+        const QJsonObject gallery{
+            {"name", "Gallery"}, {"persona", "Pictures"},
+            {"trigger", QJsonObject{ {"kind", "member_join"} }},
+            {"steps", QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", ""}, {"media", QJsonArray{
+                QJsonObject{ {"kind", "image"}, {"id", QString(32, QLatin1Char('a'))}, {"key", key}, {"type", "png"}, {"w", 64}, {"h", 64},
+                             {"bytes", 100}, {"name", "a.png"} },
+                QJsonObject{ {"kind", "video"}, {"id", QString(32, QLatin1Char('b'))}, {"key", key}, {"w", 0}, {"h", 0}, {"ms", 0},
+                             {"bytes", 0}, {"name", "b.mp4"},
+                             {"poster", QJsonObject{ {"id", QString(32, QLatin1Char('c'))}, {"key", key}, {"type", "jpeg"}, {"w", 64},
+                                                     {"h", 36}, {"bytes", 10}, {"name", "c.jpg"} }} } }} } }},
+        };
+        return { welcome, hug, warn, weekly, apply, raid, flood, soon, listen, reacted, regions, gallery };
     }
 
     /** @brief Every value inside a document, to put back somewhere else. */
@@ -304,10 +316,18 @@ namespace {
         if (d.emoji.size() > kMaxEmoji) return "emoji";
         if (depthOf(d.steps) > kMaxDepth + 1) return "depth";
 
-        int steps = 0;
+        int steps = 0, media = 0;
         QString broken;
         forEachStep(d.steps, [&](const Step& s) {
             ++steps;
+            media += static_cast<int>(s.media.size());
+            if (s.media.size() > size_t(kMaxMediaPerStep)) broken = "media";
+
+            // Whatever was accepted is written as tokens the client reads exactly, and nothing more.
+            static const QRegularExpression tokens(QStringLiteral(
+                "\\A(?:<img:[0-9a-f]{32}:[A-Za-z0-9_-]{43}:(?:png|jpeg|webp|gif):[0-9]{1,5}x[0-9]{1,5}:[0-9]{1,9}:[A-Za-z0-9%._~-]{0,300}>)*"
+                "(?:<video:[0-9a-f]{32}:[A-Za-z0-9_-]{43}:[0-9]{1,5}x[0-9]{1,5}:[0-9]{1,10}:[0-9]{1,13}:(?:[0-9a-f]{32})?:[A-Za-z0-9%._~-]{0,1600}>)*\\z"));
+            if (!tokens.match(mediaTokens(s.media)).hasMatch()) broken = "media tokens";
             if (s.buttons.size() > size_t(kMaxButtons)) broken = "buttons";
             if (s.menu && (s.menu->roles.isEmpty() || s.menu->roles.size() > kMaxMenuRoles || s.menu->roles.contains(1))) broken = "menu";
             if (s.fields.size() > kMaxCardFields) broken = "fields";
@@ -325,6 +345,7 @@ namespace {
             }
         });
         if (steps > kMaxSteps) return "steps";
+        if (media > kMaxMediaPerReflex) return "media";
         return broken;
     }
 

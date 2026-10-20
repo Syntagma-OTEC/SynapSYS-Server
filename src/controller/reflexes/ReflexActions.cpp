@@ -226,7 +226,9 @@ namespace synapsys::controller {
             if (tmpl.isEmpty()) return QString();
             return cleanName(renderFor(tmpl, r, false).value_or(QString()));
         };
-        QJsonObject words{ {"style", step.card ? QStringLiteral("card") : QStringLiteral("plain")}, {"text", text} };
+        // Its pictures and videos go before its words, as in any message; the client reads them from there.
+        const QString shown = rx::mediaTokens(step.media) + text;
+        QJsonObject words{ {"style", step.card ? QStringLiteral("card") : QStringLiteral("plain")}, {"text", shown} };
         if (step.card) {
             words["title"] = filled(step.title);
             QJsonArray fields;
@@ -280,7 +282,7 @@ namespace synapsys::controller {
 
         // Plain words without buttons or a dropdown are an ordinary message; anything more is the reflex's own kind.
         const bool plain = !step.card && step.buttons.empty() && !step.menu;
-        const QString sealed = sealFor(ctx_, channelId, plain ? text : compact(words));
+        const QString sealed = sealFor(ctx_, channelId, plain ? shown : compact(words));
         if (sealed.isEmpty() || !isAcceptableChatContent(sealed)) return false;
         QString sealedArgs;
         if (answer && !r.event.invocationArgs.isEmpty()) sealedArgs = sealFor(ctx_, channelId, r.event.invocationArgs);
@@ -299,7 +301,8 @@ namespace synapsys::controller {
             msg.setInvocation(r.event.actorId, r.event.trigger == rx::Trigger::Command ? QStringLiteral("command") : QStringLiteral("action"),
                               r.event.invocationName, sealedArgs);
         uint64_t made = 0;
-        if (!ctx_.messageController.handleClientMessage(msg, {}, &made)) return false;
+        const QSet<QString> media = rx::mediaIdsOf(step);
+        if (!ctx_.messageController.handleClientMessage(msg, {}, &made, QVector<QString>(media.begin(), media.end()))) return false;
         recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, channelId),
                     QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(channelId)} });
 

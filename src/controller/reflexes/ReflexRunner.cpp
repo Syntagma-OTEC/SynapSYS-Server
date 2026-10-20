@@ -474,13 +474,18 @@ namespace synapsys::controller {
             return renderFor(chosen, r, step.pingMember);
         };
 
+        // Its pictures and videos, as the message names them, and the blobs that are.
+        const QString media = rx::mediaTokens(step.media);
+        const QSet<QString> mediaSet = rx::mediaIdsOf(step);
+        const QVector<QString> mediaIds(mediaSet.begin(), mediaSet.end());
+
         // Posted as every channel message is: sealed with the channel's key, under the reflex's name.
         const auto post = [&](uint64_t channelId, const QString& text, bool answer) -> bool {
             const QString channel = QString::number(channelId);
             QString sealed, sealedArgs;
             try {
                 NCCrypt crypt(ctx_.messageController.channelKey(channelId));
-                sealed = QString::fromStdString(crypt.msgEncrypt(text.toStdString()));
+                sealed = QString::fromStdString(crypt.msgEncrypt((media + text).toStdString()));
                 if (answer && !r.event.invocationArgs.isEmpty())
                     sealedArgs = QString::fromStdString(crypt.msgEncrypt(r.event.invocationArgs.toStdString()));
             } catch (const std::exception&) {
@@ -495,7 +500,7 @@ namespace synapsys::controller {
             if (answer && rx::isUsed(r.event.trigger))
                 msg.setInvocation(r.event.actorId, r.event.trigger == rx::Trigger::Command ? QStringLiteral("command") : QStringLiteral("action"),
                                   r.event.invocationName, sealedArgs);
-            if (!ctx_.messageController.handleClientMessage(msg, {})) return false;
+            if (!ctx_.messageController.handleClientMessage(msg, {}, nullptr, mediaIds)) return false;
             recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, auditPlaceOf(ctx_, channelId),
                         QJsonObject{ {"reflex", r.reflexJson}, {"channel", channel} });
             return true;
@@ -522,14 +527,20 @@ namespace synapsys::controller {
                     args["permission"] = permissionKey(SendMessages);
                     return stopFor(QStringLiteral("SAVER_LOST"), args);
                 }
+                if (!step.media.empty() && !hasPermission(perms, AttachFiles)) {
+                    QJsonObject args = where;
+                    args["permission"] = permissionKey(AttachFiles);
+                    return stopFor(QStringLiteral("SAVER_LOST"), args);
+                }
 
                 // A card may say everything in its title and fields.
                 const bool look = step.card || !step.buttons.empty() || step.menu;
-                const auto text = step.card && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
+                const auto text = (step.card || !step.media.empty()) && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
                 if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
                 if (r.dry) {
                     QJsonObject args = where;
                     if (look) args["buttons"] = static_cast<int>(step.buttons.size());
+                    if (!step.media.empty()) args["media"] = static_cast<int>(step.media.size());
                     note("post", args, *text);
                     return Flow::Go;
                 }
@@ -540,17 +551,28 @@ namespace synapsys::controller {
 
             case rx::StepKind::Reply: {
                 const bool look = step.card || !step.buttons.empty() || step.menu;
-                const auto text = step.card && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
+                const auto text = (step.card || !step.media.empty()) && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
                 if (!text) return fail(QStringLiteral("TEXT_EMPTY"));
 
                 // Only to them: to each of their sessions, and kept nowhere.
                 if (step.toUser) {
                     if (r.dry) {
-                        note("reply_user", {}, *text);
+                        note("reply_user", step.media.empty() ? QJsonObject() : QJsonObject{ {"media", static_cast<int>(step.media.size())} }, *text);
                         return Flow::Go;
                     }
 
+                    // Pictures only where the saver may still attach files: there, or anywhere when it happened nowhere.
+                    if (!step.media.empty()) {
+                        const uint64_t where = r.event.postChannelId ? r.event.postChannelId : r.event.channelId;
+                        const quint64 perms = where ? channelPermissions(ctx_, r.saver, QString::number(where))
+                                                    : ctx_.roles.serverPermissions(r.saver);
+                        if (!hasPermission(perms, AttachFiles))
+                            return fail(QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(where)} });
+                    }
+
+                    // Its pictures only they may fetch: nothing keeps them for an answer that is kept nowhere.
                     const uint64_t to = r.event.actorId ? r.event.actorId : r.event.memberId;
+                    if (to != 0) ctx_.messageController.attachments().grantTo(mediaIds, to);
                     if (step.card) {
                         // Only to them a card is its words: a title and its fields, each on a line.
                         QStringList lines;
@@ -559,7 +581,7 @@ namespace synapsys::controller {
                         if (!text->isEmpty()) lines << *text;
                         for (const rx::CardField& f : step.fields)
                             if (const auto v = renderFor(f.value, r, false)) lines << QStringLiteral("%1: %2").arg(rx::escapeValue(f.name), *v);
-                        const QString joined = lines.join(QLatin1Char('\n'));
+                        const QString joined = media + lines.join(QLatin1Char('\n'));
                         QJsonObject card{ {"channelId", QString::number(r.event.postChannelId ? r.event.postChannelId : r.event.channelId)},
                                           {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
                                           {"text", joined}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
@@ -569,7 +591,7 @@ namespace synapsys::controller {
 
                     QJsonObject body{ {"channelId", QString::number(r.event.postChannelId ? r.event.postChannelId : r.event.channelId)},
                                       {"reflex", QJsonObject{ {"id", QString::number(r.id)}, {"name", r.persona}, {"picture", r.picture} }},
-                                      {"text", *text}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
+                                      {"text", media + *text}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)} };
                     if (!r.event.invocationName.isEmpty())
                         body["invocation"] = QJsonObject{ {"kind", r.event.trigger == rx::Trigger::Command ? "command" : "action"},
                                                           {"name", r.event.invocationName}, {"args", r.event.invocationArgs} };
@@ -584,10 +606,13 @@ namespace synapsys::controller {
                     note("reply_channel", {}, *text);
                     return Flow::Go;
                 }
-                if (channel == 0 || !hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages))
+                if (channel == 0 || !hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)
+                    || (!step.media.empty() && !hasPermission(perms, AttachFiles)))
                     return fail(QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(channel)} });
                 if (r.dry) {
-                    note("reply_channel", QJsonObject{ {"channel", QString::number(channel)} }, *text);
+                    QJsonObject args{ {"channel", QString::number(channel)} };
+                    if (!step.media.empty()) args["media"] = static_cast<int>(step.media.size());
+                    note("reply_channel", args, *text);
                     return Flow::Go;
                 }
                 if (look ? !postLook(r, step, channel, *text, true) : !post(channel, *text, true)) return fail(QStringLiteral("POST_FAILED"));

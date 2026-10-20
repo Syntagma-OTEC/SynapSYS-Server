@@ -230,7 +230,8 @@ void MessageController::broadcastMessage(const std::string& message) {
 }
 
 // Handle a new chat message from a client (now encrypted broadcast)
-bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds, uint64_t* madeId) {
+bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds, uint64_t* madeId,
+                                            const QVector<QString>& reflexShown) {
     if (incoming.username().isEmpty() || incoming.content().isEmpty()) {
         std::cerr << "Invalid message received\n";
         return false;
@@ -248,12 +249,18 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
         return false;
     }
 
+    // A reflex's are its own, and only noted as shown here, before anyone can read the message that names them.
+    const uint64_t channel = msg.channelId().toULongLong();
+    if (!attachmentDb.noteShown(reflexShown, channel, msgId)) {
+        attachmentDb.removeForMessages({ msgId });
+        return false;
+    }
+
     msgDb.insertMessageWithId(msg, msgId);
 
     // A message in a thread brings it back to the channel list, its author
     // following it: said first, so a thread gone quiet is known again, with
     // its channel's key, by the time its message arrives.
-    const uint64_t channel = msg.channelId().toULongLong();
     noteThreadActivity(channel, msg.userId());
 
     QJsonObject payload;

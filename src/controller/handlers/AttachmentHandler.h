@@ -180,6 +180,12 @@ namespace synapsys::controller {
         /** @brief This connection's unfinished uploads, by attachment id. */
         QHash<QString, Upload> uploads_;
 
+        /**
+         * @brief Reflex files this connection was let fetch lately, and until when: a video is fetched a chunk at a
+         *        time, and where it was shown is asked once for it rather than once per chunk.
+         */
+        QHash<QString, qint64> reflexAllowed_;
+
         /** @brief Bytes announced per user across every connection, and its lock. */
         static QHash<uint64_t, qint64> announcedByUser_;
         static std::mutex announcedMutex_;

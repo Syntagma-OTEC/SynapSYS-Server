@@ -530,6 +530,9 @@ namespace synapsys::controller {
         /** @brief Keeps a new version of a reflex, with what changed since the last. */
         void addVersion(uint64_t id, uint64_t saver, const QJsonObject& definition, bool enabled, const QJsonArray& changes);
 
+        /** @brief Holds the pictures and videos a reflex's kept versions show, and lets the rest go; all of them once it is deleted. */
+        void holdMedia(uint64_t id);
+
         /** @return What changed between two definitions, as short codes the client words. */
         static QJsonArray changesBetween(const QJsonObject& before, const QJsonObject& after);
 

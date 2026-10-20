@@ -874,6 +874,89 @@ private slots:
         QVERIFY(render(*parts, values, false).contains(QStringLiteral("Don\\'t panic\\!")));
     }
 
+    void showsPicturesAndVideosAsMessagesNameThem() {
+        // A picture and a video with its poster, and no words: the pictures say it.
+        const QString key(43, QLatin1Char('A'));
+        const QJsonObject picture{ {"kind", "image"}, {"id", QString(32, QLatin1Char('a'))}, {"key", key}, {"type", "gif"},
+                                   {"w", 320}, {"h", 240}, {"bytes", 5000}, {"name", "wave hi.gif"} };
+        const QJsonObject poster{ {"id", QString(32, QLatin1Char('c'))}, {"key", key}, {"type", "jpeg"},
+                                  {"w", 1280}, {"h", 720}, {"bytes", 900}, {"name", "poster.jpg"} };
+        const QJsonObject video{ {"kind", "video"}, {"id", QString(32, QLatin1Char('b'))}, {"key", key}, {"w", 1280}, {"h", 720},
+                                 {"ms", 4200}, {"bytes", 123456}, {"name", "clip.mp4"}, {"poster", poster} };
+        QJsonObject o = welcome();
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", ""}, {"media", QJsonArray{ picture, video }} } };
+        QString error, where;
+        const auto d = parse(o, error, where);
+        QVERIFY2(d, qPrintable(error + " " + where));
+        QCOMPARE(d->steps[0].media.size(), size_t(2));
+        QCOMPARE(mediaIdsOf(*d).size(), 3);
+        QString again, at;
+        QCOMPARE(toJson(*parse(toJson(*d), again, at)), toJson(*d));
+
+        // Pictures and posters first, then videos, in the shape the client reads.
+        QCOMPARE(mediaTokens(d->steps[0].media),
+                 QStringLiteral("<img:%1:%2:gif:320x240:5000:wave%20hi.gif><img:%3:%2:jpeg:1280x720:900:poster.jpg>"
+                                "<video:%4:%2:1280x720:4200:123456:%3:clip.mp4>")
+                     .arg(QString(32, QLatin1Char('a')), key, QString(32, QLatin1Char('c')), QString(32, QLatin1Char('b'))));
+
+        const auto refused = [&](const QJsonArray& media, const QString& expected, const QString& text = QString()) {
+            QJsonObject p = welcome();
+            p["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", text}, {"media", media} } };
+            QString why, place;
+            const bool read = parse(p, why, place).has_value();
+            if (read || why != expected) qWarning() << "expected" << expected << "got" << why << place;
+            return !read && why == expected;
+        };
+        const auto with = [&](const QString& field, const QJsonValue& value) {
+            QJsonObject changed = picture;
+            changed[field] = value;
+            return QJsonArray{ changed };
+        };
+        QVERIFY(refused(QJsonArray(), "INVALID_MEDIA", "x"));
+        QVERIFY(refused(with("key", QString(42, QLatin1Char('A'))), "INVALID_MEDIA"));
+        QVERIFY(refused(with("key", QString(42, QLatin1Char('A')) + QLatin1Char('>')), "INVALID_MEDIA"));
+        QVERIFY(refused(with("id", QString(32, QLatin1Char('A'))), "INVALID_MEDIA"));
+        QVERIFY(refused(with("type", "svg"), "INVALID_MEDIA"));
+        QVERIFY(refused(with("w", 0), "INVALID_MEDIA"));
+        QVERIFY(refused(with("w", 5000), "INVALID_MEDIA"));      // 5000 x 240: thinner than one in twenty
+        QVERIFY(refused(with("w", 320.5), "INVALID_MEDIA"));
+        QVERIFY(refused(with("bytes", 0), "INVALID_MEDIA"));
+        QVERIFY(refused(with("name", QString(kMaxImageName + 1, QLatin1Char('n'))), "INVALID_MEDIA"));
+        QVERIFY(refused(with("name", QStringLiteral("a\nb")), "INVALID_MEDIA"));
+        QVERIFY(refused(with("name", QString(40, QChar(0x4E2D))), "INVALID_MEDIA"));  // fits, but not once encoded
+        QVERIFY(refused(with("colour", "red"), "UNKNOWN_FIELD"));
+        QVERIFY(refused(QJsonArray{ picture, picture }, "INVALID_MEDIA"));
+        QVERIFY(refused(QJsonArray{ picture, QJsonObject{ {"kind", "file"} } }, "INVALID_MEDIA"));
+
+        // Four a post, ten a reflex.
+        QJsonArray five;
+        for (int i = 0; i < 5; ++i) {
+            QJsonObject p = picture;
+            p["id"] = QString(31, QLatin1Char('a')) + QString::number(i);
+            five.append(p);
+        }
+        QVERIFY(refused(five, "INVALID_MEDIA"));
+        QJsonArray posts;
+        for (int i = 0; i < 3; ++i) {
+            QJsonArray four;
+            for (int j = 0; j < 4; ++j) {
+                QJsonObject p = picture;
+                p["id"] = QString(30, QLatin1Char('a')) + QString::number(i) + QString::number(j);
+                four.append(p);
+            }
+            posts.append(QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", "x"}, {"media", four} });
+        }
+        QJsonObject many = welcome();
+        many["steps"] = posts;
+        QVERIFY(!parse(many, error, where));
+        QCOMPARE(error, QStringLiteral("TOO_MANY_MEDIA"));
+
+        // Words still say something when nothing is shown.
+        QJsonObject silent = welcome();
+        silent["steps"] = QJsonArray{ QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"text", " "} } };
+        QVERIFY(!parse(silent, error, where));
+    }
+
     void linkedChannelsAreFound() {
         QString error;
         const auto parts = parseTemplate(QStringLiteral("{channel:3} and {channel:5} and {channel:3}"), error);
