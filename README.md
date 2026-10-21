@@ -207,7 +207,9 @@ baseline (version 27) is refused: start a server from before that baseline on
 it once to bring it up to date.
 
 **The server key and passphrase.** Usernames, bios, statuses and recovery
-salts are encrypted under a data key that exists on disk only in
+salts, and in MongoDB everything people write (messages, posts, docs, list
+items, events, rules, cards, answers, reflexes), are encrypted under a data
+key that exists on disk only in
 `server.key`, wrapped under the server passphrase (Argon2id and
 XChaCha20-Poly1305). The passphrase is typed at the console at every start
 and never stored, so the server cannot start unattended: after a crash or a
@@ -221,7 +223,10 @@ read. `/passphrase` at the console changes it without touching the data;
 A server from before this keeps `DATA_KEY_B64` in its `.env`. On its first
 start after the update it asks for a new passphrase, moves that key into
 `server.key` and takes the line out of the `.env`. Delete any other copies of
-the old `.env`, which still hold the key.
+the old `.env`, which still hold the key. The same first start seals the text already stored in MongoDB, collection
+by collection, printing its progress; an interrupted run picks up where it
+stopped, and nothing is served until it is done. A server from before this update cannot read the sealed text, so there is no
+going back to one on the same database.
 
 **Deleting accounts.** An account holder can delete their own account from
 Settings → Profile & Settings → Security, choosing whether their channel

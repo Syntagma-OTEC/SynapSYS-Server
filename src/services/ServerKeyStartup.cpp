@@ -1,6 +1,7 @@
 #include "ServerKeyStartup.h"
 #include "ServerKey.h"
 #include "FieldCipher.h"
+#include "ContentCipher.h"
 #include "../utils/PassphraseInput.h"
 #include "../utils/dotenv.h"
 
@@ -288,6 +289,7 @@ bool unlockAtStart() {
     }
 
     FieldCipher::installDataKey(key.data());
+    content::install(key.data());
     key.clear();
     return true;
 }

@@ -1138,6 +1138,16 @@ namespace synapsys::services {
         /** @brief Creates the indexes the queries here rely on, if they are not there yet. */
         void ensureIndexes();
 
+        /**
+         * @brief Seals the text stored before ContentCipher existed, once.
+         *
+         * Runs at start, before any client is served. Each value is sealed
+         * where it still is the plain text that was read, so an interrupted
+         * run picks up where it stopped. Marked done in meta, so later starts
+         * skip it.
+         */
+        void sealStoredText();
+
         /** @brief A message just written to @p channel: its newest moves on, if it is known. */
         void noteNewest(const QString& channel, int64_t id);
 

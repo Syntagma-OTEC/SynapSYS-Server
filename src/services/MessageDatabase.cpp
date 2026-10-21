@@ -5,6 +5,7 @@
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/builder/stream/document.hpp>
 #include <bsoncxx/types.hpp>
+#include <bsoncxx/types/bson_value/value.hpp>
 #include <mongocxx/client.hpp>
 #include <mongocxx/options/count.hpp>
 #include <mongocxx/options/find.hpp>
@@ -19,7 +20,11 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
-#include <sodium/randombytes.h>
+#include <sodium.h>
+#include "ContentCipher.h"
+#include <atomic>
+#include <cstdint>
+#include <vector>
 #include "../utils/CoreUtils.h"
 #include "src/model/Role.h"
 #include "../model/Card.h"
@@ -38,6 +43,7 @@
 using synapsys::services::MessageDatabase;
 using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
+namespace content = synapsys::services::content;
 
 // GCC reads the optional<> members of a mongocxx options object as possibly
 // uninitialized while one is filled in. Clang has neither the false positive
@@ -102,10 +108,55 @@ namespace {
         return ok;
     }
 
+    /**
+     * @brief Text for @p field as it is stored: sealed (ContentCipher.h) for
+     *        what people write, empty or plain for everything else.
+     */
+    bsoncxx::types::bson_value::value sealed(const char* field, const char* text, std::size_t length) {
+        if (length == 0) return bsoncxx::types::bson_value::value(std::string());
+        const std::vector<std::uint8_t> bytes = content::seal(field, text, length);
+        return bsoncxx::types::bson_value::value(bsoncxx::types::b_binary{
+            bsoncxx::binary_sub_type::k_user, static_cast<std::uint32_t>(bytes.size()), bytes.data() });
+    }
+
+    bsoncxx::types::bson_value::value sealed(const char* field, const QByteArray& text) {
+        return sealed(field, text.constData(), static_cast<std::size_t>(text.size()));
+    }
+
+    bsoncxx::types::bson_value::value sealed(const char* field, const QString& text) {
+        return sealed(field, text.toUtf8());
+    }
+
+    bsoncxx::types::bson_value::value sealed(const char* field, const std::string& text) {
+        return sealed(field, text.data(), text.size());
+    }
+
+    /**
+     * @brief A text field, opened when it is sealed.
+     *
+     * A sealed value that does not open reads as empty, never as its bytes:
+     * the wrong key, or one altered on disk. Said in the log, a few times.
+     */
     QString getStr(const bsoncxx::document::view& doc, const char* field) {
-        if (auto e = doc[field]; e && e.type() == bsoncxx::type::k_string)
+        const auto e = doc[field];
+        if (!e) return {};
+        if (e.type() == bsoncxx::type::k_string)
             return QString::fromStdString(std::string(e.get_string().value));
-        return {};
+        if (e.type() != bsoncxx::type::k_binary) return {};
+
+        const auto bin = e.get_binary();
+        if (bin.sub_type != bsoncxx::binary_sub_type::k_user) return {};
+        std::optional<std::string> plain = content::open(field, bin.bytes, bin.size);
+        if (!plain) {
+            static std::atomic<int> said{0};
+            if (said.fetch_add(1) < 20)
+                qWarning() << "A sealed" << field << "does not open: the server key is not the one it was sealed with, "
+                              "or the value was altered";
+            return {};
+        }
+        const QString out = QString::fromStdString(*plain);
+        sodium_memzero(plain->data(), plain->size());
+        return out;
     }
 
     uint64_t getU64(const bsoncxx::document::view& doc, const char* field) {
@@ -339,6 +390,7 @@ MessageDatabase::MessageDatabase() {
 
     initializeDefaultStructure();
     ensureIndexes();
+    sealStoredText();
     recountThreadMessages();
     search_ = std::make_unique<SearchIndex>([this](uint64_t channelId) { return getChannelKey(channelId); });
 }
@@ -716,7 +768,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         if (!message.channelId().isEmpty())
             doc.append(kvp("channelId", message.channelId().toStdString()));
         doc.append(kvp("user_id",       asB64(message.userId())));
-        doc.append(kvp("content",       message.content().toStdString()));
+        doc.append(kvp("content", sealed("content",       message.content())));
         doc.append(kvp("edited",        false));
         doc.append(kvp("deleted",       false));
         doc.append(kvp("mentionEveryone", message.mentionEveryone()));
@@ -749,8 +801,8 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         if (message.invokerId() != 0)
             doc.append(kvp("invocation", make_document(kvp("user", asB64(message.invokerId())),
                                                        kvp("kind", message.invocationKind().toStdString()),
-                                                       kvp("name", message.invocationName().toStdString()),
-                                                       kvp("args", message.invocationArgs().toStdString()))));
+                                                       kvp("name", sealed("name", message.invocationName())),
+                                                       kvp("args", sealed("args", message.invocationArgs())))));
 
         coll.insert_one(doc.view());
     });
@@ -826,7 +878,7 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
 
         auto update = make_document(
             kvp("$set", make_document(
-                kvp("content", newContent.toStdString()),
+                kvp("content", sealed("content", newContent)),
                 kvp("edited", true),
                 kvp("editedAt", now())
             ))
@@ -1001,7 +1053,7 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
                                         kvp("kind", plainText()));
             auto update = make_document(kvp("$set", make_document(
                 kvp("channelId", targetChannelId.toStdString()),
-                kvp("content", newContent.toStdString())
+                kvp("content", sealed("content", newContent))
             )));
 
             // Where it was, read in the same step that moves it.
@@ -1853,7 +1905,7 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
         bsoncxx::builder::basic::document doc;
         doc.append(kvp("_id", asB64(id)));
         doc.append(kvp("channelId", asB64(channelId)));
-        doc.append(kvp("name", name.toStdString()));
+        doc.append(kvp("name", sealed("name", name)));
         if (starterMessageId != 0) doc.append(kvp("starterMessageId", asB64(starterMessageId)));
         doc.append(kvp("createdBy", asB64(by)));
         doc.append(kvp("created_at", now()));
@@ -2017,7 +2069,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 bool MessageDatabase::renameThread(uint64_t id, const QString& name) {
     return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
         auto result = coll.update_one(idFilter(id).view(),
-            make_document(kvp("$set", make_document(kvp("name", name.toStdString())))).view());
+            make_document(kvp("$set", make_document(kvp("name", sealed("name", name))))).view());
         return result && result->matched_count() > 0;
     });
 }
@@ -2076,7 +2128,7 @@ void MessageDatabase::createCard(const Message& message, uint64_t id, const QJso
         doc.append(kvp("kind", message.kind().toStdString()));
         doc.append(kvp("channelId", asB64(message.channelId().toULongLong())));
         // Kept as the text it was checked as: read back exactly, numbers and all.
-        doc.append(kvp("spec", QJsonDocument(spec).toJson(QJsonDocument::Compact).toStdString()));
+        doc.append(kvp("spec", sealed("spec", QJsonDocument(spec).toJson(QJsonDocument::Compact))));
         if (closesAt.isValid()) doc.append(kvp("closesAt", dateOf(closesAt)));
         if (message.kind() == model::cards::kPoll) {
             bsoncxx::builder::basic::array counts;
@@ -2262,7 +2314,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         const auto before = db["card_answers"].find_one_and_update(
             make_document(kvp("card", asB64(id)), kvp("user", asB64(userId))).view(),
             make_document(
-                kvp("$set", make_document(kvp("answers", QJsonDocument(answers).toJson(QJsonDocument::Compact).toStdString()),
+                kvp("$set", make_document(kvp("answers", sealed("answers", QJsonDocument(answers).toJson(QJsonDocument::Compact))),
                                           kvp("at", now()))),
                 kvp("$setOnInsert", make_document(kvp("first", now())))).view(), opts);
 
@@ -2391,8 +2443,8 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
             kvp("channelId", asB64(r.channelId)), kvp("version", r.version), kvp("requiredVersion", r.requiredVersion),
-            kvp("content", r.content.toStdString()), kvp("updatedBy", asB64(by)), kvp("updatedAt", dateOf(r.updatedAt)),
-            kvp("history", QJsonDocument(r.history).toJson(QJsonDocument::Compact).toStdString())))).view(), opts);
+            kvp("content", sealed("content", r.content)), kvp("updatedBy", asB64(by)), kvp("updatedAt", dateOf(r.updatedAt)),
+            kvp("history", sealed("history", QJsonDocument(r.history).toJson(QJsonDocument::Compact)))))).view(), opts);
     });
     return r;
 }
@@ -2696,7 +2748,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         upsert.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         db["forum_settings"].update_one(idFilter(channelId).view(),
-            make_document(kvp("$set", make_document(kvp("content", content.toStdString()), kvp("tagIds", stringArray(tagIds)),
+            make_document(kvp("$set", make_document(kvp("content", sealed("content", content)), kvp("tagIds", stringArray(tagIds)),
                                                     kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
             upsert);
 
@@ -2817,13 +2869,13 @@ void MessageDatabase::createDocPage(uint64_t id, uint64_t channelId, const DocPl
     withDb(*pool_, dbName(), [&](auto db) {
         db["doc_pages"].insert_one(make_document(
             kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("parentId", asB64(place.parentId)),
-            kvp("position", bsoncxx::types::b_int32{ place.position }), kvp("title", title.toStdString()),
-            kvp("content", content.toStdString()), kvp("version", bsoncxx::types::b_int32{ 1 }),
+            kvp("position", bsoncxx::types::b_int32{ place.position }), kvp("title", sealed("title", title)),
+            kvp("content", sealed("content", content)), kvp("version", bsoncxx::types::b_int32{ 1 }),
             kvp("createdBy", asB64(by)), kvp("createdAt", now()), kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
 
         db["doc_versions"].insert_one(make_document(
             kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)), kvp("version", bsoncxx::types::b_int32{ 1 }),
-            kvp("title", title.toStdString()), kvp("content", content.toStdString()),
+            kvp("title", sealed("title", title)), kvp("content", sealed("content", content)),
             kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
     });
 }
@@ -2840,7 +2892,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         const auto after = db["doc_pages"].find_one_and_update(
             make_document(kvp("_id", asB64(id)), kvp("version", bsoncxx::types::b_int32{ baseVersion })).view(),
-            make_document(kvp("$set", make_document(kvp("title", title.toStdString()), kvp("content", content.toStdString()),
+            make_document(kvp("$set", make_document(kvp("title", sealed("title", title)), kvp("content", sealed("content", content)),
                                                     kvp("editedBy", asB64(by)), kvp("editedAt", now()))),
                           kvp("$inc", make_document(kvp("version", 1)))).view(),
             opts);
@@ -2851,8 +2903,8 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         bsoncxx::builder::basic::document kept;
         kept.append(kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)),
-                    kvp("version", bsoncxx::types::b_int32{ version }), kvp("title", title.toStdString()),
-                    kvp("content", content.toStdString()), kvp("editedBy", asB64(by)), kvp("editedAt", now()));
+                    kvp("version", bsoncxx::types::b_int32{ version }), kvp("title", sealed("title", title)),
+                    kvp("content", sealed("content", content)), kvp("editedBy", asB64(by)), kvp("editedAt", now()));
         if (restoredFrom > 0) kept.append(kvp("restoredFrom", bsoncxx::types::b_int32{ restoredFrom }));
         db["doc_versions"].insert_one(kept.view());
 
@@ -3022,7 +3074,7 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
         if (changed) {
             withCollection(*pool_, dbName(), "rules", [&](auto coll) {
                 coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
-                    kvp("history", QJsonDocument(r->history).toJson(QJsonDocument::Compact).toStdString())))).view());
+                    kvp("history", sealed("history", QJsonDocument(r->history).toJson(QJsonDocument::Compact)))))).view());
             });
         }
     }
@@ -3037,8 +3089,8 @@ namespace {
         bsoncxx::builder::basic::document d;
         d.append(kvp("at", bsoncxx::types::b_date{ std::chrono::milliseconds(a.atMs) }), kvp("by", asB64(a.by)),
                  kvp("kind", a.kind.toStdString()));
-        if (!a.from.isEmpty()) d.append(kvp("from", a.from.toStdString()));
-        if (!a.to.isEmpty()) d.append(kvp("to", a.to.toStdString()));
+        if (!a.from.isEmpty()) d.append(kvp("from", sealed("from", a.from)));
+        if (!a.to.isEmpty()) d.append(kvp("to", sealed("to", a.to)));
         return d.extract();
     }
 
@@ -3143,8 +3195,8 @@ void MessageDatabase::createListItem(const ListItemRecord& item) {
 
     bsoncxx::builder::basic::document d;
     d.append(kvp("_id", asB64(i.id)), kvp("channelId", asB64(item.channelId)), kvp("column", i.column.toStdString()),
-             kvp("position", bsoncxx::types::b_int32{ i.position }), kvp("title", i.title.toStdString()),
-             kvp("content", item.content.toStdString()), kvp("checks", boolArray(i.checks)),
+             kvp("position", bsoncxx::types::b_int32{ i.position }), kvp("title", sealed("title", i.title)),
+             kvp("content", sealed("content", item.content)), kvp("checks", boolArray(i.checks)),
              kvp("votes", bsoncxx::types::b_int32{ 0 }), kvp("voters", bsoncxx::builder::basic::array{}),
              kvp("createdBy", asB64(i.createdBy)), kvp("createdAt", now()), kvp("updatedAt", now()));
     if (!i.label.isEmpty()) d.append(kvp("label", i.label.toStdString()));
@@ -3163,8 +3215,8 @@ bool MessageDatabase::editListItem(uint64_t id, const ListEdit& edit, const QVec
     set.append(kvp("updatedAt", now()));
     bool anyUnset = false;
 
-    if (edit.title) set.append(kvp("title", edit.title->toStdString()));
-    if (edit.content) set.append(kvp("content", edit.content->toStdString()));
+    if (edit.title) set.append(kvp("title", sealed("title", edit.title->toStdString())));
+    if (edit.content) set.append(kvp("content", sealed("content", edit.content->toStdString())));
     if (edit.checks) set.append(kvp("checks", boolArray(*edit.checks)));
     if (edit.label) {
         if (edit.label->isEmpty()) { unset.append(kvp("label", "")); anyUnset = true; }
@@ -3338,7 +3390,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         upsert.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         db["list_settings"].update_one(idFilter(channelId).view(),
-            make_document(kvp("$set", make_document(kvp("content", settings.content.toStdString()),
+            make_document(kvp("$set", make_document(kvp("content", sealed("content", settings.content)),
                                                     kvp("columnIds", stringArray(settings.columnIds)),
                                                     kvp("labelIds", stringArray(settings.labelIds)),
                                                     kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
@@ -3420,12 +3472,12 @@ namespace {
     void appendEventFields(bsoncxx::builder::basic::document& d, const MessageDatabase::EventRecord& r) {
         namespace ev = synapsys::model::events;
         const ev::EventInfo& e = r.info;
-        d.append(kvp("title", e.title.toStdString()), kvp("content", r.content.toStdString()),
+        d.append(kvp("title", sealed("title", e.title)), kvp("content", sealed("content", r.content)),
                  kvp("start", asI64(e.startMs)), kvp("end", asI64(e.endMs)), kvp("allDay", e.allDay),
                  kvp("repeat", ev::repeatKey(e.repeat).toStdString()), kvp("until", asI64(e.untilMs)),
                  kvp("zone", e.zone.toStdString()), kvp("colour", bsoncxx::types::b_int32{ e.colour }),
                  kvp("placeChannelId", asB64(e.placeChannelId)),
-                 kvp("spec", QString::fromUtf8(QJsonDocument(e.spec).toJson(QJsonDocument::Compact)).toStdString()),
+                 kvp("spec", sealed("spec", QString::fromUtf8(QJsonDocument(e.spec).toJson(QJsonDocument::Compact)))),
                  kvp("updatedAt", asI64(e.updatedAtMs)));
     }
 
@@ -3605,7 +3657,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(who.view(), make_document(
             kvp("$set", make_document(kvp("status", status.toStdString()), kvp("channelId", asB64(channelId)),
-                                      kvp("answers", QString::fromUtf8(QJsonDocument(answers).toJson(QJsonDocument::Compact)).toStdString()))),
+                                      kvp("answers", sealed("answers", QString::fromUtf8(QJsonDocument(answers).toJson(QJsonDocument::Compact)))))),
             kvp("$setOnInsert", make_document(kvp("at", asI64(now))))).view(), opts);
     });
 }
@@ -3679,7 +3731,7 @@ void MessageDatabase::startPoll(const model::scheduling::PollInfo& poll, uint64_
 
         polls.insert_one(make_document(
             kvp("_id", asB64(poll.id)), kvp("channelId", asB64(poll.channelId)), kvp("current", true),
-            kvp("title", poll.title.toStdString()), kvp("zone", poll.zone.toStdString()),
+            kvp("title", sealed("title", poll.title)), kvp("zone", poll.zone.toStdString()),
             kvp("runs", QString::fromUtf8(QJsonDocument(sc::runsToJson(poll.runs)).toJson(QJsonDocument::Compact)).toStdString()),
             kvp("closesAt", asI64(poll.closesAtMs)), kvp("closed", false), kvp("createdBy", asB64(poll.createdBy)),
             kvp("createdAt", asI64(poll.createdAtMs)), kvp("remindedAt", asI64(0))).view());
@@ -3773,7 +3825,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(who.view(), make_document(
-            kvp("$set", make_document(kvp("free", free.toBase64().toStdString()), kvp("channelId", asB64(channelId)))),
+            kvp("$set", make_document(kvp("free", sealed("free", free.toBase64())), kvp("channelId", asB64(channelId)))),
             kvp("$setOnInsert", make_document(kvp("at", asI64(now))))).view(), opts);
     });
 }
@@ -3836,13 +3888,13 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
-            kvp("sealed", r.sealed.toStdString()), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
-            kvp("persona", r.persona.toStdString()), kvp("picture", r.picture.toStdString()),
+            kvp("sealed", sealed("sealed", r.sealed)), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
+            kvp("persona", sealed("persona", r.persona)), kvp("picture", sealed("picture", r.picture)),
             kvp("saver", asB64(r.saver)), kvp("createdMs", asI64(r.createdMs)), kvp("updatedMs", asI64(r.updatedMs)),
-            kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", r.pauseReason.toStdString()),
-            kvp("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact).toStdString()),
+            kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", sealed("pauseReason", r.pauseReason)),
+            kvp("pauseArgs", sealed("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
             kvp("lastRunMs", asI64(r.lastRunMs)),
-            kvp("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact).toStdString())))).view(), opts);
+            kvp("runs", sealed("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view(), opts);
     });
 }
 
@@ -3878,10 +3930,10 @@ void MessageDatabase::saveReflexState(const ReflexRecord& r) {
         coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
             kvp("enabled", r.enabled), kvp("deleted", r.deleted), kvp("saver", asB64(r.saver)),
             kvp("updatedMs", asI64(r.updatedMs)), kvp("pausedUntil", asI64(r.pausedUntil)),
-            kvp("pauseReason", r.pauseReason.toStdString()),
-            kvp("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact).toStdString()),
+            kvp("pauseReason", sealed("pauseReason", r.pauseReason)),
+            kvp("pauseArgs", sealed("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
             kvp("lastRunMs", asI64(r.lastRunMs)),
-            kvp("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact).toStdString())))).view());
+            kvp("runs", sealed("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view());
     });
 }
 
@@ -4003,7 +4055,7 @@ void MessageDatabase::setReflexPostDecided(uint64_t id, const QString& decided) 
         if (decided.isEmpty())
             coll.update_one(idFilter(id).view(), make_document(kvp("$unset", make_document(kvp("decided", "")))).view());
         else
-            coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("decided", decided.toStdString())))).view());
+            coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("decided", sealed("decided", decided))))).view());
     });
 }
 
@@ -4014,7 +4066,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         bsoncxx::builder::basic::document set;
-        set.append(kvp("owner", asB64(r.owner)), kvp("at", asI64(r.at)), kvp("data", r.data.toStdString()));
+        set.append(kvp("owner", asB64(r.owner)), kvp("at", asI64(r.at)), kvp("data", sealed("data", r.data)));
         if (r.v > 0) set.append(kvp("v", r.v));
         if (r.def != 0) set.append(kvp("def", asB64(r.def)));
 
@@ -4130,4 +4182,162 @@ SYNAPSYS_MONGO_OPTIONS_END
 
     // A reflex's posts gone, the definitions they were made with go too.
     if (where == ReflexRows::Posts && keep <= 0) trimReflexRows(ReflexRows::PostDefs, owner, 0);
+}
+
+namespace {
+    /** @brief One text field the update seals, by where it is stored. */
+    struct StoredText {
+        std::string collection;
+        const char* path;   ///< As a query names it: "content", "invocation.args".
+        const char* field;  ///< Its own name, bound into the seal.
+    };
+
+    /** @brief The plain string at @p path, through one level of subdocument at most. */
+    std::optional<std::string> plainAt(const bsoncxx::document::view& doc, const char* path) {
+        const std::string p(path);
+        const auto dot = p.find('.');
+        bsoncxx::document::element e;
+        if (dot == std::string::npos) {
+            e = doc[p];
+        } else {
+            const auto outer = doc[p.substr(0, dot)];
+            if (!outer || outer.type() != bsoncxx::type::k_document) return std::nullopt;
+            e = outer.get_document().view()[p.substr(dot + 1)];
+        }
+        if (!e || e.type() != bsoncxx::type::k_string) return std::nullopt;
+        return std::string(e.get_string().value);
+    }
+}
+
+void MessageDatabase::sealStoredText() {
+    constexpr const char* kMarker = "sealed-text-v1";
+    const bool done = withDb(*pool_, dbName(), [&](auto db) {
+        return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", kMarker)).view()));
+    });
+    if (done) return;
+
+    const std::vector<StoredText> fields = {
+        { collName(), "content", "content" }, { collName(), "invocation.name", "name" },
+        { collName(), "invocation.args", "args" },
+        { "threads", "name", "name" },
+        { "cards", "spec", "spec" }, { "card_answers", "answers", "answers" },
+        { "rules", "content", "content" }, { "rules", "history", "history" },
+        { "forum_posts", "content", "content" },
+        { "doc_pages", "title", "title" }, { "doc_pages", "content", "content" },
+        { "doc_versions", "title", "title" }, { "doc_versions", "content", "content" },
+        { "list_items", "title", "title" }, { "list_items", "content", "content" },
+        { "list_settings", "content", "content" },
+        { "events", "title", "title" }, { "events", "content", "content" }, { "events", "spec", "spec" },
+        { "event_rsvps", "answers", "answers" },
+        { "sched_polls", "title", "title" }, { "sched_answers", "free", "free" },
+        { "reflexes", "sealed", "sealed" }, { "reflexes", "persona", "persona" },
+        { "reflexes", "picture", "picture" }, { "reflexes", "pauseReason", "pauseReason" },
+        { "reflexes", "pauseArgs", "pauseArgs" }, { "reflexes", "runs", "runs" },
+        { "reflex_runs", "data", "data" }, { "reflex_versions", "data", "data" },
+        { "reflex_runs_waiting", "data", "data" }, { "reflex_values", "data", "data" },
+        { "reflex_value_entries", "data", "data" }, { "reflex_posts", "data", "data" },
+        { "reflex_posts", "decided", "decided" },
+    };
+
+    constexpr std::size_t kBatch = 500;
+    std::int64_t sealedTotal = 0;
+
+    for (const StoredText& f : fields) {
+        withCollection(*pool_, dbName(), f.collection, [&](auto coll) {
+            // Only what is still plain text worth sealing: an empty string stays as it is.
+            const auto filter = make_document(kvp(std::string(f.path), make_document(kvp("$type", "string"), kvp("$ne", ""))));
+            const std::int64_t total = coll.count_documents(filter.view());
+            if (total == 0) return;
+            std::cout << "[INFO] Sealing stored text: " << f.collection << "." << f.path << ", " << total << " values" << std::endl;
+
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(make_document(kvp("_id", 1), kvp(std::string(f.path), 1)));
+            opts.batch_size(static_cast<std::int32_t>(kBatch));
+SYNAPSYS_MONGO_OPTIONS_END
+
+            std::vector<bsoncxx::document::value> filters, changes;
+            filters.reserve(kBatch);
+            changes.reserve(kBatch);
+            std::int64_t done = 0;
+
+            const auto flush = [&] {
+                if (filters.empty()) return;
+                auto bulk = coll.create_bulk_write();
+                for (std::size_t i = 0; i < filters.size(); ++i)
+                    bulk.append(mongocxx::model::update_one(filters[i].view(), changes[i].view()));
+                bulk.execute();
+                done += static_cast<std::int64_t>(filters.size());
+                filters.clear();
+                changes.clear();
+                if (done % 5000 < static_cast<std::int64_t>(kBatch) || done == total)
+                    std::cout << "[INFO]   " << f.collection << "." << f.path << ": " << done << " / " << total << std::endl;
+            };
+
+            for (const auto& doc : coll.find(filter.view(), opts)) {
+                std::optional<std::string> plain = plainAt(doc, f.path);
+                if (!plain || plain->empty()) continue;
+
+                // Only where it is still this text: a value changed meanwhile is left to its writer.
+                const auto id = doc["_id"];
+                bsoncxx::builder::basic::document match;
+                match.append(kvp("_id", id.get_value()), kvp(std::string(f.path), *plain));
+                filters.push_back(match.extract());
+                changes.push_back(make_document(kvp("$set", make_document(kvp(std::string(f.path), sealed(f.field, *plain))))));
+                sodium_memzero(plain->data(), plain->size());
+
+                if (filters.size() >= kBatch) flush();
+            }
+            flush();
+            sealedTotal += done;
+        });
+    }
+
+    // A list item's history names the columns and titles it moved between.
+    withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
+        const auto plainEntry = make_document(kvp("$or", [] {
+            bsoncxx::builder::basic::array either;
+            for (const char* f : { "from", "to" })
+                either.append(make_document(kvp(std::string(f), make_document(kvp("$type", "string"), kvp("$ne", "")))));
+            return either;
+        }()));
+        const auto filter = make_document(kvp("activity", make_document(kvp("$elemMatch", plainEntry.view()))));
+
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1), kvp("activity", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            const auto activity = doc["activity"];
+            if (!activity || activity.type() != bsoncxx::type::k_array) continue;
+
+            bsoncxx::builder::basic::array rebuilt;
+            for (const auto& entry : activity.get_array().value) {
+                if (entry.type() != bsoncxx::type::k_document) { rebuilt.append(entry.get_value()); continue; }
+                bsoncxx::builder::basic::document copy;
+                for (const auto& part : entry.get_document().view()) {
+                    const std::string key(part.key());
+                    if ((key == "from" || key == "to") && part.type() == bsoncxx::type::k_string)
+                        copy.append(kvp(key, sealed(key == "from" ? "from" : "to", std::string(part.get_string().value))));
+                    else
+                        copy.append(kvp(key, part.get_value()));
+                }
+                rebuilt.append(copy.extract());
+            }
+            coll.update_one(make_document(kvp("_id", doc["_id"].get_value())).view(),
+                            make_document(kvp("$set", make_document(kvp("activity", rebuilt.extract())))).view());
+            ++sealedTotal;
+        }
+    });
+
+    withDb(*pool_, dbName(), [&](auto db) {
+        mongocxx::options::update upsert{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        upsert.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        db["meta"].update_one(make_document(kvp("_id", kMarker)).view(),
+                              make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
+                                  std::chrono::system_clock::now() })))).view(), upsert);
+    });
+    if (sealedTotal > 0) std::cout << "[INFO] Stored text sealed: " << sealedTotal << " values" << std::endl;
 }

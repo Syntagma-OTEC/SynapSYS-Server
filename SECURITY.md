@@ -95,7 +95,16 @@ Messages in channels are **not** end-to-end encrypted.
   per channel — but **the server issues that key**, so the server can reverse
   it. That transform is obfuscation, not a security boundary, and is not
   intended as one.
-- Channel messages are stored server-side in MongoDB.
+- Channel messages are stored server-side in MongoDB, sealed at rest with
+  XChaCha20-Poly1305 under a key derived from the server's data key, which
+  exists on disk only wrapped under the operator's passphrase. The same goes
+  for forum posts, docs and their versions, list items, events, rules, cards
+  and their answers, scheduling answers, thread names and reflexes. What the
+  database uses to find and order things stays readable to it: ids, times,
+  kinds, channel and category names. Attachments were encrypted on the
+  sender's device already, under keys that travel inside the sealed message.
+  This protects the database's files, dumps, backups and a copy of the disk;
+  the running server reads everything, as it must to search and to send it.
 
 A forward into a channel is a copy of another message, and the server checks
 it before keeping it: the forwarder must be able to see the source, and the
