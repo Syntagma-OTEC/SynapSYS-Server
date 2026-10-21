@@ -281,12 +281,13 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
 
     const int currentVersion = readVersion.value(0).toInt();
 
-    // Below the version before the baseline, a database is from before the
-    // schema settled, and nothing here brings it up to date.
-    if (currentVersion > 0 && currentVersion < kBaselineVersion - 1) {
+    // Below the baseline, a database misses changes the baseline folded in,
+    // and nothing here brings it up to date.
+    if (currentVersion > 0 && currentVersion < kBaselineVersion) {
         std::cerr << "migrations: this database is at schema version " << currentVersion
-                  << ", older than this server can open (" << kBaselineVersion - 1
-                  << " or later). Create a new database for it.\n";
+                  << ", older than this server can open (" << kBaselineVersion
+                  << " or later). Start a server from before the version " << kBaselineVersion
+                  << " baseline on it once, or create a new database.\n";
         return false;
     }
 

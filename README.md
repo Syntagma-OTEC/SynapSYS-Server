@@ -200,6 +200,10 @@ the first is the whole schema. Migrations are not atomic — MariaDB commits DDL
 implicitly — so if one fails the server refuses to start rather than serve a
 half-migrated schema. Back up before upgrading.
 
+A database older than the
+baseline (version 27) is refused: start a server from before that baseline on
+it once to bring it up to date.
+
 **The data key.** Usernames, bios, statuses and recovery salts are encrypted
 under `DATA_KEY_B64`, and the server will not start without it. `./idKeygen
 --data-key` prints a new one without touching the identity. Back it up with

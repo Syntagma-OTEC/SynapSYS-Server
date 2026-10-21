@@ -12,10 +12,13 @@ namespace synapsys::services {
                 kBaselineVersion,
                 "baseline schema",
                 {
-                    // Accounts. Usernames, bios, statuses and recovery salts
-                    // are sealed by FieldCipher, each bound to its column and
-                    // row; username_index and username_skeleton are its keyed
-                    // hashes of the name and of what the name looks like.
+                    // Accounts. Usernames, display names, bios, statuses and
+                    // recovery salts are sealed by FieldCipher, each bound to
+                    // its column and row; username_index and username_skeleton
+                    // are its keyed hashes of the name and of what the name
+                    // looks like. presence is the one the account chose:
+                    // 0 online, 1 idle, 2 do not disturb, 3 invisible; see
+                    // Presence.h.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS users (
                             user_id               BIGINT UNSIGNED NOT NULL,
@@ -40,6 +43,8 @@ namespace synapsys::services {
                             custom_status         TEXT            DEFAULT NULL,
                             username_skeleton     CHAR(64)        DEFAULT NULL,
                             login_salt            CHAR(32) CHARACTER SET ascii DEFAULT NULL,
+                            presence              TINYINT UNSIGNED NOT NULL DEFAULT 0,
+                            display_name          TEXT            DEFAULT NULL,
                             PRIMARY KEY (user_id),
                             UNIQUE KEY uq_users_account_id (account_id),
                             UNIQUE KEY uq_users_username_index (username_index),
@@ -51,12 +56,6 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // The one column a database recorded at the version before
-                    // the baseline has more.
-                    R"SQL(
-                        ALTER TABLE users DROP COLUMN IF EXISTS password_scheme
-                    )SQL",
-
                     // Public DM keys: the signed prekey, the current one and the
                     // one before, and a stock of one-time prekeys.
                     R"SQL(
@@ -150,7 +149,10 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
 
-                    // Roles, who holds them, and the per-channel overwrites.
+                    // Roles, who holds them, and the per-channel overwrites. A
+                    // divider is a row among the roles that only heads the ones
+                    // below it on member cards; see Role.h. Nobody holds one,
+                    // and it carries no colour, flags or permissions.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS roles (
                             role_id      BIGINT UNSIGNED NOT NULL,
@@ -161,6 +163,7 @@ namespace synapsys::services {
                             hoist        TINYINT(1)      NOT NULL DEFAULT 0,
                             mentionable  TINYINT(1)      NOT NULL DEFAULT 0,
                             created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            is_divider   TINYINT(1)      NOT NULL DEFAULT 0,
                             PRIMARY KEY (role_id),
                             UNIQUE KEY uq_roles_name (name)
                         ) ENGINE=InnoDB
@@ -198,13 +201,14 @@ namespace synapsys::services {
                     // owner is given role 2. The Owner's own bits do not
                     // matter; RoleService grants the owner every permission.
                     // Administrator: the administrator bit. Moderator: kick,
-                    // ban, manage messages, view, send, attach.
+                    // ban, time out, manage messages, view, send, attach, and
+                    // manage each kind of content (bits 24, 26, 28, 30, 32, 34).
                     R"SQL(
                         INSERT IGNORE INTO roles (role_id, name, color, position, permissions, hoist) VALUES
-                            (1, '@everyone',     0,        0,       458752,  0),
-                            (2, 'Owner',         15251747, 1000000, 2032127, 1),
-                            (3, 'Administrator', 5793266,  2,       1,       1),
-                            (4, 'Moderator',     3908957,  1,       1572960, 1)
+                            (1, '@everyone',     0,        0,       458752,      0),
+                            (2, 'Owner',         15251747, 1000000, 2032127,     1),
+                            (3, 'Administrator', 5793266,  2,       1,           1),
+                            (4, 'Moderator',     3908957,  1,       22902474848, 1)
                     )SQL",
 
                     // What was done to the server; ids only, never names.
@@ -227,25 +231,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                }
-            },
 
-            {
-                16,
-                "presence the account chose",
-                {
-                    // 0 online, 1 idle, 2 do not disturb, 3 invisible; see Presence.h.
-                    R"SQL(
-                        ALTER TABLE users
-                        ADD COLUMN IF NOT EXISTS presence TINYINT UNSIGNED NOT NULL DEFAULT 0
-                    )SQL",
-                }
-            },
-
-            {
-                17,
-                "server settings",
-                {
                     // Values set from the app; a setting with no row takes its default from the .env.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS server_settings (
@@ -257,13 +243,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                }
-            },
 
-            {
-                18,
-                "server emoji and stickers",
-                {
                     // Pictures everyone on the server may use, not anybody's
                     // personal data: kept as they are, fetched by hash like avatars.
                     // Names are unique per kind without regard to case, as
@@ -287,48 +267,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                }
-            },
 
-            {
-                19,
-                "starting posts, events, list items and pages",
-                {
-                    // Bit 22, CreatePosts in Role.h: @everyone has it from the
-                    // start, as on a new server. Setting a bit is safe to repeat.
-                    R"SQL(
-                        UPDATE roles SET permissions = permissions | 4194304 WHERE role_id = 1
-                    )SQL",
-                }
-            },
-
-            {
-                20,
-                "each kind of content its own permissions",
-                {
-                    // Bit 22, Create posts, gave way to a Create and a Manage
-                    // permission per kind of content (Role.h), which nobody
-                    // holds until given. Clearing a bit is safe to repeat.
-                    R"SQL(
-                        UPDATE roles SET permissions = permissions & ~CAST(4194304 AS UNSIGNED)
-                    )SQL",
-                    R"SQL(
-                        UPDATE permission_overwrites
-                        SET allow_bits = allow_bits & ~CAST(4194304 AS UNSIGNED),
-                            deny_bits  = deny_bits  & ~CAST(4194304 AS UNSIGNED)
-                    )SQL",
-                    // The seeded Moderator, who managed everyone's messages, manages
-                    // each kind of content too (bits 24, 26, 28, 30, 32, 34).
-                    R"SQL(
-                        UPDATE roles SET permissions = permissions | 22900899840 WHERE role_id = 4
-                    )SQL",
-                }
-            },
-
-            {
-                21,
-                "resume tokens",
-                {
                     // A device's chain of resume tokens: what logs it back in
                     // without its password. Only digests of the secrets, never
                     // the secrets. The next one is kept apart until the device
@@ -350,41 +289,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=ascii
                           COLLATE=ascii_bin
                     )SQL",
-                }
-            },
 
-            {
-                22,
-                "role dividers",
-                {
-                    // A divider is a row among the roles that only heads the
-                    // ones below it on member cards; see Role.h. Nobody holds
-                    // one, and it carries no colour, flags or permissions.
-                    R"SQL(
-                        ALTER TABLE roles
-                        ADD COLUMN IF NOT EXISTS is_divider TINYINT(1) NOT NULL DEFAULT 0
-                    )SQL",
-                }
-            },
-
-            {
-                23,
-                "display names",
-                {
-                    // The name an account chooses to be shown by instead of its
-                    // username. Sealed like the username, bio and custom status:
-                    // FieldCipher, bound to this column and the row's id.
-                    R"SQL(
-                        ALTER TABLE users
-                        ADD COLUMN IF NOT EXISTS display_name TEXT DEFAULT NULL
-                    )SQL",
-                }
-            },
-
-            {
-                24,
-                "member overwrites and synced channels",
-                {
                     // What a category or channel says about one member, as
                     // permission_overwrites does about a role. Goes with the account.
                     R"SQL(
@@ -403,11 +308,10 @@ namespace synapsys::services {
                           COLLATE=utf8mb4_general_ci
                     )SQL",
                     // The channels holding a set of their own; every other
-                    // channel follows its category's. pending_fold marks the
-                    // ones whose overwrites applied on top of their category's
-                    // until now: RoleService folds the category's set into
-                    // each at the next start, where it knows which category
-                    // that is, and clears the mark.
+                    // channel follows its category's. pending_fold marks a
+                    // channel whose category's set RoleService still has to
+                    // fold into its own at the next start, where it knows
+                    // which category that is; it then clears the mark.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS channel_own_permissions (
                             channel_id    BIGINT UNSIGNED NOT NULL,
@@ -417,17 +321,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    R"SQL(
-                        INSERT IGNORE INTO channel_own_permissions (channel_id, pending_fold)
-                        SELECT DISTINCT target_id, 1 FROM permission_overwrites WHERE target_kind = 0
-                    )SQL",
-                }
-            },
 
-            {
-                25,
-                "time-outs, slow mode, channel locks and the invite pause",
-                {
                     // Who may not write until when. Goes with the account; a
                     // row whose time has passed means nothing and is removed
                     // when it is next looked at or at the next start.
@@ -472,12 +366,6 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                    // The seeded Moderator, who may kick, may time members out too
-                    // (bit 11). Only while it still kicks: a role 4 the owner made
-                    // into something else gains nothing.
-                    R"SQL(
-                        UPDATE roles SET permissions = permissions | 2048 WHERE role_id = 4 AND (permissions & 32) <> 0
-                    )SQL",
                     // At most one row: while it says so, no invite registers an account.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS invite_pause (
@@ -490,13 +378,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                }
-            },
 
-            {
-                26,
-                "released usernames",
-                {
                     // A username given up by a rename or an account deletion,
                     // by its look-alike skeleton (keyed, as on users), kept
                     // from everyone else for a while so nobody takes over a
@@ -515,13 +397,7 @@ namespace synapsys::services {
                           DEFAULT CHARSET=utf8mb4
                           COLLATE=utf8mb4_general_ci
                     )SQL",
-                }
-            },
 
-            {
-                27,
-                "blocked users",
-                {
                     // Who blocked whom, and when. Goes with either account.
                     // The second key answers "who blocked this one" when an
                     // account is deleted; the server keeps all of it in memory.
