@@ -1780,6 +1780,23 @@ bool UserDatabase::insertOneTimePrekeys(
     return commitTransaction(db, "insertOneTimePrekeys");
 }
 
+bool UserDatabase::deleteOneTimePrekeys(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        DELETE FROM dm_one_time_prekeys
+        WHERE user_id = :user_id
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    if (!query.exec()) {
+        qWarning() << "deleteOneTimePrekeys failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
 int UserDatabase::countOneTimePrekeys(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());

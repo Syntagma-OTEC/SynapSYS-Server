@@ -512,6 +512,12 @@ namespace synapsys::controller {
     /** @brief Sends the invite pause to everyone who may see the Invites page: Create Invites or Ban Members. */
     void broadcastInvitePause(ServerContext& ctx);
 
+    /** @return The codes that still register an account, oldest first: {code, createdAt, expiresAt, by}. */
+    QJsonArray liveInvitesJson(ServerContext& ctx);
+
+    /** @brief Sends the codes still waiting to everyone with Create Invites; after any is made, used or revoked. */
+    void broadcastInvites(ServerContext& ctx);
+
     /**
      * @brief At start: a timer for every time-out, lock and pause in force, the slow-mode sweep,
      *        and the hourly retention sweep (audit log, resume chains, released usernames, invite codes).

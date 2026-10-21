@@ -10,6 +10,7 @@
 
 #include <QDateTime>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -306,7 +307,11 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
         return;
     }
 
-    const QString code = ctx.services.invites.generate(hours);
+    const QString code = ctx.services.invites.generate(hours, QString::number(actorId));
+    if (code.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 1, {{"error", "TOO_MANY_INVITES"}});
+        return;
+    }
 
     // How long it lasts, never the code: whoever reads the log could register with it.
     recordAudit(ctx, actorId, audit::InviteCreate, AuditTarget::Invite, 0, { {"hours", hours} });
@@ -317,6 +322,45 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
         {"code", code},
         {"expiresAt", QDateTime::currentDateTimeUtc().addSecs(qint64(hours) * 3600).toString(Qt::ISODate)}
     });
+    broadcastInvites(ctx);
+}
+
+void RoleHandler::handleInviteList(const std::string&, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_LIST_RESPONSE)) return;
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!hasServerPermission(ctx, actorId, CreateInvites)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_LIST_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_LIST_RESPONSE)) return;
+
+    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_LIST_RESPONSE, 0, {{"status", "success"}, {"invites", liveInvitesJson(ctx)}});
+}
+
+void RoleHandler::handleInviteRevoke(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_INVITE_REVOKE_RESPONSE)) return;
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_INVITE_REVOKE_RESPONSE, 1, {{"error", error}});
+    };
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!hasServerPermission(ctx, actorId, CreateInvites)) { fail("FORBIDDEN"); return; }
+
+    // Each one rewrites the invite file.
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_REVOKE_RESPONSE)) return;
+
+    // A code is nine letters and a dash; anything else names none.
+    const QString code = parse(message)["code"].toString();
+    static const QRegularExpression shape(QStringLiteral("\\A[A-Z0-9]{4}-[A-Z0-9]{5}\\z"));
+    if (!shape.match(code).hasMatch()) { fail("INVALID_FORMAT"); return; }
+
+    if (!ctx.services.invites.revoke(code)) { fail("INVITE_INVALID"); return; }
+
+    // Never the code itself: whoever reads the log could not use it now, but it says nothing they need.
+    recordAudit(ctx, actorId, audit::InviteRevoke, AuditTarget::Invite, 0, {});
+    secureLayer->sendSecure(clientSocket, MAGIC_INVITE_REVOKE_RESPONSE, 0, {{"status", "success"}, {"code", code}});
+    broadcastInvites(ctx);
 }
 
 void RoleHandler::handleInvitePause(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

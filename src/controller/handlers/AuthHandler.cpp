@@ -649,6 +649,9 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     claim.unlock();
     inviteBack.used = inserted;
 
+    // One code fewer waiting, on every inviter's list.
+    if (inserted) broadcastInvites(ctx);
+
     if (inserted) {
         // Store recovery public key
         // 32 bytes of Ed25519 public key as 64 hex characters, or nothing:

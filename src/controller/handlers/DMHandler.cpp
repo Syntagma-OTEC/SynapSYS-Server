@@ -244,6 +244,12 @@ void DMHandler::handlePrekeyUpload(const std::string& message, SocketType client
             qWarning() << "Ignoring a malformed signed prekey from" << userId;
     }
 
+    // The whole set the device holds, sent in place of what was on file:
+    // a key it no longer has would be handed out, and the request made with
+    // it could never be answered.
+    if (obj["replace"].toBool() && obj["opks"].isArray())
+        ctx.userDatabase.deleteOneTimePrekeys(userId);
+
     if (obj.contains("opks") && obj["opks"].isArray()) {
         QVector<QPair<qint64, QString>> keys;
         for (const QJsonValue& v : obj["opks"].toArray()) {
@@ -641,6 +647,10 @@ void DMHandler::handleDmRequestReject(const std::string& message, SocketType cli
 
     QJsonObject relayPayload;
     relayPayload["fromUserId"] = QString::number(fromUserId);
+
+    // Not declined but unanswerable: made with a key the recipient no longer
+    // holds. Only that word is passed on, so the requester can ask again.
+    if (obj["reason"].toString() == QLatin1String("KEYS")) relayPayload["reason"] = QStringLiteral("KEYS");
 
     relayOrQueueDmControl(toUserId, fromUserId, "REJECT", MAGIC_DM_REQUEST_REJECT, relayPayload);
 }

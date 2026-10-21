@@ -528,6 +528,38 @@ namespace synapsys::controller {
         }
     }
 
+    QJsonArray liveInvitesJson(ServerContext& ctx) {
+        QJsonArray out;
+        for (const auto& ic : ctx.services.invites.live()) {
+            out.append(QJsonObject{
+                {"code", ic.code},
+                {"createdAt", ic.createdAt.toString(Qt::ISODate)},
+                {"expiresAt", ic.expiresAt.toString(Qt::ISODate)},
+                {"by", ic.createdBy},
+            });
+        }
+        return out;
+    }
+
+    void broadcastInvites(ServerContext& ctx) {
+        std::vector<std::pair<std::shared_ptr<model::ClientChannel>, uint64_t>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& client : ctx.state.clients) {
+                auto it = ctx.state.channels.find(client.socket);
+                if (it == ctx.state.channels.end() || !it->second || !it->second->usable()) continue;
+                targets.push_back({ it->second, static_cast<uint64_t>(client.user.userId()) });
+            }
+        }
+
+        // The codes are ways in: only to whoever may make them, asked after the lock is dropped.
+        const QJsonObject body{ {"invites", liveInvitesJson(ctx)} };
+        for (const auto& [channel, userId] : targets) {
+            if (!model::hasPermission(ctx.roles.serverPermissions(userId), model::CreateInvites)) continue;
+            if (channel->layer) channel->layer->sendSecure(channel->socket(), MAGIC_INVITES_CHANGED, 0, body);
+        }
+    }
+
     namespace {
         /** @brief Every slow mode's writes are forgotten after the longest one, six hours, and a margin. */
         constexpr qint64 kSlowSweepEveryMs = 10 * 60 * 1000;

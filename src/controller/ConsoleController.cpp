@@ -1024,12 +1024,17 @@ void ConsoleController::generateInvite(const QStringList& args) {
     }
 
     QString code = inviteCodeService.generate(hours);
+    if (code.isEmpty()) {
+        log("[ERR] " + std::to_string(InviteCodeService::kMaxLive) + " codes are already waiting; revoke some first");
+        return;
+    }
     recordAudit(ctx_, model::kAuditConsole, model::audit::InviteCreate, model::AuditTarget::Invite, 0, { {"hours", hours} });
 
     // On the screen for the operator to hand out, never in the log file:
     // a code is a way in for whoever reads it first.
     logSensitive("[INVITE] Generated one-time code: " + code.toStdString()
         + " (valid " + std::to_string(hours) + "h)");
+    broadcastInvites(ctx_);
 }
 
 void ConsoleController::listInvites() {
@@ -1066,6 +1071,7 @@ void ConsoleController::revokeInvite(const QStringList& args) {
     recordAudit(ctx_, model::kAuditConsole, model::audit::InviteRevoke, model::AuditTarget::Invite, 0);
     log("[INFO] Revoked an invite code");
     logSensitive("[INFO] Revoked invite code " + code.toStdString());
+    broadcastInvites(ctx_);
 }
 
 void ConsoleController::completeCommand() {

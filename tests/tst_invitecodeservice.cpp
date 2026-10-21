@@ -200,8 +200,13 @@ void TestInviteCodeService::codeFormatIsHumanReadable() {
 void TestInviteCodeService::generatedCodesAreDistinct() {
     InviteCodeService svc(path_);
     QSet<QString> seen;
-    for (int i = 0; i < 250; ++i) seen.insert(svc.generate());
-    QCOMPARE(seen.size(), 250);
+    for (int i = 0; i < InviteCodeService::kMaxLive; ++i) seen.insert(svc.generate());
+    QCOMPARE(seen.size(), InviteCodeService::kMaxLive);
+
+    // As many as may wait at once: the next one waits for one of them to go.
+    QVERIFY(svc.generate().isEmpty());
+    QVERIFY(svc.revoke(*seen.begin()));
+    QVERIFY(!svc.generate().isEmpty());
 }
 
 QTEST_APPLESS_MAIN(TestInviteCodeService)

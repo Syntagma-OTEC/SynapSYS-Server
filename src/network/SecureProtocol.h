@@ -154,6 +154,11 @@
 #define MAGIC_INVITE_PAUSE_CHANGED       0x200B0005  // server -> holders of Create Invites or Ban Members, {paused, until, indefinite, by}
 #define MAGIC_INVITE_PAUSE_GET           0x000B0006  // client -> server, Create Invites or Ban Members: {}
 #define MAGIC_INVITE_PAUSE_GET_RESPONSE  0x100B0006  // server -> client, {status, paused, until, indefinite, by} or {error}
+#define MAGIC_INVITE_LIST                0x000B0007  // client -> server, Create Invites: {}
+#define MAGIC_INVITE_LIST_RESPONSE       0x100B0007  // server -> client, {status, invites: [{code, createdAt, expiresAt, by}]} or {error}; unused, unexpired only
+#define MAGIC_INVITES_CHANGED            0x200B0007  // server -> holders of Create Invites, {invites: [...]} as the list answers it
+#define MAGIC_INVITE_REVOKE              0x000B0008  // client -> server, Create Invites: {code}
+#define MAGIC_INVITE_REVOKE_RESPONSE     0x100B0008  // server -> client, {status, code} or {error}
 
 // --- Server settings (0x0C) ------------------------------------------------------
 #define MAGIC_SETTINGS_REQUEST           0x000C0001  // client -> server, administrators: {}
@@ -525,7 +530,7 @@
 #define MAGIC_DM_KEY_RESPONSE             0x10EE0002  // server -> client
 
 // PreKey management
-#define MAGIC_PREKEY_UPLOAD               0x00EE0003  // upload signed prekey + one-time prekeys
+#define MAGIC_PREKEY_UPLOAD               0x00EE0003  // upload signed prekey + one-time prekeys; replace: true drops those on file first
 #define MAGIC_PREKEY_BUNDLE_REQUEST       0x00EE0004  // request another user's prekey bundle
 #define MAGIC_PREKEY_COUNT                0x00EE0005  // request remaining one-time prekey count
 #define MAGIC_PREKEY_BUNDLE_RESPONSE      0x10EE0004  // identity key, signed prekey, signature, one-time prekey
@@ -543,7 +548,7 @@
 // DM session lifecycle
 #define MAGIC_DM_REQUEST                  0x00EE000B  // client -> server, request to open a DM session
 #define MAGIC_DM_REQUEST_ACCEPT           0x00EE000C  // client -> server, accept an incoming DM request
-#define MAGIC_DM_REQUEST_REJECT           0x00EE000D  // client -> server, reject an incoming DM request
+#define MAGIC_DM_REQUEST_REJECT           0x00EE000D  // client -> server, reject an incoming DM request; reason: KEYS when it could not be answered
 #define MAGIC_DM_SESSION_END              0x00EE000E  // client -> server, close a DM session
 
 // DM message edit (a deletion is sealed inside the conversation, see DmControl.h)
@@ -579,7 +584,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 20;
+    constexpr quint8 kProtocolVersion = 21;
 
     /**
      * @brief Largest body a frame may declare.

@@ -60,6 +60,17 @@ namespace synapsys::controller {
         /** @brief Whether invites are paused, for whoever may create invites or ban members. */
         void handleInvitePauseGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief The codes still waiting, for whoever may create invites. */
+        void handleInviteList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Withdraws a code nobody has used yet, for whoever may create invites.
+         *
+         * Any code, not only one's own: a code handed to the wrong person is
+         * withdrawn by whoever notices first. Audited, and the list goes out again.
+         */
+        void handleInviteRevoke(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief Sends the server settings, with their ranges and defaults, to an administrator. */
         void handleSettingsRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 

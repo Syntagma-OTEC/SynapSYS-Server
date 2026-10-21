@@ -26,6 +26,7 @@ namespace synapsys::services {
         QDateTime expiresAt;
         bool used = false;
         QString usedBy;       ///< User id of the account registered with it; empty once that account is gone.
+        QString createdBy;    ///< User id of whoever made it; empty for the server console.
     };
 
     enum class InviteResult {
@@ -49,19 +50,29 @@ namespace synapsys::services {
             load();
         }
 
+        /** @brief Most codes that may wait unused at once; each is a way in, and the list goes to every inviter. */
+        static constexpr int kMaxLive = 200;
+
         /**
          * @brief Mints a single-use code and writes it to the file.
          * @param validForHours How long the code may be redeemed for.
-         * @return The new code.
+         * @param createdBy User id of whoever asked; empty for the console.
+         * @return The new code; empty when kMaxLive are already waiting.
          */
-        QString generate(int validForHours = 72) {
+        QString generate(int validForHours = 72, const QString& createdBy = QString()) {
             std::lock_guard<std::mutex> lock(mutex_);
             pruneStale();
 
+            const QDateTime now = QDateTime::currentDateTimeUtc();
+            const auto live = std::count_if(codes_.cbegin(), codes_.cend(),
+                [&](const InviteCode& ic) { return !ic.used && ic.expiresAt >= now; });
+            if (live >= kMaxLive) return {};
+
             InviteCode ic;
             ic.code = randomCode();
-            ic.createdAt = QDateTime::currentDateTimeUtc();
+            ic.createdAt = now;
             ic.expiresAt = ic.createdAt.addSecs(validForHours * 3600);
+            ic.createdBy = createdBy;
 
             codes_.push_back(ic);
             save();
@@ -154,6 +165,19 @@ namespace synapsys::services {
         }
 
         /**
+         * @brief The codes that still register an account: unused and not expired.
+         * @return Copies, oldest first.
+         */
+        QVector<InviteCode> live() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const QDateTime now = QDateTime::currentDateTimeUtc();
+            QVector<InviteCode> out;
+            for (const auto& ic : codes_)
+                if (!ic.used && ic.expiresAt >= now) out.push_back(ic);
+            return out;
+        }
+
+        /**
          * @brief Withdraws a code that has not been redeemed.
          *
          * For a code handed to the wrong person. A used code is left alone:
@@ -218,6 +242,7 @@ namespace synapsys::services {
                 ic.expiresAt = QDateTime::fromString(o["expiresAt"].toString(), Qt::ISODate);
                 ic.used      = o["used"].toBool();
                 ic.usedBy    = o["usedBy"].toString();
+                ic.createdBy = o["createdBy"].toString();
                 codes_.push_back(ic);
             }
 
@@ -237,6 +262,7 @@ namespace synapsys::services {
                 o["expiresAt"] = ic.expiresAt.toString(Qt::ISODate);
                 o["used"]      = ic.used;
                 o["usedBy"]    = ic.usedBy;
+                o["createdBy"] = ic.createdBy;
                 arr.append(o);
             }
 

@@ -607,6 +607,17 @@ namespace synapsys::services {
         bool insertOneTimePrekeys(uint64_t userId, const QVector<QPair<qint64, QString>>& keys);
 
         /**
+         * @brief Drops every one-time prekey a user has on file.
+         *
+         * For a device that made its keys anew: the ones before are keys it
+         * no longer holds, and a request made with one could never be answered.
+         *
+         * @param userId The account they belong to.
+         * @return false on a write error.
+         */
+        bool deleteOneTimePrekeys(uint64_t userId);
+
+        /**
          * @brief How many one-time prekeys a user has left.
          * @param userId The account to count for.
          * @return The remaining count, which the client uses to top up.
