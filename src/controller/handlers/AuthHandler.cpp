@@ -536,6 +536,11 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["apoptosis"]  = apoptosisJson(slot, proof.viaCode);
     payload["localPurge"] = proof.erased ? 1 : 0;
     payload["wipeMark"]   = slot.wipeMark.isEmpty() ? QString(32, QLatin1Char('0')) : slot.wipeMark;
+    // Whether the account was erased by its code, which then signs in as the
+    // password does: a device's vault is under whichever was typed last, and
+    // one that does not open holds nothing worth keeping. Told to every
+    // session alike, for the client's files; it is never shown.
+    payload["erased"]     = slot.kind == UserDatabase::ApoptosisSlot::Kind::Extra ? 1 : 0;
 
     // What the device logs back in with next time, instead of its password.
     if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;

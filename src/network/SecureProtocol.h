@@ -44,7 +44,7 @@
 
 // --- Auth (0x01) ------------------------------------------------------------
 #define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password, resume, apoptosis?, apoptosisOwn?}; see LoginCredential.h
-#define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client
+#define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client; with apoptosis {state, own, usedMs}, localPurge, wipeMark, erased
 #define MAGIC_LOGOUT                    0x00010002  // client -> server
 #define MAGIC_LOGIN_SALT                0x00010003  // client -> server, before login: {username}
 #define MAGIC_LOGIN_SALT_RESPONSE       0x10010003  // server -> client, {salt}; a name nobody has gets a salt too
