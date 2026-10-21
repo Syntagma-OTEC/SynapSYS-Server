@@ -129,3 +129,9 @@ void BlockList::forgetUser(uint64_t userId) {
     std::unique_lock<std::shared_mutex> write(mutex_);
     set_.forget(userId);
 }
+
+void BlockList::forgetBlocksBy(uint64_t userId) {
+    std::lock_guard<std::mutex> order(writeMutex_);
+    std::unique_lock<std::shared_mutex> write(mutex_);
+    set_.forgetBlocker(userId);
+}

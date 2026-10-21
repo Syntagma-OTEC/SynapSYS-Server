@@ -419,6 +419,33 @@ namespace synapsys::services {
                 }
             },
 
+            // Numbered past the 27 the schema had before its baseline was
+            // folded to 1, so a database recorded at either version takes it.
+            {
+                28,
+                "apoptosis codes",
+                {
+                    // The account's Apoptosis Code, sealed by FieldCipher like
+                    // a name: its kind, whether its holder chose it, when it
+                    // was used, and its Argon2 hash. Empty until one is set.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS apoptosis TEXT DEFAULT NULL
+                    )SQL",
+                    // Random, and new each time the account's data is erased:
+                    // a device that last saw another one erases its own copy.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS wipe_mark CHAR(32) CHARACTER SET ascii DEFAULT NULL
+                    )SQL",
+                    // Whether a device's chain began with the code rather than the password.
+                    R"SQL(
+                        ALTER TABLE resume_chains
+                        ADD COLUMN IF NOT EXISTS via_code TINYINT(1) NOT NULL DEFAULT 0
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

@@ -357,9 +357,10 @@ namespace synapsys::services {
          *
          * Also clears a pending password change: a recovered account has
          * just chosen its password. And voids the recovery key and every
-         * backup code: whoever forced the recovery may have set their own
-         * up first, and the account is not its holder's again while they work.
-         * The client sets up new ones at the next login; see hasRecoveryKey().
+         * backup code, and the Apoptosis Code: whoever forced the recovery may
+         * have set their own up first, and the account is not its holder's
+         * again while they work. The client sets up new ones at the next
+         * login; see hasRecoveryKey() and apoptosisOf().
          *
          * @param userId The account.
          * @param newHash Argon2 over the credential.
@@ -382,6 +383,85 @@ namespace synapsys::services {
          * @param userId The account.
          */
         bool hasRecoveryKey(uint64_t userId);
+
+        /**
+         * @struct ApoptosisSlot
+         * @brief An account's Apoptosis Code, as the users table holds it.
+         *
+         * One slot, so every login checks exactly one hash besides the
+         * password's. A code that was used becomes an extra sign-in in the
+         * same slot: it still logs in, and erases nothing.
+         */
+        struct ApoptosisSlot {
+            /** @brief What the slot holds. */
+            enum class Kind {
+                None,  ///< Never set, or cleared by a recovery: the client sets one up.
+                Code,  ///< A code that erases the account's data when typed at sign-in.
+                Extra  ///< A code that was used: it only signs in.
+            };
+
+            Kind    kind = Kind::None; ///< What it holds.
+            QString hash;              ///< The Argon2 hash of its credential; empty for None.
+            bool    own = false;       ///< Whether its holder chose it, rather than taking a generated one.
+            qint64  usedMs = 0;        ///< When it was used, for Extra; 0 otherwise.
+            QString wipeMark;          ///< The account's current wipe mark, 32 hex characters.
+        };
+
+        /**
+         * @brief Reads an account's Apoptosis Code and wipe mark.
+         *
+         * An account without a wipe mark is given one here.
+         *
+         * @param userId The account.
+         * @param ok Set to false when it could not be read; the slot is then empty.
+         */
+        ApoptosisSlot apoptosisOf(uint64_t userId, bool* ok = nullptr);
+
+        /**
+         * @brief Sets an account's Apoptosis Code, replacing whatever the slot held.
+         * @param userId The account.
+         * @param hash The Argon2 hash of the code's credential.
+         * @param own Whether its holder chose it.
+         * @return false if nothing was written.
+         */
+        bool setApoptosisCode(uint64_t userId, const QString& hash, bool own);
+
+        /**
+         * @brief Sets an account's first Apoptosis Code, if it has none yet.
+         * @return false if it already had one, or nothing was written.
+         */
+        bool setFirstApoptosisCode(uint64_t userId, const QString& hash, bool own);
+
+        /**
+         * @brief Empties the slot, if it holds an extra sign-in.
+         * @return false if it held something else, or nothing was written.
+         */
+        bool removeApoptosisExtra(uint64_t userId);
+
+        /** @brief What erasing an account's data leaves in place of its profile. */
+        struct ErasedProfile {
+            QString avatarBase64; ///< The default picture.
+            QString wipeMark;     ///< The account's new wipe mark.
+            QString extraHash;    ///< The used code's hash, kept as an extra sign-in.
+            bool    own = false;  ///< Whether its holder had chosen that code.
+            qint64  usedMs = 0;   ///< When it was used.
+        };
+
+        /**
+         * @brief Erases what the users database holds of an account, in one transaction.
+         *
+         * Its profile goes back to a new account's, its DM keys, prekeys,
+         * mailboxes and conversations go, and so do its blocks of others and
+         * its resume chains. Its name leaves the audit log. The username,
+         * password, recovery key, backup codes and roles stay. The code that
+         * was used moves to the extra sign-in, last: a failure part-way leaves
+         * it armed, so the next sign-in with it erases again.
+         *
+         * @param userId The account.
+         * @param profile What takes the profile's place.
+         * @return false if nothing was changed.
+         */
+        bool eraseAccountData(uint64_t userId, const ErasedProfile& profile);
 
 
         /**
@@ -737,6 +817,7 @@ namespace synapsys::services {
             uint64_t userId  = 0;                ///< The account, unless Refused.
             QString  chain;                      ///< The chain, unless Refused.
             QString  nextToken;                  ///< What the device resumes with next time, when Resumed.
+            bool     viaCode = false;            ///< Whether the chain began with the account's Apoptosis Code.
         };
 
         /** @return Whether resume tokens are handed out and taken; RESUME_DAYS of 0 turns them off. */
@@ -750,9 +831,10 @@ namespace synapsys::services {
          *
          * @param userId The account that logged in.
          * @param chain Set to the new chain's id.
+         * @param viaCode Whether it logged in with its Apoptosis Code, which its resumed sessions remember.
          * @return The first token, or an empty string when resuming is off or the write failed.
          */
-        QString startResumeChain(uint64_t userId, QString& chain);
+        QString startResumeChain(uint64_t userId, QString& chain, bool viaCode = false);
 
         /**
          * @brief Checks a resume token and hands out the next one.

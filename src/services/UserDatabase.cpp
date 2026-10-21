@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QDateTime>
 #include <QTimeZone>
+#include <QRegularExpression>
 #include <QUuid>
 #include <QVariant>
 #include <sodium.h>
@@ -1444,7 +1445,8 @@ bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, cons
             must_change_password = 0,
             recovery_public_key = NULL,
             recovery_salt = NULL,
-            backup_codes = :no_codes
+            backup_codes = :no_codes,
+            apoptosis = NULL
         WHERE user_id = :user_id
           AND is_active = 1
     )SQL");
@@ -1507,6 +1509,225 @@ bool UserDatabase::hasRecoveryKey(uint64_t userId) {
     // Unread, it is taken as there: nothing is asked of the client on a failed read.
     if (!query.exec() || !query.next()) return true;
     return query.value(0).toBool();
+}
+
+namespace {
+    /** @brief A random wipe mark: 16 bytes as 32 hex characters. */
+    QString newWipeMark() {
+        unsigned char raw[16];
+        randombytes_buf(raw, sizeof(raw));
+        const QString mark = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(raw), sizeof(raw)).toHex());
+        sodium_memzero(raw, sizeof(raw));
+        return mark;
+    }
+
+    bool isWipeMark(const QString& text) {
+        static const QRegularExpression shape(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+        return shape.match(text).hasMatch();
+    }
+
+    /**
+     * @brief The slot as it is sealed: "kind|own|used|hash".
+     *
+     * The same length for every slot of one kind of hash, used or not, so
+     * what the column holds says nothing by its size.
+     */
+    QString slotText(char kind, bool own, qint64 usedMs, const QString& hash) {
+        return QStringLiteral("%1|%2|%3|%4")
+            .arg(QChar::fromLatin1(kind))
+            .arg(own ? 1 : 0)
+            .arg(std::clamp<qint64>(usedMs, 0, 9999999999999LL), 13, 10, QLatin1Char('0'))
+            .arg(hash);
+    }
+}
+
+UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok) {
+    if (ok) *ok = false;
+    ApoptosisSlot slot;
+
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    QSqlQuery query(db);
+    query.prepare(R"SQL(
+        SELECT user_id, apoptosis, wipe_mark
+        FROM users
+        WHERE user_id = :user_id
+        LIMIT 1
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec() || !query.next()) {
+        if (query.lastError().isValid()) qWarning() << "apoptosisOf failed:" << query.lastError().text();
+        return slot;
+    }
+
+    // A value that does not open, or does not parse, reads as no code: the
+    // client then sets one up again, rather than the account keeping one
+    // nobody can check.
+    const bool sealed = !query.value("apoptosis").isNull();
+    const QString text = sealed ? openColumn(query, "apoptosis") : QString();
+    const QStringList parts = text.split(QLatin1Char('|'));
+    if (parts.size() == 4 && (parts[0] == QLatin1String("c") || parts[0] == QLatin1String("x"))
+        && parts[3].startsWith(QLatin1String("$argon2"))) {
+        slot.kind   = parts[0] == QLatin1String("c") ? ApoptosisSlot::Kind::Code : ApoptosisSlot::Kind::Extra;
+        slot.own    = parts[1] == QLatin1String("1");
+        slot.usedMs = parts[2].toLongLong();
+        slot.hash   = parts[3];
+    } else if (sealed) {
+        qWarning() << "users.apoptosis of" << userId << "is not a slot this server reads; it is taken as empty";
+    }
+
+    slot.wipeMark = query.value("wipe_mark").toString();
+    query.finish();
+
+    // Accounts from before the column are given their mark the first time it is asked for.
+    if (!isWipeMark(slot.wipeMark)) {
+        const QString mark = newWipeMark();
+        QSqlQuery give(db);
+        give.prepare(QStringLiteral("UPDATE users SET wipe_mark = :mark WHERE user_id = :user_id AND wipe_mark IS NULL"));
+        give.bindValue(":mark", mark);
+        give.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        if (!give.exec()) {
+            qWarning() << "apoptosisOf: could not give a wipe mark:" << give.lastError().text();
+            return ApoptosisSlot();
+        }
+
+        // Another login may have given it one first.
+        QSqlQuery again(db);
+        again.prepare(QStringLiteral("SELECT wipe_mark FROM users WHERE user_id = :user_id"));
+        again.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        if (!again.exec() || !again.next() || !isWipeMark(again.value(0).toString())) return ApoptosisSlot();
+        slot.wipeMark = again.value(0).toString();
+    }
+
+    if (ok) *ok = true;
+    return slot;
+}
+
+bool UserDatabase::setApoptosisCode(uint64_t userId, const QString& hash, bool own) {
+    if (!hash.startsWith(QLatin1String("$argon2"))) return false;
+
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(QStringLiteral("UPDATE users SET apoptosis = :slot WHERE user_id = :user_id AND is_active = 1"));
+    update.bindValue(":slot", cipher_->seal(slotText('c', own, 0, hash), "apoptosis", static_cast<quint64>(userId)));
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!update.exec()) {
+        qWarning() << "setApoptosisCode failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
+}
+
+bool UserDatabase::setFirstApoptosisCode(uint64_t userId, const QString& hash, bool own) {
+    if (!hash.startsWith(QLatin1String("$argon2"))) return false;
+
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(QStringLiteral(
+        "UPDATE users SET apoptosis = :slot WHERE user_id = :user_id AND is_active = 1 AND apoptosis IS NULL"));
+    update.bindValue(":slot", cipher_->seal(slotText('c', own, 0, hash), "apoptosis", static_cast<quint64>(userId)));
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!update.exec()) {
+        qWarning() << "setFirstApoptosisCode failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
+}
+
+bool UserDatabase::removeApoptosisExtra(uint64_t userId) {
+    // Read and cleared in one transaction, so a code set meanwhile is never the one removed.
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "removeApoptosisExtra")) return false;
+
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral("SELECT user_id, apoptosis FROM users WHERE user_id = :user_id FOR UPDATE"));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec() || !query.next() || query.value("apoptosis").isNull()
+        || !openColumn(query, "apoptosis").startsWith(QLatin1String("x|"))) {
+        db.rollback();
+        return false;
+    }
+    query.finish();
+
+    QSqlQuery clear(db);
+    clear.prepare(QStringLiteral("UPDATE users SET apoptosis = NULL WHERE user_id = :user_id"));
+    clear.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!clear.exec()) {
+        qWarning() << "removeApoptosisExtra failed:" << clear.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "removeApoptosisExtra");
+}
+
+bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profile) {
+    if (userId == 0 || !isWipeMark(profile.wipeMark) || !profile.extraHash.startsWith(QLatin1String("$argon2")))
+        return false;
+
+    // Whatever happens below, the account is read again when next wanted.
+    const MemberWrite touched{ *this, userId };
+
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "eraseAccountData")) return false;
+
+    const QVariant id = QVariant::fromValue<quint64>(userId);
+    const auto run = [&db, &id](const char* sql) {
+        QSqlQuery query(db);
+        query.prepare(QString::fromLatin1(sql));
+        query.bindValue(":user_id", id);
+        if (query.exec()) return true;
+        qWarning() << "eraseAccountData:" << query.lastError().text();
+        return false;
+    };
+
+    // Its DM keys and everything waiting to or from it, its conversations,
+    // its blocks of others and every device's way back in without the password.
+    const bool cleared =
+           run("DELETE FROM dm_signed_prekeys WHERE user_id = :user_id")
+        && run("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id")
+        && run("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
+        && run("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
+        && run("DELETE FROM dm_sessions WHERE user_lo = :user_id OR user_hi = :user_id")
+        && run("DELETE FROM user_blocks WHERE blocker_id = :user_id")
+        && run("DELETE FROM resume_chains WHERE user_id = :user_id");
+    if (!cleared || !forgetInAuditLog(db, userId)) {
+        db.rollback();
+        return false;
+    }
+
+    // The profile a new account has, and the used code as an extra sign-in.
+    QSqlQuery update(db);
+    update.prepare(R"SQL(
+        UPDATE users
+        SET profile_picture = :picture,
+            profile_picture_hash = :picture_hash,
+            banner = NULL,
+            banner_hash = NULL,
+            bio = NULL,
+            custom_status = NULL,
+            display_name = NULL,
+            presence = 0,
+            dm_public_key = NULL,
+            dm_sign_public_key = NULL,
+            dm_mailbox_on = 1,
+            apoptosis = :slot,
+            wipe_mark = :mark
+        WHERE user_id = :user_id
+    )SQL");
+    update.bindValue(":picture", profile.avatarBase64);
+    update.bindValue(":picture_hash", User::avatarHashOf(profile.avatarBase64));
+    update.bindValue(":slot", cipher_->seal(slotText('x', profile.own, profile.usedMs, profile.extraHash), "apoptosis", userId));
+    update.bindValue(":mark", profile.wipeMark);
+    update.bindValue(":user_id", id);
+    if (!update.exec() || update.numRowsAffected() != 1) {
+        qWarning() << "eraseAccountData: the profile could not be reset:" << update.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    return commitTransaction(db, "eraseAccountData");
 }
 
 QString UserDatabase::getRecoveryKey(
@@ -2540,7 +2761,7 @@ namespace {
     }
 } // namespace
 
-QString UserDatabase::startResumeChain(uint64_t userId, QString& chain) {
+QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool viaCode) {
     chain.clear();
     if (!resumesEnabled() || userId == 0) return {};
 
@@ -2594,10 +2815,11 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain) {
 
         QSqlQuery insert(db);
         insert.prepare(R"SQL(
-            INSERT INTO resume_chains (chain_id, user_id, current_hash, created_at, used_at)
-            VALUES (:chain, :user_id, :digest, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+            INSERT INTO resume_chains (chain_id, user_id, current_hash, created_at, used_at, via_code)
+            VALUES (:chain, :user_id, :digest, UTC_TIMESTAMP(), UTC_TIMESTAMP(), :via_code)
         )SQL");
         insert.bindValue(":chain", chainId);
+        insert.bindValue(":via_code", viaCode ? 1 : 0);
         insert.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
         insert.bindValue(":digest", QString::fromLatin1(resumeDigest(secret)));
 
@@ -2636,7 +2858,8 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     query.prepare(R"SQL(
         SELECT user_id, current_hash, next_hash,
                used_at > UTC_TIMESTAMP() - INTERVAL :idle DAY
-                   AND created_at > UTC_TIMESTAMP() - INTERVAL :lifetime DAY
+                   AND created_at > UTC_TIMESTAMP() - INTERVAL :lifetime DAY,
+               via_code
         FROM resume_chains
         WHERE chain_id = :chain
         FOR UPDATE
@@ -2660,6 +2883,7 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     const QByteArray current = query.value(1).toString().toLatin1();
     const QByteArray next    = query.value(2).toString().toLatin1();
     const bool live          = query.value(3).toInt() == 1;
+    const bool viaCode       = query.value(4).toInt() == 1;
     query.finish();
 
     const bool isNext    = !next.isEmpty() && sameDigest(next, presented);
@@ -2723,6 +2947,7 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     result.userId    = userId;
     result.chain     = chain;
     result.nextToken = chain + QString::fromLatin1(fresh.toHex());
+    result.viaCode   = viaCode;
     synapsys::auth::detail::wipe(fresh);
     return result;
 }

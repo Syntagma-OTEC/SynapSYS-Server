@@ -230,6 +230,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_ACCOUNT_DELETE:          return MAGIC_ACCOUNT_DELETE_RESPONSE;
         case MAGIC_BLOCK_SET:               return MAGIC_BLOCK_SET_RESPONSE;
         case MAGIC_RECOVERY_PROVISION:      return MAGIC_RECOVERY_PROVISION_RESPONSE;
+        case MAGIC_APOPTOSIS_SET:           return MAGIC_APOPTOSIS_SET_RESPONSE;
+        case MAGIC_APOPTOSIS_REMOVE:        return MAGIC_APOPTOSIS_REMOVE_RESPONSE;
         case MAGIC_USER_MGMT_ACTION:        return MAGIC_USER_MGMT_ACTION_RESPONSE;
         case MAGIC_PREKEY_BUNDLE_REQUEST:   return MAGIC_PREKEY_BUNDLE_RESPONSE;
         case MAGIC_DM_KEY_REQUEST:          return MAGIC_DM_KEY_RESPONSE;
@@ -391,6 +393,11 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_RECOVERY_VERIFY:
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
+
+        // Two credentials and a flag.
+        case MAGIC_APOPTOSIS_SET:
+        case MAGIC_APOPTOSIS_REMOVE:
+            return 4 * KiB;
 
         // A resume token; a channel id; a presence; an invite pause.
         case MAGIC_INVITE_PAUSE:
@@ -856,6 +863,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, peerIp, secureLayer.get());    break;
         case MAGIC_BACKUP_REGENERATE:      auth_.handleBackupCodeRegenerate(messageStr, socket, client, secureLayer.get());  break;
         case MAGIC_RECOVERY_PROVISION:     auth_.handleRecoveryProvision(messageStr, socket, client, secureLayer.get());      break;
+        case MAGIC_APOPTOSIS_SET:          auth_.handleApoptosisSet(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_APOPTOSIS_REMOVE:       auth_.handleApoptosisRemove(messageStr, socket, client, secureLayer.get());        break;
 
         case MAGIC_AVATAR_REQUEST:         auth_.handleAvatarRequest(messageStr, socket, secureLayer.get());                    break;
 

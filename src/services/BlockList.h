@@ -64,6 +64,9 @@ namespace synapsys::services {
         /** @brief Takes a deleted account out of memory; the rows went with it by cascade. */
         void forgetUser(uint64_t userId);
 
+        /** @brief Takes whom an account blocked out of memory, once its rows are gone; see UserDatabase::eraseAccountData(). */
+        void forgetBlocksBy(uint64_t userId);
+
     private:
         UserDatabase& db_;
         std::mutex writeMutex_;

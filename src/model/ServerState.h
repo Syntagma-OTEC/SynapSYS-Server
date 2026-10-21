@@ -40,6 +40,7 @@ namespace synapsys::model {
         bool away = false;  ///< Whether this session says its device has been left alone; see Presence.h.
         QString resumeChain; ///< The chain of resume tokens this session logged in on, or empty; see UserDatabase::resume().
         uint64_t viewing = 0; ///< The channel this session shows, as it last said (MAGIC_VIEWING); 0 for none. Typing there reaches it.
+        bool viaCode = false; ///< Signed in with the account's Apoptosis Code, or resumed a chain that was; see AuthHandler::apoptosisJson().
 
         /**
          * @brief Constructs a Client object.
