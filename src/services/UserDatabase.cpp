@@ -56,7 +56,7 @@ UserDatabase::UserDatabase() {
     if (!dotenv::config.load())
         throw std::runtime_error("Failed to load .env file");
 
-    cipher_.emplace(FieldCipher::fromEnvironment());
+    cipher_.emplace(FieldCipher::fromServerKey());
 
     // A connection for every handler thread, and a few for the threads around
     // them: only threads borrow connections, so more than that would sit unused.
@@ -221,7 +221,7 @@ QString UserDatabase::openColumn(const QSqlQuery& query, const char* column) con
     if (plain) return *plain;
 
     qWarning() << "users." << column << "of" << userId
-               << "does not open: DATA_KEY_B64 is not the key it was sealed with, or the value was altered";
+               << "does not open: the server key is not the one it was sealed with, or the value was altered";
     return {};
 }
 

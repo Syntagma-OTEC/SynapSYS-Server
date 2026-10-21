@@ -5,6 +5,9 @@
 #include "../model/Role.h"
 #include "../network/IdentityFingerprint.h"
 #include "../utils/FileLogger.h"
+#include "../utils/dotenv.h"
+#include "../services/ApoptosisSwitch.h"
+#include "../services/ServerKey.h"
 #include <unordered_set>
 #include <unistd.h>
 #include <iostream>
@@ -21,6 +24,7 @@
 #include <QJsonArray>
 #include <QSet>
 #include <algorithm>
+#include <cstring>
 
 namespace synapsys::controller {
 
@@ -66,6 +70,9 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         : ctx_(ctx), context(ctx.state), serverSocket(serverSock), inviteCodeService(ctx.services.invites), clientPool(clientPool), headless_(headless)
 {
     commands_ = {
+        { "lock",        "/lock",                     "Lock the console until the passphrase is typed", [&](const QStringList&)  { lock(); } },
+        { "codes",       "/codes",                    "Whether Apoptosis Codes are armed",          [&](const QStringList&)      { showCodes(); } },
+        { "passphrase",  "/passphrase",               "Change the server passphrase",               [&](const QStringList& args) { changePassphrase(args); } },
         { "status",      "/status",                   "Uptime, connections and workers",            [&](const QStringList&)      { showStatus(); } },
         { "clients",     "/clients",                  "List connected clients",                     [&](const QStringList&)      { listClients(); } },
         { "users",       "/users [filter]",           "List registered accounts",                   [&](const QStringList& args) { listUsers(args); } },
@@ -98,6 +105,12 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         torndown_ = true;
         return;
     }
+
+    using synapsys::services::serverkey::kMaxPassphraseBytes;
+    typed_             = std::make_unique<utils::SecretBuffer>(kMaxPassphraseBytes);
+    currentPassphrase_ = std::make_unique<utils::SecretBuffer>(kMaxPassphraseBytes);
+    nextPassphrase_    = std::make_unique<utils::SecretBuffer>(kMaxPassphraseBytes);
+    lockAfterMinutes_  = std::clamp(dotenv::config.get<int>("CONSOLE_LOCK_MINUTES", 15), 1, 24 * 60);
 
     initCurses();
 
@@ -185,6 +198,16 @@ void ConsoleController::destroyWindows() {
 
 void ConsoleController::redraw() {
     std::lock_guard<std::mutex> lock(cursesMutex_);
+    if (mode_.load() == Mode::Locked) {
+        // Only the lock screen, at the new size: nothing behind it is drawn.
+        if (lockWin_) delwin(lockWin_);
+        lockWin_ = newwin(0, 0, 0, 0);
+        keypad(lockWin_, TRUE);
+        nodelay(lockWin_, TRUE);
+        drawLockScreen();
+        doupdate();
+        return;
+    }
     destroyWindows();
     createWindows();
     redrawLogPane();
@@ -283,6 +306,21 @@ void ConsoleController::redrawInputPane() {
 
     mvwprintw(inputWin_, 0, 2, " INPUT ");
 
+    // A /passphrase step: its question and a dot per character, never the characters.
+    if (mode_.load() == Mode::ChangingPassphrase) {
+        static const char* const questions[] = { "Current passphrase: ", "New passphrase: ", "Again: " };
+        const char* question = questions[std::clamp(passphraseStep_.load(), 0, 2)];
+        if (has_colors()) wattron(inputWin_, COLOR_PAIR(3) | A_BOLD);
+        mvwprintw(inputWin_, 1, 2, "%s", question);
+        if (has_colors()) wattroff(inputWin_, COLOR_PAIR(3) | A_BOLD);
+        const int start = 2 + static_cast<int>(std::strlen(question));
+        const int dots = std::min(static_cast<int>(typedDots_.load()), std::max(0, cols - start - 2));
+        for (int i = 0; i < dots; ++i) mvwaddch(inputWin_, 1, start + i, '*');
+        wmove(inputWin_, 1, start + dots);
+        wnoutrefresh(inputWin_);
+        return;
+    }
+
     if (has_colors()) wattron(inputWin_, COLOR_PAIR(3) | A_BOLD);
     mvwprintw(inputWin_, 1, 2, "> ");
     if (has_colors()) wattroff(inputWin_, COLOR_PAIR(3) | A_BOLD);
@@ -307,11 +345,16 @@ void ConsoleController::redrawInputPane() {
 
 void ConsoleController::inputLoop() {
     while (running_.load()) {
-        int ch = wgetch(inputWin_);
+        int ch = wgetch(mode_.load() == Mode::Locked ? lockWin_ : inputWin_);
         if (ch == ERR) {
             // Nothing typed this tick (nodelay mode), sleep briefly and
             // re-check running_ so shutdown doesn't have to wait on a key.
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+            // Left alone too long, it locks, a /passphrase half done included.
+            if (mode_.load() != Mode::Locked
+                && std::chrono::steady_clock::now() - lastInput_ >= std::chrono::minutes(lockAfterMinutes_))
+                lock();
             continue;
         }
         processKey(ch);
@@ -319,6 +362,14 @@ void ConsoleController::inputLoop() {
 }
 
 void ConsoleController::processKey(int ch) {
+    lastInput_ = std::chrono::steady_clock::now();
+
+    // A passphrase being typed never reaches the command line, its history or the log.
+    if (mode_.load() != Mode::Normal) {
+        processSecretKey(ch);
+        return;
+    }
+
     if (ch == KEY_RESIZE) {
         redraw();
         return;
@@ -441,6 +492,225 @@ void ConsoleController::processKey(int ch) {
         redrawInputPane();
         doupdate();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Lock and passphrase
+// ---------------------------------------------------------------------------
+
+void ConsoleController::lock() {
+    if (headless_ || torndown_) return;
+    if (mode_.load() == Mode::ChangingPassphrase) endPassphraseChange();
+    if (mode_.load() == Mode::Locked) return;
+
+    log("[INFO] Console locked");
+
+    std::lock_guard<std::mutex> guard(cursesMutex_);
+    typed_->clear();
+    typedDots_ = 0;
+    lockNote_.clear();
+    destroyWindows();
+    mode_ = Mode::Locked;
+
+    lockWin_ = newwin(0, 0, 0, 0);
+    keypad(lockWin_, TRUE);
+    nodelay(lockWin_, TRUE);
+    drawLockScreen();
+    doupdate();
+}
+
+void ConsoleController::drawLockScreen() {
+    if (!lockWin_) return;
+
+    int rows, cols;
+    getmaxyx(lockWin_, rows, cols);
+    werase(lockWin_);
+
+    const auto centered = [&](int row, const std::string& text, int pair) {
+        const std::string shown = utf8TruncateFront(text, static_cast<size_t>(std::max(0, cols - 2)));
+        const int col = std::max(0, (cols - static_cast<int>(shown.size())) / 2);
+        if (pair && has_colors()) wattron(lockWin_, COLOR_PAIR(pair));
+        mvwprintw(lockWin_, row, col, "%s", shown.c_str());
+        if (pair && has_colors()) wattroff(lockWin_, COLOR_PAIR(pair));
+    };
+
+    const int top = std::max(0, rows / 2 - 3);
+    centered(top, std::string("SynapSYS Server ") + SYNAPSYS_VERSION, 1);
+    centered(top + 1, "The console is locked. Type the server passphrase.", 0);
+
+    // The prompt and its dots as one line, the cursor after them.
+    const std::string label = "Passphrase: ";
+    const int dots = std::min(static_cast<int>(typedDots_.load()), std::max(0, cols - static_cast<int>(label.size()) - 4));
+    const int width = static_cast<int>(label.size()) + dots;
+    const int col = std::max(0, (cols - width) / 2);
+    if (has_colors()) wattron(lockWin_, COLOR_PAIR(3) | A_BOLD);
+    mvwprintw(lockWin_, top + 3, col, "%s", label.c_str());
+    if (has_colors()) wattroff(lockWin_, COLOR_PAIR(3) | A_BOLD);
+    for (int i = 0; i < dots; ++i) mvwaddch(lockWin_, top + 3, col + static_cast<int>(label.size()) + i, '*');
+
+    if (!lockNote_.empty()) centered(top + 5, lockNote_, 4);
+    centered(std::min(rows - 1, top + 7), "The server keeps running while the console is locked.", 0);
+
+    wmove(lockWin_, top + 3, col + width);
+    wnoutrefresh(lockWin_);
+}
+
+void ConsoleController::processSecretKey(int ch) {
+    const bool locked = mode_.load() == Mode::Locked;
+
+    if (ch == KEY_RESIZE) { redraw(); return; }
+
+    if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
+        if (locked) submitUnlock(); else submitPassphraseStep();
+        return;
+    }
+
+    // Esc leaves /passphrase; at the lock there is nowhere to leave to.
+    if (ch == 27) {
+        if (!locked) {
+            endPassphraseChange();
+            log("[INFO] Passphrase not changed");
+        }
+        return;
+    }
+
+    if (ch == KEY_BACKSPACE || ch == 127 || ch == '\b') typed_->popCharacter();
+    else if (ch == 21) typed_->clear();                                 // Ctrl+U
+    else if ((ch >= 32 && ch < 127) || (ch >= 128 && ch < 256)) typed_->push(static_cast<unsigned char>(ch));
+    else return;
+
+    typedDots_ = typed_->characters();
+    std::lock_guard<std::mutex> guard(cursesMutex_);
+    if (locked) drawLockScreen(); else redrawInputPane();
+    doupdate();
+}
+
+void ConsoleController::submitUnlock() {
+    {
+        std::lock_guard<std::mutex> guard(cursesMutex_);
+        lockNote_ = "Checking...";
+        drawLockScreen();
+        doupdate();
+    }
+
+    // The same check the server ran at start: the passphrase has to open the key file.
+    namespace serverkey = synapsys::services::serverkey;
+    utils::SecretBuffer key(serverkey::kKeyBytes);
+    const serverkey::Result result = serverkey::unlock(serverkey::path(), *typed_, key);
+    key.clear();
+    typed_->clear();
+    typedDots_ = 0;
+
+    if (result != serverkey::Result::Ok) {
+        // A second more for every wrong one, up to five, on top of the hash itself.
+        lockFailures_ = std::min(lockFailures_ + 1, 5);
+        std::this_thread::sleep_for(std::chrono::seconds(lockFailures_));
+
+        std::lock_guard<std::mutex> guard(cursesMutex_);
+        lockNote_ = result == serverkey::Result::WrongPassphrase
+                        ? "Wrong passphrase."
+                        : std::string("Cannot check: ") + serverkey::describe(result) + ".";
+        drawLockScreen();
+        doupdate();
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(cursesMutex_);
+        if (lockWin_) { delwin(lockWin_); lockWin_ = nullptr; }
+        lockNote_.clear();
+        lockFailures_ = 0;
+        mode_ = Mode::Normal;
+        clear();
+        refresh();
+    }
+    lastInput_ = std::chrono::steady_clock::now();
+    redraw();
+    log("[INFO] Console unlocked");
+}
+
+void ConsoleController::changePassphrase(const QStringList& args) {
+    if (headless_) return;
+    if (!args.isEmpty()) {
+        // Never as an argument: the command line is shown and kept in the history.
+        log("[ERR] Type /passphrase alone; it asks for each passphrase without showing it");
+        return;
+    }
+
+    typed_->clear();
+    currentPassphrase_->clear();
+    nextPassphrase_->clear();
+    typedDots_ = 0;
+    passphraseStep_ = 0;
+    mode_ = Mode::ChangingPassphrase;
+    log("[INFO] Changing the server passphrase. Esc to stop.");
+}
+
+void ConsoleController::submitPassphraseStep() {
+    namespace serverkey = synapsys::services::serverkey;
+    const int step = passphraseStep_.load();
+
+    if (step == 0) {
+        // Checked now, so a mistyped current one is said before the new one is asked.
+        currentPassphrase_->assign(*typed_);
+        utils::SecretBuffer key(serverkey::kKeyBytes);
+        const serverkey::Result result = serverkey::unlock(serverkey::path(), *currentPassphrase_, key);
+        key.clear();
+        if (result != serverkey::Result::Ok) {
+            endPassphraseChange();
+            log(std::string("[ERR] Passphrase not changed: ") + serverkey::describe(result));
+            return;
+        }
+        passphraseStep_ = 1;
+    } else if (step == 1) {
+        if (typed_->size() < serverkey::kMinPassphraseBytes) {
+            log("[ERR] At least " + std::to_string(serverkey::kMinPassphraseBytes) + " characters");
+        } else {
+            nextPassphrase_->assign(*typed_);
+            passphraseStep_ = 2;
+        }
+    } else {
+        if (!typed_->sameAs(*nextPassphrase_)) {
+            nextPassphrase_->clear();
+            passphraseStep_ = 1;
+            log("[ERR] The two do not match. Type the new passphrase again.");
+        } else {
+            const serverkey::Result result =
+                serverkey::rewrap(serverkey::path(), *currentPassphrase_, *nextPassphrase_);
+            endPassphraseChange();
+            log(result == serverkey::Result::Ok
+                    ? std::string("[INFO] Server passphrase changed; the data was not touched")
+                    : std::string("[ERR] Passphrase not changed: ") + serverkey::describe(result));
+            return;
+        }
+    }
+
+    typed_->clear();
+    typedDots_ = 0;
+    std::lock_guard<std::mutex> guard(cursesMutex_);
+    redrawInputPane();
+    doupdate();
+}
+
+void ConsoleController::endPassphraseChange() {
+    typed_->clear();
+    currentPassphrase_->clear();
+    nextPassphrase_->clear();
+    typedDots_ = 0;
+    passphraseStep_ = 0;
+    mode_ = Mode::Normal;
+    if (torndown_) return;
+    std::lock_guard<std::mutex> guard(cursesMutex_);
+    redrawInputPane();
+    doupdate();
+}
+
+void ConsoleController::showCodes() {
+    if (synapsys::services::apoptosis::armed())
+        log("[INFO] Apoptosis Codes: armed. SYNAPSYS_APOPTOSIS=off in the .env and a restart disarm them.");
+    else
+        log("[INFO] Apoptosis Codes: off. Every account has its code, but none does anything until "
+            "SYNAPSYS_APOPTOSIS=on is set in the .env and the server restarted.");
 }
 
 // ---------------------------------------------------------------------------

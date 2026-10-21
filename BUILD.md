@@ -228,19 +228,20 @@ chmod 600 .env
 $EDITOR .env
 ```
 
-`SERVER_IDENTITY_SEED_B64` and `DATA_KEY_B64` need real values before the
-server will start. `idKeygen` ships in the package for exactly this. Run it
-once, paste the printed lines into `.env`, then delete the binary (or leave
-it, it's harmless idle):
+`SERVER_IDENTITY_SEED_B64` needs a real value before the server will start.
+`idKeygen` ships in the package for exactly this. Run it once, paste the
+printed line into `.env`, then delete the binary (or leave it, it's harmless
+idle):
 
 ```bash
-./idKeygen   # paste the printed lines into .env
+./idKeygen   # paste the printed line into .env
 rm idKeygen  # optional, it has no further use after this
 ```
 
-A server that already has its identity only needs the data key:
-`./idKeygen --data-key` prints that line alone. Keep the data key wherever
-the database backups are kept; they cannot be read without it.
+The data key is not made here: the server makes it on its first start and
+keeps it in `server.key`, wrapped under the passphrase you choose then. Keep
+`server.key` wherever the database backups are kept, and the passphrase
+somewhere safe; the backups cannot be read without both.
 
 If you're building from source directly rather than from the packaged
 tarball, `idKeygen` is included by default (`BUILD_TOOLS` defaults to `ON`).
@@ -260,10 +261,13 @@ that's automatic as long as you run the binary from inside it:
 `invite_codes.json` is a runtime-generated *state* file, and it'll be
 created right there next to `.env` the first time the server needs it.
 
-If you want this running as a long-lived service (survives reboots,
-restarts on crash), that's on you to wire up with whatever your host
-already uses: systemd, runit, supervisord, tmux, a container entrypoint.
-Point it at this directory and run `SynapSYS-Server` from inside it.
+It asks for the server passphrase before it does anything else, at every
+start, so it never starts unattended: after a crash or a reboot it waits for
+someone to type it. The simplest way to keep it running is a terminal that
+stays open, such as tmux or screen, as the server's own user. Without a
+terminal it reads the passphrase as the first line of its standard input;
+feeding it from a file on the same machine works, but puts the passphrase
+next to the data it protects.
 
 Run it as a user of its own, never as root: it reads pictures and
 everything else that anyone sends it, and whatever goes wrong in that
@@ -273,7 +277,10 @@ that is itself the boundary. The directory should be that user's and
 writable by nobody else; the server refuses a `.env` that is not.
 
 An example systemd unit, with the directory in `/opt/synapsys` owned by a
-`synapsys` user (`useradd --system --home /opt/synapsys synapsys`):
+`synapsys` user (`useradd --system --home /opt/synapsys synapsys`). It runs
+the console on a virtual terminal of its own, where the passphrase is typed
+after each start (switch to it with Ctrl+Alt+F6, or `chvt 6`). Keep the login
+prompt off that terminal first, with `systemctl mask getty@tty6`:
 
 ```ini
 [Unit]
@@ -286,6 +293,11 @@ User=synapsys
 Group=synapsys
 WorkingDirectory=/opt/synapsys
 ExecStart=/opt/synapsys/SynapSYS-Server
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty6
+TTYReset=yes
+TTYVHangup=yes
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict

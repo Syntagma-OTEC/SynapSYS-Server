@@ -963,7 +963,7 @@ namespace synapsys::services {
         /**
          * @brief Opens a sealed column of the row @p query is on.
          *
-         * A value that does not open, with the wrong DATA_KEY_B64 or after
+         * A value that does not open, under the wrong server key or after
          * tampering, reads as empty: an account with no name is one nothing
          * can log into or be shown as, which is the safe way to fail.
          *

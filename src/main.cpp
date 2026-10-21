@@ -2,7 +2,7 @@
 #include "network/Server.h"
 #include "utils/dotenv.h"
 #include "utils/FileLogger.h"
-#include "services/FieldCipher.h"
+#include "services/ServerKeyStartup.h"
 
 #include <sodium.h>
 
@@ -173,10 +173,10 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Checked here rather than left to the database to throw, so a server
-    // started without the key says what to do instead of aborting.
+    // Before anything reads the databases or listens: the passphrase opens
+    // the key everything stored encrypted is under.
     try {
-        synapsys::services::FieldCipher::fromEnvironment();
+        if (!synapsys::services::serverkey::unlockAtStart()) return 1;
     } catch (const std::exception& e) {
         std::cerr << "FATAL: " << e.what() << "\n";
         return 1;

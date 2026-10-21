@@ -44,14 +44,9 @@ cmake --preset linux-release && cmake --build --preset linux-release
    ```bash
    ./idKeygen
    ```
-   It prints two lines for `.env`, and both are secret:
-   - `SERVER_IDENTITY_SEED_B64` proves your server's identity to clients.
-     Losing it means every client sees an identity-changed warning and has to
-     re-trust you.
-   - `DATA_KEY_B64` is what usernames, bios and statuses are encrypted under
-     in the database. Keep a copy with your database backups: without it a
-     backup cannot be read, and neither can the database if the key is lost.
-     Never replace it on a server that has accounts.
+   It prints `SERVER_IDENTITY_SEED_B64` for `.env`, which is secret: it
+   proves your server's identity to clients. Losing it means every client
+   sees an identity-changed warning and has to re-trust you.
 
 2. **Configure `.env`** — copy `env.example` and fill it in, and make it
    readable by the server's user only (`chmod 600 .env`). The server refuses
@@ -59,9 +54,12 @@ cmake --preset linux-release && cmake --build --preset linux-release
    controlled some other way, such as a container's secret mount, set
    `SYNAPSYS_ALLOW_SHARED_ENV=1` in the environment to start anyway.
 
-3. **Start the server.** The schema is created and migrated automatically. The
-   startup log prints your identity fingerprint — publish it so users can
-   verify it on first connect.
+3. **Start the server.** On its first start it asks you to choose a server
+   passphrase (twice, at least 12 characters), makes a random data key and
+   keeps it in `server.key`, wrapped under that passphrase. From then on it
+   asks for the passphrase at every start, before anything else happens. The
+   schema is created and migrated automatically. The startup log prints your
+   identity fingerprint — publish it so users can verify it on first connect.
 
 4. **Log in as the owner.** On a first start with no accounts, the server
    creates the account `admin`, gives it the Owner role and prints a one-time
@@ -116,7 +114,9 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MAX_EMOJI` / `MAX_ANIMATED_EMOJI` / `MAX_STICKERS` | `50` / `50` / `30` | How many still emoji, animated emoji and stickers the server may keep, `0` to `500` each. Defaults only, like the pin limit: changed in the app under Server Settings → Limits. Emoji are up to 128 × 128 and 256 KB, stickers up to 320 × 320 and 512 KB. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
-| `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames, bios and statuses at rest. Secret, and needed to read any backup. |
+| `SERVER_KEY_FILE` | `server.key` | The data key, wrapped under the server passphrase. Made on the first start; needed, with the passphrase, to read the database or any backup of it. |
+| `SYNAPSYS_APOPTOSIS` | `off` | `on` arms the Apoptosis Codes. Read once at start: changing it takes a restart. Clients are told before anyone registers. |
+| `CONSOLE_LOCK_MINUTES` | `15` | The console locks itself after this many minutes without a key, `1` to `1440`; the passphrase unlocks it. |
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
 | `MOTD` | `Welcome!` | Shown under the server's name after login |
@@ -198,16 +198,30 @@ convenience.
 **Schema migrations** run at startup, in order, recorded in `schema_version`;
 the first is the whole schema. Migrations are not atomic — MariaDB commits DDL
 implicitly — so if one fails the server refuses to start rather than serve a
-half-migrated schema. Back up before upgrading.
+half-migrated schema. Back up before upgrading. A database older than the
+baseline (version 27) is refused: start a server from before that baseline on
+it once to bring it up to date.
 
 A database older than the
 baseline (version 27) is refused: start a server from before that baseline on
 it once to bring it up to date.
 
-**The data key.** Usernames, bios, statuses and recovery salts are encrypted
-under `DATA_KEY_B64`, and the server will not start without it. `./idKeygen
---data-key` prints a new one without touching the identity. Back it up with
-the database: without it the database cannot be read.
+**The server key and passphrase.** Usernames, bios, statuses and recovery
+salts are encrypted under a data key that exists on disk only in
+`server.key`, wrapped under the server passphrase (Argon2id and
+XChaCha20-Poly1305). The passphrase is typed at the console at every start
+and never stored, so the server cannot start unattended: after a crash or a
+reboot it waits for it. Without a terminal it reads the passphrase as the
+first line of its standard input. Back `server.key` up with the database and
+keep the passphrase somewhere safe: without both, the database cannot be
+read. `/passphrase` at the console changes it without touching the data;
+`/lock` locks the console, which also locks itself after
+`CONSOLE_LOCK_MINUTES`.
+
+A server from before this keeps `DATA_KEY_B64` in its `.env`. On its first
+start after the update it asks for a new passphrase, moves that key into
+`server.key` and takes the line out of the `.env`. Delete any other copies of
+the old `.env`, which still hold the key.
 
 **Deleting accounts.** An account holder can delete their own account from
 Settings → Profile & Settings → Security, choosing whether their channel

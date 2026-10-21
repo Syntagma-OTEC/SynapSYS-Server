@@ -508,12 +508,15 @@ and the time, which no client is ever sent. If the operator has turned on hard d
 marker either.
 
 **Usernames, display names, bios, statuses and recovery salts are encrypted in the database**, with
-XChaCha20-Poly1305 under a key from the server's `.env` (`DATA_KEY_B64`), each
+XChaCha20-Poly1305 under the server's data key, each
 value bound to its own column and row so it cannot be moved to another
-account. Finding an account by name at login goes through a keyed hash of the
+account. The data key is on disk only in the server's key file, wrapped under
+a passphrase the operator types at every start (Argon2id), and never stored.
+Finding an account by name at login goes through a keyed hash of the
 lower-cased name, which reveals nothing without the key. This protects the
-database whenever it travels without the `.env`: a dump, a backup, a database
-host run apart from the server. It does not hide anything from the server
+database whenever it travels without the key file and its passphrase: a dump,
+a backup, a database host run apart from the server, a copy of the server's
+disk. It does not hide anything from the server
 itself, which holds the key and has to read names to show them, nor from the
 operator.
 

@@ -11,6 +11,8 @@
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
 #include "src/controller/reflexes/ReflexEngine.h"
+#include "src/services/ApoptosisSwitch.h"
+#include "src/services/FieldCipher.h"
 
 #include <sodium.h>
 #include <sys/resource.h>
@@ -18,6 +20,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 synapsys::controller::ConsoleController* synapsys::controller::g_console = nullptr;
@@ -39,6 +42,15 @@ Server::~Server() {
 }
 
 int Server::run(QCoreApplication& app) {
+    // Read once: arming or disarming the codes takes a restart, never a client.
+    const std::string apoptosisSetting = dotenv::config.get<std::string>("SYNAPSYS_APOPTOSIS", "");
+    const std::optional<bool> apoptosisArmed = synapsys::services::apoptosis::parse(apoptosisSetting);
+    if (!apoptosisArmed) {
+        std::cerr << "FATAL: SYNAPSYS_APOPTOSIS must be on or off (got " << apoptosisSetting << ")\n";
+        return -1;
+    }
+    synapsys::services::apoptosis::setArmed(*apoptosisArmed);
+
     // Connections, not members: room for about 500 members on two devices each.
     maxClients_ = dotenv::config.get<int>("MAX_CLIENTS", 1000);
     if (maxClients_ <= 0) {
@@ -121,7 +133,7 @@ int Server::run(QCoreApplication& app) {
     // read can carry off. Forgotten rather than only erased, because the
     // databases constructed later reload the .env.
     dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
-    dotenv::config.forget("DATA_KEY_B64");
+    synapsys::services::FieldCipher::forgetDataKey();
 
     std::cout << "[INFO] Server identity fingerprint: "
               << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
@@ -342,6 +354,10 @@ int Server::run(QCoreApplication& app) {
         synapsys::controller::g_console->log(prefix + msg.toStdString());
     });
 
+    // In the log pane, where the operator looks: printed before it existed,
+    // they would have scrolled away with the passphrase prompt.
+    console.log("[INFO] Server key unlocked");
+    console.log(std::string("[INFO] Apoptosis Codes: ") + (synapsys::services::apoptosis::armed() ? "armed" : "off"));
     console.log("[INFO] Server listening on port " + std::to_string(port_));
 
     // To the screen only. A one-time password has no business in a log file.

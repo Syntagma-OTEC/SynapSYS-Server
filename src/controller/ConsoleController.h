@@ -28,6 +28,9 @@
 #include <QThreadPool>
 
 #include "../network/SecureProtocol.h"
+#include "../utils/SecretBuffer.h"
+
+#include <memory>
 
 using synapsys::model::ServerContext;
 using synapsys::model::ServerState;
@@ -194,6 +197,43 @@ namespace synapsys::controller {
 
         /** @brief True once the windows are gone, or if there never were any. */
         bool              torndown_{false};
+
+        /**
+         * @brief Where keys go: the command line, the lock screen, or the
+         *        steps of /passphrase.
+         *
+         * Changed by the input thread only; read by every thread that draws.
+         */
+        enum class Mode { Normal, Locked, ChangingPassphrase };
+        std::atomic<Mode> mode_{Mode::Normal};
+
+        /** @brief The whole screen while locked; the three panes are gone meanwhile. */
+        WINDOW* lockWin_ = nullptr;
+
+        /** @brief A passphrase as it is typed, at the lock or a /passphrase step. Input thread only. */
+        std::unique_ptr<utils::SecretBuffer> typed_;
+
+        /** @brief The steps of /passphrase: the current one, then the new one until it is typed again. */
+        std::unique_ptr<utils::SecretBuffer> currentPassphrase_;
+        std::unique_ptr<utils::SecretBuffer> nextPassphrase_;
+
+        /** @brief Characters typed so far, for the dots another thread may draw. */
+        std::atomic<std::size_t> typedDots_{0};
+
+        /** @brief Which /passphrase step is asked: 0 the current one, 1 the new one, 2 the new one again. */
+        std::atomic<int> passphraseStep_{0};
+
+        /** @brief A line under the lock screen's prompt, such as a wrong passphrase. Under cursesMutex_. */
+        std::string lockNote_;
+
+        /** @brief The last key, for locking after a while without one. Input thread only. */
+        std::chrono::steady_clock::time_point lastInput_ = std::chrono::steady_clock::now();
+
+        /** @brief Wrong passphrases at the lock since it last opened; each waits a little longer. */
+        int lockFailures_ = 0;
+
+        /** @brief Minutes without a key before the console locks: CONSOLE_LOCK_MINUTES, 15 by default. */
+        int lockAfterMinutes_ = 15;
 
         /** @brief Starts ncurses, creates the panes and draws them. */
         void initCurses();
@@ -385,6 +425,30 @@ namespace synapsys::controller {
 
         /** @brief Prints the category and channel tree. Backs /channels. */
         void listChannels();
+
+        /** @brief Hides everything behind the lock screen until the passphrase is typed. Backs /lock. */
+        void lock();
+
+        /** @brief Draws the lock screen into lockWin_. Requires cursesMutex_. */
+        void drawLockScreen();
+
+        /** @brief A key while locked or inside /passphrase: it goes into typed_, never the command line. */
+        void processSecretKey(int ch);
+
+        /** @brief Checks what was typed at the lock against the key file. */
+        void submitUnlock();
+
+        /** @brief Takes what was typed at the current /passphrase step. */
+        void submitPassphraseStep();
+
+        /** @brief Leaves /passphrase, zeroing everything typed for it. */
+        void endPassphraseChange();
+
+        /** @brief Starts the steps of /passphrase. */
+        void changePassphrase(const QStringList& args);
+
+        /** @brief Says whether Apoptosis Codes are armed. Backs /codes. */
+        void showCodes();
 
         // The UTF-8 helpers below exist so that Cyrillic and German input is
         // never cut mid-codepoint by a backspace or by pane truncation.

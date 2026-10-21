@@ -4,6 +4,7 @@
 #include "../utils/AuthUtils.h"
 #include "../utils/SocketUtils.h"
 #include "handlers/HandlerSupport.h"
+#include "../services/ApoptosisSwitch.h"
 
 #include <QByteArray>
 #include <QJsonDocument>
@@ -179,6 +180,8 @@ bool ClientController::consumeHandshake() {
         {"signature",   QString::fromLatin1(signature.toBase64())},
         {"serverName",  context.services.identity.serverName()},
         {"icon",        context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString()},
+        // Shown before anyone registers, so members know what the owner can do.
+        {"apoptosis",   QJsonObject{ {"armed", synapsys::services::apoptosis::armed()} }},
     };
 
     QJsonObject ack;
