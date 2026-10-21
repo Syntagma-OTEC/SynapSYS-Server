@@ -36,7 +36,7 @@ namespace synapsys::services {
      * one column more, which the baseline drops; one recorded lower than that
      * is refused. See UserDatabase::runMigrations().
      */
-    inline constexpr int kBaselineVersion = 27;
+    inline constexpr int kBaselineVersion = 1;
 
     /**
      * @brief Every migration, ascending by version, the baseline first.

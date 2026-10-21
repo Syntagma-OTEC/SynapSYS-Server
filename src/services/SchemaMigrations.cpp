@@ -423,7 +423,7 @@ namespace synapsys::services {
             // makes a re-run after a partial failure safe.
             //
             // {
-            //     28,
+            //     2,
             //     "short description",
             //     {
             //         R"SQL(
