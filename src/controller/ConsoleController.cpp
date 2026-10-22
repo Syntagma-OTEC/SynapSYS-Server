@@ -7,6 +7,7 @@
 #include "../utils/FileLogger.h"
 #include "../utils/dotenv.h"
 #include "../services/ApoptosisSwitch.h"
+#include "../services/SecondApoptosis.h"
 #include "../services/ServerKey.h"
 #include <unordered_set>
 #include <unistd.h>
@@ -73,6 +74,8 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         { "lock",        "/lock",                     "Lock the console until the passphrase is typed", [&](const QStringList&)  { lock(); } },
         { "codes",       "/codes",                    "Whether Apoptosis Codes are armed",          [&](const QStringList&)      { showCodes(); } },
         { "passphrase",  "/passphrase",               "Change the server passphrase",               [&](const QStringList& args) { changePassphrase(args); } },
+        { "second-apoptosis", "/second-apoptosis",    "Set the code that destroys the server key",  [&](const QStringList& args) { setSecondApoptosis(args); } },
+        { "erase-server", "/erase-server",            "Destroy the server key and shut down for good", [&](const QStringList& args) { eraseServer(args); } },
         { "status",      "/status",                   "Uptime, connections and workers",            [&](const QStringList&)      { showStatus(); } },
         { "clients",     "/clients",                  "List connected clients",                     [&](const QStringList&)      { listClients(); } },
         { "users",       "/users [filter]",           "List registered accounts",                   [&](const QStringList& args) { listUsers(args); } },
@@ -306,15 +309,34 @@ void ConsoleController::redrawInputPane() {
 
     mvwprintw(inputWin_, 0, 2, " INPUT ");
 
-    // A /passphrase step: its question and a dot per character, never the characters.
-    if (mode_.load() == Mode::ChangingPassphrase) {
-        static const char* const questions[] = { "Current passphrase: ", "New passphrase: ", "Again: " };
-        const char* question = questions[std::clamp(passphraseStep_.load(), 0, 2)];
+    // A step of /passphrase, /second-apoptosis or /erase-server: its question
+    // and a dot per character, never the characters.
+    if (const char* question = stepQuestion()) {
+        const bool erasing = mode_.load() == Mode::ErasingServer;
+        const int step = passphraseStep_.load();
+
         if (has_colors()) wattron(inputWin_, COLOR_PAIR(3) | A_BOLD);
         mvwprintw(inputWin_, 1, 2, "%s", question);
         if (has_colors()) wattroff(inputWin_, COLOR_PAIR(3) | A_BOLD);
         const int start = 2 + static_cast<int>(std::strlen(question));
-        const int dots = std::min(static_cast<int>(typedDots_.load()), std::max(0, cols - start - 2));
+        const int room = std::max(0, cols - start - 2);
+
+        // The message is no secret: it goes to every member as typed.
+        if (erasing && step == 2) {
+            const std::string shown = utf8TruncateBack(eraseMessage_, static_cast<size_t>(room));
+            mvwprintw(inputWin_, 1, start, "%s", shown.c_str());
+            wmove(inputWin_, 1, start + static_cast<int>(shown.size()));
+            wnoutrefresh(inputWin_);
+            return;
+        }
+
+        if (erasing && step == 3) {
+            wnoutrefresh(inputWin_);
+            drawEraseDialog();
+            return;
+        }
+
+        const int dots = std::min(static_cast<int>(typedDots_.load()), room);
         for (int i = 0; i < dots; ++i) mvwaddch(inputWin_, 1, start + i, '*');
         wmove(inputWin_, 1, start + dots);
         wnoutrefresh(inputWin_);
@@ -363,6 +385,12 @@ void ConsoleController::inputLoop() {
 
 void ConsoleController::processKey(int ch) {
     lastInput_ = std::chrono::steady_clock::now();
+
+    // /erase-server's message and dialog take plain text, shown as typed.
+    if (mode_.load() == Mode::ErasingServer && passphraseStep_.load() >= 2) {
+        processEraseKey(ch);
+        return;
+    }
 
     // A passphrase being typed never reaches the command line, its history or the log.
     if (mode_.load() != Mode::Normal) {
@@ -500,8 +528,8 @@ void ConsoleController::processKey(int ch) {
 
 void ConsoleController::lock() {
     if (headless_ || torndown_) return;
-    if (mode_.load() == Mode::ChangingPassphrase) endPassphraseChange();
     if (mode_.load() == Mode::Locked) return;
+    if (mode_.load() != Mode::Normal) endSteps();
 
     log("[INFO] Console locked");
 
@@ -561,15 +589,24 @@ void ConsoleController::processSecretKey(int ch) {
     if (ch == KEY_RESIZE) { redraw(); return; }
 
     if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
-        if (locked) submitUnlock(); else submitPassphraseStep();
+        switch (mode_.load()) {
+            case Mode::Locked:             submitUnlock(); break;
+            case Mode::ChangingPassphrase: submitPassphraseStep(); break;
+            case Mode::SettingCode:        submitCodeStep(); break;
+            case Mode::ErasingServer:      submitEraseSecretStep(); break;
+            case Mode::Normal:             break;
+        }
         return;
     }
 
-    // Esc leaves /passphrase; at the lock there is nowhere to leave to.
+    // Esc leaves the steps; at the lock there is nowhere to leave to.
     if (ch == 27) {
         if (!locked) {
-            endPassphraseChange();
-            log("[INFO] Passphrase not changed");
+            const Mode left = mode_.load();
+            endSteps();
+            log(left == Mode::ChangingPassphrase ? "[INFO] Passphrase not changed"
+                : left == Mode::SettingCode      ? "[INFO] Second Apoptosis not changed"
+                                                 : "[INFO] Server not erased");
         }
         return;
     }
@@ -593,13 +630,25 @@ void ConsoleController::submitUnlock() {
         doupdate();
     }
 
-    // The same check the server ran at start: the passphrase has to open the key file.
+    // The same check the server ran at start: the passphrase has to open the
+    // key file. While Second Apoptosis is armed, the code is checked as well,
+    // every time, so neither answer comes back sooner than the other.
     namespace serverkey = synapsys::services::serverkey;
+    namespace secondapoptosis = synapsys::services::secondapoptosis;
+    const bool codeArmed = synapsys::services::apoptosis::armed() && secondapoptosis::isSet();
+
     utils::SecretBuffer key(serverkey::kKeyBytes);
     const serverkey::Result result = serverkey::unlock(serverkey::path(), *typed_, key);
+    const bool fired = codeArmed && secondapoptosis::matches(*typed_);
     key.clear();
     typed_->clear();
     typedDots_ = 0;
+
+    // Second Apoptosis at the lock: no question asked, nothing said.
+    if (fired) {
+        fireSecondApoptosis({});
+        return;
+    }
 
     if (result != serverkey::Result::Ok) {
         // A second more for every wrong one, up to five, on top of the hash itself.
@@ -657,7 +706,7 @@ void ConsoleController::submitPassphraseStep() {
         const serverkey::Result result = serverkey::unlock(serverkey::path(), *currentPassphrase_, key);
         key.clear();
         if (result != serverkey::Result::Ok) {
-            endPassphraseChange();
+            endSteps();
             log(std::string("[ERR] Passphrase not changed: ") + serverkey::describe(result));
             return;
         }
@@ -677,7 +726,7 @@ void ConsoleController::submitPassphraseStep() {
         } else {
             const serverkey::Result result =
                 serverkey::rewrap(serverkey::path(), *currentPassphrase_, *nextPassphrase_);
-            endPassphraseChange();
+            endSteps();
             log(result == serverkey::Result::Ok
                     ? std::string("[INFO] Server passphrase changed; the data was not touched")
                     : std::string("[ERR] Passphrase not changed: ") + serverkey::describe(result));
@@ -692,15 +741,26 @@ void ConsoleController::submitPassphraseStep() {
     doupdate();
 }
 
-void ConsoleController::endPassphraseChange() {
+void ConsoleController::endSteps() {
     typed_->clear();
     currentPassphrase_->clear();
     nextPassphrase_->clear();
     typedDots_ = 0;
     passphraseStep_ = 0;
+    const bool hadDialog = mode_.load() == Mode::ErasingServer;
     mode_ = Mode::Normal;
     if (torndown_) return;
     std::lock_guard<std::mutex> guard(cursesMutex_);
+    eraseMessage_.clear();
+    eraseName_.clear();
+    eraseFocus_ = 0;
+
+    // The dialog sat over the panes: they are drawn again whole.
+    if (hadDialog) {
+        clearok(curscr, TRUE);
+        redrawLogPane();
+        redrawCmdListPane();
+    }
     redrawInputPane();
     doupdate();
 }
@@ -711,6 +771,309 @@ void ConsoleController::showCodes() {
     else
         log("[INFO] Apoptosis Codes: off. Every account has its code, but none does anything until "
             "SYNAPSYS_APOPTOSIS=on is set in the .env and the server restarted.");
+
+    if (!synapsys::services::secondapoptosis::isSet())
+        log("[INFO] Second Apoptosis: not set. /second-apoptosis sets it.");
+    else if (synapsys::services::apoptosis::armed())
+        log("[INFO] Second Apoptosis: set and armed.");
+    else
+        log("[INFO] Second Apoptosis: set, but off with the codes.");
+}
+
+const char* ConsoleController::stepQuestion() const {
+    const int step = std::clamp(passphraseStep_.load(), 0, 3);
+    switch (mode_.load()) {
+        case Mode::ChangingPassphrase: {
+            static const char* const questions[] = { "Current passphrase: ", "New passphrase: ", "Again: ", "Again: " };
+            return questions[step];
+        }
+        case Mode::SettingCode: {
+            static const char* const questions[] = { "Server passphrase: ", "New Second Apoptosis code: ", "Again: ", "Again: " };
+            return questions[step];
+        }
+        case Mode::ErasingServer: {
+            static const char* const questions[] = { "Server passphrase: ", "Second Apoptosis code: ",
+                                                     "Message to members (Enter for none): ", "Confirm in the dialog. " };
+            return questions[step];
+        }
+        case Mode::Normal:
+        case Mode::Locked:
+            break;
+    }
+    return nullptr;
+}
+
+void ConsoleController::setSecondApoptosis(const QStringList& args) {
+    if (headless_) {
+        log("[ERR] /second-apoptosis needs the console's own screen");
+        return;
+    }
+    if (!args.isEmpty()) {
+        // Never as an argument: the command line is shown and kept in the history.
+        log("[ERR] Type /second-apoptosis alone; it asks for each step without showing what is typed");
+        return;
+    }
+
+    typed_->clear();
+    currentPassphrase_->clear();
+    nextPassphrase_->clear();
+    typedDots_ = 0;
+    passphraseStep_ = 0;
+    mode_ = Mode::SettingCode;
+    log("[INFO] Setting Second Apoptosis. Esc to stop.");
+}
+
+void ConsoleController::submitCodeStep() {
+    namespace serverkey = synapsys::services::serverkey;
+    namespace secondapoptosis = synapsys::services::secondapoptosis;
+    const int step = passphraseStep_.load();
+
+    if (step == 0) {
+        currentPassphrase_->assign(*typed_);
+        utils::SecretBuffer key(serverkey::kKeyBytes);
+        const serverkey::Result result = serverkey::unlock(serverkey::path(), *currentPassphrase_, key);
+        key.clear();
+        if (result != serverkey::Result::Ok) {
+            endSteps();
+            log(std::string("[ERR] Second Apoptosis not changed: ") + serverkey::describe(result));
+            return;
+        }
+        passphraseStep_ = 1;
+    } else if (step == 1) {
+        // The passphrase itself would destroy the key at the lock instead of opening it.
+        if (typed_->size() < secondapoptosis::kMinCodeBytes) {
+            log("[ERR] At least " + std::to_string(secondapoptosis::kMinCodeBytes) + " characters");
+        } else if (typed_->sameAs(*currentPassphrase_)) {
+            log("[ERR] It must differ from the server passphrase");
+        } else {
+            nextPassphrase_->assign(*typed_);
+            passphraseStep_ = 2;
+        }
+    } else {
+        if (!typed_->sameAs(*nextPassphrase_)) {
+            nextPassphrase_->clear();
+            passphraseStep_ = 1;
+            log("[ERR] The two do not match. Type the new code again.");
+        } else {
+            const bool stored = secondapoptosis::set(*nextPassphrase_);
+            endSteps();
+            if (!stored)
+                log("[ERR] Second Apoptosis not changed: " + secondapoptosis::path() + " could not be written");
+            else if (synapsys::services::apoptosis::armed())
+                log("[INFO] Second Apoptosis set. Typed at the passphrase prompt, it destroys the server key.");
+            else
+                log("[INFO] Second Apoptosis set. It does nothing until SYNAPSYS_APOPTOSIS=on and a restart.");
+            return;
+        }
+    }
+
+    typed_->clear();
+    typedDots_ = 0;
+    std::lock_guard<std::mutex> guard(cursesMutex_);
+    redrawInputPane();
+    doupdate();
+}
+
+void ConsoleController::eraseServer(const QStringList& args) {
+    namespace secondapoptosis = synapsys::services::secondapoptosis;
+
+    if (headless_) {
+        log("[ERR] /erase-server needs the console's own screen");
+        return;
+    }
+    if (!args.isEmpty()) {
+        log("[ERR] Type /erase-server alone; it asks for each step");
+        return;
+    }
+    if (!synapsys::services::apoptosis::armed()) {
+        log("[ERR] Second Apoptosis is off: SYNAPSYS_APOPTOSIS=on in the .env and a restart arm it");
+        return;
+    }
+    if (!secondapoptosis::isSet()) {
+        log("[ERR] Second Apoptosis is not set. /second-apoptosis sets it.");
+        return;
+    }
+
+    typed_->clear();
+    typedDots_ = 0;
+    passphraseStep_ = 0;
+    {
+        std::lock_guard<std::mutex> guard(cursesMutex_);
+        eraseMessage_.clear();
+        eraseName_.clear();
+        eraseFocus_ = 0;
+    }
+    mode_ = Mode::ErasingServer;
+    log("[INFO] Erasing the server: the passphrase, the Second Apoptosis code, then the server's name. Esc to stop.");
+}
+
+void ConsoleController::submitEraseSecretStep() {
+    namespace serverkey = synapsys::services::serverkey;
+    namespace secondapoptosis = synapsys::services::secondapoptosis;
+    const int step = passphraseStep_.load();
+
+    if (step == 0) {
+        utils::SecretBuffer key(serverkey::kKeyBytes);
+        const serverkey::Result result = serverkey::unlock(serverkey::path(), *typed_, key);
+        key.clear();
+        if (result != serverkey::Result::Ok) {
+            endSteps();
+            log(std::string("[ERR] Server not erased: ") + serverkey::describe(result));
+            return;
+        }
+        passphraseStep_ = 1;
+    } else if (step == 1) {
+        if (!secondapoptosis::matches(*typed_)) {
+            endSteps();
+            log("[ERR] Server not erased: that is not the Second Apoptosis code");
+            return;
+        }
+        passphraseStep_ = 2;
+    }
+
+    typed_->clear();
+    typedDots_ = 0;
+    std::lock_guard<std::mutex> guard(cursesMutex_);
+    redrawInputPane();
+    doupdate();
+}
+
+void ConsoleController::processEraseKey(int ch) {
+    if (ch == KEY_RESIZE) { redraw(); return; }
+
+    if (ch == 27) {
+        endSteps();
+        log("[INFO] Server not erased");
+        return;
+    }
+
+    const bool enter = ch == '\n' || ch == '\r' || ch == KEY_ENTER;
+    const QString serverName = ctx_.services.identity.serverName();
+
+    std::unique_lock<std::mutex> guard(cursesMutex_);
+
+    if (passphraseStep_.load() == 2) {
+        constexpr std::size_t kMaxMessageBytes = 500;
+        if (enter) {
+            passphraseStep_ = 3;
+            eraseFocus_ = 0;
+        } else if (ch == KEY_BACKSPACE || ch == 127 || ch == '\b') {
+            utf8PopBack(eraseMessage_);
+        } else if (ch == 21) {
+            eraseMessage_.clear();
+        } else if (((ch >= 32 && ch < 127) || (ch >= 128 && ch < 256)) && eraseMessage_.size() < kMaxMessageBytes) {
+            eraseMessage_.push_back(static_cast<char>(ch));
+        }
+        redrawInputPane();
+        doupdate();
+        return;
+    }
+
+    // The dialog. OK does anything only once the name is typed exactly.
+    constexpr std::size_t kMaxNameBytes = 200;
+    const bool nameMatches = QString::fromStdString(eraseName_) == serverName;
+
+    if (ch == '\t' || ch == KEY_DOWN || ch == KEY_RIGHT) {
+        eraseFocus_ = (eraseFocus_ + 1) % 3;
+    } else if (ch == KEY_BTAB || ch == KEY_UP || ch == KEY_LEFT) {
+        eraseFocus_ = (eraseFocus_ + 2) % 3;
+    } else if (enter) {
+        if (eraseFocus_ == 2) {
+            guard.unlock();
+            endSteps();
+            log("[INFO] Server not erased");
+            return;
+        }
+        if (nameMatches) {
+            const QString message = QString::fromStdString(eraseMessage_).trimmed();
+            guard.unlock();
+            fireSecondApoptosis(message);
+            return;
+        }
+        eraseFocus_ = 0;
+    } else if (eraseFocus_ == 0) {
+        if (ch == KEY_BACKSPACE || ch == 127 || ch == '\b') utf8PopBack(eraseName_);
+        else if (ch == 21) eraseName_.clear();
+        else if (((ch >= 32 && ch < 127) || (ch >= 128 && ch < 256)) && eraseName_.size() < kMaxNameBytes)
+            eraseName_.push_back(static_cast<char>(ch));
+    }
+
+    redrawInputPane();
+    doupdate();
+}
+
+void ConsoleController::drawEraseDialog() {
+    int rows, cols;
+    getmaxyx(stdscr, rows, cols);
+
+    const std::string name = ctx_.services.identity.serverName().toStdString();
+    const int width = std::min(cols - 2, 72);
+    const int height = 13;
+    if (width < 30 || rows < height + 1) return;
+
+    WINDOW* dialog = newwin(height, width, std::max(0, (rows - 3 - height) / 2), (cols - width) / 2);
+    if (!dialog) return;
+    werase(dialog);
+
+    if (has_colors()) wattron(dialog, COLOR_PAIR(4));
+    box(dialog, 0, 0);
+    mvwprintw(dialog, 0, 2, " ERASE SERVER ");
+    if (has_colors()) wattroff(dialog, COLOR_PAIR(4));
+
+    const size_t inner = static_cast<size_t>(width - 4);
+    const auto line = [&](int row, const std::string& text) {
+        mvwprintw(dialog, row, 2, "%s", utf8TruncateFront(text, inner).c_str());
+    };
+    line(2, "The server key is destroyed. Everything stored on this");
+    line(3, "server becomes unreadable for good, for everyone, you too.");
+    line(4, "Every client is disconnected and the server stops.");
+    line(6, "Type the server's name to confirm: " + name);
+
+    // The field, framed in brackets, the end of what is typed kept in view.
+    const int fieldWidth = width - 6;
+    const std::string shown = utf8TruncateBack(eraseName_, static_cast<size_t>(std::max(0, fieldWidth)));
+    mvwprintw(dialog, 8, 2, "[");
+    if (eraseFocus_ == 0) wattron(dialog, A_UNDERLINE);
+    mvwprintw(dialog, 8, 3, "%-*s", fieldWidth, shown.c_str());
+    if (eraseFocus_ == 0) wattroff(dialog, A_UNDERLINE);
+    mvwprintw(dialog, 8, 3 + fieldWidth, "]");
+
+    // OK in red once the name matches, dim until then.
+    const bool nameMatches = QString::fromStdString(eraseName_) == QString::fromStdString(name);
+    const int buttons = 10;
+    const int okCol = width / 2 - buttons;
+    const int cancelCol = width / 2 + 2;
+    int okAttr = eraseFocus_ == 1 ? A_REVERSE : A_NORMAL;
+    if (nameMatches && has_colors()) okAttr |= COLOR_PAIR(4) | A_BOLD;
+    if (!nameMatches) okAttr |= A_DIM;
+    wattron(dialog, okAttr);
+    mvwprintw(dialog, 10, okCol, "[   OK   ]");
+    wattroff(dialog, okAttr);
+    if (eraseFocus_ == 2) wattron(dialog, A_REVERSE);
+    mvwprintw(dialog, 10, cancelCol, "[ Cancel ]");
+    if (eraseFocus_ == 2) wattroff(dialog, A_REVERSE);
+
+    mvwprintw(dialog, 11, 2, "%s", utf8TruncateFront("Tab moves, Enter chooses, Esc cancels.", inner).c_str());
+
+    if (eraseFocus_ == 0) wmove(dialog, 8, 3 + static_cast<int>(std::min<size_t>(shown.size(), fieldWidth)));
+    else wmove(dialog, 10, eraseFocus_ == 1 ? okCol + 1 : cancelCol + 1);
+
+    wnoutrefresh(dialog);
+    delwin(dialog);
+}
+
+void ConsoleController::fireSecondApoptosis(const QString& message) {
+    // The key first: from here on nothing stored can be read.
+    const bool keyGone = synapsys::services::secondapoptosis::fire();
+    const bool atTheLock = mode_.load() == Mode::Locked;
+
+    if (!atTheLock) {
+        endSteps();
+        log(keyGone ? "[INFO] Server key destroyed. The stored data can no longer be read."
+                    : "[ERR] The key file could not be removed: " + synapsys::services::serverkey::path());
+    }
+
+    poweroff(message);
 }
 
 // ---------------------------------------------------------------------------

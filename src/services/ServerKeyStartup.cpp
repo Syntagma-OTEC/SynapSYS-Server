@@ -1,5 +1,7 @@
 #include "ServerKeyStartup.h"
 #include "ServerKey.h"
+#include "ApoptosisSwitch.h"
+#include "SecondApoptosis.h"
 #include "FieldCipher.h"
 #include "ContentCipher.h"
 #include "../utils/PassphraseInput.h"
@@ -25,6 +27,9 @@ namespace {
 
     constexpr const char* kEnvFile = ".env";
     constexpr const char* kLegacyKey = "DATA_KEY_B64";
+
+    /** @brief The key file this start wrote, for discardIfCreatedThisStart(); empty when it opened one. */
+    std::string g_createdThisStart;
 
     // Colors only for a person at a terminal: cyan for who is speaking, green for the prompt.
     const char* cyan()  { return input::interactive() ? "\033[36m" : ""; }
@@ -165,6 +170,11 @@ namespace {
     bool openExisting(const std::string& file, SecretBuffer& key) {
         std::cout << "Data is encrypted. Type the server passphrase to start." << std::endl;
 
+        // Read here, before Server::run checks the setting: an invalid value
+        // arms nothing, and the server stops on it there anyway.
+        const bool codeArmed = apoptosis::parse(dotenv::config.get<std::string>("SYNAPSYS_APOPTOSIS", "")).value_or(false)
+                               && secondapoptosis::isSet();
+
         SecretBuffer passphrase(kMaxPassphraseBytes);
         const int tries = input::interactive() ? 3 : 1;
         for (int attempt = 1; attempt <= tries; ++attempt) {
@@ -172,8 +182,22 @@ namespace {
             const input::Read read = input::read(prompt.c_str(), passphrase);
             if (read != input::Read::Ok) { reportRead(read); return false; }
 
+            // Both checks every time while the code is armed, so neither answer
+            // comes back sooner than the other.
             const Result result = unlock(file, passphrase, key);
+            const bool fired = codeArmed && secondapoptosis::matches(passphrase);
             passphrase.clear();
+
+            // Second Apoptosis: the key file goes, and the start ends the way
+            // a last wrong passphrase ends it.
+            if (fired) {
+                key.clear();
+                secondapoptosis::fire();
+                std::cerr << "Wrong passphrase, or the key file was altered." << std::endl;
+                std::cerr << "FATAL: the key file did not open.\n";
+                return false;
+            }
+
             if (result == Result::Ok) return true;
             if (result != Result::WrongPassphrase) {
                 std::cerr << "FATAL: " << file << ": " << describe(result) << ".\n";
@@ -231,6 +255,7 @@ namespace {
 bool unlockAtStart() {
     const std::string file = path();
     if (!keyFileIsPrivate(file)) return false;
+    if (!secondapoptosis::fileIsPrivate()) return false;
 
     struct stat st{};
     const bool haveFile = ::lstat(file.c_str(), &st) == 0;
@@ -273,6 +298,9 @@ bool unlockAtStart() {
 
         if (!createNew(file, key)) return false;
 
+        // Only a key made just now: one moved from the .env is the real one.
+        if (!moved) g_createdThisStart = file;
+
         std::cout << "[INFO] Server key written to " << file << std::endl;
     }
 
@@ -292,6 +320,14 @@ bool unlockAtStart() {
     content::install(key.data());
     key.clear();
     return true;
+}
+
+void discardIfCreatedThisStart() {
+    if (g_createdThisStart.empty()) return;
+
+    // It wraps a key nothing was sealed with: removing it loses nothing.
+    ::unlink(g_createdThisStart.c_str());
+    g_createdThisStart.clear();
 }
 
 }

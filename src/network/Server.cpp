@@ -12,7 +12,9 @@
 #include "src/controller/handlers/HandlerSupport.h"
 #include "src/controller/reflexes/ReflexEngine.h"
 #include "src/services/ApoptosisSwitch.h"
+#include "src/services/ContentCipher.h"
 #include "src/services/FieldCipher.h"
+#include "src/services/ServerKeyStartup.h"
 
 #include <sodium.h>
 #include <sys/resource.h>
@@ -102,7 +104,10 @@ int Server::run(QCoreApplication& app) {
 
     try {
         if (!userDatabase_.initializeDatabase()) {
-            std::cerr << "Failed to initialize DB\n";
+            if (userDatabase_.sealedUnderAnotherKey())
+                synapsys::services::serverkey::discardIfCreatedThisStart();
+            else
+                std::cerr << "Failed to initialize DB\n";
             return -1;
         }
     } catch (const std::exception& e) {
@@ -389,6 +394,9 @@ int Server::run(QCoreApplication& app) {
     synapsys::controller::stopRetentionSweeps();
     // Nothing can ask for a tree any more; the one being sent is let finish.
     if (messageController_) messageController_->stopTreePushes();
+
+    // Nothing seals or opens any more.
+    synapsys::services::content::forget();
 
     std::cout.rdbuf(oldCoutBuf);
     std::cerr.rdbuf(oldCerrBuf);

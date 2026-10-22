@@ -200,11 +200,11 @@ namespace synapsys::controller {
 
         /**
          * @brief Where keys go: the command line, the lock screen, or the
-         *        steps of /passphrase.
+         *        steps of /passphrase, /second-apoptosis or /erase-server.
          *
          * Changed by the input thread only; read by every thread that draws.
          */
-        enum class Mode { Normal, Locked, ChangingPassphrase };
+        enum class Mode { Normal, Locked, ChangingPassphrase, SettingCode, ErasingServer };
         std::atomic<Mode> mode_{Mode::Normal};
 
         /** @brief The whole screen while locked; the three panes are gone meanwhile. */
@@ -213,15 +213,31 @@ namespace synapsys::controller {
         /** @brief A passphrase as it is typed, at the lock or a /passphrase step. Input thread only. */
         std::unique_ptr<utils::SecretBuffer> typed_;
 
-        /** @brief The steps of /passphrase: the current one, then the new one until it is typed again. */
+        /**
+         * @brief The steps of /passphrase: the current one, then the new one until it is typed again.
+         *
+         * /second-apoptosis keeps the passphrase and the new code in them the same way.
+         */
         std::unique_ptr<utils::SecretBuffer> currentPassphrase_;
         std::unique_ptr<utils::SecretBuffer> nextPassphrase_;
 
         /** @brief Characters typed so far, for the dots another thread may draw. */
         std::atomic<std::size_t> typedDots_{0};
 
-        /** @brief Which /passphrase step is asked: 0 the current one, 1 the new one, 2 the new one again. */
+        /**
+         * @brief Which step is asked.
+         *
+         * /passphrase and /second-apoptosis: 0 the passphrase, 1 the new one, 2 the new one again.
+         * /erase-server: 0 the passphrase, 1 the code, 2 the message, 3 the dialog.
+         */
         std::atomic<int> passphraseStep_{0};
+
+        /** @brief /erase-server's message to members and the server name typed in its dialog. Under cursesMutex_. */
+        std::string eraseMessage_;
+        std::string eraseName_;
+
+        /** @brief What has the focus in /erase-server's dialog: 0 the name, 1 OK, 2 Cancel. Under cursesMutex_. */
+        int eraseFocus_ = 0;
 
         /** @brief A line under the lock screen's prompt, such as a wrong passphrase. Under cursesMutex_. */
         std::string lockNote_;
@@ -432,22 +448,52 @@ namespace synapsys::controller {
         /** @brief Draws the lock screen into lockWin_. Requires cursesMutex_. */
         void drawLockScreen();
 
-        /** @brief A key while locked or inside /passphrase: it goes into typed_, never the command line. */
+        /** @brief A key while locked or at a secret step: it goes into typed_, never the command line. */
         void processSecretKey(int ch);
 
-        /** @brief Checks what was typed at the lock against the key file. */
+        /**
+         * @brief Checks what was typed at the lock against the key file, and
+         *        against Second Apoptosis while it is armed.
+         */
         void submitUnlock();
 
         /** @brief Takes what was typed at the current /passphrase step. */
         void submitPassphraseStep();
 
-        /** @brief Leaves /passphrase, zeroing everything typed for it. */
-        void endPassphraseChange();
+        /** @brief Leaves the steps of /passphrase, /second-apoptosis or /erase-server, zeroing everything typed. */
+        void endSteps();
+
+        /** @brief The question of the step being asked, or null in Normal and Locked. */
+        const char* stepQuestion() const;
+
+        /** @brief Starts the steps of /second-apoptosis. */
+        void setSecondApoptosis(const QStringList& args);
+
+        /** @brief Takes what was typed at the current /second-apoptosis step. */
+        void submitCodeStep();
+
+        /** @brief Starts the steps of /erase-server. */
+        void eraseServer(const QStringList& args);
+
+        /** @brief Takes what was typed at /erase-server's passphrase or code step. */
+        void submitEraseSecretStep();
+
+        /** @brief A key at /erase-server's message step or in its dialog: plain text, shown as typed. */
+        void processEraseKey(int ch);
+
+        /** @brief Draws /erase-server's dialog over the panes. Requires cursesMutex_. */
+        void drawEraseDialog();
+
+        /**
+         * @brief Second Apoptosis: destroys the key file, then shuts the server down.
+         * @param message Sent to every client with the shutdown; empty for none.
+         */
+        void fireSecondApoptosis(const QString& message);
 
         /** @brief Starts the steps of /passphrase. */
         void changePassphrase(const QStringList& args);
 
-        /** @brief Says whether Apoptosis Codes are armed. Backs /codes. */
+        /** @brief Says whether Apoptosis Codes are armed and Second Apoptosis is set. Backs /codes. */
         void showCodes();
 
         // The UTF-8 helpers below exist so that Cyrillic and German input is

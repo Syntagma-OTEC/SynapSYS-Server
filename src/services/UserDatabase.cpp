@@ -245,6 +245,18 @@ bool UserDatabase::initializeDatabase() {
         return false;
         }
 
+    // Before any migration writes: under another key it would seal new values
+    // beside old ones nothing opens.
+    if (!opensUnderThisKey(db)) {
+        sealedUnderAnotherKey_ = true;
+        QSqlQuery unlock(db);
+        unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
+        std::cerr << "FATAL: the databases hold data sealed under a server key this server does not have.\n"
+                     "       Put back the key file they were sealed with, or clear both databases (the MySQL\n"
+                     "       schema and the MongoDB database) to start a new server.\n";
+        return false;
+    }
+
     const bool ok = runMigrations(db);
     if (ok) purgeExpiredResumeChains(db);
 
@@ -252,6 +264,20 @@ bool UserDatabase::initializeDatabase() {
     unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
 
     return ok;
+}
+
+bool UserDatabase::opensUnderThisKey(QSqlDatabase &db) {
+    QSqlQuery tables(db);
+    if (!tables.exec("SHOW TABLES LIKE 'users'")) return false;
+    if (!tables.next()) return true;
+
+    // Any error here is a no: the server does not start on data it cannot vouch for.
+    QSqlQuery query(db);
+    if (!query.exec("SELECT user_id, username FROM users WHERE username <> '' LIMIT 1")) return false;
+    if (!query.next()) return true;
+
+    return cipher_->open(query.value("username").toString(), "username", query.value("user_id").toULongLong())
+               .has_value();
 }
 
 bool UserDatabase::runMigrations(QSqlDatabase &db) {

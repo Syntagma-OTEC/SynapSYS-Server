@@ -152,12 +152,30 @@ namespace synapsys::services {
         bool initializeDatabase();
 
         /**
+         * @brief Whether initializeDatabase() stopped because the accounts are sealed under another server key.
+         *
+         * The key file is not the one the data was sealed with: lost,
+         * destroyed by Second Apoptosis, or swapped for another.
+         */
+        bool sealedUnderAnotherKey() const { return sealedUnderAnotherKey_; }
+
+        /**
         * @brief Applies every migration newer than the recorded version.
         *
         * Must be called with the schema advisory lock held, on @p db - the
         * same connection the lock was taken on.
         */
         bool runMigrations(QSqlDatabase& db);
+
+        /**
+         * @brief Whether the accounts open under this server key; true when there are none yet.
+         *
+         * One sealed username decides it: under another key, none opens.
+         */
+        bool opensUnderThisKey(QSqlDatabase& db);
+
+        /** @brief Set by initializeDatabase() when opensUnderThisKey() said no. */
+        bool sealedUnderAnotherKey_ = false;
 
         // --- User operations ---
         /**

@@ -49,6 +49,8 @@ synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 synapsys_add_test(tst_serverkey ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
+synapsys_add_test(tst_secondapoptosis ${CMAKE_SOURCE_DIR}/src/services/SecondApoptosis.cpp
+                                       ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 synapsys_add_test(tst_contentcipher ${CMAKE_SOURCE_DIR}/src/services/ContentCipher.cpp)
 synapsys_add_test(tst_searchindex ${CMAKE_SOURCE_DIR}/src/services/SearchIndex.cpp ${CMAKE_SOURCE_DIR}/src/utils/NCCrypt.cpp)
 synapsys_add_test(tst_logincredential)  # header-only

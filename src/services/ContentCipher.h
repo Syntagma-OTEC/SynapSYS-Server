@@ -49,6 +49,14 @@ namespace synapsys::services::content {
     bool ready();
 
     /**
+     * @brief Zeroes and frees the content key.
+     *
+     * Only once nothing seals or opens any more: at the end of a shutdown,
+     * after every worker has finished.
+     */
+    void forget();
+
+    /**
      * @brief Seals text for one field.
      * @param field The field's name, without its path: "content", "title", "args".
      * @param plain The text. Callers store empty text as a plain empty string instead.

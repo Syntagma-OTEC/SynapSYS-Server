@@ -90,4 +90,17 @@ namespace synapsys::services::serverkey {
      */
     Result rewrap(const std::string& file, const utils::SecretBuffer& current, const utils::SecretBuffer& next);
 
+    /**
+     * @brief Destroys the key file: its bytes overwritten with random ones and synced, then the name removed.
+     *
+     * Second Apoptosis. Once it returns, no passphrase opens the data again.
+     * The name goes even when the overwrite fails, so the server never starts
+     * on this key again.
+     *
+     * @param file The key file.
+     * @return Ok, Missing when there was no file, or WriteFailed when the
+     *         bytes could not be overwritten or the name not removed.
+     */
+    Result erase(const std::string& file);
+
 }

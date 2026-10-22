@@ -3,6 +3,7 @@
 
 #include <sodium.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -220,6 +221,37 @@ Result rewrap(const std::string& file, const SecretBuffer& current, const Secret
     std::array<unsigned char, kFileBytes> bytes{};
     if (const Result r = seal(next, key, bytes); r != Result::Ok) return r;
     return writeAtomically(file, bytes, true);
+}
+
+Result erase(const std::string& file) {
+    const int fd = ::open(file.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 && errno == ENOENT) return Result::Missing;
+
+    // Random rather than zeros, over every byte the file has, whatever its size.
+    bool overwritten = false;
+    if (fd >= 0) {
+        struct stat st{};
+        if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0) {
+            std::array<unsigned char, 4096> noise{};
+            off_t left = st.st_size;
+            overwritten = true;
+            while (overwritten && left > 0) {
+                const std::size_t chunk = static_cast<std::size_t>(std::min<off_t>(left, noise.size()));
+                randombytes_buf(noise.data(), chunk);
+                overwritten = writeAll(fd, noise.data(), chunk);
+                left -= static_cast<off_t>(chunk);
+            }
+            overwritten = overwritten && ::fsync(fd) == 0;
+            sodium_memzero(noise.data(), noise.size());
+        }
+        ::close(fd);
+    }
+
+    const bool removed = ::unlink(file.c_str()) == 0 || errno == ENOENT;
+    ::unlink((file + ".new").c_str());
+    syncDirectoryOf(file);
+
+    return overwritten && removed ? Result::Ok : Result::WriteFailed;
 }
 
 }

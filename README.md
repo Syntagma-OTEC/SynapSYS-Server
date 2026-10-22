@@ -116,6 +116,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
 | `SERVER_KEY_FILE` | `server.key` | The data key, wrapped under the server passphrase. Made on the first start; needed, with the passphrase, to read the database or any backup of it. |
 | `SYNAPSYS_APOPTOSIS` | `off` | `on` arms the Apoptosis Codes. Read once at start: changing it takes a restart. Clients are told before anyone registers. |
+| `SECOND_APOPTOSIS_FILE` | `second-apoptosis` beside `SERVER_KEY_FILE` | The Argon2id hash of the console's Second Apoptosis code, set with `/second-apoptosis`. Mode 600, like the key file. |
 | `CONSOLE_LOCK_MINUTES` | `15` | The console locks itself after this many minutes without a key, `1` to `1440`; the passphrase unlocks it. |
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
@@ -150,6 +151,8 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `/invites`, `/revoke <code>` | List codes; withdraw an unused one |
 | `/lockouts`, `/unlock <key>` | Rate-limited usernames and addresses; clear one |
 | `/channels` | The channel tree |
+| `/second-apoptosis` | Set the Second Apoptosis code, after the passphrase |
+| `/erase-server` | Destroy the server key and shut down for good: the passphrase, the code, a message to members, then the server's name |
 | `/fingerprint` | The server identity fingerprint |
 | `/clear` | Clear the log pane |
 | `/shutdown [secs] [reason]` | Warn clients, then shut down |
@@ -219,6 +222,17 @@ keep the passphrase somewhere safe: without both, the database cannot be
 read. `/passphrase` at the console changes it without touching the data;
 `/lock` locks the console, which also locks itself after
 `CONSOLE_LOCK_MINUTES`.
+
+Second Apoptosis is protection against theft and robbery. While
+`SYNAPSYS_APOPTOSIS=on` and a code is set with `/second-apoptosis`, typing
+that code at the console's passphrase prompt, at start or at the lock,
+destroys `server.key` at once, with no question asked, and the server stops.
+`/erase-server` does the same at an unlocked console, as a willful shutdown,
+after the passphrase, the code and the server's name. The databases are left
+as they are, sealed under a key that no longer exists: nothing in them can be
+read again, and a later start refuses to run over them until both are
+cleared. It must never be used against a lawful seizure or a preservation
+order. Say in your server's rules that the owner can erase the server.
 
 A server from before this keeps `DATA_KEY_B64` in its `.env`. On its first
 start after the update it asks for a new passphrase, moves that key into

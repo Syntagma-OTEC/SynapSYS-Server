@@ -25,4 +25,12 @@ namespace synapsys::services::serverkey {
      */
     bool unlockAtStart();
 
+    /**
+     * @brief Removes the key file unlockAtStart() wrote on this start, if it wrote one.
+     *
+     * For a start that turns out to sit on databases sealed under another
+     * key: the new file would only hide that on the next start.
+     */
+    void discardIfCreatedThisStart();
+
 }

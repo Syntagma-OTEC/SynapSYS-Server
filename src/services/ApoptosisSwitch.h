@@ -3,9 +3,9 @@
  * @brief Whether this server's Apoptosis Codes are armed.
  * @author SashexSRB
  *
- * Every account has an Apoptosis Code, and the owner a Second Apoptosis as
- * well, whether or not they are armed. Only while they are does typing one do
- * anything; otherwise it is a wrong password like any other. The owner arms
+ * Every account has an Apoptosis Code, and the console may have a Second
+ * Apoptosis, whether or not they are armed. Only while they are does typing one
+ * do anything; otherwise it is a wrong password like any other. The owner arms
  * them with SYNAPSYS_APOPTOSIS=on in the .env, read once when the server
  * starts, so turning them on or off takes a restart and can never be done
  * from a client, not even the owner's.

@@ -40,6 +40,15 @@ bool ready() {
     return g_key != nullptr;
 }
 
+void forget() {
+    if (!g_key) return;
+
+    // sodium_free zeroes the page before it lets it go.
+    sodium_mprotect_readwrite(g_key);
+    sodium_free(g_key);
+    g_key = nullptr;
+}
+
 std::vector<std::uint8_t> seal(const char* field, const char* plain, std::size_t length) {
     if (!g_key) throw std::runtime_error("the content key is not installed: nothing can be stored");
 
