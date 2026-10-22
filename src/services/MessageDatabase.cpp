@@ -22,6 +22,11 @@
 #include <QJsonDocument>
 #include <sodium.h>
 #include "ContentCipher.h"
+#include "ServerKey.h"
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <atomic>
 #include <cstdint>
 #include <vector>
@@ -108,55 +113,190 @@ namespace {
         return ok;
     }
 
+    /** @brief The messages collection's name (MSG_DB_COLL), set once as the database is opened. */
+    std::string& messagesCollectionName() {
+        static std::string name = "messages";
+        return name;
+    }
+
+    const std::string& messagesCollection() {
+        return messagesCollectionName();
+    }
+
+    /** @brief An int64 id as it is written into a seal's identity: the stored, signed value in decimal. */
+    std::string idText(uint64_t id) {
+        return std::to_string(static_cast<int64_t>(id));
+    }
+
+    /** @brief The document a value of @p collection belongs to, by its id. */
+    content::Binding bindId(const std::string& collection, uint64_t id) {
+        return { collection, "i:" + idText(id) };
+    }
+
+    /** @brief The document of @p collection whose id is the string @p id. */
+    content::Binding bindStringId(const std::string& collection, const std::string& id) {
+        return { collection, "s:" + id };
+    }
+
+    /** @brief A card's answers by one person, keyed by the card and the person. */
+    content::Binding bindCardAnswers(uint64_t card, uint64_t user) {
+        return { "card_answers", "k:card=" + idText(card) + ";user=" + idText(user) };
+    }
+
+    /** @brief One saved version of a doc page, keyed by the page and the version: MongoDB gives it its _id. */
+    content::Binding bindDocVersion(uint64_t pageId, int version) {
+        return { "doc_versions", "k:pageId=" + idText(pageId) + ";version=" + std::to_string(version) };
+    }
+
+    /** @brief One person's answer to one occurrence of an event. */
+    content::Binding bindRsvp(uint64_t eventId, qint64 occurrence, uint64_t userId) {
+        return { "event_rsvps", "k:eventId=" + idText(eventId) + ";occurrence=" + std::to_string(occurrence)
+                                + ";userId=" + idText(userId) };
+    }
+
+    /** @brief One person's answer to a scheduling poll. */
+    content::Binding bindPollAnswer(uint64_t pollId, uint64_t userId) {
+        return { "sched_answers", "k:pollId=" + idText(pollId) + ";userId=" + idText(userId) };
+    }
+
+    /** @return An int64 field as the identity writes it; nullopt when it is not one. */
+    std::optional<std::string> int64Text(const bsoncxx::document::view& doc, const char* field) {
+        const auto e = doc[field];
+        if (!e || e.type() != bsoncxx::type::k_int64) return std::nullopt;
+        return std::to_string(e.get_int64().value);
+    }
+
     /**
-     * @brief Text for @p field as it is stored: sealed (ContentCipher.h) for
-     *        what people write, empty or plain for everything else.
+     * @brief The identity of a stored document, read from the document itself, as bindX() made it.
+     *
+     * Empty when the fields it is made of are missing, and an empty identity
+     * opens nothing: a read whose projection leaves them out reads empty.
      */
-    bsoncxx::types::bson_value::value sealed(const char* field, const char* text, std::size_t length) {
+    std::string identityOf(const std::string& collection, const bsoncxx::document::view& doc) {
+        if (collection == "card_answers") {
+            const auto card = int64Text(doc, "card");
+            const auto user = int64Text(doc, "user");
+            return card && user ? "k:card=" + *card + ";user=" + *user : std::string();
+        }
+        if (collection == "doc_versions") {
+            const auto page = int64Text(doc, "pageId");
+            const auto version = doc["version"];
+            if (!page || !version || version.type() != bsoncxx::type::k_int32) return {};
+            return "k:pageId=" + *page + ";version=" + std::to_string(version.get_int32().value);
+        }
+        if (collection == "event_rsvps") {
+            const auto event = int64Text(doc, "eventId");
+            const auto occurrence = int64Text(doc, "occurrence");
+            const auto user = int64Text(doc, "userId");
+            return event && occurrence && user
+                ? "k:eventId=" + *event + ";occurrence=" + *occurrence + ";userId=" + *user : std::string();
+        }
+        if (collection == "sched_answers") {
+            const auto poll = int64Text(doc, "pollId");
+            const auto user = int64Text(doc, "userId");
+            return poll && user ? "k:pollId=" + *poll + ";userId=" + *user : std::string();
+        }
+
+        const auto id = doc["_id"];
+        if (!id) return {};
+        if (id.type() == bsoncxx::type::k_int64) return "i:" + std::to_string(id.get_int64().value);
+        if (id.type() == bsoncxx::type::k_string) return "s:" + std::string(id.get_string().value);
+        return {};
+    }
+
+    /**
+     * @brief Text for the field at @p path of the document @p binding names, as
+     *        it is stored: sealed (ContentCipher.h), or an empty string for no text.
+     */
+    bsoncxx::types::bson_value::value sealed(const content::Binding& binding, const char* path, const char* text,
+                                             std::size_t length) {
         if (length == 0) return bsoncxx::types::bson_value::value(std::string());
-        const std::vector<std::uint8_t> bytes = content::seal(field, text, length);
+        const std::vector<std::uint8_t> bytes = content::seal(binding, path, text, length);
         return bsoncxx::types::bson_value::value(bsoncxx::types::b_binary{
             bsoncxx::binary_sub_type::k_user, static_cast<std::uint32_t>(bytes.size()), bytes.data() });
     }
 
-    bsoncxx::types::bson_value::value sealed(const char* field, const QByteArray& text) {
-        return sealed(field, text.constData(), static_cast<std::size_t>(text.size()));
+    bsoncxx::types::bson_value::value sealed(const content::Binding& binding, const char* path, const QByteArray& text) {
+        return sealed(binding, path, text.constData(), static_cast<std::size_t>(text.size()));
     }
 
-    bsoncxx::types::bson_value::value sealed(const char* field, const QString& text) {
-        return sealed(field, text.toUtf8());
+    bsoncxx::types::bson_value::value sealed(const content::Binding& binding, const char* path, const QString& text) {
+        return sealed(binding, path, text.toUtf8());
     }
 
-    bsoncxx::types::bson_value::value sealed(const char* field, const std::string& text) {
-        return sealed(field, text.data(), text.size());
+    bsoncxx::types::bson_value::value sealed(const content::Binding& binding, const char* path, const std::string& text) {
+        return sealed(binding, path, text.data(), text.size());
+    }
+
+    /** @brief Says in the log, a few times, that a stored value was not served. */
+    void sayNotServed(const char* what, const std::string& collection, const char* path) {
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1) < 20)
+            qWarning() << "A" << what << collection.c_str() << path
+                       << "was not served: the server key is not the one it was sealed with, it belongs to another "
+                          "document, or it was altered";
     }
 
     /**
-     * @brief A text field, opened when it is sealed.
+     * @brief The text of a sealed field: @p key of @p value, a part of @p doc
+     *        (or @p doc itself), its path in the document @p path.
      *
-     * A sealed value that does not open reads as empty, never as its bytes:
-     * the wrong key, or one altered on disk. Said in the log, a few times.
+     * A sealed value that does not open reads as empty, never as its bytes.
+     * Plain text is read as it is only while stored text is still being sealed
+     * at the first start after an update; once every value is sealed, plain
+     * text where sealed text belongs was put there by someone without the key,
+     * and is not served either.
      */
-    QString getStr(const bsoncxx::document::view& doc, const char* field) {
-        const auto e = doc[field];
+    QString getSealedIn(const std::string& collection, const bsoncxx::document::view& doc,
+                        const bsoncxx::document::view& value, const char* key, const char* path) {
+        const auto e = value[key];
         if (!e) return {};
-        if (e.type() == bsoncxx::type::k_string)
-            return QString::fromStdString(std::string(e.get_string().value));
+        if (e.type() == bsoncxx::type::k_string) {
+            const std::string_view text = e.get_string().value;
+            if (text.empty()) return {};
+            if (content::legacyRefused()) {
+                sayNotServed("plain value in", collection, path);
+                return {};
+            }
+            return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+        }
         if (e.type() != bsoncxx::type::k_binary) return {};
 
         const auto bin = e.get_binary();
         if (bin.sub_type != bsoncxx::binary_sub_type::k_user) return {};
-        std::optional<std::string> plain = content::open(field, bin.bytes, bin.size);
+        const content::Binding binding{ collection, identityOf(collection, doc) };
+        std::optional<std::string> plain = content::open(binding, path, bin.bytes, bin.size);
         if (!plain) {
-            static std::atomic<int> said{0};
-            if (said.fetch_add(1) < 20)
-                qWarning() << "A sealed" << field << "does not open: the server key is not the one it was sealed with, "
-                              "or the value was altered";
+            sayNotServed("sealed value of", collection, path);
             return {};
         }
         const QString out = QString::fromStdString(*plain);
         sodium_memzero(plain->data(), plain->size());
         return out;
+    }
+
+    /** @brief The text of the sealed top-level field @p field of @p doc. */
+    QString getSealed(const std::string& collection, const bsoncxx::document::view& doc, const char* field) {
+        return getSealedIn(collection, doc, doc, field, field);
+    }
+
+    /** @return A JSON object kept sealed in @p field; empty when it is not there or not one. */
+    QJsonObject getSealedJsonObject(const std::string& collection, const bsoncxx::document::view& doc, const char* field) {
+        const QJsonDocument parsed = QJsonDocument::fromJson(getSealed(collection, doc, field).toUtf8());
+        return parsed.isObject() ? parsed.object() : QJsonObject();
+    }
+
+    /** @return A JSON array kept sealed in @p field; empty when it is not there or not one. */
+    QJsonArray getSealedJsonArray(const std::string& collection, const bsoncxx::document::view& doc, const char* field) {
+        const QJsonDocument parsed = QJsonDocument::fromJson(getSealed(collection, doc, field).toUtf8());
+        return parsed.isArray() ? parsed.array() : QJsonArray();
+    }
+
+    /** @brief A plain text field. Sealed values are never opened here: they go through getSealed(). */
+    QString getStr(const bsoncxx::document::view& doc, const char* field) {
+        const auto e = doc[field];
+        if (!e || e.type() != bsoncxx::type::k_string) return {};
+        return QString::fromStdString(std::string(e.get_string().value));
     }
 
     uint64_t getU64(const bsoncxx::document::view& doc, const char* field) {
@@ -196,7 +336,7 @@ namespace {
     Message messageFromDoc(const bsoncxx::document::view& doc) {
         // No name: messages name their author by id, looked up when read.
         Message msg(
-            QString(), getStr(doc, "content"),
+            QString(), getSealed(messagesCollection(), doc, "content"),
             getDate(doc, "timestamp"), getStr(doc, "channelId")
         );
 
@@ -235,7 +375,8 @@ namespace {
             if (auto e = doc["invocation"]; e && e.type() == bsoncxx::type::k_document) {
                 const auto inv = e.get_document().view();
                 if (const uint64_t invoker = getU64(inv, "user"); invoker != 0)
-                    msg.setInvocation(invoker, getStr(inv, "kind"), getStr(inv, "name"), getStr(inv, "args"));
+                    msg.setInvocation(invoker, getStr(inv, "kind"), getSealedIn(messagesCollection(), doc, inv, "name", "invocation.name"),
+                                     getSealedIn(messagesCollection(), doc, inv, "args", "invocation.args"));
             }
         }
 
@@ -268,12 +409,6 @@ namespace {
         bsoncxx::builder::basic::array fixed;
         for (const char* k : { "pin", "poll", "form" }) fixed.append(std::string(k));
         return make_document(kvp("$nin", fixed));
-    }
-
-    /** @return A JSON object kept as text in @p field; empty when it is not there or not one. */
-    QJsonObject getJsonObject(const bsoncxx::document::view& doc, const char* field) {
-        const QJsonDocument parsed = QJsonDocument::fromJson(getStr(doc, field).toUtf8());
-        return parsed.isObject() ? parsed.object() : QJsonObject();
     }
 
     /** @return A JSON array kept as text in @p field; empty when it is not there or not one. */
@@ -350,7 +485,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         synapsys::model::Thread t;
         t.id = getU64(doc, "_id");
         t.channelId = getU64(doc, "channelId");
-        t.name = getStr(doc, "name");
+        t.name = getSealed("threads", doc, "name");
         t.starterMessageId = getU64(doc, "starterMessageId");
         t.createdBy = getU64(doc, "createdBy");
         t.createdAt = getDate(doc, "created_at");
@@ -373,6 +508,7 @@ MessageDatabase::MessageDatabase() {
     if (dbName_.empty())
         throw std::runtime_error("MessageDatabase: MSG_DB_NAME must be set in .env to the MongoDB database the server uses");
     collName_ = dotenv::config.get<std::string>("MSG_DB_COLL", "messages");
+    messagesCollectionName() = collName_;
 
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
 
@@ -451,7 +587,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             e.authorId = getU64(doc, "user_id");
             e.timestampMs = getDate(doc, "timestamp").toMSecsSinceEpoch();
             e.pinned = getDate(doc, "pinnedAt").isValid();
-            e.content = getStr(doc, "content");
+            e.content = getSealed(messagesCollection(), doc, "content");
             e.card = model::cards::isCardKind(getStr(doc, "kind")) || getStr(doc, "kind") == model::posts::kPost
                   || getStr(doc, "kind") == model::forum::kForum || getStr(doc, "kind") == model::media::kMedia;
             e.mayPingAny = getBool(doc, "mentionEveryone");
@@ -771,7 +907,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         if (!message.channelId().isEmpty())
             doc.append(kvp("channelId", message.channelId().toStdString()));
         doc.append(kvp("user_id",       asB64(message.userId())));
-        doc.append(kvp("content", sealed("content",       message.content())));
+        doc.append(kvp("content", sealed(bindId(collName(), msgId), "content",       message.content())));
         doc.append(kvp("edited",        false));
         doc.append(kvp("deleted",       false));
         doc.append(kvp("mentionEveryone", message.mentionEveryone()));
@@ -804,8 +940,8 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         if (message.invokerId() != 0)
             doc.append(kvp("invocation", make_document(kvp("user", asB64(message.invokerId())),
                                                        kvp("kind", message.invocationKind().toStdString()),
-                                                       kvp("name", sealed("name", message.invocationName())),
-                                                       kvp("args", sealed("args", message.invocationArgs())))));
+                                                       kvp("name", sealed(bindId(collName(), msgId), "invocation.name", message.invocationName())),
+                                                       kvp("args", sealed(bindId(collName(), msgId), "invocation.args", message.invocationArgs())))));
 
         coll.insert_one(doc.view());
     });
@@ -881,7 +1017,7 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
 
         auto update = make_document(
             kvp("$set", make_document(
-                kvp("content", sealed("content", newContent)),
+                kvp("content", sealed(bindId(collName(), static_cast<uint64_t>(msgId)), "content", newContent)),
                 kvp("edited", true),
                 kvp("editedAt", now())
             ))
@@ -1056,7 +1192,7 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
                                         kvp("kind", plainText()));
             auto update = make_document(kvp("$set", make_document(
                 kvp("channelId", targetChannelId.toStdString()),
-                kvp("content", sealed("content", newContent))
+                kvp("content", sealed(bindId(collName(), static_cast<uint64_t>(msgId)), "content", newContent))
             )));
 
             // Where it was, read in the same step that moves it.
@@ -1908,7 +2044,7 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
         bsoncxx::builder::basic::document doc;
         doc.append(kvp("_id", asB64(id)));
         doc.append(kvp("channelId", asB64(channelId)));
-        doc.append(kvp("name", sealed("name", name)));
+        doc.append(kvp("name", sealed(bindId("threads", id), "name", name)));
         if (starterMessageId != 0) doc.append(kvp("starterMessageId", asB64(starterMessageId)));
         doc.append(kvp("createdBy", asB64(by)));
         doc.append(kvp("created_at", now()));
@@ -2072,7 +2208,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 bool MessageDatabase::renameThread(uint64_t id, const QString& name) {
     return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
         auto result = coll.update_one(idFilter(id).view(),
-            make_document(kvp("$set", make_document(kvp("name", sealed("name", name))))).view());
+            make_document(kvp("$set", make_document(kvp("name", sealed(bindId("threads", id), "name", name))))).view());
         return result && result->matched_count() > 0;
     });
 }
@@ -2131,7 +2267,7 @@ void MessageDatabase::createCard(const Message& message, uint64_t id, const QJso
         doc.append(kvp("kind", message.kind().toStdString()));
         doc.append(kvp("channelId", asB64(message.channelId().toULongLong())));
         // Kept as the text it was checked as: read back exactly, numbers and all.
-        doc.append(kvp("spec", sealed("spec", QJsonDocument(spec).toJson(QJsonDocument::Compact))));
+        doc.append(kvp("spec", sealed(bindId("cards", id), "spec", QJsonDocument(spec).toJson(QJsonDocument::Compact))));
         if (closesAt.isValid()) doc.append(kvp("closesAt", dateOf(closesAt)));
         if (message.kind() == model::cards::kPoll) {
             bsoncxx::builder::basic::array counts;
@@ -2161,7 +2297,7 @@ namespace {
         c.id = getU64(doc, "_id");
         c.kind = getStr(doc, "kind");
         c.channelId = getU64(doc, "channelId");
-        c.spec = getJsonObject(doc, "spec");
+        c.spec = getSealedJsonObject("cards", doc, "spec");
         c.closesAt = getDate(doc, "closesAt");
         c.closedAt = getDate(doc, "closedAt");
         c.counts = getIntArray(doc, "counts");
@@ -2317,7 +2453,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         const auto before = db["card_answers"].find_one_and_update(
             make_document(kvp("card", asB64(id)), kvp("user", asB64(userId))).view(),
             make_document(
-                kvp("$set", make_document(kvp("answers", sealed("answers", QJsonDocument(answers).toJson(QJsonDocument::Compact))),
+                kvp("$set", make_document(kvp("answers", sealed(bindCardAnswers(id, userId), "answers", QJsonDocument(answers).toJson(QJsonDocument::Compact))),
                                           kvp("at", now()))),
                 kvp("$setOnInsert", make_document(kvp("first", now())))).view(), opts);
 
@@ -2340,7 +2476,7 @@ std::optional<QJsonArray> MessageDatabase::answersBy(uint64_t id, uint64_t userI
     return withCollection(*pool_, dbName(), "card_answers", [&](auto coll) -> std::optional<QJsonArray> {
         auto doc = coll.find_one(make_document(kvp("card", asB64(id)), kvp("user", asB64(userId))).view());
         if (!doc) return std::nullopt;
-        return getJsonArray(doc->view(), "answers");
+        return getSealedJsonArray("card_answers", doc->view(), "answers");
     });
 }
 
@@ -2361,7 +2497,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             out.append(QJsonObject{
                 {"userId", QString::number(getU64(doc, "user"))},
                 {"at", getDate(doc, "at").toUTC().toString(Qt::ISODateWithMs)},
-                {"answers", getJsonArray(doc, "answers")},
+                {"answers", getSealedJsonArray("card_answers", doc, "answers")},
             });
         }
         if (more) *more = false;
@@ -2417,10 +2553,10 @@ std::optional<MessageDatabase::RulesRecord> MessageDatabase::rules() {
         r.channelId = getU64(v, "channelId");
         r.version = std::max(0, getInt(v, "version"));
         r.requiredVersion = std::clamp(getInt(v, "requiredVersion"), 0, r.version);
-        r.content = getStr(v, "content");
+        r.content = getSealed("rules", v, "content");
         r.updatedBy = getU64(v, "updatedBy");
         r.updatedAt = getDate(v, "updatedAt");
-        r.history = getJsonArray(v, "history");
+        r.history = getSealedJsonArray("rules", v, "history");
         return r;
     });
 }
@@ -2446,8 +2582,8 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
             kvp("channelId", asB64(r.channelId)), kvp("version", r.version), kvp("requiredVersion", r.requiredVersion),
-            kvp("content", sealed("content", r.content)), kvp("updatedBy", asB64(by)), kvp("updatedAt", dateOf(r.updatedAt)),
-            kvp("history", sealed("history", QJsonDocument(r.history).toJson(QJsonDocument::Compact)))))).view(), opts);
+            kvp("content", sealed(bindStringId("rules", "rules"), "content", r.content)), kvp("updatedBy", asB64(by)), kvp("updatedAt", dateOf(r.updatedAt)),
+            kvp("history", sealed(bindStringId("rules", "rules"), "history", QJsonDocument(r.history).toJson(QJsonDocument::Compact)))))).view(), opts);
     });
     return r;
 }
@@ -2736,7 +2872,7 @@ std::optional<MessageDatabase::ForumSettingsRecord> MessageDatabase::forumSettin
         const auto doc = coll.find_one(idFilter(channelId).view());
         if (!doc) return std::nullopt;
         ForumSettingsRecord r;
-        r.content = getStr(doc->view(), "content");
+        r.content = getSealed("forum_settings", doc->view(), "content");
         if (auto e = doc->view()["tagIds"]; e && e.type() == bsoncxx::type::k_array)
             for (const auto& v : e.get_array().value)
                 if (v.type() == bsoncxx::type::k_string) r.tagIds << QString::fromStdString(std::string(v.get_string().value));
@@ -2751,7 +2887,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         upsert.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         db["forum_settings"].update_one(idFilter(channelId).view(),
-            make_document(kvp("$set", make_document(kvp("content", sealed("content", content)), kvp("tagIds", stringArray(tagIds)),
+            make_document(kvp("$set", make_document(kvp("content", sealed(bindId("forum_settings", channelId), "content", content)), kvp("tagIds", stringArray(tagIds)),
                                                     kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
             upsert);
 
@@ -2798,7 +2934,7 @@ namespace {
         p.id = getU64(doc, "_id");
         p.parentId = getU64(doc, "parentId");
         p.position = std::max(0, getInt32(doc, "position"));
-        p.title = getStr(doc, "title");
+        p.title = getSealed("doc_pages", doc, "title");
         p.version = std::max(0, getInt32(doc, "version"));
         p.createdBy = getU64(doc, "createdBy");
         p.editedBy = getU64(doc, "editedBy");
@@ -2850,7 +2986,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         DocPageRecord r;
         r.info = docPageFromDoc(doc->view());
         r.channelId = getU64(doc->view(), "channelId");
-        if (withContent) r.content = getStr(doc->view(), "content");
+        if (withContent) r.content = getSealed("doc_pages", doc->view(), "content");
         return r;
     });
 }
@@ -2872,13 +3008,13 @@ void MessageDatabase::createDocPage(uint64_t id, uint64_t channelId, const DocPl
     withDb(*pool_, dbName(), [&](auto db) {
         db["doc_pages"].insert_one(make_document(
             kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("parentId", asB64(place.parentId)),
-            kvp("position", bsoncxx::types::b_int32{ place.position }), kvp("title", sealed("title", title)),
-            kvp("content", sealed("content", content)), kvp("version", bsoncxx::types::b_int32{ 1 }),
+            kvp("position", bsoncxx::types::b_int32{ place.position }), kvp("title", sealed(bindId("doc_pages", id), "title", title)),
+            kvp("content", sealed(bindId("doc_pages", id), "content", content)), kvp("version", bsoncxx::types::b_int32{ 1 }),
             kvp("createdBy", asB64(by)), kvp("createdAt", now()), kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
 
         db["doc_versions"].insert_one(make_document(
             kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)), kvp("version", bsoncxx::types::b_int32{ 1 }),
-            kvp("title", sealed("title", title)), kvp("content", sealed("content", content)),
+            kvp("title", sealed(bindDocVersion(id, 1), "title", title)), kvp("content", sealed(bindDocVersion(id, 1), "content", content)),
             kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
     });
 }
@@ -2895,7 +3031,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         const auto after = db["doc_pages"].find_one_and_update(
             make_document(kvp("_id", asB64(id)), kvp("version", bsoncxx::types::b_int32{ baseVersion })).view(),
-            make_document(kvp("$set", make_document(kvp("title", sealed("title", title)), kvp("content", sealed("content", content)),
+            make_document(kvp("$set", make_document(kvp("title", sealed(bindId("doc_pages", id), "title", title)), kvp("content", sealed(bindId("doc_pages", id), "content", content)),
                                                     kvp("editedBy", asB64(by)), kvp("editedAt", now()))),
                           kvp("$inc", make_document(kvp("version", 1)))).view(),
             opts);
@@ -2906,8 +3042,8 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         bsoncxx::builder::basic::document kept;
         kept.append(kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)),
-                    kvp("version", bsoncxx::types::b_int32{ version }), kvp("title", sealed("title", title)),
-                    kvp("content", sealed("content", content)), kvp("editedBy", asB64(by)), kvp("editedAt", now()));
+                    kvp("version", bsoncxx::types::b_int32{ version }), kvp("title", sealed(bindDocVersion(id, version), "title", title)),
+                    kvp("content", sealed(bindDocVersion(id, version), "content", content)), kvp("editedBy", asB64(by)), kvp("editedAt", now()));
         if (restoredFrom > 0) kept.append(kvp("restoredFrom", bsoncxx::types::b_int32{ restoredFrom }));
         db["doc_versions"].insert_one(kept.view());
 
@@ -3015,8 +3151,8 @@ std::optional<MessageDatabase::DocVersionRecord> MessageDatabase::docVersion(uin
 
         DocVersionRecord r;
         r.info = docVersionFromDoc(doc->view());
-        r.title = getStr(doc->view(), "title");
-        r.content = getStr(doc->view(), "content");
+        r.title = getSealed("doc_versions", doc->view(), "title");
+        r.content = getSealed("doc_versions", doc->view(), "content");
         return r;
     });
 }
@@ -3077,7 +3213,7 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
         if (changed) {
             withCollection(*pool_, dbName(), "rules", [&](auto coll) {
                 coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
-                    kvp("history", sealed("history", QJsonDocument(r->history).toJson(QJsonDocument::Compact)))))).view());
+                    kvp("history", sealed(bindStringId("rules", "rules"), "history", QJsonDocument(r->history).toJson(QJsonDocument::Compact)))))).view());
             });
         }
     }
@@ -3088,12 +3224,12 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
 namespace {
     namespace lists = synapsys::model::lists;
 
-    bsoncxx::document::value activityDoc(const lists::Activity& a) {
+    bsoncxx::document::value activityDoc(const content::Binding& item, const lists::Activity& a) {
         bsoncxx::builder::basic::document d;
         d.append(kvp("at", bsoncxx::types::b_date{ std::chrono::milliseconds(a.atMs) }), kvp("by", asB64(a.by)),
                  kvp("kind", a.kind.toStdString()));
-        if (!a.from.isEmpty()) d.append(kvp("from", sealed("from", a.from)));
-        if (!a.to.isEmpty()) d.append(kvp("to", sealed("to", a.to)));
+        if (!a.from.isEmpty()) d.append(kvp("from", sealed(item, "activity.from", a.from)));
+        if (!a.to.isEmpty()) d.append(kvp("to", sealed(item, "activity.to", a.to)));
         return d.extract();
     }
 
@@ -3104,9 +3240,9 @@ namespace {
     }
 
     /** @return @p activity as a push onto an item's, newest first, no more than it keeps. */
-    bsoncxx::document::value pushActivity(const QVector<lists::Activity>& activity) {
+    bsoncxx::document::value pushActivity(const content::Binding& item, const QVector<lists::Activity>& activity) {
         bsoncxx::builder::basic::array each;
-        for (int i = int(activity.size()) - 1; i >= 0; --i) each.append(activityDoc(activity[i]));
+        for (int i = int(activity.size()) - 1; i >= 0; --i) each.append(activityDoc(item, activity[i]));
         return make_document(kvp("activity", make_document(kvp("$each", each), kvp("$position", 0),
                                                            kvp("$slice", lists::kMaxActivity))));
     }
@@ -3118,7 +3254,7 @@ namespace {
         r.channelId = getU64(doc, "channelId");
         i.column = getStr(doc, "column");
         i.position = std::max(0, getInt32(doc, "position"));
-        i.title = getStr(doc, "title");
+        i.title = getSealed("list_items", doc, "title");
         i.label = getStr(doc, "label");
         i.assignee = getU64(doc, "assignee");
         i.due = getStr(doc, "due");
@@ -3133,7 +3269,7 @@ namespace {
         r.voters = getU64Array(doc, "voters");
 
         if (!full) return r;
-        r.content = getStr(doc, "content");
+        r.content = getSealed("list_items", doc, "content");
         if (auto e = doc["activity"]; e && e.type() == bsoncxx::type::k_array)
             for (const auto& v : e.get_array().value) {
                 if (v.type() != bsoncxx::type::k_document) continue;
@@ -3142,8 +3278,8 @@ namespace {
                 entry.atMs = getDate(a, "at").toMSecsSinceEpoch();
                 entry.by = getU64(a, "by");
                 entry.kind = getStr(a, "kind");
-                entry.from = getStr(a, "from");
-                entry.to = getStr(a, "to");
+                entry.from = getSealedIn("list_items", doc, a, "from", "activity.from");
+                entry.to = getSealedIn("list_items", doc, a, "to", "activity.to");
                 r.activity.append(entry);
             }
         return r;
@@ -3198,8 +3334,8 @@ void MessageDatabase::createListItem(const ListItemRecord& item) {
 
     bsoncxx::builder::basic::document d;
     d.append(kvp("_id", asB64(i.id)), kvp("channelId", asB64(item.channelId)), kvp("column", i.column.toStdString()),
-             kvp("position", bsoncxx::types::b_int32{ i.position }), kvp("title", sealed("title", i.title)),
-             kvp("content", sealed("content", item.content)), kvp("checks", boolArray(i.checks)),
+             kvp("position", bsoncxx::types::b_int32{ i.position }), kvp("title", sealed(bindId("list_items", i.id), "title", i.title)),
+             kvp("content", sealed(bindId("list_items", i.id), "content", item.content)), kvp("checks", boolArray(i.checks)),
              kvp("votes", bsoncxx::types::b_int32{ 0 }), kvp("voters", bsoncxx::builder::basic::array{}),
              kvp("createdBy", asB64(i.createdBy)), kvp("createdAt", now()), kvp("updatedAt", now()));
     if (!i.label.isEmpty()) d.append(kvp("label", i.label.toStdString()));
@@ -3207,7 +3343,7 @@ void MessageDatabase::createListItem(const ListItemRecord& item) {
     if (!i.due.isEmpty()) d.append(kvp("due", i.due.toStdString()));
 
     bsoncxx::builder::basic::array activity;
-    for (const lists::Activity& a : item.activity) activity.append(activityDoc(a));
+    for (const lists::Activity& a : item.activity) activity.append(activityDoc(bindId("list_items", i.id), a));
     d.append(kvp("activity", activity));
 
     withCollection(*pool_, dbName(), "list_items", [&](auto coll) { coll.insert_one(d.view()); });
@@ -3218,8 +3354,8 @@ bool MessageDatabase::editListItem(uint64_t id, const ListEdit& edit, const QVec
     set.append(kvp("updatedAt", now()));
     bool anyUnset = false;
 
-    if (edit.title) set.append(kvp("title", sealed("title", edit.title->toStdString())));
-    if (edit.content) set.append(kvp("content", sealed("content", edit.content->toStdString())));
+    if (edit.title) set.append(kvp("title", sealed(bindId("list_items", id), "title", edit.title->toStdString())));
+    if (edit.content) set.append(kvp("content", sealed(bindId("list_items", id), "content", edit.content->toStdString())));
     if (edit.checks) set.append(kvp("checks", boolArray(*edit.checks)));
     if (edit.label) {
         if (edit.label->isEmpty()) { unset.append(kvp("label", "")); anyUnset = true; }
@@ -3237,7 +3373,7 @@ bool MessageDatabase::editListItem(uint64_t id, const ListEdit& edit, const QVec
     bsoncxx::builder::basic::document change;
     change.append(kvp("$set", set.extract()));
     if (anyUnset) change.append(kvp("$unset", unset.extract()));
-    if (!activity.isEmpty()) change.append(kvp("$push", pushActivity(activity)));
+    if (!activity.isEmpty()) change.append(kvp("$push", pushActivity(bindId("list_items", id), activity)));
 
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
         const auto result = coll.update_one(idFilter(id).view(), change.view());
@@ -3264,7 +3400,7 @@ void MessageDatabase::setListPlaces(const std::vector<ListPlace>& places, uint64
         if (logged != 0 && !activity.isEmpty()) {
             filters.push_back(idFilter(logged));
             changes.push_back(make_document(kvp("$set", make_document(kvp("updatedAt", now()))),
-                                            kvp("$push", pushActivity(activity))));
+                                            kvp("$push", pushActivity(bindId("list_items", logged), activity))));
             bulk.append(mongocxx::model::update_one(filters.back().view(), changes.back().view()));
         }
         bulk.execute();
@@ -3280,7 +3416,7 @@ bool MessageDatabase::setListCheck(uint64_t id, int index, bool done, const list
         const auto result = coll.update_one(
             make_document(kvp("_id", asB64(id)), kvp(field, make_document(kvp("$exists", true)))).view(),
             make_document(kvp("$set", make_document(kvp(field, done), kvp("updatedAt", now()))),
-                          kvp("$push", pushActivity({ activity }))).view());
+                          kvp("$push", pushActivity(bindId("list_items", id), { activity }))).view());
         return result && result->matched_count() > 0;
     });
 }
@@ -3379,7 +3515,7 @@ std::optional<MessageDatabase::ListSettingsRecord> MessageDatabase::listSettings
         };
 
         ListSettingsRecord r;
-        r.content = getStr(doc->view(), "content");
+        r.content = getSealed("list_settings", doc->view(), "content");
         r.columnIds = strings("columnIds");
         r.labelIds = strings("labelIds");
         return r;
@@ -3393,7 +3529,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         upsert.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         db["list_settings"].update_one(idFilter(channelId).view(),
-            make_document(kvp("$set", make_document(kvp("content", sealed("content", settings.content)),
+            make_document(kvp("$set", make_document(kvp("content", sealed(bindId("list_settings", channelId), "content", settings.content)),
                                                     kvp("columnIds", stringArray(settings.columnIds)),
                                                     kvp("labelIds", stringArray(settings.labelIds)),
                                                     kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
@@ -3455,7 +3591,7 @@ namespace {
         ev::EventInfo e;
         e.id = getU64(doc, "_id");
         e.channelId = getU64(doc, "channelId");
-        e.title = getStr(doc, "title");
+        e.title = getSealed("events", doc, "title");
         e.startMs = getI64(doc, "start");
         e.endMs = getI64(doc, "end");
         e.allDay = getBool(doc, "allDay");
@@ -3465,7 +3601,7 @@ namespace {
         e.colour = std::clamp(getInt(doc, "colour"), 0, synapsys::model::lists::kColours - 1);
         e.placeChannelId = getU64(doc, "placeChannelId");
         e.organizerId = getU64(doc, "organizerId");
-        e.spec = getJsonObject(doc, "spec");
+        e.spec = getSealedJsonObject("events", doc, "spec");
         e.createdAtMs = getI64(doc, "createdAt");
         e.updatedAtMs = getI64(doc, "updatedAt");
         return e;
@@ -3475,12 +3611,12 @@ namespace {
     void appendEventFields(bsoncxx::builder::basic::document& d, const MessageDatabase::EventRecord& r) {
         namespace ev = synapsys::model::events;
         const ev::EventInfo& e = r.info;
-        d.append(kvp("title", sealed("title", e.title)), kvp("content", sealed("content", r.content)),
+        d.append(kvp("title", sealed(bindId("events", e.id), "title", e.title)), kvp("content", sealed(bindId("events", e.id), "content", r.content)),
                  kvp("start", asI64(e.startMs)), kvp("end", asI64(e.endMs)), kvp("allDay", e.allDay),
                  kvp("repeat", ev::repeatKey(e.repeat).toStdString()), kvp("until", asI64(e.untilMs)),
                  kvp("zone", e.zone.toStdString()), kvp("colour", bsoncxx::types::b_int32{ e.colour }),
                  kvp("placeChannelId", asB64(e.placeChannelId)),
-                 kvp("spec", sealed("spec", QString::fromUtf8(QJsonDocument(e.spec).toJson(QJsonDocument::Compact)))),
+                 kvp("spec", sealed(bindId("events", e.id), "spec", QString::fromUtf8(QJsonDocument(e.spec).toJson(QJsonDocument::Compact)))),
                  kvp("updatedAt", asI64(e.updatedAtMs)));
     }
 
@@ -3490,7 +3626,7 @@ namespace {
         r.occurrence = getI64(doc, "occurrence");
         r.userId = getU64(doc, "userId");
         r.status = getStr(doc, "status");
-        if (withAnswers) r.answers = getJsonArray(doc, "answers");
+        if (withAnswers) r.answers = getSealedJsonArray("event_rsvps", doc, "answers");
         r.atMs = getI64(doc, "at");
         return r;
     }
@@ -3527,7 +3663,7 @@ std::optional<MessageDatabase::EventRecord> MessageDatabase::event(uint64_t id) 
     return withCollection(*pool_, dbName(), "events", [&](auto coll) -> std::optional<EventRecord> {
         const auto doc = coll.find_one(idFilter(id).view());
         if (!doc) return std::nullopt;
-        return EventRecord{ eventFromDoc(doc->view()), getStr(doc->view(), "content") };
+        return EventRecord{ eventFromDoc(doc->view()), getSealed("events", doc->view(), "content") };
     });
 }
 
@@ -3660,7 +3796,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(who.view(), make_document(
             kvp("$set", make_document(kvp("status", status.toStdString()), kvp("channelId", asB64(channelId)),
-                                      kvp("answers", sealed("answers", QString::fromUtf8(QJsonDocument(answers).toJson(QJsonDocument::Compact)))))),
+                                      kvp("answers", sealed(bindRsvp(eventId, occurrence, userId), "answers", QString::fromUtf8(QJsonDocument(answers).toJson(QJsonDocument::Compact)))))),
             kvp("$setOnInsert", make_document(kvp("at", asI64(now))))).view(), opts);
     });
 }
@@ -3686,7 +3822,7 @@ namespace {
         sc::PollInfo p;
         p.id = getU64(doc, "_id");
         p.channelId = getU64(doc, "channelId");
-        p.title = getStr(doc, "title");
+        p.title = getSealed("sched_polls", doc, "title");
         p.zone = getStr(doc, "zone");
         p.runs = sc::runsFromJson(getJsonArray(doc, "runs"));
         p.closesAtMs = getI64(doc, "closesAt");
@@ -3734,7 +3870,7 @@ void MessageDatabase::startPoll(const model::scheduling::PollInfo& poll, uint64_
 
         polls.insert_one(make_document(
             kvp("_id", asB64(poll.id)), kvp("channelId", asB64(poll.channelId)), kvp("current", true),
-            kvp("title", sealed("title", poll.title)), kvp("zone", poll.zone.toStdString()),
+            kvp("title", sealed(bindId("sched_polls", poll.id), "title", poll.title)), kvp("zone", poll.zone.toStdString()),
             kvp("runs", QString::fromUtf8(QJsonDocument(sc::runsToJson(poll.runs)).toJson(QJsonDocument::Compact)).toStdString()),
             kvp("closesAt", asI64(poll.closesAtMs)), kvp("closed", false), kvp("createdBy", asB64(poll.createdBy)),
             kvp("createdAt", asI64(poll.createdAtMs)), kvp("remindedAt", asI64(0))).view());
@@ -3787,7 +3923,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId)), kvp("current", false)).view(), opts)) {
             sc::PastPoll p;
             p.id = getU64(doc, "_id");
-            p.title = getStr(doc, "title");
+            p.title = getSealed("sched_polls", doc, "title");
             p.createdAtMs = getI64(doc, "createdAt");
             p.answered = std::max(0, getInt(doc, "answered"));
             for (const QJsonValue& v : getJsonArray(doc, "best")) {
@@ -3811,7 +3947,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(make_document(kvp("pollId", asB64(pollId))).view(), opts)) {
             PollAnswer a;
             a.userId = getU64(doc, "userId");
-            a.free = QByteArray::fromBase64(getStr(doc, "free").toLatin1());
+            a.free = QByteArray::fromBase64(getSealed("sched_answers", doc, "free").toLatin1());
             a.atMs = getI64(doc, "at");
             out.push_back(a);
         }
@@ -3828,7 +3964,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(who.view(), make_document(
-            kvp("$set", make_document(kvp("free", sealed("free", free.toBase64())), kvp("channelId", asB64(channelId)))),
+            kvp("$set", make_document(kvp("free", sealed(bindPollAnswer(pollId, userId), "free", free.toBase64())), kvp("channelId", asB64(channelId)))),
             kvp("$setOnInsert", make_document(kvp("at", asI64(now))))).view(), opts);
     });
 }
@@ -3865,19 +4001,19 @@ std::vector<MessageDatabase::ReflexRecord> MessageDatabase::reflexes() {
             ReflexRecord r;
             r.id = getU64(v, "_id");
             if (r.id == 0) continue;
-            r.sealed = getStr(v, "sealed");
+            r.sealed = getSealed("reflexes", v, "sealed");
             r.enabled = getBool(v, "enabled");
             r.deleted = getBool(v, "deleted");
-            r.persona = getStr(v, "persona");
-            r.picture = getStr(v, "picture");
+            r.persona = getSealed("reflexes", v, "persona");
+            r.picture = getSealed("reflexes", v, "picture");
             r.saver = getU64(v, "saver");
             r.createdMs = getI64(v, "createdMs");
             r.updatedMs = getI64(v, "updatedMs");
             r.pausedUntil = v["pausedUntil"] ? getI64(v, "pausedUntil") : -1;
-            r.pauseReason = getStr(v, "pauseReason");
-            r.pauseArgs = getJsonObject(v, "pauseArgs");
+            r.pauseReason = getSealed("reflexes", v, "pauseReason");
+            r.pauseArgs = getSealedJsonObject("reflexes", v, "pauseArgs");
             r.lastRunMs = getI64(v, "lastRunMs");
-            r.runs = getJsonArray(v, "runs");
+            r.runs = getSealedJsonArray("reflexes", v, "runs");
             out.push_back(std::move(r));
         }
         return out;
@@ -3891,13 +4027,13 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
-            kvp("sealed", sealed("sealed", r.sealed)), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
-            kvp("persona", sealed("persona", r.persona)), kvp("picture", sealed("picture", r.picture)),
+            kvp("sealed", sealed(bindId("reflexes", r.id), "sealed", r.sealed)), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
+            kvp("persona", sealed(bindId("reflexes", r.id), "persona", r.persona)), kvp("picture", sealed(bindId("reflexes", r.id), "picture", r.picture)),
             kvp("saver", asB64(r.saver)), kvp("createdMs", asI64(r.createdMs)), kvp("updatedMs", asI64(r.updatedMs)),
-            kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", sealed("pauseReason", r.pauseReason)),
-            kvp("pauseArgs", sealed("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
+            kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", sealed(bindId("reflexes", r.id), "pauseReason", r.pauseReason)),
+            kvp("pauseArgs", sealed(bindId("reflexes", r.id), "pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
             kvp("lastRunMs", asI64(r.lastRunMs)),
-            kvp("runs", sealed("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view(), opts);
+            kvp("runs", sealed(bindId("reflexes", r.id), "runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view(), opts);
     });
 }
 
@@ -3933,10 +4069,10 @@ void MessageDatabase::saveReflexState(const ReflexRecord& r) {
         coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
             kvp("enabled", r.enabled), kvp("deleted", r.deleted), kvp("saver", asB64(r.saver)),
             kvp("updatedMs", asI64(r.updatedMs)), kvp("pausedUntil", asI64(r.pausedUntil)),
-            kvp("pauseReason", sealed("pauseReason", r.pauseReason)),
-            kvp("pauseArgs", sealed("pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
+            kvp("pauseReason", sealed(bindId("reflexes", r.id), "pauseReason", r.pauseReason)),
+            kvp("pauseArgs", sealed(bindId("reflexes", r.id), "pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
             kvp("lastRunMs", asI64(r.lastRunMs)),
-            kvp("runs", sealed("runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view());
+            kvp("runs", sealed(bindId("reflexes", r.id), "runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view());
     });
 }
 
@@ -3962,21 +4098,21 @@ namespace {
     }
 
     /** @return A row as kept, with what a run, a wait or a post keeps beside its data. */
-    MessageDatabase::ReflexRow reflexRowFrom(const bsoncxx::document::view& v) {
-        MessageDatabase::ReflexRow r{ getU64(v, "_id"), getU64(v, "owner"), getI64(v, "at"), getStr(v, "data") };
+    MessageDatabase::ReflexRow reflexRowFrom(const std::string& collection, const bsoncxx::document::view& v) {
+        MessageDatabase::ReflexRow r{ getU64(v, "_id"), getU64(v, "owner"), getI64(v, "at"), getSealed(collection, v, "data") };
         if (auto e = v["people"]; e && e.type() == bsoncxx::type::k_array)
             for (const auto& p : e.get_array().value)
                 if (p.type() == bsoncxx::type::k_string) r.people << QString::fromStdString(std::string(p.get_string().value));
         r.v = getInt(v, "v");
         r.def = getU64(v, "def");
-        r.decided = getStr(v, "decided");
+        r.decided = getSealed(collection, v, "decided");
         return r;
     }
 
-    std::vector<MessageDatabase::ReflexRow> reflexRowsFrom(mongocxx::cursor cursor) {
+    std::vector<MessageDatabase::ReflexRow> reflexRowsFrom(const std::string& collection, mongocxx::cursor cursor) {
         std::vector<MessageDatabase::ReflexRow> out;
         for (const auto& v : cursor) {
-            MessageDatabase::ReflexRow r = reflexRowFrom(v);
+            MessageDatabase::ReflexRow r = reflexRowFrom(collection, v);
             if (r.id != 0) out.push_back(std::move(r));
         }
         return out;
@@ -3991,7 +4127,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         if (limit > 0) opts.limit(limit);
 SYNAPSYS_MONGO_OPTIONS_END
         const auto filter = owner != 0 ? make_document(kvp("owner", asB64(owner))) : make_document();
-        return reflexRowsFrom(coll.find(filter.view(), opts));
+        return reflexRowsFrom(reflexRowsCollection(where), coll.find(filter.view(), opts));
     });
 }
 
@@ -3999,7 +4135,7 @@ std::optional<MessageDatabase::ReflexRow> MessageDatabase::reflexRow(ReflexRows 
     return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) -> std::optional<ReflexRow> {
         const auto v = coll.find_one(idFilter(id).view());
         if (!v) return std::nullopt;
-        return reflexRowFrom(v->view());
+        return reflexRowFrom(reflexRowsCollection(where), v->view());
     });
 }
 
@@ -4008,14 +4144,14 @@ std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsById(ReflexRo
     return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
         bsoncxx::builder::basic::array in;
         for (uint64_t id : ids) in.append(asB64(id));
-        return reflexRowsFrom(coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view()));
+        return reflexRowsFrom(reflexRowsCollection(where), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view()));
     });
 }
 
 std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsNaming(ReflexRows where, const QString& tag) {
     if (tag.isEmpty() || !namesPeople(where)) return {};
     return withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
-        return reflexRowsFrom(coll.find(make_document(kvp("people", tag.toStdString())).view()));
+        return reflexRowsFrom(reflexRowsCollection(where), coll.find(make_document(kvp("people", tag.toStdString())).view()));
     });
 }
 
@@ -4025,7 +4161,7 @@ std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexRowsOfOldShape(Re
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         if (limit > 0) opts.limit(limit);
 SYNAPSYS_MONGO_OPTIONS_END
-        return reflexRowsFrom(coll.find(make_document(kvp("v", make_document(kvp("$exists", false)))).view(), opts));
+        return reflexRowsFrom(reflexRowsCollection(where), coll.find(make_document(kvp("v", make_document(kvp("$exists", false)))).view(), opts));
     });
 }
 
@@ -4042,7 +4178,7 @@ std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexPostDecisions(con
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("_id", 1), kvp("owner", 1), kvp("decided", 1), kvp("v", 1)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (ReflexRow& r : reflexRowsFrom(coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts))) {
+        for (ReflexRow& r : reflexRowsFrom(reflexRowsCollection(ReflexRows::Posts), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts))) {
             if (r.v == 0) whole.push_back(r.id);
             else out.push_back(std::move(r));
         }
@@ -4058,7 +4194,7 @@ void MessageDatabase::setReflexPostDecided(uint64_t id, const QString& decided) 
         if (decided.isEmpty())
             coll.update_one(idFilter(id).view(), make_document(kvp("$unset", make_document(kvp("decided", "")))).view());
         else
-            coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("decided", sealed("decided", decided))))).view());
+            coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("decided", sealed(bindId(reflexRowsCollection(ReflexRows::Posts), id), "decided", decided))))).view());
     });
 }
 
@@ -4069,7 +4205,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.upsert(true);
 SYNAPSYS_MONGO_OPTIONS_END
         bsoncxx::builder::basic::document set;
-        set.append(kvp("owner", asB64(r.owner)), kvp("at", asI64(r.at)), kvp("data", sealed("data", r.data)));
+        set.append(kvp("owner", asB64(r.owner)), kvp("at", asI64(r.at)), kvp("data", sealed(bindId(reflexRowsCollection(where), r.id), "data", r.data)));
         if (r.v > 0) set.append(kvp("v", r.v));
         if (r.def != 0) set.append(kvp("def", asB64(r.def)));
 
@@ -4188,97 +4324,250 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 namespace {
-    /** @brief One text field the update seals, by where it is stored. */
+    /** @brief One sealed text field, by where it is stored. */
     struct StoredText {
         std::string collection;
-        const char* path;   ///< As a query names it: "content", "invocation.args".
-        const char* field;  ///< Its own name, bound into the seal.
+        const char* path;      ///< As a query names it, and as format 0x02 binds it: "content", "invocation.args".
+        const char* oldField;  ///< What format 0x01 bound: the field's own name.
     };
 
-    /** @brief The plain string at @p path, through one level of subdocument at most. */
-    std::optional<std::string> plainAt(const bsoncxx::document::view& doc, const char* path) {
+    /** @brief Every sealed field but a list item's history, whose entries are sealed one by one. */
+    std::vector<StoredText> storedTextFields(const std::string& messages) {
+        return {
+            { messages, "content", "content" }, { messages, "invocation.name", "name" },
+            { messages, "invocation.args", "args" },
+            { "threads", "name", "name" },
+            { "cards", "spec", "spec" }, { "card_answers", "answers", "answers" },
+            { "rules", "content", "content" }, { "rules", "history", "history" },
+            { "forum_posts", "content", "content" }, { "forum_settings", "content", "content" },
+            { "doc_pages", "title", "title" }, { "doc_pages", "content", "content" },
+            { "doc_versions", "title", "title" }, { "doc_versions", "content", "content" },
+            { "list_items", "title", "title" }, { "list_items", "content", "content" },
+            { "list_settings", "content", "content" },
+            { "events", "title", "title" }, { "events", "content", "content" }, { "events", "spec", "spec" },
+            { "event_rsvps", "answers", "answers" },
+            { "sched_polls", "title", "title" }, { "sched_answers", "free", "free" },
+            { "reflexes", "sealed", "sealed" }, { "reflexes", "persona", "persona" },
+            { "reflexes", "picture", "picture" }, { "reflexes", "pauseReason", "pauseReason" },
+            { "reflexes", "pauseArgs", "pauseArgs" }, { "reflexes", "runs", "runs" },
+            { "reflex_runs", "data", "data" }, { "reflex_versions", "data", "data" },
+            { "reflex_runs_waiting", "data", "data" }, { "reflex_values", "data", "data" },
+            { "reflex_value_entries", "data", "data" }, { "reflex_posts", "data", "data" },
+            { "reflex_posts", "decided", "decided" }, { "reflex_undo", "data", "data" },
+            { "reflex_post_defs", "data", "data" },
+        };
+    }
+
+    /**
+     * @brief Where the server notes that every stored value is bound to its document.
+     *
+     * Beside the key file, not in the database: someone who can change the
+     * database but not the server's files could delete a note kept there, and
+     * make the next start seal plain text they wrote as if it were genuine.
+     */
+    std::string sealedFlagPath() {
+        const std::string key = synapsys::services::serverkey::path();
+        const auto slash = key.find_last_of('/');
+        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : key.substr(0, slash));
+        return dir + "/sealed-text-v2";
+    }
+
+    bool sealedFlagSet() {
+        struct stat st{};
+        return ::lstat(sealedFlagPath().c_str(), &st) == 0;
+    }
+
+    /** @brief Writes the note, synced with its directory, so a crash keeps it. */
+    bool setSealedFlag() {
+        const std::string path = sealedFlagPath();
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) return false;
+        static const char kText[] = "Every stored text value is sealed to its document (format 0x02).\n";
+        const bool written = ::write(fd, kText, sizeof(kText) - 1) == static_cast<ssize_t>(sizeof(kText) - 1)
+                             && ::fsync(fd) == 0;
+        ::close(fd);
+
+        const auto slash = path.find_last_of('/');
+        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+        if (const int d = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); d >= 0) {
+            ::fsync(d);
+            ::close(d);
+        }
+        return written;
+    }
+
+    /** @brief The fields identityOf() reads, besides _id, so a projection keeps them. */
+    std::vector<const char*> identityFields(const std::string& collection) {
+        if (collection == "card_answers") return { "card", "user" };
+        if (collection == "event_rsvps") return { "eventId", "occurrence", "userId" };
+        if (collection == "sched_answers") return { "pollId", "userId" };
+        if (collection == "doc_versions") return { "pageId", "version" };
+        return {};
+    }
+
+    /** @brief The element at @p path, through one level of subdocument at most. */
+    bsoncxx::document::element elementAt(const bsoncxx::document::view& doc, const char* path) {
         const std::string p(path);
         const auto dot = p.find('.');
-        bsoncxx::document::element e;
-        if (dot == std::string::npos) {
-            e = doc[p];
-        } else {
-            const auto outer = doc[p.substr(0, dot)];
-            if (!outer || outer.type() != bsoncxx::type::k_document) return std::nullopt;
-            e = outer.get_document().view()[p.substr(dot + 1)];
+        if (dot == std::string::npos) return doc[p];
+        const auto outer = doc[p.substr(0, dot)];
+        if (!outer || outer.type() != bsoncxx::type::k_document) return {};
+        return outer.get_document().view()[p.substr(dot + 1)];
+    }
+
+    /** @brief A plain, non-empty string, or a sealed binary: what a sealed field may hold. */
+    bsoncxx::document::value textFilter(const char* path) {
+        bsoncxx::builder::basic::array either;
+        either.append(make_document(kvp(std::string(path), make_document(kvp("$type", "string"), kvp("$ne", "")))));
+        either.append(make_document(kvp(std::string(path), make_document(kvp("$type", "binData")))));
+        return make_document(kvp("$or", either));
+    }
+
+    /** @brief How a stored value stands against format 0x02. */
+    enum class Standing { Empty, Current, Plain, Legacy, Unreadable };
+
+    /**
+     * @brief What @p e holds, and its text when it has to be sealed again.
+     * @param oldField What a 0x01 value bound.
+     */
+    Standing standingOf(const bsoncxx::document::element& e, const char* oldField, std::string& text) {
+        text.clear();
+        if (!e) return Standing::Empty;
+        if (e.type() == bsoncxx::type::k_string) {
+            text = std::string(e.get_string().value);
+            return text.empty() ? Standing::Empty : Standing::Plain;
         }
-        if (!e || e.type() != bsoncxx::type::k_string) return std::nullopt;
-        return std::string(e.get_string().value);
+        if (e.type() != bsoncxx::type::k_binary) return Standing::Unreadable;
+
+        const auto bin = e.get_binary();
+        if (bin.sub_type != bsoncxx::binary_sub_type::k_user) return Standing::Unreadable;
+        const std::uint8_t version = content::versionOf(bin.bytes, bin.size);
+        if (version == content::kVersion) return Standing::Current;
+        if (version != content::kLegacyVersion) return Standing::Unreadable;
+
+        // A 0x01 value binds only its field, so no document is needed to open it.
+        std::optional<std::string> plain = content::open(content::Binding{}, oldField, bin.bytes, bin.size);
+        if (!plain) return Standing::Unreadable;
+        text = std::move(*plain);
+        return Standing::Legacy;
+    }
+
+    /** @brief Says, a few times per start, which stored value could not be sealed again, by its document. */
+    void sayUnreadable(const std::string& collection, const char* path, const bsoncxx::document::view& doc) {
+        static int said = 0;
+        if (said++ >= 20) return;
+        std::string id = "?";
+        if (const auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64) id = std::to_string(e.get_int64().value);
+        else if (e && e.type() == bsoncxx::type::k_string) id = std::string(e.get_string().value);
+        else if (e && e.type() == bsoncxx::type::k_oid) id = e.get_oid().value.to_string();
+        std::cout << "[WARN] " << collection << "." << path << " of " << id
+                  << " does not open; it is left as it is and never served" << std::endl;
     }
 }
 
 void MessageDatabase::checkSealedUnderThisKey() {
-    struct Probe { std::string collection; const char* field; };
-    const std::vector<Probe> probes = { { collName(), "content" }, { "forum_posts", "content" }, { "doc_pages", "content" },
-                                        { "events", "title" }, { "list_items", "title" } };
+    // Once every value is bound to its document, the last format is refused
+    // from the first read on, this check included.
+    const bool bound = sealedFlagSet() || withDb(*pool_, dbName(), [&](auto db) {
+        return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", "sealed-text-v2")).view()));
+    });
+    if (bound) content::refuseLegacy();
 
-    for (const Probe& probe : probes) {
-        std::optional<bool> opens;
-        withCollection(*pool_, dbName(), probe.collection, [&](auto coll) {
-            const auto filter = make_document(kvp(std::string(probe.field), make_document(kvp("$type", "binData"))));
-            const auto found = coll.find_one(filter.view());
-            if (!found) return;
+    // A few values of the first field that holds any decide it: one that opens
+    // is enough. Values left unreadable on purpose, or moved by someone without
+    // the key, do not open under any key and are passed over.
+    constexpr std::int64_t kSample = 20;
+    for (const StoredText& f : storedTextFields(collName())) {
+        int tried = 0;
+        bool opened = false;
+        withCollection(*pool_, dbName(), f.collection, [&](auto coll) {
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.limit(kSample);
+SYNAPSYS_MONGO_OPTIONS_END
+            const auto filter = make_document(kvp(std::string(f.path), make_document(kvp("$type", "binData"))));
+            for (const auto& doc : coll.find(filter.view(), opts)) {
+                const auto e = elementAt(doc, f.path);
+                if (!e || e.type() != bsoncxx::type::k_binary) continue;
+                const auto bin = e.get_binary();
+                const std::uint8_t version = content::versionOf(bin.bytes, bin.size);
+                if (version == 0 || (version == content::kLegacyVersion && content::legacyRefused())) continue;
 
-            const auto bin = found->view()[probe.field].get_binary();
-            std::optional<std::string> plain = content::open(probe.field, bin.bytes, bin.size);
-            opens = plain.has_value();
-            if (plain) sodium_memzero(plain->data(), plain->size());
+                ++tried;
+                const content::Binding binding{ f.collection, identityOf(f.collection, doc) };
+                std::optional<std::string> plain =
+                    content::open(binding, version == content::kVersion ? f.path : f.oldField, bin.bytes, bin.size);
+                if (plain) {
+                    sodium_memzero(plain->data(), plain->size());
+                    opened = true;
+                    break;
+                }
+            }
         });
-        if (!opens) continue;
-        if (!*opens) throw SealedUnderAnotherKey();
-        return;
+        if (opened) return;
+        if (tried > 0) throw SealedUnderAnotherKey();
     }
 }
 
 void MessageDatabase::sealStoredText() {
-    constexpr const char* kMarker = "sealed-text-v1";
-    const bool done = withDb(*pool_, dbName(), [&](auto db) {
-        return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", kMarker)).view()));
-    });
-    if (done) return;
-
-    const std::vector<StoredText> fields = {
-        { collName(), "content", "content" }, { collName(), "invocation.name", "name" },
-        { collName(), "invocation.args", "args" },
-        { "threads", "name", "name" },
-        { "cards", "spec", "spec" }, { "card_answers", "answers", "answers" },
-        { "rules", "content", "content" }, { "rules", "history", "history" },
-        { "forum_posts", "content", "content" },
-        { "doc_pages", "title", "title" }, { "doc_pages", "content", "content" },
-        { "doc_versions", "title", "title" }, { "doc_versions", "content", "content" },
-        { "list_items", "title", "title" }, { "list_items", "content", "content" },
-        { "list_settings", "content", "content" },
-        { "events", "title", "title" }, { "events", "content", "content" }, { "events", "spec", "spec" },
-        { "event_rsvps", "answers", "answers" },
-        { "sched_polls", "title", "title" }, { "sched_answers", "free", "free" },
-        { "reflexes", "sealed", "sealed" }, { "reflexes", "persona", "persona" },
-        { "reflexes", "picture", "picture" }, { "reflexes", "pauseReason", "pauseReason" },
-        { "reflexes", "pauseArgs", "pauseArgs" }, { "reflexes", "runs", "runs" },
-        { "reflex_runs", "data", "data" }, { "reflex_versions", "data", "data" },
-        { "reflex_runs_waiting", "data", "data" }, { "reflex_values", "data", "data" },
-        { "reflex_value_entries", "data", "data" }, { "reflex_posts", "data", "data" },
-        { "reflex_posts", "decided", "decided" },
+    // Every stored value bound to its document: from then on 0x01 values, and
+    // plain text where sealed text belongs, are never served.
+    constexpr const char* kDone = "sealed-text-v2";
+    const auto markerSet = [&](const std::string& name) {
+        return withDb(*pool_, dbName(), [&](auto db) {
+            return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", name)).view()));
+        });
     };
+    const auto setMarker = [&](const std::string& name) {
+        withDb(*pool_, dbName(), [&](auto db) {
+            mongocxx::options::update upsert{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            upsert.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+            db["meta"].update_one(make_document(kvp("_id", name)).view(),
+                                  make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
+                                      std::chrono::system_clock::now() })))).view(), upsert);
+        });
+    };
+    // The note beside the key file decides it; the database's own marker only
+    // says so to whoever looks at the database.
+    const bool flagged = sealedFlagSet();
+    const bool marked = markerSet(kDone);
+    if (flagged || marked) {
+        content::refuseLegacy();
+        if (flagged && !marked) {
+            std::cout << "[WARN] The stored text was sealed to its documents before, but the database no longer says "
+                         "so: it was changed from outside the server. Plain or older values in it are not served."
+                      << std::endl;
+            setMarker(kDone);
+        }
+        if (!flagged && !setSealedFlag())
+            std::cout << "[WARN] Could not write " << sealedFlagPath() << "; it is tried again at the next start" << std::endl;
+        return;
+    }
 
     constexpr std::size_t kBatch = 500;
     std::int64_t sealedTotal = 0;
+    std::int64_t unreadable = 0;
+    const std::vector<StoredText> fields = storedTextFields(collName());
 
     for (const StoredText& f : fields) {
+        const std::string marker = std::string(kDone) + ":" + f.collection + "." + f.path;
+        if (markerSet(marker)) continue;
+
         withCollection(*pool_, dbName(), f.collection, [&](auto coll) {
-            // Only what is still plain text worth sealing: an empty string stays as it is.
-            const auto filter = make_document(kvp(std::string(f.path), make_document(kvp("$type", "string"), kvp("$ne", ""))));
+            const auto filter = textFilter(f.path);
             const std::int64_t total = coll.count_documents(filter.view());
             if (total == 0) return;
-            std::cout << "[INFO] Sealing stored text: " << f.collection << "." << f.path << ", " << total << " values" << std::endl;
+            std::cout << "[INFO] Sealing stored text to its documents: " << f.collection << "." << f.path << ", "
+                      << total << " values" << std::endl;
 
+            bsoncxx::builder::basic::document projection;
+            projection.append(kvp("_id", 1), kvp(std::string(f.path), 1));
+            for (const char* k : identityFields(f.collection)) projection.append(kvp(std::string(k), 1));
             mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-            opts.projection(make_document(kvp("_id", 1), kvp(std::string(f.path), 1)));
+            opts.projection(projection.view());
             opts.batch_size(static_cast<std::int32_t>(kBatch));
 SYNAPSYS_MONGO_OPTIONS_END
 
@@ -4296,74 +4585,159 @@ SYNAPSYS_MONGO_OPTIONS_END
                 done += static_cast<std::int64_t>(filters.size());
                 filters.clear();
                 changes.clear();
-                if (done % 5000 < static_cast<std::int64_t>(kBatch) || done == total)
+                if (done % 5000 < static_cast<std::int64_t>(kBatch))
                     std::cout << "[INFO]   " << f.collection << "." << f.path << ": " << done << " / " << total << std::endl;
             };
 
+            std::string text;
             for (const auto& doc : coll.find(filter.view(), opts)) {
-                std::optional<std::string> plain = plainAt(doc, f.path);
-                if (!plain || plain->empty()) continue;
+                const auto e = elementAt(doc, f.path);
+                const Standing standing = standingOf(e, f.oldField, text);
+                if (standing == Standing::Unreadable) {
+                    ++unreadable;
+                    sayUnreadable(f.collection, f.path, doc);
+                    continue;
+                }
+                if (standing != Standing::Plain && standing != Standing::Legacy) continue;
 
-                // Only where it is still this text: a value changed meanwhile is left to its writer.
-                const auto id = doc["_id"];
+                const content::Binding binding{ f.collection, identityOf(f.collection, doc) };
+                if (binding.identity.empty()) {
+                    ++unreadable;
+                    sayUnreadable(f.collection, f.path, doc);
+                    sodium_memzero(text.data(), text.size());
+                    continue;
+                }
+
+                // Only where it is still this value, compared as stored.
                 bsoncxx::builder::basic::document match;
-                match.append(kvp("_id", id.get_value()), kvp(std::string(f.path), *plain));
+                match.append(kvp("_id", doc["_id"].get_value()), kvp(std::string(f.path), e.get_value()));
                 filters.push_back(match.extract());
-                changes.push_back(make_document(kvp("$set", make_document(kvp(std::string(f.path), sealed(f.field, *plain))))));
-                sodium_memzero(plain->data(), plain->size());
+                changes.push_back(make_document(kvp("$set", make_document(kvp(std::string(f.path), sealed(binding, f.path, text))))));
+                sodium_memzero(text.data(), text.size());
 
                 if (filters.size() >= kBatch) flush();
             }
             flush();
             sealedTotal += done;
         });
+        setMarker(marker);
     }
 
-    // A list item's history names the columns and titles it moved between.
-    withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
-        const auto plainEntry = make_document(kvp("$or", [] {
-            bsoncxx::builder::basic::array either;
-            for (const char* f : { "from", "to" })
-                either.append(make_document(kvp(std::string(f), make_document(kvp("$type", "string"), kvp("$ne", "")))));
-            return either;
-        }()));
-        const auto filter = make_document(kvp("activity", make_document(kvp("$elemMatch", plainEntry.view()))));
+    // A list item's history names the columns and titles it moved between, each entry sealed on its own.
+    const std::string activityMarker = std::string(kDone) + ":list_items.activity";
+    if (!markerSet(activityMarker)) {
+        withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
+            bsoncxx::builder::basic::array anyText;
+            for (const char* part : { "from", "to" }) {
+                anyText.append(make_document(kvp(std::string(part), make_document(kvp("$type", "string"), kvp("$ne", "")))));
+                anyText.append(make_document(kvp(std::string(part), make_document(kvp("$type", "binData")))));
+            }
+            const auto filter = make_document(kvp("activity", make_document(kvp("$elemMatch",
+                                                  make_document(kvp("$or", anyText)).view()))));
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(make_document(kvp("_id", 1), kvp("activity", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
 
+            std::string text;
+            for (const auto& doc : coll.find(filter.view(), opts)) {
+                const auto activity = doc["activity"];
+                if (!activity || activity.type() != bsoncxx::type::k_array) continue;
+                const content::Binding binding{ "list_items", identityOf("list_items", doc) };
+                if (binding.identity.empty()) continue;
+
+                bool changed = false;
+                bsoncxx::builder::basic::array rebuilt;
+                for (const auto& entry : activity.get_array().value) {
+                    if (entry.type() != bsoncxx::type::k_document) { rebuilt.append(entry.get_value()); continue; }
+                    bsoncxx::builder::basic::document copy;
+                    for (const auto& part : entry.get_document().view()) {
+                        const std::string key(part.key());
+                        if (key != "from" && key != "to") { copy.append(kvp(key, part.get_value())); continue; }
+
+                        const Standing standing = standingOf(part, key == "from" ? "from" : "to", text);
+                        if (standing == Standing::Plain || standing == Standing::Legacy) {
+                            copy.append(kvp(key, sealed(binding, key == "from" ? "activity.from" : "activity.to", text)));
+                            changed = true;
+                        } else {
+                            if (standing == Standing::Unreadable) {
+                                ++unreadable;
+                                sayUnreadable("list_items", key == "from" ? "activity.from" : "activity.to", doc);
+                            }
+                            copy.append(kvp(key, part.get_value()));
+                        }
+                        sodium_memzero(text.data(), text.size());
+                    }
+                    rebuilt.append(copy.extract());
+                }
+                if (!changed) continue;
+
+                coll.update_one(make_document(kvp("_id", doc["_id"].get_value()), kvp("activity", activity.get_value())).view(),
+                                make_document(kvp("$set", make_document(kvp("activity", rebuilt.extract())))).view());
+                ++sealedTotal;
+            }
+        });
+        setMarker(activityMarker);
+    }
+
+    // Done only when nothing that opens is left unbound: a value that does not
+    // open under either format is unreadable anyway and is never served.
+    std::int64_t left = 0;
+    std::vector<std::string> redo;
+    for (const StoredText& f : fields) {
+        const std::int64_t before = left;
+        withCollection(*pool_, dbName(), f.collection, [&](auto coll) {
+            bsoncxx::builder::basic::document projection;
+            projection.append(kvp("_id", 1), kvp(std::string(f.path), 1));
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(projection.view());
+SYNAPSYS_MONGO_OPTIONS_END
+            std::string text;
+            for (const auto& doc : coll.find(textFilter(f.path).view(), opts)) {
+                const Standing standing = standingOf(elementAt(doc, f.path), f.oldField, text);
+                if (standing == Standing::Plain || standing == Standing::Legacy) ++left;
+                sodium_memzero(text.data(), text.size());
+            }
+        });
+        if (left > before) redo.push_back(std::string(kDone) + ":" + f.collection + "." + f.path);
+    }
+    const std::int64_t beforeActivity = left;
+    withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("_id", 1), kvp("activity", 1)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : coll.find(filter.view(), opts)) {
+        std::string text;
+        for (const auto& doc : coll.find(make_document(kvp("activity.0", make_document(kvp("$exists", true)))).view(), opts)) {
             const auto activity = doc["activity"];
             if (!activity || activity.type() != bsoncxx::type::k_array) continue;
-
-            bsoncxx::builder::basic::array rebuilt;
             for (const auto& entry : activity.get_array().value) {
-                if (entry.type() != bsoncxx::type::k_document) { rebuilt.append(entry.get_value()); continue; }
-                bsoncxx::builder::basic::document copy;
-                for (const auto& part : entry.get_document().view()) {
-                    const std::string key(part.key());
-                    if ((key == "from" || key == "to") && part.type() == bsoncxx::type::k_string)
-                        copy.append(kvp(key, sealed(key == "from" ? "from" : "to", std::string(part.get_string().value))));
-                    else
-                        copy.append(kvp(key, part.get_value()));
+                if (entry.type() != bsoncxx::type::k_document) continue;
+                for (const char* key : { "from", "to" }) {
+                    const Standing standing = standingOf(entry.get_document().view()[key], key, text);
+                    if (standing == Standing::Plain || standing == Standing::Legacy) ++left;
+                    sodium_memzero(text.data(), text.size());
                 }
-                rebuilt.append(copy.extract());
             }
-            coll.update_one(make_document(kvp("_id", doc["_id"].get_value())).view(),
-                            make_document(kvp("$set", make_document(kvp("activity", rebuilt.extract())))).view());
-            ++sealedTotal;
         }
     });
 
-    withDb(*pool_, dbName(), [&](auto db) {
-        mongocxx::options::update upsert{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        upsert.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        db["meta"].update_one(make_document(kvp("_id", kMarker)).view(),
-                              make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
-                                  std::chrono::system_clock::now() })))).view(), upsert);
-    });
-    if (sealedTotal > 0) std::cout << "[INFO] Stored text sealed: " << sealedTotal << " values" << std::endl;
+    if (sealedTotal > 0) std::cout << "[INFO] Stored text sealed to its documents: " << sealedTotal << " values" << std::endl;
+    if (unreadable > 0)
+        std::cout << "[WARN] " << unreadable << " stored values do not open and were left as they are" << std::endl;
+    if (left > beforeActivity) redo.push_back(activityMarker);
+    if (left > 0) {
+        // A field marked done with values still left is done again at the next start.
+        withDb(*pool_, dbName(), [&](auto db) {
+            for (const std::string& name : redo) db["meta"].delete_one(make_document(kvp("_id", name)).view());
+        });
+        std::cout << "[WARN] " << left << " stored values are not sealed to their documents yet; the next start "
+                     "tries again" << std::endl;
+        return;
+    }
+    setMarker(kDone);
+    content::refuseLegacy();
+    if (!setSealedFlag())
+        std::cout << "[WARN] Could not write " << sealedFlagPath() << "; it is tried again at the next start" << std::endl;
 }

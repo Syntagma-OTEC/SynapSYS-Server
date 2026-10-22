@@ -242,6 +242,16 @@ by collection, printing its progress; an interrupted run picks up where it
 stopped, and nothing is served until it is done. A server from before this update cannot read the sealed text, so there is no
 going back to one on the same database.
 
+A later update binds each sealed value to the document it belongs to as
+well. The first start after that update seals every stored value again
+in the bound format, field by field, picking up after an interruption, and
+then notes in `sealed-text-v2` beside the key file that it is done. From then
+on values in the older format, and plain text where sealed text belongs, are
+never served, whatever the database says. Back up the database and
+`server.key` before upgrading: there is no going back to a server from before
+this update on the same database. Keep `sealed-text-v2` with `server.key`
+when the server moves to another machine.
+
 **Deleting accounts.** An account holder can delete their own account from
 Settings → Profile & Settings → Security, choosing whether their channel
 messages and their metadata go with it; the owner has to hand the Owner role on

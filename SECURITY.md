@@ -103,7 +103,10 @@ Messages in channels are **not** end-to-end encrypted.
   database uses to find and order things stays readable to it: ids, times,
   kinds, channel and category names. Attachments were encrypted on the
   sender's device already, under keys that travel inside the sealed message.
-  This protects the database's files, dumps, backups and a copy of the disk;
+  Each sealed value is bound to its collection, its field and the document it
+  belongs to, so a value copied into another document does not open there, and
+  plain text written where sealed text belongs is not served. This protects the
+  database's files, dumps, backups and a copy of the disk;
   the running server reads everything, as it must to search and to send it.
 
 A forward into a channel is a copy of another message, and the server checks
@@ -845,6 +848,15 @@ that fingerprint out-of-band with the operator the first time if you can.
 
 These are real and currently unaddressed. They are listed because you should
 be able to make an informed decision, not because they are acceptable forever.
+
+**Someone who can write to the database can still change what is not sealed.**
+Sealing keeps the words unreadable and stops them being moved or forged, but
+it does not cover ids, times, authors, channels or permissions, which the
+database has to read. With write access but no key, someone could delete
+things, put back an older version of a document (with its older words), move
+a whole document to another channel, or reorder the entries of one list
+inside a single document (a rule's or a list item's history). Keep the
+database where only the server can write to it.
 
 **DM identities are pinned, but first contact is unverified.** The client
 remembers each peer's DM identity key the first time it sees it and refuses
