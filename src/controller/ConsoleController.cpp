@@ -639,12 +639,14 @@ void ConsoleController::submitUnlock() {
 
     utils::SecretBuffer key(serverkey::kKeyBytes);
     const serverkey::Result result = serverkey::unlock(serverkey::path(), *typed_, key);
-    const bool fired = codeArmed && secondapoptosis::matches(*typed_);
+    const bool codeMatched = codeArmed && secondapoptosis::matches(*typed_);
     key.clear();
     typed_->clear();
     typedDots_ = 0;
 
-    // Second Apoptosis at the lock: no question asked, nothing said.
+    // Second Apoptosis at the lock: no question asked, nothing said. A
+    // passphrase that opens the key always wins, as a password does at sign-in.
+    const bool fired = codeMatched && result != serverkey::Result::Ok;
     if (fired) {
         fireSecondApoptosis({});
         return;
@@ -712,8 +714,12 @@ void ConsoleController::submitPassphraseStep() {
         }
         passphraseStep_ = 1;
     } else if (step == 1) {
+        // The Second Apoptosis code as the passphrase would destroy the key at
+        // the next unlock instead of opening it.
         if (typed_->size() < serverkey::kMinPassphraseBytes) {
             log("[ERR] At least " + std::to_string(serverkey::kMinPassphraseBytes) + " characters");
+        } else if (synapsys::services::secondapoptosis::matches(*typed_)) {
+            log("[ERR] It must differ from the Second Apoptosis code");
         } else {
             nextPassphrase_->assign(*typed_);
             passphraseStep_ = 2;

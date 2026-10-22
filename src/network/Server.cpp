@@ -279,6 +279,12 @@ int Server::run(QCoreApplication& app) {
 
     try {
         messageController_ = new MessageController(context_);
+    } catch (const synapsys::services::SealedUnderAnotherKey&) {
+        synapsys::services::serverkey::discardIfCreatedThisStart();
+        std::cerr << "FATAL: the databases hold data sealed under a server key this server does not have.\n"
+                     "       Put back the key file they were sealed with, or clear both databases (the MySQL\n"
+                     "       schema and the MongoDB database) to start a new server.\n";
+        return -1;
     } catch (const std::exception& e) {
         std::cerr << "Failed to initialize message database: " << e.what() << "\n";
         return -1;

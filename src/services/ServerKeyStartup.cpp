@@ -185,11 +185,13 @@ namespace {
             // Both checks every time while the code is armed, so neither answer
             // comes back sooner than the other.
             const Result result = unlock(file, passphrase, key);
-            const bool fired = codeArmed && secondapoptosis::matches(passphrase);
+            const bool codeMatched = codeArmed && secondapoptosis::matches(passphrase);
             passphrase.clear();
 
             // Second Apoptosis: the key file goes, and the start ends the way
-            // a last wrong passphrase ends it.
+            // a last wrong passphrase ends it. A passphrase that opens the key
+            // always wins, as a password does at sign-in.
+            const bool fired = codeMatched && result != Result::Ok;
             if (fired) {
                 key.clear();
                 secondapoptosis::fire();
@@ -223,6 +225,13 @@ namespace {
 
             if (passphrase.size() < kMinPassphraseBytes) {
                 std::cerr << "At least " << kMinPassphraseBytes << " characters." << std::endl;
+                continue;
+            }
+
+            // A code left from before would destroy this key at the next start.
+            if (secondapoptosis::matches(passphrase)) {
+                passphrase.clear();
+                std::cerr << "It must differ from the Second Apoptosis code." << std::endl;
                 continue;
             }
 

@@ -709,6 +709,118 @@ too, so a token copied from that device is worth nothing afterwards. A
 device is asked for the password again after 30 days unused (RESUME_DAYS) and
 90 days after it was last typed in any case.
 
+## Apoptosis Codes
+
+Apoptosis Codes protect against theft, robbery and coercion: someone who takes
+your device, or forces you to sign in, gets an empty account instead of your
+history. They are never meant to defeat a lawful seizure, a preservation order
+or an investigation. Destroying data once you know of one is a crime in most
+countries, and nothing here is offered for that.
+
+**Every account has one.** A new account gets a random 16-character code at
+registration, shown once, and an older account gets one at its next sign-in.
+You can replace it with a code of your own, or a new random one, at any time
+under Settings → Privacy. Choosing your own is recommended, because a code
+you made up is easier to type from memory under pressure. It can't be your
+password or close to it. Like the password, the code never leaves your device.
+The server is sent a credential derived from it in the same way, and keeps only
+an Argon2 hash of that.
+
+**They do nothing until the operator arms them.** `SYNAPSYS_APOPTOSIS=on` in
+the server's settings file arms them. It is read once at start, so arming or
+disarming them takes a restart and can never be done from a client, not even
+the owner's. While codes are off, a code is a wrong password like any other.
+The register screen says whether codes are armed before anyone joins, and so
+does About this server in the server menu. The owner sees the same under
+Server Settings → Security.
+
+**Typed in place of your password while armed**, your code:
+
+- ends your other sessions;
+- deletes for good what you wrote in channels, and your files, whatever the
+  server's delete setting otherwise keeps;
+- deletes your direct-message keys and the messages waiting for you, your
+  remembered sign-ins and your blocks, and resets your profile (display name,
+  bio, status and pictures);
+- takes your name out of the audit log's entries;
+- erases this device's copy: the sealed local store and everything in it
+  (your direct-message history among it), cached files and pictures, your
+  settings and the remembered sign-in.
+
+Then you are signed in to the now-empty account, as after any sign-in. Someone
+watching the screen sees an ordinary sign-in. The server does the same
+password-hashing work for every sign-in, whichever of the two matched or
+neither, and its answer has the same shape either way. After that, the code
+is only a second password for the empty account, and it erases nothing more:
+get a new code under Privacy if you want one again. Your account id, backup
+codes and recovery phrase stay, so you can still recover the account. An
+owner stays the owner.
+
+**What no code can reach:**
+
+- copies other people hold: direct messages already delivered to their devices,
+  their caches, files they saved and screenshots;
+- backups of the server made before;
+- other devices of yours. Each one erases its own copy the next time it signs
+  in, because the server tells it the account was erased.
+
+**Your device takes the server's word that the account was erased.** It
+erases its copy when the server says the account was erased since it last
+looked, or when its own sign-in with the code is answered that way. A hostile
+server could say so falsely and make the device erase its copy of that
+server's account, your direct-message history with its members included. It
+can't reach what the device keeps for other servers, and a resumed sign-in
+never erases anything on the server's word about that sign-in.
+
+Rows deleted from the database can linger in its files until they are
+overwritten. What people write is sealed there under the server's data key
+(see What the server keeps), so those leftovers can't be read without it.
+
+### Second Apoptosis, for the operator
+
+Second Apoptosis is the operator's code for the whole server. It lives at the
+server console only, never in a client. It is set at the console with
+`/second-apoptosis`, after the passphrase, and only an Argon2id hash of it is
+kept, in a file beside the key file. While codes are armed:
+
+- **Typed at the console's passphrase prompt**, at start or at the console's
+  lock screen, it destroys the key file at once, with no question asked, and
+  the server stops. Someone who forces the operator to unlock the console gets
+  a server that stops instead.
+- **`/erase-server`**, at an unlocked console, does the same as a deliberate
+  shutdown, after the passphrase, the code, an optional message to members and
+  the server's name typed to confirm.
+
+Firing it overwrites the key file with random bytes and removes it, then
+disconnects everyone and stops. The databases stay where they are, sealed
+under a key that no longer exists. Messages, files, profiles and names can't
+be read again by anyone, the operator included. Ids, times, permissions and
+the names of channels and categories are not sealed and stay readable. A
+later start refuses to run over that data until both databases are cleared.
+
+Overwriting the key file does not reach other copies of it. A copy in a
+backup, a snapshot, or older blocks kept by a copy-on-write filesystem or an
+SSD still opens the data together with the passphrase. Keep `server.key`
+only where Second Apoptosis is meant to reach.
+
+Like every Apoptosis Code, Second Apoptosis is for theft and robbery. It
+must never be used against a lawful seizure, a preservation order or an
+investigation. Operators should say in their server's rules that the owner
+can erase the server.
+
+### Running a server with them
+
+- **Encrypt the disk.** The key file is safe without the passphrase, but logs,
+  swap and the databases' own files are not sealed by the server.
+- **Backups:** a database backup without the key file and the passphrase can't
+  be read. One kept with the key file is protected by the passphrase alone.
+- **Swap:** the passphrase and the data key are kept in memory that is never
+  swapped out, but the keys made from it and what the server reads from the
+  databases are not. Encrypt or turn off swap.
+- **No unattended restarts.** After a crash or a reboot the server waits at
+  the console for the passphrase (see BUILD.md for running it on a terminal
+  of its own).
+
 ## Server identity and trust
 
 Each server has a long-term Ed25519 identity key and signs a client-supplied

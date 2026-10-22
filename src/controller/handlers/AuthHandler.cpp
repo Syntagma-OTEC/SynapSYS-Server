@@ -290,8 +290,10 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         static const std::string decoyHash = hashPassword(std::string());
 
         // Read before either hash, so nothing between them depends on the account.
+        // An unknown name reads a row that is not there, so both cost one query.
         bool slotRead = true;
         if (known) slot = ctx.userDatabase.apoptosisOf(static_cast<uint64_t>(storedUser.userId()), &slotRead);
+        else ctx.userDatabase.apoptosisOf(0);
         const bool hasCode = known && slot.kind != UserDatabase::ApoptosisSlot::Kind::None;
 
         // Waiting too long for a turn at the hash counts against the address
@@ -611,10 +613,16 @@ QJsonObject AuthHandler::apoptosisJson(const UserDatabase::ApoptosisSlot& slot, 
         case Kind::Extra: state = QStringLiteral("extra"); break;
         case Kind::None:  state = QStringLiteral("none");  break;
     }
+    // The same size whatever the slot holds: the time at its full 13 digits,
+    // and a filler for the one or two characters "code", "none" and true
+    // are shorter than "extra" and false.
+    const qint64 usedMs = kind == Kind::Extra ? std::clamp<qint64>(slot.usedMs, 0, 9999999999999LL) : 0;
+    const int filler = (5 - static_cast<int>(state.size())) + (slot.own ? 1 : 0);
     return QJsonObject{
         {"state", state},
         {"own", slot.own},
-        {"usedMs", QString::number(kind == Kind::Extra ? slot.usedMs : 0)},
+        {"usedMs", QStringLiteral("%1").arg(usedMs, 13, 10, QLatin1Char('0'))},
+        {"pad", QString(filler, QLatin1Char('.'))},
     };
 }
 

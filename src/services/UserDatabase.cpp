@@ -1612,16 +1612,22 @@ UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok)
         give.prepare(QStringLiteral("UPDATE users SET wipe_mark = :mark WHERE user_id = :user_id AND wipe_mark IS NULL"));
         give.bindValue(":mark", mark);
         give.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        // On a failure the code read above is still returned, unconfirmed:
+        // a login that matched it is then refused as busy, not as wrong.
         if (!give.exec()) {
             qWarning() << "apoptosisOf: could not give a wipe mark:" << give.lastError().text();
-            return ApoptosisSlot();
+            slot.wipeMark.clear();
+            return slot;
         }
 
         // Another login may have given it one first.
         QSqlQuery again(db);
         again.prepare(QStringLiteral("SELECT wipe_mark FROM users WHERE user_id = :user_id"));
         again.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-        if (!again.exec() || !again.next() || !isWipeMark(again.value(0).toString())) return ApoptosisSlot();
+        if (!again.exec() || !again.next() || !isWipeMark(again.value(0).toString())) {
+            slot.wipeMark.clear();
+            return slot;
+        }
         slot.wipeMark = again.value(0).toString();
     }
 
@@ -1708,6 +1714,21 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         return false;
     };
 
+    // The code that was typed must still be the account's: one set meanwhile
+    // from another session stays, and only the data goes.
+    bool replaceSlot = false;
+    {
+        QSqlQuery current(db);
+        current.prepare(QStringLiteral("SELECT user_id, apoptosis FROM users WHERE user_id = :user_id FOR UPDATE"));
+        current.bindValue(":user_id", id);
+        if (!current.exec() || !current.next()) {
+            db.rollback();
+            return false;
+        }
+        const QString text = current.value("apoptosis").isNull() ? QString() : openColumn(current, "apoptosis");
+        replaceSlot = text.startsWith(QLatin1String("c|")) && text.endsWith(QLatin1Char('|') + profile.extraHash);
+    }
+
     // Its DM keys and everything waiting to or from it, its conversations,
     // its blocks of others and every device's way back in without the password.
     const bool cleared =
@@ -1725,7 +1746,7 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
 
     // The profile a new account has, and the used code as an extra sign-in.
     QSqlQuery update(db);
-    update.prepare(R"SQL(
+    update.prepare(QStringLiteral(R"SQL(
         UPDATE users
         SET profile_picture = :picture,
             profile_picture_hash = :picture_hash,
@@ -1738,13 +1759,14 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
             dm_public_key = NULL,
             dm_sign_public_key = NULL,
             dm_mailbox_on = 1,
-            apoptosis = :slot,
+            %1
             wipe_mark = :mark
         WHERE user_id = :user_id
-    )SQL");
+    )SQL").arg(replaceSlot ? QStringLiteral("apoptosis = :slot,") : QString()));
     update.bindValue(":picture", profile.avatarBase64);
     update.bindValue(":picture_hash", User::avatarHashOf(profile.avatarBase64));
-    update.bindValue(":slot", cipher_->seal(slotText('x', profile.own, profile.usedMs, profile.extraHash), "apoptosis", userId));
+    if (replaceSlot)
+        update.bindValue(":slot", cipher_->seal(slotText('x', profile.own, profile.usedMs, profile.extraHash), "apoptosis", userId));
     update.bindValue(":mark", profile.wipeMark);
     update.bindValue(":user_id", id);
     if (!update.exec() || update.numRowsAffected() != 1) {

@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <stdexcept>
+
 #include <mongocxx/pool.hpp>
 #include <mongocxx/instance.hpp>
 #include <mongocxx/uri.hpp>
@@ -32,6 +34,17 @@
 using synapsys::model::Message;
 
 namespace synapsys::services {
+
+    /**
+     * @brief Thrown at start when what MongoDB holds is sealed under a key this server does not have.
+     *
+     * The key file is not the one the data was sealed with: lost, destroyed
+     * by Second Apoptosis, or swapped for another.
+     */
+    class SealedUnderAnotherKey : public std::runtime_error {
+    public:
+        SealedUnderAnotherKey() : std::runtime_error("the stored text is sealed under another server key") {}
+    };
     /**
      * @class MessageDatabase
      * @brief Manages chat messages, channels, and categories in MongoDB.
@@ -1147,6 +1160,14 @@ namespace synapsys::services {
          * skip it.
          */
         void sealStoredText();
+
+        /**
+         * @brief Throws SealedUnderAnotherKey when a sealed value that is stored does not open.
+         *
+         * One value decides it, from the first of a few collections that hold
+         * any; nothing sealed yet passes.
+         */
+        void checkSealedUnderThisKey();
 
         /** @brief A message just written to @p channel: its newest moves on, if it is known. */
         void noteNewest(const QString& channel, int64_t id);

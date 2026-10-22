@@ -388,6 +388,9 @@ MessageDatabase::MessageDatabase() {
 
     pool_ = std::make_unique<mongocxx::pool>(mongoUri);
 
+    // Before anything is written: under another key it would seal new text
+    // beside old text nothing opens.
+    checkSealedUnderThisKey();
     initializeDefaultStructure();
     ensureIndexes();
     sealStoredText();
@@ -4206,6 +4209,29 @@ namespace {
         }
         if (!e || e.type() != bsoncxx::type::k_string) return std::nullopt;
         return std::string(e.get_string().value);
+    }
+}
+
+void MessageDatabase::checkSealedUnderThisKey() {
+    struct Probe { std::string collection; const char* field; };
+    const std::vector<Probe> probes = { { collName(), "content" }, { "forum_posts", "content" }, { "doc_pages", "content" },
+                                        { "events", "title" }, { "list_items", "title" } };
+
+    for (const Probe& probe : probes) {
+        std::optional<bool> opens;
+        withCollection(*pool_, dbName(), probe.collection, [&](auto coll) {
+            const auto filter = make_document(kvp(std::string(probe.field), make_document(kvp("$type", "binData"))));
+            const auto found = coll.find_one(filter.view());
+            if (!found) return;
+
+            const auto bin = found->view()[probe.field].get_binary();
+            std::optional<std::string> plain = content::open(probe.field, bin.bytes, bin.size);
+            opens = plain.has_value();
+            if (plain) sodium_memzero(plain->data(), plain->size());
+        });
+        if (!opens) continue;
+        if (!*opens) throw SealedUnderAnotherKey();
+        return;
     }
 }
 
