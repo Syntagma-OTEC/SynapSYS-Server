@@ -14,6 +14,7 @@
 #endif
 
 #include <cstdlib>
+#include <memory>
 #include <cstring>
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -185,8 +186,17 @@ int main(int argc, char* argv[]) {
     int port = dotenv::config.get<int>("PORT", 1644);
     std::string deleteMode = dotenv::config.get<std::string>("MSG_DELETE_MODE", "soft");
 
-    Server server(port);
-    server.setHardDelete(deleteMode == "hard");
+    // Its databases connect as it is built: a refusal there (wrong
+    // credentials, no server, too many connections) is a message and a
+    // clean exit, not std::terminate.
+    std::unique_ptr<Server> server;
+    try {
+        server = std::make_unique<Server>(port);
+    } catch (const std::exception& e) {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
+    server->setHardDelete(deleteMode == "hard");
 
-    return server.run(app);
+    return server->run(app);
 }
