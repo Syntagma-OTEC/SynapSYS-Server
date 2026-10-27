@@ -458,7 +458,10 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
     int removed = 0;
     bool othersWork = false;
     const std::optional<uint64_t> onlyBy = moderator ? std::nullopt : std::optional<uint64_t>(userId);
-    const DocsResult result = ctx.messageController.deleteDocPage(pageId, &removed, onlyBy, &othersWork, userId);
+    // A moderator takes only pages whose authors they outrank, the ones inside it included.
+    const auto mayTake = [this, userId](uint64_t author) { return mayModerateAuthor(ctx, userId, author); };
+    const DocsResult result = ctx.messageController.deleteDocPage(pageId, &removed, onlyBy, &othersWork, userId,
+                                                                  moderator ? mayTake : std::function<bool(uint64_t)>());
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_DELETE_RESPONSE, 0, {

@@ -171,7 +171,7 @@ namespace synapsys::controller {
          */
         static qint64 adjustAnnounced(uint64_t owner, qint64 delta);
 
-        /** @brief Whether a user has a live connection. */
+        /** @brief Whether a user has a live connection that shows as connected: one that is Invisible does not count. */
         bool isOnline(uint64_t userId);
 
         /** @brief Shared server context. */

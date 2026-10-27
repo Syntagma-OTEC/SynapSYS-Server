@@ -133,6 +133,61 @@ private slots:
         QCOMPARE(index->search(everywhere(QStringLiteral("deploy")))->total, 3);
     }
 
+    void oneMessageAddsOnlyBoundedKeys() {
+        // 400 distinct words and 60 mentions: only the first of each are found by.
+        QStringList words;
+        for (int i = 0; i < 400; ++i) words << QStringLiteral("w%1x").arg(i, 4, 10, QLatin1Char('0'));
+        QString mentions;
+        for (int i = 1; i <= 60; ++i) mentions += QStringLiteral("<@%1> ").arg(1000 + i);
+
+        auto index = built({ entry(1, kGeneral, kAlice, words.join(QLatin1Char(' ')) + QLatin1Char(' ') + mentions) });
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("w0000x"))), std::vector<uint64_t>{ 1 });
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("w0199x"))), std::vector<uint64_t>{ 1 });
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("w0200x"))), std::vector<uint64_t>{});
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("w0399x"))), std::vector<uint64_t>{});
+
+        SearchIndex::Query q = everywhere();
+        q.mentions = { 1001 };
+        QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 1 });
+        q.mentions = { 1060 };
+        QCOMPARE(ids(*index, q), std::vector<uint64_t>{});
+    }
+
+    void threadsAreReadWhereTheirChannelIs() {
+        constexpr uint64_t kThread = 900;
+        auto index = built({
+            entry(1, kGeneral, kAlice, QStringLiteral("alpha")),
+            entry(2, kThread,  kBob,   QStringLiteral("alpha in a thread")),
+            entry(3, kSecret,  kBob,   QStringLiteral("alpha secret")),
+        });
+
+        SearchIndex::Query q;
+        q.text = QStringLiteral("alpha");
+        q.channels = { kGeneral };
+        QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 1 });
+
+        q.parentOf = [](uint64_t c) { return c == 900 ? kGeneral : uint64_t{ 0 }; };
+        QCOMPARE(ids(*index, q), (std::vector<uint64_t>{ 2, 1 }));
+
+        q.notChannels = { kThread };
+        QCOMPARE(ids(*index, q), std::vector<uint64_t>{ 1 });
+    }
+
+    void queriesWithoutWordsGiveTheNewestFirstPage() {
+        std::vector<SearchIndex::Entry> all;
+        for (uint64_t id = 1; id <= 40; ++id) all.push_back(entry(id, kGeneral, kAlice, QStringLiteral("m%1").arg(id), static_cast<int64_t>(id) * 1000));
+        auto index = built(all);
+
+        SearchIndex::Query q = everywhere();
+        q.afterMs = 10'500;   // ids 11 and up
+        const auto r = index->search(q);
+        QVERIFY(r.has_value());
+        QCOMPARE(r->total, 30);
+        QCOMPARE(r->ids.size(), size_t{ 25 });
+        QCOMPARE(r->ids.front(), uint64_t{ 40 });
+        QVERIFY(r->more);
+    }
+
     void findsWhatPingsSomeone() {
         // Carol (9) is pinged by name, by a reply, by a role she has (40) and by @everyone; only where
         // the server let the author ping is a role or @everyone a ping at all.

@@ -250,6 +250,16 @@ Only removing the server from the list, or clearing its trust, forgets what was
 remembered for it. Whenever a vault does not open and is set aside, and a new
 DM identity is made, the app says so, rather than leaving it to the log.
 
+**The app lock** covers what is on this device: at a start it keeps the
+local vault (direct messages, the remembered login's wrap) closed until the
+password is typed, and while you are away it covers the window. It is not a
+sign-out: behind it the connection stays open, the master key stays in memory,
+channels keep arriving, and the remembered login stays valid. After three
+wrong passwords each further try waits, from 5 seconds doubling up to 15
+minutes; this is counted in memory, so a restart starts it again. DM requests
+and questions that arrive while it is up wait until it is unlocked; none is
+answered for you.
+
 On Linux and macOS the client keeps itself out of core files in release builds;
 on Windows, the system's error reporting can still write a dump of it. Release
 builds print no debug output. The client runs once per user at a time, so two
@@ -442,8 +452,13 @@ by itself, from messages, joins or a schedule, pauses for ten minutes. A
 command or an action runs at most 120 times a minute; past that, members are
 asked to try again shortly and it does not pause. Buttons and dropdowns are
 limited per member instead: one press on a post every three seconds and 20 a
-minute. A member may have three runs of one reflex waiting at once, and one
-open form. The whole server runs at most 600 a minute, of which what members
+minute. One member sets off one reflex at most 8 times a minute through messages,
+reactions, mentions or links, and all reflexes together at most 40 times a
+minute; past that, their runs are dropped and nothing pauses, so no single
+member can pause a reflex meant to protect the server. A member may have three
+runs of one reflex waiting at once, and one open form. An event made by a
+reflex that an event soon set off sets no reflex off in turn, so reflexes
+cannot keep each other running through a calendar. The whole server runs at most 600 a minute, of which what members
 set off may use 450, so protection and schedules always have room; at most 256
 wait at any moment, and past that, runs are dropped.
 
@@ -466,6 +481,18 @@ under a key kept sealed among the server's settings, so that the rows naming
 someone can be found without opening every row. Every change to a reflex, switching it on or off, pressing a
 button on one of its posts, stopping a run and running one again is in the
 audit log.
+
+**What decides what a reflex may do is sealed with it.** Whether it is on,
+who saved it and whether it was deleted, and for a waiting run or a posted
+button which reflex and version it belongs to, are sealed into a note bound to
+the document, so someone who can write to the database but has no key cannot
+switch a reflex on or make it run as somebody else: a reflex whose fields no
+longer match its note is served switched off with no saver, and such a run or
+post is ignored. The note was added to existing reflexes at the first start of
+this version, from their fields as they stood then; a file `reflex-control-v1`
+beside the key file records that it is done. Keep it with the key file, as
+`sealed-text-v2`. A pause, the members a run names and whether a post was
+answered are not sealed this way.
 
 ## What the server keeps
 
@@ -553,10 +580,17 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 
 | What | How long | What for |
 |---|---|---|
-| A direct message sent while you were offline: the ciphertext, sender, recipient, time sent, and the ratchet header needed to decrypt it | Until your client next connects and collects it, then deleted. It does not otherwise expire | Delivering it when you are back. At most 1,000 wait per account, 200 of them from any one person |
+| A direct message sent while you were offline: the ciphertext, sender, recipient, time sent, and the ratchet header needed to decrypt it | Until your client has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at the next sign-in. It does not otherwise expire | Delivering it when you are back. At most 1,000 wait per account, 200 of them from any one person |
 | Conversation requests, acceptances, declines, edits, deletions and endings sent while you were offline | Until delivered. A new request from the same person replaces the old one | The same. At most 2,000 or 32 MB wait per account, and at most 200 edits from any one person |
 | A direct-message attachment: the encrypted file, who sent it, who may fetch it, and its size | Until the recipient's client releases it after fetching it, or 30 days if it never does | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
 | An upload that never made it into a message | One hour; one cut off by a restart, a day | Files are uploaded before the message that carries them is sent |
+
+The mailbox is handed over a page at a time, and a row goes only once your
+client has stored what it held and acknowledged it, never one another
+account's client names. With mailbox delivery on, a message sent while you are
+online waits there too until your client acknowledges it, so one written into
+a connection that is just dropping is not lost; your client knows one it has
+already handled and drops the copy.
 
 With mailbox delivery turned off, no direct message waits for you: one sent
 while you are offline is refused, and the sender is told, and an edit to one
@@ -697,6 +731,12 @@ short. Only the app can: the server never sees the password, only the
 credential made from it, so it cannot tell how long or varied it was. A
 modified app could skip the rules, which weakens only its own user's account.
 
+**Actions that ask for your password again** (a new password, new backup
+codes, setting or removing your Apoptosis Code, a recovery key, deleting the
+account) are limited to 6 per 10 minutes per account (PASSWORD_OP_RATE_LIMIT),
+correct passwords included, and hash on a slot of their own, so one account
+cannot keep the server busy enough to hold up everyone else's sign-in.
+
 **Staying logged in.** A login is handed a resume token: 48 random bytes that
 log the device back in once, without the password, after a dropped connection
 or at the next start when the login is remembered. The device keeps the token
@@ -794,8 +834,13 @@ kept, in a file beside the key file. While codes are armed:
   shutdown, after the passphrase, the code, an optional message to members and
   the server's name typed to confirm.
 
-Firing it overwrites the key file with random bytes and removes it, then
-disconnects everyone and stops. Messages, files, profiles and names can't be
+Firing it overwrites the key file with random bytes and removes it, wipes
+the keys made from it from the server's memory at once, then disconnects
+everyone and stops. Without a drop to wait for, the server ends within 10
+seconds whatever it was still doing. At the start prompt the code is answered
+as a wrong passphrase is, and the tries left are asked for as before (with
+`SECOND_APOPTOSIS_DROP=on` it ends at once instead, so the drop is not kept
+waiting). Messages, files, profiles and names can't be
 read again by anyone, the operator included, from the moment the key is gone.
 
 By default the databases are left exactly where they are, sealed under a key
@@ -946,6 +991,12 @@ than a hole, and changing it needs a new protocol version.
 **A docs page's files are freed only with the page.** The server cannot tell
 which files an older version of a page used without reading it, so they stay,
 counted against their uploader, until the page is deleted.
+
+**Search sees a bounded part of each message.** The server indexes at most 200
+different words and 20 mentions of a message, and stops adding new words once
+it knows two million; a search with no words looks through the newest 400,000
+messages. Past those, older or longer content is not found by search, though
+it is still there.
 
 **Metadata is not protected.** Encryption hides what is said, not who says it
 to whom. The server knows every account, who has a direct conversation with

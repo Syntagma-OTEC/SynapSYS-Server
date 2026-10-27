@@ -550,7 +550,8 @@ void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginP
     // A password check waits for its turn on the login pool, where waiting
     // holds up nobody but other logins; on the shared one it answers busy soon.
     const synapsys::auth_detail::HashGate::WaitScope wait(loginPool ? synapsys::auth_detail::HashGate::kWaitSeconds
-                                                          : synapsys::auth_detail::HashGate::kMemberWaitSeconds);
+                                                          : synapsys::auth_detail::HashGate::kMemberWaitSeconds,
+                                                          !loginPool);
     // Lock order here: conn->mutex, then the queue's own (pendingBytes()),
     // then requestMutex_. Nothing takes them the other way round.
     const auto finishRun = [this, &conn] {

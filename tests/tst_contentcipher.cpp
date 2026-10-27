@@ -23,6 +23,7 @@ private slots:
     void alteredValueDoesNotOpen();
     void shortOrForeignBytesAreNotSealed();
     void lastFormatOpensUntilRefused();
+    void forgetEndsSealingAndOpening();
 
 private:
     const content::Binding message_{ "messages", "i:7518956672006489616" };
@@ -123,6 +124,17 @@ void TestContentCipher::lastFormatOpensUntilRefused() {
 
     const auto current = content::seal(message_, "content", "x", 1);
     QVERIFY(content::open(message_, "content", current.data(), current.size()));
+}
+
+void TestContentCipher::forgetEndsSealingAndOpening() {
+    // Last: Second Apoptosis forgets the key while the server still runs.
+    const auto sealed = content::seal(message_, "content", "kept", 4);
+    content::forget();
+
+    QVERIFY(!content::ready());
+    QVERIFY(!content::open(message_, "content", sealed.data(), sealed.size()));
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error, content::seal(message_, "content", "x", 1));
+    content::forget();   // twice is harmless
 }
 
 QTEST_GUILESS_MAIN(TestContentCipher)

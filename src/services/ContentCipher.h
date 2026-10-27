@@ -71,8 +71,8 @@ namespace synapsys::services::content {
     /**
      * @brief Zeroes and frees the content key.
      *
-     * Only once nothing seals or opens any more: at the end of a shutdown,
-     * after every worker has finished.
+     * At the end of a shutdown, or at once when Second Apoptosis fires: a
+     * seal or open under way finishes first, and later ones find no key.
      */
     void forget();
 

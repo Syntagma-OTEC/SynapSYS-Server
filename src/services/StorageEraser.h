@@ -21,6 +21,10 @@
  * it fresh. MongoDB: the whole database is dropped; Mongo recreates one on
  * its own at the first write, so that is safe there.
  *
+ * Mongo runs first, MySQL second: a drop that gets stuck on a metadata lock
+ * (lock_wait_timeout, set to a few seconds for the eraser's own connection)
+ * then fails bounded rather than blocking Mongo's drop behind it.
+ *
  * Order matters: the key goes first, always, by the caller. This never runs
  * before that, and a failure here leaves the data merely unreadable, not
  * half-erased - the databases stay sealed under a key that no longer exists,
@@ -58,6 +62,20 @@ namespace synapsys::services::storageeraser {
 
     /** @brief What cacheCapability() last stored; an unchecked Capability{} if it was never called. */
     Capability cachedCapability();
+
+    /**
+     * @brief Claims the one chance to run eraseAll() for this process.
+     *
+     * With a drop pending, eraseAll() can be reached from more than one
+     * place: the normal shutdown in Server::run, or the deadline (or a
+     * SIGTERM caught during it) in ConsoleController::fireSecondApoptosis.
+     * Exactly one caller gets true back; call eraseAll() only after that,
+     * so a slow normal shutdown and a forced one can never both drop, or
+     * both announce having dropped.
+     *
+     * @return true for the first caller in the process; false for every one after.
+     */
+    bool claimErase();
 
     /** @brief What eraseAll() did, for the caller to log. */
     struct Result {

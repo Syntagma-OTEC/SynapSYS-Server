@@ -240,6 +240,21 @@ namespace synapsys::controller {
      */
     bool verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
                                SecureLayer* secureLayer, quint32 responseMagic);
+
+    /**
+     * @brief Spends one of the account's password-operation budget.
+     *
+     * Counts a correct password too, which the login limiter does not: a
+     * member sending valid verifiers in a loop would otherwise keep the hash
+     * slots busy. Answered on @p responseMagic when the budget is empty.
+     *
+     * @param client The logged-in client.
+     * @param clientSocket The connection.
+     * @param secureLayer Its session crypto.
+     * @param responseMagic Where a refusal goes.
+     * @return false if the budget is empty and the request must stop.
+     */
+    bool spendPasswordOp(const Client& client, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic);
     };
 
 }

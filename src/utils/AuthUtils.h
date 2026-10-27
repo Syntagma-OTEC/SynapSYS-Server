@@ -43,11 +43,25 @@ namespace synapsys::auth_detail {
         /** @brief Longest a logged-in member's request waits: on the pool every member shares, it answers busy instead. */
         static constexpr int kMemberWaitSeconds = 2;
 
-        /** @return The one gate for the process. */
+        /** @return The gate logins use. */
         static HashGate& instance() {
-            static HashGate gate;
+            static HashGate gate(std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 2, 1, kMaxConcurrent));
             return gate;
         }
+
+        /**
+         * @return The gate for what a signed-in member asks for: a password
+         *         change, a check before a destructive action. One slot, apart
+         *         from the login gate, so no member can keep the slots logins
+         *         wait for busy.
+         */
+        static HashGate& members() {
+            static HashGate gate(1);
+            return gate;
+        }
+
+        /** @return The gate a hash on this thread goes through; see WaitScope. */
+        static HashGate& forThisThread() { return onMemberPool() ? members() : instance(); }
 
         /** @return How many computations run at once: the size the login pool is made around. */
         static int concurrency() { return instance().limit_; }
@@ -59,13 +73,22 @@ namespace synapsys::auth_detail {
          */
         class WaitScope {
         public:
-            explicit WaitScope(int seconds) : previous_(waitSeconds()) { waitSeconds() = seconds; }
-            ~WaitScope() { waitSeconds() = previous_; }
+            /** @param member Whether the thread serves signed-in members: its hashes use the members' gate. */
+            explicit WaitScope(int seconds, bool member = false)
+                : previous_(waitSeconds()), previousMember_(onMemberPool()) {
+                waitSeconds() = seconds;
+                onMemberPool() = member;
+            }
+            ~WaitScope() {
+                waitSeconds() = previous_;
+                onMemberPool() = previousMember_;
+            }
             WaitScope(const WaitScope&) = delete;
             WaitScope& operator=(const WaitScope&) = delete;
 
         private:
             int previous_;
+            bool previousMember_;
         };
 
         /**
@@ -90,8 +113,13 @@ namespace synapsys::auth_detail {
         }
 
     private:
-        HashGate()
-            : limit_(std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 2, 1, kMaxConcurrent)) {}
+        explicit HashGate(int limit) : limit_(limit) {}
+
+        /** @brief Whether this thread serves signed-in members; false unless a WaitScope says so. */
+        static bool& onMemberPool() {
+            thread_local bool member = false;
+            return member;
+        }
 
         /** @brief This thread's wait; kWaitSeconds unless a WaitScope says otherwise. */
         static int& waitSeconds() {
@@ -123,13 +151,16 @@ namespace synapsys::auth_detail {
      * @throws HashGateBusy if no slot came free in time.
      */
     struct HashSlot {
-        HashSlot() {
-            if (!HashGate::instance().acquire())
+        HashSlot() : gate_(HashGate::forThisThread()) {
+            if (!gate_.acquire())
                 throw HashGateBusy();
         }
-        ~HashSlot() { HashGate::instance().release(); }
+        ~HashSlot() { gate_.release(); }
         HashSlot(const HashSlot&) = delete;
         HashSlot& operator=(const HashSlot&) = delete;
+
+    private:
+        HashGate& gate_;
     };
 
 }

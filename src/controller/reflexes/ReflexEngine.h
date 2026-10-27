@@ -17,8 +17,9 @@
  * uses a command needs only to be allowed the command, not what it does.
  *
  * Nothing a reflex does sets a reflex off: its role changes are not reported
- * as events, and its posts don't pass the chat handler, so reflexes cannot
- * set each other off in a loop.
+ * as events, its posts don't pass the chat handler, and the events it makes
+ * are marked and never counted by a reflex watching a calendar, so reflexes
+ * cannot set each other off in a loop.
  *
  * The engine's work is in three files: ReflexEngine.cpp hears and manages,
  * ReflexRunner.cpp takes the steps (waits, history and dry runs included),
@@ -71,6 +72,19 @@ namespace synapsys::controller {
 
         /** @brief Presses and picks one member makes in a minute, across every post. */
         static constexpr int kPressesPerMemberPerMinute = 20;
+
+        /**
+         * @brief Runs one member may set off in a minute across every reflex (commands, actions, words, reactions,
+         *        protection), past that theirs are dropped or answered BUSY, whatever the others do.
+         */
+        static constexpr int kRunsPerMemberPerMinute = 40;
+
+        /**
+         * @brief Runs one member may set off in one reflex by what they write or react with, in a minute; their
+         *        excess is dropped without a word. It is under rx::kRunsPerMinute, so one member never fills
+         *        what pauses a reflex for everyone: it takes several at once.
+         */
+        static constexpr int kRunsPerActorPerMinute = 8;
 
         /** @brief Runs one person may have waiting in one reflex: a wait or a form they set off. */
         static constexpr int kMaxWaitingPerPerson = 3;
@@ -310,6 +324,8 @@ namespace synapsys::controller {
             QString pictureHash;
             int failures = 0;
             std::deque<qint64> recentRuns;                ///< Run starts in the last minute.
+            QHash<uint64_t, std::deque<qint64>> recentByActor;   ///< The same, by the member whose words or reaction set it off.
+            int recentByActorKept = 0;                    ///< How many were left after the last prune.
             qint64 lastOverall = 0;                       ///< For a cooldown on the whole reflex.
             QHash<uint64_t, qint64> lastByMember;         ///< For a cooldown per member, or per person using it.
             int lastByMemberKept = 0;                     ///< How many were left after the last prune.
@@ -583,6 +599,9 @@ namespace synapsys::controller {
         std::mutex persistMutex_;                               ///< Around writing a reflex's record.
         std::mutex indexMutex_;                                 ///< Around building the message index.
         std::mutex manageMutex_;                                ///< Around saving, switching or deleting a reflex, or a saved value.
+        std::mutex memberUsesMutex_;                            ///< Around the runs below; taken inside mutex_, takes nothing.
+        QHash<uint64_t, std::deque<qint64>> memberUses_;        ///< Member → runs they set off in the last minute, any reflex.
+        int memberUsesKept_ = 0;                                ///< How many were left after the last prune.
         std::mutex usesMutex_;                                  ///< Around the presses below.
         QHash<QPair<uint64_t, uint64_t>, qint64> lastPress_;    ///< (post, presser) → when.
         QHash<uint64_t, std::deque<qint64>> memberPresses_;     ///< Member → their presses and picks in the last minute.

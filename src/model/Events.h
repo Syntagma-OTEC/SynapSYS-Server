@@ -124,6 +124,7 @@ namespace synapsys::model::events {
         QJsonObject spec;           ///< Its questions' shape (model/Card.h FormSpec); empty for none.
         qint64  createdAtMs = 0;
         qint64  updatedAtMs = 0;
+        bool    byReflex = false;   ///< A run an event soon set off made it: kept, never sent, and no reflex is set off by it.
 
         QJsonObject toJson() const {
             QJsonObject o{ {"id", QString::number(id)}, {"channelId", QString::number(channelId)}, {"title", title},

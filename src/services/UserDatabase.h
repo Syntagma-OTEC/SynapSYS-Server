@@ -28,6 +28,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <memory>
+#include <unordered_map>
 #include "../model/AuditEntry.h"
 #include "../model/Expressions.h"
 #include "../model/User.h"
@@ -203,6 +204,28 @@ namespace synapsys::services {
          * @return The user, or a default-constructed one if there is none.
          */
         User getUser(uint64_t userId);
+
+        /**
+         * @brief Loads what a password check needs of one active account, and no more.
+         *
+         * Id, account id, name, password hash, state and salt: no avatar, bio
+         * or banner, so what it costs does not depend on how much the account
+         * keeps. An unknown name does the same work (a decoy value is opened)
+         * and returns nothing. For the sign-in and for checks of a password
+         * already held; whoever needs the whole account asks getUser().
+         *
+         * @param userId The account, or 0 to look up @p username.
+         * @param username A username, matched through the username index.
+         * @return The user, or a default-constructed one if there is none.
+         */
+        User getUserForLogin(qint64 userId, const std::string& username = {});
+
+        /**
+         * @brief Whether an active account has this id, without loading it.
+         * @param userId The account.
+         * @return true if it exists and is active.
+         */
+        bool userExists(uint64_t userId);
 
         /**
          * @brief Looks a user up by account id and nothing else.
@@ -735,26 +758,47 @@ namespace synapsys::services {
          * @param fromUserId Sender.
          * @param kind Which control message this is, used to pick a magic.
          * @param payload Body to deliver unchanged.
-         * @return false on a write error.
+         * @return The held row's id, which the recipient acknowledges; 0 on a write error.
          */
-        bool queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload);
+        quint64 queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload);
 
         /**
          * @struct DmControlMessage
          * @brief One held control message, as it comes back out.
          */
         struct DmControlMessage {
+            quint64 id = 0;          ///< Its row, which the recipient acknowledges.
             uint64_t fromUserId = 0; ///< Who sent it.
             QString kind;            ///< Which control message it is.
             QJsonObject payload;     ///< The body, unchanged.
         };
 
         /**
-         * @brief Takes every held control message for a user.
-         * @param toUserId The recipient now connecting.
-         * @return The messages, oldest first. They are deleted as they are read.
+         * @brief Reads a page of the control messages held for a user, deleting nothing.
+         *
+         * They stay until the recipient acknowledges them (acknowledgeDmMailbox()),
+         * so a connection that ends mid-delivery loses none.
+         *
+         * @param toUserId The recipient.
+         * @param afterId Only rows with a higher id, so the next page starts where this one ended.
+         * @param maxRows Most rows in the page.
+         * @param maxBytes Most payload bytes in it, past its first row.
+         * @return The messages, oldest first; empty when none are left.
          */
-        QVector<DmControlMessage> drainDmControlMailbox(uint64_t toUserId);
+        QVector<DmControlMessage> dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes);
+
+        /**
+         * @brief Deletes what a recipient has acknowledged.
+         *
+         * Only rows held for @p userId, whatever ids are named: nobody can
+         * delete another account's mailbox.
+         *
+         * @param userId The acknowledging account.
+         * @param messagesUpTo Highest direct-message row handled, or 0 for none.
+         * @param controlsUpTo Highest control-message row handled, or 0 for none.
+         * @return false on a write error.
+         */
+        bool acknowledgeDmMailbox(uint64_t userId, quint64 messagesUpTo, quint64 controlsUpTo);
 
         /**
          * @brief The server settings set from the app.
@@ -919,14 +963,16 @@ namespace synapsys::services {
          *
          * @param maxTotal Most messages the mailbox holds for this recipient, from anyone.
          * @param maxPerSender Most it holds from this one sender.
+         * @param rowId Set to the new row's id when it was queued, which the recipient acknowledges.
          * @return Queued, Full when either bound is reached, Failed on a database error.
          */
         MailboxResult queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
                                             const QString& nonceB64, qint64 timestampMs,
                                             const QString& ratchetKeyB64,
                                             quint32 previousChainLength, quint32 messageNumber,
-                                            int maxTotal, int maxPerSender);
+                                            int maxTotal, int maxPerSender, quint64* rowId = nullptr);
         struct MailboxedDmMessage {
+            quint64 id = 0;
             uint64_t fromUserId = 0;
             QString ciphertext;
             QString nonce;
@@ -937,11 +983,17 @@ namespace synapsys::services {
         };
 
         /**
-         * @brief Takes every held direct message for a user.
-         * @param toUserId The recipient now connecting.
-         * @return The messages, oldest first. They are deleted as they are read.
+         * @brief Reads a page of the direct messages held for a user, deleting nothing.
+         *
+         * See dmControlPage(): they stay until acknowledged.
+         *
+         * @param toUserId The recipient.
+         * @param afterId Only rows with a higher id.
+         * @param maxRows Most rows in the page.
+         * @param maxBytes Most ciphertext characters in it, past its first row.
+         * @return The messages, oldest first; empty when none are left.
          */
-        QVector<MailboxedDmMessage> drainDmMessageMailbox(uint64_t toUserId);
+        QVector<MailboxedDmMessage> dmMessagePage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes);
 
         // --- Audit log ---------------------------------------------------------
 
@@ -1079,14 +1131,37 @@ namespace synapsys::services {
          */
         void release(QSqlDatabase* conn);
 
+        /**
+         * @brief Makes sure a borrowed connection still reaches the database.
+         *
+         * A database restart, a backup tool or the server's wait_timeout kills
+         * the pooled connections without telling anyone, and every statement
+         * on a dead one fails as "no row". Runs a trivial statement and, when
+         * it fails, closes and opens the connection again.
+         *
+         * @param db The borrowed connection.
+         * @return False when it could not be brought back (the database is down).
+         */
+        bool revive(QSqlDatabase& db);
+
+        /** @brief When a pooled connection was given back, and whether the last check on it failed. */
+        struct Idle {
+            std::chrono::steady_clock::time_point since{};
+            bool suspect = false;
+        };
+
         std::vector<std::unique_ptr<QSqlDatabase>> connections_;
         std::vector<QSqlDatabase*>                 available_;
+        std::unordered_map<QSqlDatabase*, Idle>    idle_;
         std::mutex                                 mutex_;
         std::condition_variable                    cv_;
         std::vector<std::string>                   connectionNames_;
 
         /** @brief Seals usernames, bios and custom statuses; set once the .env is loaded. */
         std::optional<FieldCipher>                 cipher_;
+
+        /** @brief A sealed value no account owns, opened for an unknown name so it costs what a known one does. */
+        QString                                    decoySealed_;
 
         /** @brief How many callers are currently blocked in acquire(). */
         int waiting_ = 0;
@@ -1102,6 +1177,15 @@ namespace synapsys::services {
 
         /** @brief How long a wait goes unreported, and how often it repeats. */
         static constexpr int kStallReportSeconds = 5;
+
+        /**
+         * @brief A connection idle this long is tested before it is lent out.
+         *
+         * Short enough that a connection killed by a database restart is
+         * found by the check and not by a member's request; connections in
+         * steady use never pay the round trip.
+         */
+        static constexpr int kIdleCheckSeconds = 5;
 
 
         /**

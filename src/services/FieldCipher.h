@@ -60,6 +60,15 @@ namespace synapsys::services {
         static void forgetDataKey();
 
         /**
+         * @brief Zeroes the keys of every cipher there is, for good, while others may still be using them.
+         *
+         * For Second Apoptosis: from then on seal(), usernameIndex() and tag()
+         * throw and open() opens nothing, so no cipher still in memory can read
+         * what the destroyed key file was the only way to.
+         */
+        static void wipeAll();
+
+        /**
          * @brief A cipher under the kept data key.
          * @throws std::runtime_error if no key was installed, or it was forgotten.
          */
@@ -115,7 +124,10 @@ namespace synapsys::services {
 
     private:
         /** @brief Empty, for fromServerKey() to fill. */
-        FieldCipher() = default;
+        FieldCipher();
+
+        /** @brief Throws once wipeAll() ran: the keys are zeroes by then. */
+        static void requireKeys();
 
         /** @brief Derives the three keys from a kKeyBytes master key. */
         void derive(const unsigned char* master);

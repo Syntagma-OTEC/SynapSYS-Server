@@ -54,8 +54,9 @@ namespace {
     }
 
     /** @return Whether @p userId may close, replace or remind about @p poll, holding @p perms in its channel. */
-    bool mayChange(const sc::PollInfo& poll, uint64_t userId, quint64 perms) {
-        return (poll.createdBy == userId && hasPermission(perms, CreateEvents)) || hasPermission(perms, ManageEvents);
+    bool mayChange(ServerContext& ctx, const sc::PollInfo& poll, uint64_t userId, quint64 perms) {
+        return (poll.createdBy == userId && hasPermission(perms, CreateEvents))
+            || (hasPermission(perms, ManageEvents) && mayModerateAuthor(ctx, userId, poll.createdBy));
     }
 
     /** @brief A poll as one account finds it: the poll, and what it may do in its channel. */
@@ -138,7 +139,7 @@ void SchedulingHandler::handleGet(const std::string& message, SocketType clientS
     answer["answered"] = static_cast<int>(answered.size());
     answer["notYet"] = notYet;
     answer["notYetCount"] = notYetCount;
-    answer["mayChange"] = mayChange(*poll, userId, perms);
+    answer["mayChange"] = mayChange(ctx, *poll, userId, perms);
     secureLayer->sendSecure(clientSocket, MAGIC_SCHED_GET_RESPONSE, 0, answer);
 }
 
@@ -199,7 +200,7 @@ void SchedulingHandler::handleCreate(const std::string& message, SocketType clie
     // The one before goes, if it is over or this account may end it.
     std::optional<sc::PollInfo> replaced;
     const uint64_t id = ctx.messageController.startPoll(poll, [&](const sc::PollInfo& current) {
-        return !current.open(now) || mayChange(current, userId, perms);
+        return !current.open(now) || mayChange(ctx, current, userId, perms);
     }, &replaced);
     if (id == 0) { fail("FORBIDDEN"); return; }
     poll.id = id;
@@ -258,7 +259,7 @@ void SchedulingHandler::handleClose(const std::string& message, SocketType clien
     if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_CLOSE_RESPONSE)) return;
     const Access access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
-    if (!mayChange(*access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
+    if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
 
     // Closed already is closed.
     sc::PollInfo poll = *access.poll;
@@ -291,7 +292,7 @@ void SchedulingHandler::handleRemind(const std::string& message, SocketType clie
     if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_SCHED_REMIND_RESPONSE)) return;
     const Access access = accessTo(ctx, pollId, userId);
     if (!access.poll) { fail("POLL_NOT_FOUND"); return; }
-    if (!mayChange(*access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
+    if (!mayChange(ctx, *access.poll, userId, access.perms)) { fail("FORBIDDEN"); return; }
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const std::optional<sc::PollInfo> current = ctx.messageController.currentPoll(access.poll->channelId);

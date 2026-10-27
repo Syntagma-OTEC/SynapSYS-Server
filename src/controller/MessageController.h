@@ -267,6 +267,9 @@ namespace synapsys::controller {
         /** @brief Every channel there is. */
         std::vector<uint64_t> allChannels();
 
+        /** @brief Every channel that is not a thread: the places access is decided for, threads go with their channel. */
+        std::vector<uint64_t> topLevelChannels();
+
         /**
          * @brief Whether a user may view a channel.
          *
@@ -430,7 +433,12 @@ namespace synapsys::controller {
         /** @return The thread after @p userId follows it, or stops. */
         std::optional<model::Thread> setFollowing(uint64_t id, uint64_t userId, bool on) { return msgDb.setFollowing(id, userId, on); }
 
-        /** @brief Tells whoever sees its channel how a thread now stands; @p op is "created", "updated" or "renamed". */
+        /**
+         * @brief Tells whoever sees its channel how a thread now stands.
+         * @param op "created" or "updated", with the followers; or "activity" for a change of its count, name or
+         *           last message, without them: every reader gets this one for every message, and the followers
+         *           list grows with the thread, so it is sent when it changes and the client keeps the one it has.
+         */
         void broadcastThread(const model::Thread& thread, const QString& op);
 
         /** @brief Tells whoever saw its channel that a thread is gone. */
@@ -573,9 +581,12 @@ namespace synapsys::controller {
          * @param others Set to whether any page that went was made by someone
          *        other than @p actor.
          * @param actor Who is deleting, for @p others.
+         * @param mayTake Asked for the author of every page that would go; if it says no for any, nothing is
+         *        deleted and NotOwned is the answer. Empty for no check.
          */
         DocsResult deleteDocPage(uint64_t pageId, int* removed, std::optional<uint64_t> onlyBy = std::nullopt,
-                                 bool* others = nullptr, uint64_t actor = 0);
+                                 bool* others = nullptr, uint64_t actor = 0,
+                                 const std::function<bool(uint64_t author)>& mayTake = {});
 
         // --- Lists (model/Lists.h) ---
 

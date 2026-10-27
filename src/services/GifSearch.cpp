@@ -23,6 +23,8 @@ namespace {
     constexpr int kMaxItems = 20000;
     constexpr qint64 kMaxPreviewBytes = 3ll * 1024 * 1024;
     constexpr qint64 kMaxJsonBytes = 2ll * 1024 * 1024;
+    constexpr int kMaxFetchesPerOwner = 1;
+    constexpr int kMaxFetchesInAll = 2;
 
     struct Fetched {
         QByteArray body;
@@ -114,6 +116,25 @@ GifSearch::GifSearch() {
     files_.setMaxCost(128 * 1024);
 }
 
+bool GifSearch::beginFetch(const QString& owner) {
+    std::lock_guard<std::mutex> lock(fetchMutex_);
+    if (fetching_ >= kMaxFetchesInAll) return false;
+    if (!owner.isEmpty() && fetchingBy_.value(owner) >= kMaxFetchesPerOwner) return false;
+
+    ++fetching_;
+    if (!owner.isEmpty()) ++fetchingBy_[owner];
+    return true;
+}
+
+void GifSearch::endFetch(const QString& owner) {
+    std::lock_guard<std::mutex> lock(fetchMutex_);
+    --fetching_;
+    if (owner.isEmpty()) return;
+
+    auto it = fetchingBy_.find(owner);
+    if (it != fetchingBy_.end() && --it.value() <= 0) fetchingBy_.erase(it);
+}
+
 bool GifSearch::isProviderUrl(const QUrl& url) const {
     if (!url.isValid() || url.host().isEmpty()) return false;
 
@@ -164,7 +185,7 @@ GifSearch::Page GifSearch::parsePage(const QByteArray& json) {
     return page;
 }
 
-GifSearch::Page GifSearch::search(const QString& query, int page) {
+GifSearch::Page GifSearch::search(const QString& query, int page, const QString& owner) {
     Page out;
     if (!enabled()) {
         out.error = QStringLiteral("GIFS_DISABLED");
@@ -193,7 +214,12 @@ GifSearch::Page GifSearch::search(const QString& query, int page) {
     if (!locale_.isEmpty()) params.addQueryItem(QStringLiteral("locale"), locale_);
     url.setQuery(params);
 
+    if (!beginFetch(owner)) {
+        out.error = QStringLiteral("RATE_LIMITED");
+        return out;
+    }
     const Fetched fetched = fetchAll({ url }, kMaxJsonBytes, [this](const QUrl& u) { return isProviderUrl(u); }).first();
+    endFetch(owner);
     if (fetched.body.isEmpty()) {
         out.error = QStringLiteral("PROVIDER_ERROR");
         return out;
@@ -210,7 +236,7 @@ GifSearch::Page GifSearch::search(const QString& query, int page) {
     return out;
 }
 
-QVector<GifSearch::Media> GifSearch::media(const QStringList& ids, bool full) {
+QVector<GifSearch::Media> GifSearch::media(const QStringList& ids, bool full, const QString& owner) {
     QVector<Media> out(ids.size());
     QVector<QUrl> urls;
     QVector<int> wanted;   // which entries of out the urls are for
@@ -238,8 +264,13 @@ QVector<GifSearch::Media> GifSearch::media(const QStringList& ids, bool full) {
 
     if (urls.isEmpty()) return out;
 
+    if (!beginFetch(owner)) {
+        for (int i : wanted) out[i].error = QStringLiteral("RATE_LIMITED");
+        return out;
+    }
     const QVector<Fetched> fetched = fetchAll(urls, full ? kMaxFileBytes : kMaxPreviewBytes,
                                               [this](const QUrl& u) { return isProviderUrl(u); });
+    endFetch(owner);
 
     std::lock_guard<std::mutex> lock(mutex_);
     for (int k = 0; k < fetched.size(); ++k) {

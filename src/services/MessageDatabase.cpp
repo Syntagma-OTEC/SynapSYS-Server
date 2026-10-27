@@ -16,6 +16,8 @@
 #include <mongocxx/model/update_one.hpp>
 #include <mongocxx/pipeline.hpp>
 #include <algorithm>
+#include <shared_mutex>
+#include <unordered_map>
 #include <optional>
 #include <chrono>
 #include <QJsonArray>
@@ -23,6 +25,7 @@
 #include <QJsonDocument>
 #include <sodium.h>
 #include "ContentCipher.h"
+#include "ReflexControl.h"
 #include "ServerKey.h"
 #include <cerrno>
 #include <fcntl.h>
@@ -526,6 +529,7 @@ MessageDatabase::MessageDatabase() {
     initializeDefaultStructure();
     ensureIndexes();
     sealStoredText();
+    bindReflexControl();
     recountThreadMessages();
     search_ = std::make_unique<SearchIndex>([this](uint64_t channelId) { return getChannelKey(channelId); });
 }
@@ -657,6 +661,38 @@ SYNAPSYS_MONGO_OPTIONS_END
         } catch (const std::exception& e) {
             qWarning() << "Could not create the index of messages by" << field << ":" << e.what();
         }
+    }
+
+    // Who wrote a message, and who reacted to one: found, not scanned for, when an account is erased or made anonymous.
+    for (const char* field : { "user_id", "reactions.u" }) {
+        try {
+            withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+                mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+                opts.name(std::string("by_") + field);
+                opts.sparse(true);
+SYNAPSYS_MONGO_OPTIONS_END
+                coll.create_index(make_document(kvp(std::string(field), 1)).view(), opts);
+            });
+        } catch (const std::exception& e) {
+            qWarning() << "Could not create the index of messages by" << field << ":" << e.what();
+        }
+    }
+
+    // A channel's posts, a few among its messages: only they are in this index, so the archive of an
+    // announcements channel counts them without reading the rest.
+    try {
+        withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+            const auto onlyPosts = make_document(kvp("kind", model::posts::kPost.toStdString()));
+            mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.name("posts_by_channel");
+            opts.partial_filter_expression(onlyPosts.view());
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("channelId", 1), kvp("_id", 1)).view(), opts);
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Could not create the index of posts by channel:" << e.what();
     }
 
     // A channel's messages, newest first: every page of history, in either
@@ -1496,13 +1532,27 @@ void MessageDatabase::removeReactionKey(const QString& key) {
 
 void MessageDatabase::removeReactionsBy(uint64_t userId) {
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        coll.update_many(make_document(kvp("reactions.u", asB64(userId))).view(),
-            make_document(kvp("$pull", make_document(kvp("reactions.$[].u", asB64(userId))))).view());
+        // Only the messages they reacted to, found by the index of who reacted: the emptied reactions are cleared
+        // from those alone, a page at a time, and the rest of the collection is never read.
+        std::vector<uint64_t> reacted;
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& doc : coll.find(make_document(kvp("reactions.u", asB64(userId))).view(), opts))
+            if (const uint64_t id = getU64(doc, "_id"); id != 0) reacted.push_back(id);
 
-        const auto emptied = make_document(kvp("reactions", make_document(kvp("$elemMatch",
-            make_document(kvp("u", make_document(kvp("$size", 0))))))));
-        coll.update_many(emptied.view(), make_document(kvp("$pull", make_document(kvp("reactions",
-            make_document(kvp("u", make_document(kvp("$size", 0)))))))).view());
+        constexpr size_t kPage = 500;
+        for (size_t from = 0; from < reacted.size(); from += kPage) {
+            bsoncxx::builder::basic::array in;
+            for (size_t i = from; i < std::min(reacted.size(), from + kPage); ++i) in.append(asB64(reacted[i]));
+            coll.update_many(make_document(kvp("_id", make_document(kvp("$in", in.view()))), kvp("reactions.u", asB64(userId))).view(),
+                make_document(kvp("$pull", make_document(kvp("reactions.$[].u", asB64(userId))))).view());
+
+            coll.update_many(make_document(kvp("_id", make_document(kvp("$in", in.view()))),
+                                           kvp("reactions", make_document(kvp("$elemMatch", make_document(kvp("u", make_document(kvp("$size", 0)))))))).view(),
+                make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("u", make_document(kvp("$size", 0)))))))).view());
+        }
     });
 }
 
@@ -1612,7 +1662,14 @@ uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& 
 }
 
 uint32_t MessageDatabase::getChannelKey(uint64_t channelId) {
-    return withDb(*pool_, dbName(), [&](auto db) -> uint32_t {
+    // A channel keeps its key for life, and a thread uses its channel's: read from the database once, then kept
+    // until the channel or thread goes (forgetChannelKeys). Every chat message a reflex hears asks for it.
+    {
+        std::shared_lock lock(channelKeysMutex_);
+        if (const auto it = channelKeys_.find(channelId); it != channelKeys_.end()) return it->second;
+    }
+
+    const uint32_t key = withDb(*pool_, dbName(), [&](auto db) -> uint32_t {
         auto maybeDoc = db["channels"].find_one(idFilter(channelId).view());
         // A thread's messages are sealed under its channel's key.
         if (!maybeDoc)
@@ -1626,6 +1683,18 @@ uint32_t MessageDatabase::getChannelKey(uint64_t channelId) {
 
         return static_cast<uint32_t>(keyElem.get_int64().value);
     });
+
+    std::unique_lock lock(channelKeysMutex_);
+
+    // Bounded however many threads there are: past it the cache starts again.
+    if (channelKeys_.size() >= kMaxChannelKeys) channelKeys_.clear();
+    channelKeys_[channelId] = key;
+    return key;
+}
+
+void MessageDatabase::forgetChannelKeys(const std::vector<uint64_t>& ids) {
+    std::unique_lock lock(channelKeysMutex_);
+    for (uint64_t id : ids) channelKeys_.erase(id);
 }
 
 bool MessageDatabase::updateItemName(uint64_t id, const std::string& newName, bool isCategory) {
@@ -1672,6 +1741,7 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint6
             channels.insert(channels.end(), threads.begin(), threads.end());
         }
 
+        if (deleted) forgetChannelKeys(channels);
         if (deleted && removedChannels) *removedChannels = std::move(channels);
         return deleted;
     });
@@ -2215,6 +2285,7 @@ std::optional<synapsys::model::Thread> MessageDatabase::deleteThread(uint64_t id
         if (!doc) return std::nullopt;
         const model::Thread t = threadFromDoc(doc->view());
         db["threads"].delete_one(idFilter(id).view());
+        forgetChannelKeys({ id });
 
         // Its first message stays in the channel, starting nothing now.
         if (t.starterMessageId != 0)
@@ -2625,30 +2696,24 @@ uint64_t MessageDatabase::rulesChannel() {
 
 QJsonArray MessageDatabase::postArchive(uint64_t channelId) {
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        mongocxx::options::find opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1), kvp("timestamp", 1)));
-        opts.sort(make_document(kvp("_id", 1)));
-        // Bounded however long the channel has been posting in.
-        opts.limit(50000);
-SYNAPSYS_MONGO_OPTIONS_END
-
+        // Counted where the posts are kept, per month in UTC: nothing but the months comes back, however many
+        // posts the channel holds. The partial index of posts (see ensureIndexes) finds them without the rest.
         const auto filter = make_document(kvp("channelId", QString::number(channelId).toStdString()),
                                           kvp("kind", model::posts::kPost.toStdString()),
-                                          kvp("deleted", make_document(kvp("$ne", true))));
-        QMap<QString, QPair<int, uint64_t>> months;   // month -> (count, first post)
-        for (const auto& doc : coll.find(filter.view(), opts)) {
-            const QString month = getDate(doc, "timestamp").toUTC().toString(QStringLiteral("yyyy-MM"));
-            auto it = months.find(month);
-            if (it == months.end()) months.insert(month, { 1, getU64(doc, "_id") });
-            else it->first += 1;
-        }
+                                          kvp("deleted", make_document(kvp("$ne", true))),
+                                          kvp("timestamp", make_document(kvp("$type", "date"))));
+        mongocxx::pipeline pipeline;
+        pipeline.match(filter.view());
+        pipeline.group(make_document(
+            kvp("_id", make_document(kvp("$dateToString", make_document(kvp("format", "%Y-%m"), kvp("date", "$timestamp"), kvp("timezone", "UTC"))))),
+            kvp("n", make_document(kvp("$sum", 1))), kvp("first", make_document(kvp("$min", "$_id")))));
+        pipeline.sort(make_document(kvp("_id", -1)));
+        pipeline.limit(1200);   // a hundred years of months
 
         QJsonArray out;
-        for (auto it = months.constEnd(); it != months.constBegin();) {
-            --it;
-            out.append(QJsonObject{ {"month", it.key()}, {"count", it->first}, {"firstId", QString::number(it->second)} });
-        }
+        for (const auto& doc : coll.aggregate(pipeline))
+            out.append(QJsonObject{ {"month", getStr(doc, "_id")}, {"count", getInt(doc, "n")},
+                                    {"firstId", QString::number(getU64(doc, "first"))} });
         return out;
     });
 }
@@ -3600,7 +3665,20 @@ namespace {
         e.spec = getSealedJsonObject("events", doc, "spec");
         e.createdAtMs = getI64(doc, "createdAt");
         e.updatedAtMs = getI64(doc, "updatedAt");
+        e.byReflex = getBool(doc, "byReflex");
         return e;
+    }
+
+    /** @brief What finds the events that may happen between two instants: see MessageDatabase::eventsBetween(). */
+    bsoncxx::document::value eventsBetweenFilter(uint64_t channelId, qint64 fromMs, qint64 toMs) {
+        // Begun before the end; and either still going at the start, or repeating with no end, or not ended by it.
+        bsoncxx::builder::basic::array either;
+        either.append(make_document(kvp("repeat", "none"), kvp("end", make_document(kvp("$gt", asI64(fromMs))))));
+        either.append(make_document(kvp("repeat", make_document(kvp("$ne", "none"))), kvp("until", asI64(0))));
+        either.append(make_document(kvp("repeat", make_document(kvp("$ne", "none"))),
+                                    kvp("until", make_document(kvp("$gte", asI64(fromMs - synapsys::model::events::kMaxDurationMs))))));
+        return make_document(kvp("channelId", asB64(channelId)), kvp("start", make_document(kvp("$lt", asI64(toMs)))),
+                             kvp("$or", either.view()));
     }
 
     /** @brief An event's fields as kept, all but its id, its maker and when it was made. */
@@ -3633,18 +3711,37 @@ std::vector<synapsys::model::events::EventInfo> MessageDatabase::eventsBetween(u
     limit = std::clamp(limit, 1, model::events::kMaxEvents);
 
     return withCollection(*pool_, dbName(), "events", [&](auto coll) {
-        // Begun before the end; and either still going at the start, or repeating with no end, or not ended by it.
-        bsoncxx::builder::basic::array either;
-        either.append(make_document(kvp("repeat", "none"), kvp("end", make_document(kvp("$gt", asI64(fromMs))))));
-        either.append(make_document(kvp("repeat", make_document(kvp("$ne", "none"))), kvp("until", asI64(0))));
-        either.append(make_document(kvp("repeat", make_document(kvp("$ne", "none"))),
-                                    kvp("until", make_document(kvp("$gte", asI64(fromMs - model::events::kMaxDurationMs))))));
-        const auto filter = make_document(kvp("channelId", asB64(channelId)), kvp("start", make_document(kvp("$lt", asI64(toMs)))),
-                                          kvp("$or", either.view()));
+        const auto filter = eventsBetweenFilter(channelId, fromMs, toMs);
 
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("content", 0)));
+        opts.sort(make_document(kvp("start", 1)));
+        opts.limit(limit);
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<model::events::EventInfo> out;
+        for (const auto& doc : coll.find(filter.view(), opts)) out.push_back(eventFromDoc(doc));
+        return out;
+    });
+}
+
+std::vector<synapsys::model::events::EventInfo> MessageDatabase::eventTimesBetween(uint64_t channelId, qint64 fromMs, qint64 toMs,
+                                                                                   int limit) {
+    limit = std::clamp(limit, 1, model::events::kMaxEvents);
+
+    return withCollection(*pool_, dbName(), "events", [&](auto coll) {
+        // What a reflex made sets no reflex off, so it is not even read.
+        const auto timed = eventsBetweenFilter(channelId, fromMs, toMs);
+        bsoncxx::builder::basic::array both;
+        both.append(timed.view());
+        both.append(make_document(kvp("byReflex", make_document(kvp("$ne", true)))));
+        const auto filter = make_document(kvp("$and", both.view()));
+
+        // Only when it happens: the title and the form stay sealed and unopened.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0), kvp("spec", 0)));
         opts.sort(make_document(kvp("start", 1)));
         opts.limit(limit);
 SYNAPSYS_MONGO_OPTIONS_END
@@ -3673,6 +3770,7 @@ void MessageDatabase::createEvent(const EventRecord& event) {
     bsoncxx::builder::basic::document d;
     d.append(kvp("_id", asB64(event.info.id)), kvp("channelId", asB64(event.info.channelId)),
              kvp("organizerId", asB64(event.info.organizerId)), kvp("createdAt", asI64(event.info.createdAtMs)));
+    if (event.info.byReflex) d.append(kvp("byReflex", true));
     appendEventFields(d, event);
 
     withCollection(*pool_, dbName(), "events", [&](auto coll) { coll.insert_one(d.view()); });
@@ -3990,6 +4088,41 @@ void MessageDatabase::anonymizeScheduling(uint64_t userId, uint64_t anonymousId,
 
 // --- Reflexes ---
 
+namespace {
+    namespace rc = synapsys::services::reflexcontrol;
+
+    /**
+     * @brief Whether a reflex, a waiting run or a post without a control value that holds is refused.
+     *
+     * Set once every stored one has been given its value (bindReflexControl), at the start and before anything
+     * is read; from then on a document whose plain fields were changed from outside is not served.
+     */
+    std::atomic<bool> reflexControlRequired{ false };
+
+    /** @brief Says, a few times per run, that a document was refused, by its id. */
+    void sayControlRefused(const char* what, uint64_t id) {
+        static std::atomic<int> said{ 0 };
+        if (said.fetch_add(1) < 20)
+            qWarning() << "The" << what << id << "was refused: what decides what it may do was changed outside the "
+                          "server, or its sealed note is missing. It stays off until someone saves it again";
+    }
+
+    /** @return The control text of a document, opened; nullopt when it is not there or does not open. */
+    std::optional<std::string> controlTextOf(const std::string& collection, const bsoncxx::document::view& doc, uint64_t id) {
+        const auto e = doc[rc::kField];
+        if (!e || e.type() != bsoncxx::type::k_binary) return std::nullopt;
+        const auto bin = e.get_binary();
+        if (bin.sub_type != bsoncxx::binary_sub_type::k_user) return std::nullopt;
+        return rc::open(collection, id, bin.bytes, bin.size);
+    }
+
+    /** @return Whether a waiting run's or a post's owner, definition and shape are what its sealed note says. */
+    bool rowControlHolds(const std::string& collection, const bsoncxx::document::view& doc, uint64_t id, uint64_t owner, uint64_t def, int v) {
+        const auto text = controlTextOf(collection, doc, id);
+        return text && *text == rc::ofRow(owner, def, v);
+    }
+}
+
 std::vector<MessageDatabase::ReflexRecord> MessageDatabase::reflexes() {
     return withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
         std::vector<ReflexRecord> out;
@@ -4005,6 +4138,20 @@ std::vector<MessageDatabase::ReflexRecord> MessageDatabase::reflexes() {
             r.saver = getU64(v, "saver");
             r.createdMs = getI64(v, "createdMs");
             r.updatedMs = getI64(v, "updatedMs");
+
+            // What the plain fields say must be what was sealed with them: a reflex switched on, handed to another
+            // saver or brought back from outside is served as off and as nobody's, never as it reads.
+            if (reflexControlRequired.load()) {
+                const auto text = controlTextOf("reflexes", v, r.id);
+                const auto state = text ? rc::readReflex(*text) : std::nullopt;
+                if (!state || *text != rc::ofReflex(r.enabled, r.saver, r.deleted)) {
+                    sayControlRefused("reflex", r.id);
+                    r.enabled = false;
+                    r.saver = 0;
+                    if (state) r.deleted = state->deleted;
+                }
+            }
+
             r.pausedUntil = v["pausedUntil"] ? getI64(v, "pausedUntil") : -1;
             r.pauseReason = getSealed("reflexes", v, "pauseReason");
             r.pauseArgs = getSealedJsonObject("reflexes", v, "pauseArgs");
@@ -4024,6 +4171,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
         coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
             kvp("sealed", sealed(bindId("reflexes", r.id), "sealed", r.sealed)), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
+            kvp(std::string(rc::kField), sealed(bindId("reflexes", r.id), rc::kField, rc::ofReflex(r.enabled, r.saver, r.deleted))),
             kvp("persona", sealed(bindId("reflexes", r.id), "persona", r.persona)), kvp("picture", sealed(bindId("reflexes", r.id), "picture", r.picture)),
             kvp("saver", asB64(r.saver)), kvp("createdMs", asI64(r.createdMs)), kvp("updatedMs", asI64(r.updatedMs)),
             kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", sealed(bindId("reflexes", r.id), "pauseReason", r.pauseReason)),
@@ -4064,6 +4212,7 @@ void MessageDatabase::saveReflexState(const ReflexRecord& r) {
     withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
         coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
             kvp("enabled", r.enabled), kvp("deleted", r.deleted), kvp("saver", asB64(r.saver)),
+            kvp(std::string(rc::kField), sealed(bindId("reflexes", r.id), rc::kField, rc::ofReflex(r.enabled, r.saver, r.deleted))),
             kvp("updatedMs", asI64(r.updatedMs)), kvp("pausedUntil", asI64(r.pausedUntil)),
             kvp("pauseReason", sealed(bindId("reflexes", r.id), "pauseReason", r.pauseReason)),
             kvp("pauseArgs", sealed(bindId("reflexes", r.id), "pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
@@ -4093,8 +4242,24 @@ namespace {
             || where == MessageDatabase::ReflexRows::Posts;
     }
 
-    /** @return A row as kept, with what a run, a wait or a post keeps beside its data. */
-    MessageDatabase::ReflexRow reflexRowFrom(const std::string& collection, const bsoncxx::document::view& v) {
+    /** @return Whether rows of a collection carry a note that binds their owner (and definition) into the seal. */
+    bool bindsOwner(const std::string& collection) {
+        return collection == "reflex_runs_waiting" || collection == "reflex_posts";
+    }
+
+    /**
+     * @return A row as kept, with what a run, a wait or a post keeps beside its data; nothing for a waiting run or
+     *         a post whose owner, definition or shape was changed outside the server: it is not served.
+     */
+    std::optional<MessageDatabase::ReflexRow> reflexRowFrom(const std::string& collection, const bsoncxx::document::view& v) {
+        if (bindsOwner(collection) && reflexControlRequired.load()) {
+            const uint64_t id = getU64(v, "_id");
+            if (!rowControlHolds(collection, v, id, getU64(v, "owner"), getU64(v, "def"), getInt(v, "v"))) {
+                if (id != 0) sayControlRefused(collection == "reflex_posts" ? "post" : "waiting run", id);
+                return std::nullopt;
+            }
+        }
+
         MessageDatabase::ReflexRow r{ getU64(v, "_id"), getU64(v, "owner"), getI64(v, "at"), getSealed(collection, v, "data") };
         if (auto e = v["people"]; e && e.type() == bsoncxx::type::k_array)
             for (const auto& p : e.get_array().value)
@@ -4108,8 +4273,8 @@ namespace {
     std::vector<MessageDatabase::ReflexRow> reflexRowsFrom(const std::string& collection, mongocxx::cursor cursor) {
         std::vector<MessageDatabase::ReflexRow> out;
         for (const auto& v : cursor) {
-            MessageDatabase::ReflexRow r = reflexRowFrom(collection, v);
-            if (r.id != 0) out.push_back(std::move(r));
+            std::optional<MessageDatabase::ReflexRow> r = reflexRowFrom(collection, v);
+            if (r && r->id != 0) out.push_back(std::move(*r));
         }
         return out;
     }
@@ -4172,7 +4337,7 @@ std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexPostDecisions(con
         for (uint64_t id : ids) in.append(asB64(id));
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1), kvp("owner", 1), kvp("decided", 1), kvp("v", 1)));
+        opts.projection(make_document(kvp("_id", 1), kvp("owner", 1), kvp("decided", 1), kvp("v", 1), kvp("def", 1), kvp(std::string(rc::kField), 1)));
 SYNAPSYS_MONGO_OPTIONS_END
         for (ReflexRow& r : reflexRowsFrom(reflexRowsCollection(ReflexRows::Posts), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts))) {
             if (r.v == 0) whole.push_back(r.id);
@@ -4205,6 +4370,17 @@ SYNAPSYS_MONGO_OPTIONS_END
         if (r.v > 0) set.append(kvp("v", r.v));
         if (r.def != 0) set.append(kvp("def", asB64(r.def)));
 
+        // A waiting run's or a post's owner, definition and shape are sealed beside its data, so the plain fields
+        // cannot be changed from outside; what is zero is taken off, so the fields are exactly what the note says.
+        const bool binds = bindsOwner(reflexRowsCollection(where));
+        bsoncxx::builder::basic::document unset;
+        if (binds) {
+            set.append(kvp(std::string(rc::kField), sealed(bindId(reflexRowsCollection(where), r.id), rc::kField,
+                                              rc::ofRow(r.owner, r.def, r.v > 0 ? r.v : 0))));
+            if (r.v <= 0) unset.append(kvp("v", ""));
+            if (r.def == 0) unset.append(kvp("def", ""));
+        }
+
         // Whom it names, by their tags; a row that names nobody keeps no list. A post's decision is
         // never written here, so a row written again never undoes one made meanwhile.
         bsoncxx::builder::basic::document update;
@@ -4212,11 +4388,11 @@ SYNAPSYS_MONGO_OPTIONS_END
             bsoncxx::builder::basic::array people;
             for (const QString& tag : r.people) people.append(tag.toStdString());
             set.append(kvp("people", people));
-            update.append(kvp("$set", set.extract()));
-        } else {
-            update.append(kvp("$set", set.extract()));
-            if (namesPeople(where)) update.append(kvp("$unset", make_document(kvp("people", ""))));
+        } else if (namesPeople(where)) {
+            unset.append(kvp("people", ""));
         }
+        update.append(kvp("$set", set.extract()));
+        if (auto taken = unset.extract(); !taken.view().empty()) update.append(kvp("$unset", std::move(taken)));
         coll.update_one(idFilter(r.id).view(), update.view(), opts);
     });
 }
@@ -4361,26 +4537,25 @@ namespace {
      * database but not the server's files could delete a note kept there, and
      * make the next start seal plain text they wrote as if it were genuine.
      */
-    std::string sealedFlagPath() {
+    std::string flagPathOf(const char* name) {
         const std::string key = synapsys::services::serverkey::path();
         const auto slash = key.find_last_of('/');
         const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : key.substr(0, slash));
-        return dir + "/sealed-text-v2";
+        return dir + "/" + name;
     }
 
-    bool sealedFlagSet() {
+    bool flagSetOf(const char* name) {
         struct stat st{};
-        return ::lstat(sealedFlagPath().c_str(), &st) == 0;
+        return ::lstat(flagPathOf(name).c_str(), &st) == 0;
     }
 
-    /** @brief Writes the note, synced with its directory, so a crash keeps it. */
-    bool setSealedFlag() {
-        const std::string path = sealedFlagPath();
+    /** @brief Writes a note, synced with its directory, so a crash keeps it. */
+    bool setFlagOf(const char* name, const char* text) {
+        const std::string path = flagPathOf(name);
         const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd < 0) return false;
-        static const char kText[] = "Every stored text value is sealed to its document (format 0x02).\n";
-        const bool written = ::write(fd, kText, sizeof(kText) - 1) == static_cast<ssize_t>(sizeof(kText) - 1)
-                             && ::fsync(fd) == 0;
+        const std::size_t length = std::char_traits<char>::length(text);
+        const bool written = ::write(fd, text, length) == static_cast<ssize_t>(length) && ::fsync(fd) == 0;
         ::close(fd);
 
         const auto slash = path.find_last_of('/');
@@ -4391,6 +4566,10 @@ namespace {
         }
         return written;
     }
+
+    std::string sealedFlagPath() { return flagPathOf("sealed-text-v2"); }
+    bool sealedFlagSet() { return flagSetOf("sealed-text-v2"); }
+    bool setSealedFlag() { return setFlagOf("sealed-text-v2", "Every stored text value is sealed to its document (format 0x02).\n"); }
 
     /** @brief The fields identityOf() reads, besides _id, so a projection keeps them. */
     std::vector<const char*> identityFields(const std::string& collection) {
@@ -4461,12 +4640,45 @@ namespace {
     }
 }
 
+bool MessageDatabase::sealedMarkerGenuine() {
+    if (sealedMarkerGenuine_ >= 0) return sealedMarkerGenuine_ == 1;
+
+    // The note beside the key says it all: nothing to check.
+    if (sealedFlagSet()) return (sealedMarkerGenuine_ = 1) == 1;
+
+    // Only the database says so (a restore without the note, or someone who wrote the marker): believed when no
+    // value it covers is still sealed the first way. A few of each field decide it: every value was sealed again
+    // before the marker was set, so one that is not shows the marker was not set by the server. Plain text is not
+    // looked for: it can only be put there by someone without the key, and sealing it would make it genuine.
+    constexpr std::int64_t kSample = 20;
+    bool genuine = true;
+    for (const StoredText& f : storedTextFields(collName())) {
+        withCollection(*pool_, dbName(), f.collection, [&](auto coll) {
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.limit(kSample);
+SYNAPSYS_MONGO_OPTIONS_END
+            const auto sealedOnes = make_document(kvp(std::string(f.path), make_document(kvp("$type", "binData"))));
+            for (const auto& doc : coll.find(sealedOnes.view(), opts)) {
+                const auto e = elementAt(doc, f.path);
+                if (!e || e.type() != bsoncxx::type::k_binary) continue;
+                const auto bin = e.get_binary();
+                if (content::versionOf(bin.bytes, bin.size) == content::kLegacyVersion) { genuine = false; return; }
+            }
+        });
+        if (!genuine) break;
+    }
+    sealedMarkerGenuine_ = genuine ? 1 : 0;
+    return genuine;
+}
+
 void MessageDatabase::checkSealedUnderThisKey() {
     // Once every value is bound to its document, the last format is refused
-    // from the first read on, this check included.
-    const bool bound = sealedFlagSet() || withDb(*pool_, dbName(), [&](auto db) {
+    // from the first read on, this check included. A marker in the database
+    // alone counts only when what it says is so (sealedMarkerGenuine).
+    const bool bound = sealedFlagSet() || (withDb(*pool_, dbName(), [&](auto db) {
         return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", "sealed-text-v2")).view()));
-    });
+    }) && sealedMarkerGenuine());
     if (bound) content::refuseLegacy();
 
     // A few values of the first field that holds any decide it: one that opens
@@ -4528,7 +4740,18 @@ SYNAPSYS_MONGO_OPTIONS_END
     // The note beside the key file decides it; the database's own marker only
     // says so to whoever looks at the database.
     const bool flagged = sealedFlagSet();
-    const bool marked = markerSet(kDone);
+    bool marked = markerSet(kDone);
+
+    // A marker alone, with older values still under it, was not set by the server: it is dropped, with the
+    // per-field ones beside it, and everything is sealed as on a first start.
+    if (marked && !flagged && !sealedMarkerGenuine()) {
+        std::cout << "[WARN] The database says its stored text was sealed to its documents, but values in it are sealed the "
+                     "first way: the note was written from outside the server. They are sealed now." << std::endl;
+        withDb(*pool_, dbName(), [&](auto db) {
+            db["meta"].delete_many(make_document(kvp("_id", make_document(kvp("$regex", "^sealed-text-v2")))).view());
+        });
+        marked = false;
+    }
     if (flagged || marked) {
         content::refuseLegacy();
         if (flagged && !marked) {
@@ -4736,4 +4959,113 @@ SYNAPSYS_MONGO_OPTIONS_END
     content::refuseLegacy();
     if (!setSealedFlag())
         std::cout << "[WARN] Could not write " << sealedFlagPath() << "; it is tried again at the next start" << std::endl;
+}
+
+void MessageDatabase::bindReflexControl() {
+    // What decides what a stored reflex may do (reflexes: enabled, saver, deleted; waiting runs and posts: owner,
+    // definition, shape) is sealed beside it, once, for every document that has no such note yet. Resumable: a
+    // collection is marked done when it is through, and a document is given its note only where it has none.
+    // The note beside the key file decides whether this ever runs again, as it does for the sealed text: a marker
+    // in the database alone only skips a collection, and what has no note is refused (never served as it reads).
+    constexpr const char* kDone = "reflex-control-v1";
+    if (flagSetOf(kDone)) {
+        reflexControlRequired.store(true);
+        return;
+    }
+
+    const auto markerSet = [&](const std::string& name) {
+        return withDb(*pool_, dbName(), [&](auto db) {
+            return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", name)).view()));
+        });
+    };
+    const auto setMarker = [&](const std::string& name) {
+        withDb(*pool_, dbName(), [&](auto db) {
+            mongocxx::options::update upsert{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            upsert.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+            db["meta"].update_one(make_document(kvp("_id", name)).view(),
+                                  make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
+                                      std::chrono::system_clock::now() })))).view(), upsert);
+        });
+    };
+
+    struct Target {
+        const char* collection;
+        const char* main;   ///< The sealed field that says the document is a genuine one.
+    };
+    constexpr std::size_t kBatch = 500;
+    std::int64_t bound = 0;
+    std::int64_t unreadable = 0;
+
+    for (const Target& t : { Target{ "reflexes", "sealed" }, Target{ "reflex_runs_waiting", "data" }, Target{ "reflex_posts", "data" } }) {
+        const std::string marker = std::string(kDone) + ":" + t.collection;
+        if (markerSet(marker)) continue;
+
+        withCollection(*pool_, dbName(), t.collection, [&](auto coll) {
+            const bool ofReflex = std::string(t.collection) == "reflexes";
+            const auto without = make_document(kvp(std::string(rc::kField), make_document(kvp("$exists", false))));
+
+            std::vector<bsoncxx::document::value> filters, changes;
+            filters.reserve(kBatch);
+            changes.reserve(kBatch);
+            const auto flush = [&] {
+                if (filters.empty()) return;
+                auto bulk = coll.create_bulk_write();
+                for (std::size_t i = 0; i < filters.size(); ++i)
+                    bulk.append(mongocxx::model::update_one(filters[i].view(), changes[i].view()));
+                bulk.execute();
+                bound += static_cast<std::int64_t>(filters.size());
+                filters.clear();
+                changes.clear();
+            };
+
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.batch_size(static_cast<std::int32_t>(kBatch));
+SYNAPSYS_MONGO_OPTIONS_END
+            for (const auto& doc : coll.find(without.view(), opts)) {
+                const uint64_t id = getU64(doc, "_id");
+                if (id == 0) continue;
+
+                // A document whose sealed text does not open (moved, altered, under another key) is left alone,
+                // as the sealed text's own migration leaves it: it is never served.
+                std::string text;
+                const Standing standing = standingOf(doc[t.main], t.main, text);
+                sodium_memzero(text.data(), text.size());
+                bool opens = standing != Standing::Unreadable;
+                if (standing == Standing::Current) {
+                    const auto bin = doc[t.main].get_binary();
+                    std::optional<std::string> plain = content::open(bindId(t.collection, id), t.main, bin.bytes, bin.size);
+                    opens = plain.has_value();
+                    if (plain) sodium_memzero(plain->data(), plain->size());
+                }
+                if (!opens) {
+                    ++unreadable;
+                    sayUnreadable(t.collection, t.main, doc);
+                    continue;
+                }
+
+                const std::string note = ofReflex
+                    ? rc::ofReflex(getBool(doc, "enabled"), getU64(doc, "saver"), getBool(doc, "deleted"))
+                    : rc::ofRow(getU64(doc, "owner"), getU64(doc, "def"), getInt(doc, "v"));
+                bsoncxx::builder::basic::document match;
+                match.append(kvp("_id", doc["_id"].get_value()), kvp(std::string(rc::kField), make_document(kvp("$exists", false))));
+                filters.push_back(match.extract());
+                changes.push_back(make_document(kvp("$set", make_document(kvp(std::string(rc::kField), sealed(bindId(t.collection, id), rc::kField, note))))));
+                if (filters.size() >= kBatch) flush();
+            }
+            flush();
+        });
+        setMarker(marker);
+    }
+
+    if (bound > 0) std::cout << "[INFO] Reflex control fields sealed to their documents: " << bound << " documents" << std::endl;
+    if (unreadable > 0)
+        std::cout << "[WARN] " << unreadable << " stored reflex documents do not open and were left as they are" << std::endl;
+
+    setMarker(kDone);
+    reflexControlRequired.store(true);
+    if (!setFlagOf(kDone, "Every stored reflex, waiting run and post has its control fields sealed to it.\n"))
+        std::cout << "[WARN] Could not write " << flagPathOf(kDone) << "; it is tried again at the next start" << std::endl;
 }

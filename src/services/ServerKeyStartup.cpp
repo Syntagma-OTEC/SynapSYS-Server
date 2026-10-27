@@ -4,16 +4,19 @@
 #include "SecondApoptosis.h"
 #include "FieldCipher.h"
 #include "ContentCipher.h"
+#include "StorageEraser.h"
 #include "../utils/PassphraseInput.h"
 #include "../utils/dotenv.h"
 
 #include <sodium.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -187,18 +190,33 @@ namespace {
 
             // Both checks every time while the code is armed, so neither answer
             // comes back sooner than the other.
+            const auto started = std::chrono::steady_clock::now();
             const Result result = unlock(file, passphrase, key);
             const bool codeMatched = codeArmed && secondapoptosis::matches(passphrase);
             passphrase.clear();
 
             // Second Apoptosis: the key file goes, and the start ends the way
-            // a last wrong passphrase ends it. A passphrase that opens the key
-            // always wins, as a password does at sign-in.
+            // wrong passphrases end it. A passphrase that opens the key always
+            // wins, as a password does at sign-in.
             const bool fired = codeMatched && result != Result::Ok;
             if (fired) {
+                const auto oneTry = std::chrono::steady_clock::now() - started;
                 key.clear();
                 if (secondapoptosis::fire()) g_firedAtStart = true;
                 std::cerr << "Wrong passphrase, or the key file was altered." << std::endl;
+
+                // The tries left are asked for as before and take as long, so
+                // whoever watches sees an ordinary wrong passphrase. Not while
+                // the databases are to be dropped: that is not to wait.
+                if (!storageeraser::dropEnabled()) {
+                    for (++attempt; attempt <= tries; ++attempt) {
+                        const input::Read again = input::read(prompt.c_str(), passphrase);
+                        passphrase.clear();
+                        if (again != input::Read::Ok) { reportRead(again); return false; }
+                        std::this_thread::sleep_for(oneTry);
+                        std::cerr << "Wrong passphrase, or the key file was altered." << std::endl;
+                    }
+                }
                 std::cerr << "FATAL: the key file did not open.\n";
                 return false;
             }

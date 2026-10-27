@@ -2,6 +2,7 @@
 #include "../model/Message.h"
 #include "../network/SecureProtocol.h"
 #include <iostream>
+#include <iterator>
 #include <unordered_set>
 #include <algorithm>
 #include <chrono>
@@ -162,6 +163,14 @@ std::vector<uint64_t> MessageController::allChannels() {
     return channels;
 }
 
+std::vector<uint64_t> MessageController::topLevelChannels() {
+    std::vector<uint64_t> channels;
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    for (auto it = channels_.constBegin(); it != channels_.constEnd(); ++it)
+        if (it->parent == 0) channels.push_back(it.key());
+    return channels;
+}
+
 std::vector<uint64_t> MessageController::channelsIn(uint64_t categoryId) {
     std::vector<uint64_t> channels;
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
@@ -278,11 +287,20 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
     std::vector<model::AuditEntry>& done = applied ? *applied : local;
     BatchPlaces placed;
 
-    try {
-        for (const QJsonValue& v : ops) {
-            if (!v.isObject()) continue;
+    // Deletes go last, whatever order they came in. A delete takes the
+    // category's channels with it as the database has them at that moment,
+    // so one that ran before the layout moved a channel out would delete the
+    // channel, its messages and its files too. Everything else keeps its order.
+    std::vector<QJsonObject> ordered, deletes;
+    for (const QJsonValue& v : ops) {
+        if (!v.isObject()) continue;
+        QJsonObject op = v.toObject();
+        (toChannelOpType(op["type"].toString()) == ChannelOpType::DeleteItem ? deletes : ordered).push_back(std::move(op));
+    }
+    ordered.insert(ordered.end(), std::make_move_iterator(deletes.begin()), std::make_move_iterator(deletes.end()));
 
-            QJsonObject op = v.toObject();
+    try {
+        for (const QJsonObject& op : ordered) {
             QString type = op["type"].toString();
 
             ChannelOpType opType = toChannelOpType(type);
@@ -1334,7 +1352,9 @@ std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
 }
 
 void MessageController::broadcastThread(const model::Thread& thread, const QString& op) {
-    broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE, thread.channelId);
+    QJsonObject json = thread.toJson();
+    if (op == QLatin1String("activity")) json.remove(QStringLiteral("followers"));
+    broadcastToChannel(QJsonObject{ {"op", op}, {"thread", json} }, MAGIC_THREAD_UPDATE, thread.channelId);
 }
 
 void MessageController::broadcastThreadDeleted(uint64_t id, uint64_t channelId) {
@@ -1425,7 +1445,7 @@ void MessageController::broadcastMessageDelete(const QJsonObject& payload) {
     broadcastToChannel(payload, MAGIC_MSG_DELETE_BROADCAST, channel);
     // A thread's count goes down with it, as it went up with each message.
     if (channel != 0 && parentOf(channel) != 0)
-        if (const auto thread = this->thread(channel)) broadcastThread(*thread, QStringLiteral("updated"));
+        if (const auto thread = this->thread(channel)) broadcastThread(*thread, QStringLiteral("activity"));
 }
 
 void MessageController::broadcastTypingStatus(const QJsonObject &payload) {
@@ -1651,7 +1671,7 @@ void MessageController::noteThreadActivity(uint64_t channel, uint64_t authorId) 
     if (parentOf(channel) == 0) return;
     const auto thread = msgDb.noteThreadMessage(channel, authorId);
     if (!thread) return;
-    broadcastThread(*thread, QStringLiteral("updated"));
+    broadcastThread(*thread, QStringLiteral("activity"));
 
     // A reply to a forum post: the forum's list sorts by how many there are, and by the latest.
     if (channelType(channel) == model::ChannelType::Forum)
@@ -2059,7 +2079,8 @@ MessageController::DocsResult MessageController::moveDocPage(uint64_t pageId, ui
 }
 
 MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, int* removed, std::optional<uint64_t> onlyBy,
-                                                               bool* others, uint64_t actor) {
+                                                               bool* others, uint64_t actor,
+                                                               const std::function<bool(uint64_t)>& mayTake) {
     std::unique_lock<std::mutex> lock(docsMutex_);
 
     const uint64_t channelId = msgDb.docPageChannel(pageId);
@@ -2074,6 +2095,7 @@ MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, 
     for (uint64_t id : gone) {
         const uint64_t by = tree.pages.value(id).createdBy;
         if (onlyBy && by != *onlyBy) return DocsResult::NotOwned;
+        if (mayTake && !mayTake(by)) return DocsResult::NotOwned;
         someoneElses = someoneElses || by != actor;
     }
 
@@ -2226,7 +2248,7 @@ MessageController::ListResult MessageController::editListItem(uint64_t id, const
 
     // Its comments are named for it.
     if (!threadName.isEmpty() && before->info.threadId != 0 && renameThread(before->info.threadId, threadName))
-        if (const auto t = msgDb.thread(before->info.threadId)) broadcastThread(*t, QStringLiteral("updated"));
+        if (const auto t = msgDb.thread(before->info.threadId)) broadcastThread(*t, QStringLiteral("activity"));
 
     broadcastListItem(id);
     return ListResult::Done;

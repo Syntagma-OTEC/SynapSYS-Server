@@ -110,11 +110,49 @@ namespace synapsys::model {
      */
     struct ServerState {
         std::vector<Client> clients;                                                ///< List of currently connected clients.
+
+        /**
+         * @brief The account each logged-in socket belongs to: the answer to "is this connection signed in" without a scan of every session.
+         *
+         * Kept with @ref clients, under the same mutex, by addClient() and
+         * eraseClientsIf(): nothing else adds or removes a client.
+         */
+        std::unordered_map<SocketType, uint64_t> userOnSocket;
         std::vector<SocketType> sockets;                                            ///< List of active socket descriptors.
         std::unordered_map<SocketType, std::shared_ptr<ClientChannel>> channels;    ///< Descriptor and session crypto per connected socket.
         std::unordered_map<std::string, int> connectionsPerAddress;                 ///< Open connections by peer address, for the per-address cap.
         std::mutex mutex;                                                           ///< Mutex to protect concurrent access to server state.
         std::atomic<bool> shuttingDown{false};                                    ///< Indicates if the serer is shutting down.
+
+        /**
+         * @brief Adds a signed-in client. Call with @ref mutex held.
+         * @param c The client; its user's id is what the socket is signed in as.
+         */
+        void addClient(const Client& c) {
+            clients.push_back(c);
+            userOnSocket[c.socket] = static_cast<uint64_t>(c.user.userId());
+        }
+
+        /**
+         * @brief Removes every client @p ends picks out. Call with @ref mutex held.
+         * @param ends Takes a Client, returns true to remove it.
+         * @return How many were removed.
+         */
+        template <typename Pred>
+        size_t eraseClientsIf(Pred ends) {
+            size_t removed = 0;
+            for (auto it = clients.begin(); it != clients.end();) {
+                if (!ends(*it)) {
+                    ++it;
+                    continue;
+                }
+
+                userOnSocket.erase(it->socket);
+                it = clients.erase(it);
+                ++removed;
+            }
+            return removed;
+        }
 
         bool hardDelete = false;                                                    ///< If true, messages are being hard-deleted.
 

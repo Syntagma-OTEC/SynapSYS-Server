@@ -5,8 +5,11 @@
 #include "../../network/SecureProtocol.h"
 
 #include <algorithm>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sodium.h>
 #include <QDateTime>
 #include <QJsonArray>
@@ -18,24 +21,94 @@
 
 namespace synapsys::controller {
 
-namespace {
-    /** @brief What a mailbox held for someone logging in, and how much of it has gone. */
-    struct HeldForLogin {
-        QVector<UserDatabase::DmControlMessage> control;
-        QVector<UserDatabase::MailboxedDmMessage> messages;
-        qsizetype nextControl = 0;
-        qsizetype nextMessage = 0;
-    };
+/**
+ * @struct MailboxDrain
+ * @brief One login's delivery of the mailbox, a page at a time.
+ *
+ * Nothing is deleted when it is read: the client acknowledges what it has
+ * handled, and only that goes. The next page is read once the last one has
+ * gone out, so one page at most is held, and the connection's own pace
+ * sets how fast. A page is not waited on for its acknowledgement: a request
+ * the client keeps unanswered must not hold back the messages after it.
+ * What is never acknowledged comes again at the next login.
+ */
+struct MailboxDrain {
+    enum class Table { Controls, Messages };
+
+    uint64_t userId = 0;
+    Table table = Table::Controls;
+
+    QVector<UserDatabase::DmControlMessage> control;
+    QVector<UserDatabase::MailboxedDmMessage> messages;
+    qsizetype nextControl = 0;
+    qsizetype nextMessage = 0;
+
+    quint64 controlsRead = 0;   ///< Highest control row read so far.
+    quint64 messagesRead = 0;   ///< Highest message row read so far.
+    quint64 controlsSent = 0;   ///< Highest control row sent so far.
+    quint64 messagesSent = 0;   ///< Highest message row sent so far.
 
     /**
-     * @brief Sends what is left of what was held, or hands the rest over while the peer is behind.
+     * @brief The highest row of a table an acknowledgement may delete now.
      *
-     * A full mailbox is megabytes. Once the connection is ahead of its peer,
-     * the rest goes from its own worker after the peer has caught up, before
-     * anything else it asks for, and the worker serves others meanwhile. The
-     * layer lives as long as the connection, which is as long as the rest can run.
+     * A frame sent live carries a row too, and may be acknowledged before
+     * the rows under it have been sent: what this delivery has not sent
+     * yet is not deleted. Nothing is held back once it is past the table.
      */
-    void sendHeld(const std::shared_ptr<HeldForLogin>& held, SocketType clientSocket, SecureLayer* secureLayer) {
+    quint64 deletableUpTo(Table which) const {
+        if (finished) return std::numeric_limits<quint64>::max();
+        if (which == Table::Controls) {
+            if (table == Table::Messages) return std::numeric_limits<quint64>::max();
+            return controlsSent;
+        }
+        return table == Table::Messages ? messagesSent : 0;
+    }
+
+    /** @brief Highest row of the page being delivered; 0 when none is. */
+    quint64 pageTop = 0;
+    bool finished = false;
+
+    /** @brief Reads and sends the next page; called once a page has gone out in full. */
+    std::function<void()> pageSent;
+};
+
+namespace {
+    /** @brief Most rows in a page of the mailbox. */
+    constexpr int kMailboxPageRows = 64;
+
+    /** @brief Most bytes in a page of the mailbox, past its first row. */
+    constexpr qint64 kMailboxPageBytes = 4 * 1024 * 1024;
+
+    /** @brief Tells the client which row a frame came from, so it can acknowledge it. */
+    QJsonObject withMailboxRow(QJsonObject payload, quint64 id, const char* table) {
+        payload["mailboxId"] = QString::number(id);
+        payload["mailbox"] = QString::fromLatin1(table);
+        return payload;
+    }
+
+    /** @brief A decimal id above zero, as a string of digits and nothing else. */
+    std::optional<quint64> ackedIdIn(const QJsonValue& value) {
+        if (!value.isString()) return std::nullopt;
+
+        const QString text = value.toString();
+        if (text.isEmpty() || text.size() > 19) return std::nullopt;
+        for (const QChar c : text)
+            if (c < QLatin1Char('0') || c > QLatin1Char('9')) return std::nullopt;
+
+        const quint64 id = text.toULongLong();
+        if (id == 0) return std::nullopt;
+        return id;
+    }
+
+    /**
+     * @brief Sends what is left of the page, or hands the rest over while the peer is behind.
+     *
+     * Once the connection is ahead of its peer, the rest goes from its own
+     * worker after the peer has caught up, before anything else it asks for,
+     * and the worker serves others meanwhile. The layer lives as long as the
+     * connection, which is as long as the rest can run.
+     */
+    void sendHeld(const std::shared_ptr<MailboxDrain>& held, SocketType clientSocket, SecureLayer* secureLayer) {
         const auto later = [&] {
             return network::OutboundQueue::finishLaterIfAhead([held, clientSocket, secureLayer] {
                 sendHeld(held, clientSocket, secureLayer);
@@ -52,8 +125,9 @@ namespace {
             else if (m.kind == "REJECT") magic = MAGIC_DM_REQUEST_REJECT;
             else if (m.kind == "END")    magic = MAGIC_DM_SESSION_END;
             else if (m.kind == "EDIT")   magic = MAGIC_DM_MESSAGE_EDIT_RECEIVE;
-            if (magic == 0) continue;   // a kind this server no longer queues
-            secureLayer->sendSecure(clientSocket, magic, 0, m.payload);
+            if (magic == 0) continue;   // a kind this server no longer queues; its row goes with the rest at an acknowledgement
+            secureLayer->sendSecure(clientSocket, magic, 0, withMailboxRow(m.payload, m.id, "controls"));
+            held->controlsSent = m.id;
         }
 
         while (held->nextMessage < held->messages.size()) {
@@ -68,8 +142,11 @@ namespace {
             relayPayload["ratchetKey"] = m.ratchetKey;
             relayPayload["prevChain"]  = QString::number(m.previousChainLength);
             relayPayload["msgNum"]     = QString::number(m.messageNumber);
-            secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, relayPayload);
+            secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_RECEIVE, 0, withMailboxRow(relayPayload, m.id, "messages"));
+            held->messagesSent = m.id;
         }
+
+        if (held->pageSent) held->pageSent();
     }
 
     /**
@@ -204,6 +281,8 @@ namespace {
 
 DMHandler::DMHandler(ServerContext& context)
     : ctx(context) {}
+
+DMHandler::~DMHandler() = default;
 
 void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
@@ -474,20 +553,32 @@ void DMHandler::handleDmMessageSend(const std::string& message, SocketType clien
     relayPayload["prevChain"]  = QString::number(prevChain);
     relayPayload["msgNum"]     = QString::number(msgNum);
 
+    // For a recipient who keeps a mailbox the message is held first, and goes
+    // out with its row: a frame written into a connection that is already
+    // dying is then not lost, the recipient acknowledges the row once it has
+    // the message. Bounded per recipient, and per sender within that, so
+    // neither one sender nor all of them together fill the table for one user
+    // who happens to be away.
+    const bool mailboxOn = ctx.userDatabase.getDmMailboxPreference(toUserId);
+    UserDatabase::MailboxResult held = UserDatabase::MailboxResult::Failed;
+    quint64 rowId = 0;
+    if (mailboxOn) {
+        held = ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
+                                                      ratchetKey, prevChain, msgNum,
+                                                      kMaxDmMailboxPerUser, kMaxDmMailboxPerSender, &rowId);
+        if (held == UserDatabase::MailboxResult::Queued)
+            relayPayload = withMailboxRow(relayPayload, rowId, "messages");
+    }
+
     // To every session the recipient has open: each keeps its own copy of
     // the conversation, and one left out would fall behind for good.
     const bool delivered = deliverToSessions(ctx, toUserId, MAGIC_DM_MESSAGE_RECEIVE, relayPayload);
 
     if (!delivered) {
-        if (ctx.userDatabase.getDmMailboxPreference(toUserId)) {
-            // Bounded per recipient, and per sender within that, so neither
-            // one sender nor all of them together fill the table for one
-            // user who happens to be away. Told, not assumed: a message that
-            // did not make it in would otherwise vanish with the sender none
-            // the wiser.
-            switch (ctx.userDatabase.queueDmMessageMailbox(toUserId, fromUserId, ciphertext, nonce, timestampMs,
-                                                           ratchetKey, prevChain, msgNum,
-                                                           kMaxDmMailboxPerUser, kMaxDmMailboxPerSender)) {
+        if (mailboxOn) {
+            // Told, not assumed: a message that did not make it in would
+            // otherwise vanish with the sender none the wiser.
+            switch (held) {
                 case UserDatabase::MailboxResult::Queued:
                     break;
                 case UserDatabase::MailboxResult::Full:
@@ -524,24 +615,117 @@ void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, Sec
     int opkCount = ctx.userDatabase.countOneTimePrekeys(userId);
     secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_COUNT, 0, {{"count", opkCount}});
 
-    auto held = std::make_shared<HeldForLogin>();
-    held->control  = ctx.userDatabase.drainDmControlMailbox(userId);
-    held->messages = ctx.userDatabase.drainDmMessageMailbox(userId);
-    sendHeld(held, clientSocket, secureLayer);
+    drain_ = std::make_shared<MailboxDrain>();
+    drain_->userId = userId;
+    drain_->pageSent = [this, clientSocket, secureLayer] { sendNextMailboxPage(clientSocket, secureLayer); };
+    sendNextMailboxPage(clientSocket, secureLayer);
+}
+
+void DMHandler::sendNextMailboxPage(SocketType clientSocket, SecureLayer* secureLayer) {
+    if (!drain_ || drain_->finished) return;
+    MailboxDrain& d = *drain_;
+
+    // The page before has to have gone out in full first.
+    if (d.pageTop != 0 && (d.nextControl < d.control.size() || d.nextMessage < d.messages.size())) return;
+
+    d.pageTop = 0;
+    d.control.clear();
+    d.messages.clear();
+    d.nextControl = 0;
+    d.nextMessage = 0;
+
+    // Controls first, as the conversations they belong to come before the
+    // messages in them. A page of only kinds this server no longer queues is
+    // skipped over, as there is nothing in it to wait for.
+    while (d.table == MailboxDrain::Table::Controls && d.pageTop == 0) {
+        d.control = ctx.userDatabase.dmControlPage(d.userId, d.controlsRead, kMailboxPageRows, kMailboxPageBytes);
+        if (d.control.isEmpty()) {
+            d.table = MailboxDrain::Table::Messages;
+            break;
+        }
+
+        d.controlsRead = d.control.constLast().id;
+        d.control.erase(std::remove_if(d.control.begin(), d.control.end(), [](const UserDatabase::DmControlMessage& m) {
+            return m.kind != "REQUEST" && m.kind != "ACCEPT" && m.kind != "REJECT" && m.kind != "END" && m.kind != "EDIT";
+        }), d.control.end());
+        if (!d.control.isEmpty()) d.pageTop = d.control.constLast().id;
+    }
+
+    if (d.table == MailboxDrain::Table::Messages && d.pageTop == 0) {
+        d.messages = ctx.userDatabase.dmMessagePage(d.userId, d.messagesRead, kMailboxPageRows, kMailboxPageBytes);
+        if (d.messages.isEmpty()) {
+            d.finished = true;
+            return;
+        }
+
+        d.messagesRead = d.messages.constLast().id;
+        d.pageTop = d.messagesRead;
+    }
+
+    sendHeld(drain_, clientSocket, secureLayer);
+}
+
+void DMHandler::handleDmMailboxAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    // Quietly, like the other fire-and-forget uploads: nothing answers an
+    // acknowledgement, and one that is refused comes again with the next.
+    if (!requireLogin(ctx, clientSocket, secureLayer)) return;
+
+    const QString key = QString::number(client.user.userId());
+    if (!ctx.services.queryLimiter.isAllowed(key)) return;
+    ctx.services.queryLimiter.recordFailure(key);
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (!doc.isObject()) return;
+    const QJsonObject obj = doc.object();
+
+    // Either key may be missing; one that is there has to be a good id, or
+    // the whole frame is dropped.
+    std::optional<quint64> messages, controls;
+    if (obj.contains("messages") && !(messages = ackedIdIn(obj.value("messages")))) return;
+    if (obj.contains("controls") && !(controls = ackedIdIn(obj.value("controls")))) return;
+    if (!messages && !controls) return;
+
+    // An id only goes up: a lower one is a late copy of what was acknowledged.
+    // And no higher than what this connection's own delivery has sent, as a
+    // live frame's id can be acknowledged before the rows under it were sent.
+    const quint64 messagesCap = drain_ ? drain_->deletableUpTo(MailboxDrain::Table::Messages) : 0;
+    const quint64 controlsCap = drain_ ? drain_->deletableUpTo(MailboxDrain::Table::Controls) : 0;
+    const quint64 messagesUpTo = messages ? std::min(*messages, messagesCap) : 0;
+    const quint64 controlsUpTo = controls ? std::min(*controls, controlsCap) : 0;
+    if (messagesUpTo <= ackedMessages_ && controlsUpTo <= ackedControls_) return;
+
+    if (!ctx.userDatabase.acknowledgeDmMailbox(static_cast<uint64_t>(client.user.userId()),
+                                               messagesUpTo > ackedMessages_ ? messagesUpTo : 0,
+                                               controlsUpTo > ackedControls_ ? controlsUpTo : 0))
+        return;   // not counted, so the next one deletes them
+
+    ackedMessages_ = std::max(ackedMessages_, messagesUpTo);
+    ackedControls_ = std::max(ackedControls_, controlsUpTo);
 }
 
 void DMHandler::relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
                                       const QString& kind, quint32 liveMagic,
                                       const QJsonObject& relayPayload)
 {
+    // For a recipient who keeps a mailbox it is held first and goes out with
+    // its row, as a message does: a frame written into a dying connection is
+    // not lost, the recipient acknowledges the row when it has handled it.
+    const bool mailboxOn = ctx.userDatabase.getDmMailboxPreference(toUserId);
+    quint64 rowId = 0;
+    if (mailboxOn) rowId = ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload);
+
     // Same as the message path: every session the recipient has open.
-    const bool delivered = deliverToSessions(ctx, toUserId, liveMagic, relayPayload);
+    const bool delivered = deliverToSessions(ctx, toUserId, liveMagic, rowId != 0 ? withMailboxRow(relayPayload, rowId, "controls") : relayPayload);
+    if (delivered || mailboxOn) {
+        if (mailboxOn && rowId == 0) qWarning() << "Could not hold a DM" << kind << "for" << toUserId << "from" << fromUserId;
+        return;
+    }
 
     // An edit is a message: held only for someone who has the mailbox on,
     // like the message it changes. Nothing waits for one who has it off.
-    if (!delivered && kind == QLatin1String("EDIT") && !ctx.userDatabase.getDmMailboxPreference(toUserId)) return;
+    if (kind == QLatin1String("EDIT")) return;
 
-    if (!delivered && !ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload)) {
+    if (ctx.userDatabase.queueDmControl(toUserId, fromUserId, kind, relayPayload) == 0) {
         qWarning() << "Could not hold a DM" << kind << "for" << toUserId << "from" << fromUserId;
     }
 }
@@ -566,7 +750,7 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     if (!dmControlBudget(ctx, client)) return;
 
     // Someone who is there to answer: not a banned account, not an id nobody has.
-    if (ctx.userDatabase.getUser(toUserId).userId() == 0) return;
+    if (!ctx.userDatabase.userExists(toUserId)) return;
 
     if (const QString refusal = blockRefusal(ctx, fromUserId, toUserId); !refusal.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", refusal}, {"toUserId", QString::number(toUserId)}});
@@ -758,7 +942,7 @@ void DMHandler::handleBlockSet(const std::string& message, SocketType clientSock
     QString error;
     if (!blocked) {
         error = ctx.services.blocks.unblock(by, who);
-    } else if (who != by && ctx.userDatabase.getUser(who).userId() == 0) {
+    } else if (who != by && !ctx.userDatabase.userExists(who)) {
         // Only someone who is there: not an id nobody has, which would only fill the list.
         error = QStringLiteral("INVALID_USER_ID");
     } else {

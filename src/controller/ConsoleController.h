@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 #include <atomic>
 #include <chrono>
@@ -195,6 +196,32 @@ namespace synapsys::controller {
         /** @brief Cleared to stop the input thread. */
         std::atomic<bool> running_{true};
 
+        /** @brief Counts down a /shutdown without holding the input thread; see scheduleShutdown(). */
+        std::thread              shutdownTimer_;
+        std::mutex               shutdownMutex_;
+        std::condition_variable  shutdownCv_;
+        bool                     shutdownCounting_ = false;   ///< A countdown is running. Under shutdownMutex_.
+        bool                     shutdownCancelled_ = false;  ///< It was told to stop. Under shutdownMutex_.
+        QString                  shutdownReason_;             ///< What members are told once it is over. Under shutdownMutex_.
+
+        /** @brief The countdown ran out: the input thread shuts the server down, as it does for /shutdown 0. */
+        std::atomic<bool>        shutdownDue_{false};
+
+        /** @brief The input thread, once it runs: the one thread that may draw at once. */
+        std::atomic<std::thread::id> inputThreadId_{};
+
+        /**
+         * @brief Whether lines were logged that the log pane does not show yet.
+         *
+         * log() only appends: whichever thread logs, the reactor included,
+         * never waits on the terminal. The input thread draws what is new, at
+         * most ten times a second, however many lines came.
+         */
+        std::atomic<bool> logDirty_{false};
+
+        /** @brief When the input thread last drew the log pane. Its own. */
+        std::chrono::steady_clock::time_point lastLogDraw_{};
+
         /** @brief True once the windows are gone, or if there never were any. */
         bool              torndown_{false};
 
@@ -262,6 +289,14 @@ namespace synapsys::controller {
 
         /** @brief Frees the three panes. */
         void destroyWindows();
+
+        /**
+         * @brief Tells the log pane its lines changed: drawn now by the input thread (or when none runs), else soon by it.
+         */
+        void showLogChange();
+
+        /** @brief Draws the log pane if lines are waiting and a tenth of a second has passed. Input thread only. */
+        void drawLogIfDirty();
 
         /** @brief Redraws the log pane. Call with cursesMutex_ held. */
         void redrawLogPane();

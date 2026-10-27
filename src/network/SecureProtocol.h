@@ -559,6 +559,10 @@
 #define MAGIC_DM_MESSAGE_EDIT             0x00EE000F  // client -> server
 #define MAGIC_DM_MESSAGE_EDIT_RECEIVE     0x10EE000F  // server -> recipient
 
+// Mailbox acknowledgement (protocol 24): mailbox frames carry "mailboxId"; the client
+// names the highest it has handled, and only those rows are deleted.
+#define MAGIC_DM_MAILBOX_ACK              0x00EE0010  // client -> server, {"messages":"<id>","controls":"<id>"}
+
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients
 
@@ -588,7 +592,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 23;
+    constexpr quint8 kProtocolVersion = 24;
 
     /**
      * @brief Largest body a frame may declare.

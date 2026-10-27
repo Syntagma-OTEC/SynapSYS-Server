@@ -103,6 +103,15 @@ namespace synapsys::model {
         /** @brief When each member last wrote in each slow channel. */
         services::SlowModeTracker& slowMode;
         services::BlockList& blocks;
+
+        /**
+         * @brief Password-gated requests per account, a budget that refills, successes counted too.
+         *
+         * Every one costs one to three password hashes. A correct password is
+         * not a failure, so the login limiter never slows an account that
+         * sends valid ones in a loop; this does.
+         */
+        RateLimiter& passwordOpLimiter;
     };
 }
 

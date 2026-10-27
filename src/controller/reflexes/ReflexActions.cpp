@@ -1166,6 +1166,12 @@ namespace synapsys::controller {
                 record.info.channelId = step.channel;
                 record.info.organizerId = r.saver;
                 record.info.createdAtMs = record.info.updatedAtMs = nowMs();
+
+                // Made by a run an event soon set off, it sets nothing off in turn: a
+                // reflex creating events in a calendar it watches would otherwise
+                // run itself, and two such reflexes each other. Made by any other
+                // run (a command planning an evening), its reminders go as usual.
+                record.info.byReflex = r.def.trigger == rx::Trigger::EventSoon;
                 if (record.info.title.isEmpty() || record.content.isEmpty()) return failRun(r, QStringLiteral("POST_FAILED"));
 
                 const uint64_t id = ctx_.messageController.createEvent(record);
@@ -1174,7 +1180,9 @@ namespace synapsys::controller {
                 ctx_.messageController.broadcastEvents(step.channel, QStringLiteral("event"), QJsonObject{ {"event", record.info.toJson()} });
                 recordAudit(ctx_, r.saver, audit::ReflexPost, AuditTarget::Channel, step.channel,
                             QJsonObject{ {"reflex", r.reflexJson}, {"channel", QString::number(step.channel)}, {"made", "event"} });
-                eventsChanged();
+
+                // The calendars are looked at again, for an event soon that may watch this one.
+                if (!record.info.byReflex) eventsChanged();
                 return Flow::Go;
             }
 
@@ -1529,13 +1537,23 @@ namespace synapsys::controller {
         QVector<quint64> calendars;
         for (uint64_t id : ctx_.messageController.allChannels())
             if (topOfType(ctx_, id, ChannelType::Calendar)) calendars.append(id);
+
+        // Each calendar a reflex watches is read once, for the longest lead among them, and only when each event
+        // happens: the reflexes share it, and no title or form is opened to find the next time.
+        qint64 widest = 0;
+        for (const auto& [id, held] : watching) widest = std::max(widest, static_cast<qint64>(held->leadMinutes) * 60 * 1000);
+        QHash<quint64, std::vector<events::EventInfo>> looked;
         for (const auto& [id, held] : watching) {
             const rx::Definition& def = *held;
             const qint64 lead = static_cast<qint64>(def.leadMinutes) * 60 * 1000;
             // Only what eventsDue() would run: calendars the saver sees, occurrences not yet begun, found the same way.
             for (quint64 calendar : def.channels.isEmpty() ? calendars : def.channels) {
                 if (!calendars.contains(calendar) || !saverSees(id, calendar)) continue;
-                for (const events::EventInfo& info : ctx_.messageController.eventsBetween(calendar, now, now + lead + 2LL * 24 * 3600 * 1000))
+                auto read = looked.find(calendar);
+                if (read == looked.end())
+                    read = looked.insert(calendar, ctx_.messageController.reflexStore().eventTimesBetween(
+                                                       calendar, now, now + widest + 2LL * 24 * 3600 * 1000, events::kMaxEvents));
+                for (const events::EventInfo& info : read.value())
                     for (qint64 start : startsBetween(info, now, now + lead + 2LL * 24 * 3600 * 1000, kOccurrencesLooked)) {
                         // Made or moved inside its lead time: due now, if not already run for it.
                         const qint64 due = std::max(start - lead, now);
@@ -1570,6 +1588,11 @@ namespace synapsys::controller {
         QVector<quint64> calendars;
         for (uint64_t id : ctx_.messageController.allChannels())
             if (topOfType(ctx_, id, ChannelType::Calendar)) calendars.append(id);
+
+        // As armEvents() reads them: once per calendar, by time alone; the title only of what is due.
+        qint64 widest = 0;
+        for (const auto& [id, held] : watching) widest = std::max(widest, static_cast<qint64>(held->leadMinutes) * 60 * 1000);
+        QHash<quint64, std::vector<events::EventInfo>> looked;
         for (const auto& [id, held] : watching) {
             const rx::Definition& def = *held;
 
@@ -1578,7 +1601,11 @@ namespace synapsys::controller {
             const qint64 lead = static_cast<qint64>(def.leadMinutes) * 60 * 1000;
             for (quint64 calendar : def.channels.isEmpty() ? calendars : def.channels) {
                 if (!calendars.contains(calendar) || !saverSees(id, calendar)) continue;
-                for (const events::EventInfo& info : ctx_.messageController.eventsBetween(calendar, now, now + lead + 60000))
+                auto read = looked.find(calendar);
+                if (read == looked.end())
+                    read = looked.insert(calendar, ctx_.messageController.reflexStore().eventTimesBetween(
+                                                       calendar, now, now + widest + 60000, events::kMaxEvents));
+                for (const events::EventInfo& info : read.value())
                     for (qint64 start : startsBetween(info, now, now + lead + 60000, kOccurrencesLooked)) {
                         if (start - lead > now + 1000) continue;
                         const QString key = QStringLiteral("%1:%2:%3").arg(id).arg(info.id).arg(start);
@@ -1592,7 +1619,9 @@ namespace synapsys::controller {
                         // Its title, when it starts, and who said they're going.
                         Event e;
                         e.trigger = rx::Trigger::EventSoon;
-                        const QString title = unsealFor(ctx_, calendar, info.title);
+                        const auto record = ctx_.messageController.event(info.id);
+                        if (!record) continue;
+                        const QString title = unsealFor(ctx_, calendar, record->info.title);
                         e.extra.insert(QStringLiteral("event.title"), rx::Value{ title, {}, {}, {}, {} });
                         e.extra.insert(QStringLiteral("event.start"),
                                        rx::Value{ QDateTime::fromMSecsSinceEpoch(start, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm"))

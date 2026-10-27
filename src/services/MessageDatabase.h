@@ -20,6 +20,8 @@
 #include <atomic>
 #include <thread>
 #include <mutex>
+#include <shared_mutex>
+#include <unordered_map>
 #include "../model/ChannelType.h"
 #include "../model/Docs.h"
 #include "../model/Events.h"
@@ -304,6 +306,9 @@ namespace synapsys::services {
          * @return channel key
          */
         uint32_t getChannelKey(uint64_t channelId);
+
+        /** @brief Forgets the keys kept for channels or threads that were deleted, so asking for one fails again. */
+        void forgetChannelKeys(const std::vector<uint64_t>& ids);
 
         /**
          * @brief Updates the name of a channel or category.
@@ -770,6 +775,12 @@ namespace synapsys::services {
         /** @return A calendar's events that may happen between two instants: their first before the end, and not over before the start. */
         std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs, int limit);
 
+        /**
+         * @return As eventsBetween(), but only when each happens: no title or form is opened, and events a reflex made
+         *         are left out. For what looks ahead on a calendar without showing it.
+         */
+        std::vector<model::events::EventInfo> eventTimesBetween(uint64_t channelId, qint64 fromMs, qint64 toMs, int limit);
+
         /** @return One event, its words too; nothing for none. */
         std::optional<EventRecord> event(uint64_t id);
 
@@ -1162,12 +1173,30 @@ namespace synapsys::services {
         void sealStoredText();
 
         /**
+         * @brief Seals what decides what a stored reflex may do beside it, once.
+         *
+         * Reflexes: enabled, saver, deleted; waiting runs and posts: owner, definition, shape. After it, a
+         * reflex, a waiting run or a post whose plain fields no longer say what was sealed is refused when read.
+         * Runs at start, after sealStoredText(); resumable, and marked done by a note beside the key file.
+         */
+        void bindReflexControl();
+
+        /**
          * @brief Throws SealedUnderAnotherKey when a sealed value that is stored does not open.
          *
          * One value decides it, from the first of a few collections that hold
          * any; nothing sealed yet passes.
          */
         void checkSealedUnderThisKey();
+
+        /**
+         * @brief Whether the database's note that every value is sealed to its document can be believed.
+         *
+         * Always when the note beside the key is there; otherwise only when a sample of each field holds no
+         * value sealed the first way. Read once.
+         */
+        bool sealedMarkerGenuine();
+        int sealedMarkerGenuine_ = -1;   ///< -1 not asked yet, 0 not believed, 1 believed.
 
         /** @brief A message just written to @p channel: its newest moves on, if it is known. */
         void noteNewest(const QString& channel, int64_t id);
@@ -1208,6 +1237,11 @@ namespace synapsys::services {
 
         /** @brief Feeds every stored channel message to the index. Runs on indexer_. */
         void buildIndex();
+
+        /** @brief The keys getChannelKey() has read, by channel or thread id; most it keeps. */
+        static constexpr size_t kMaxChannelKeys = 100000;
+        std::shared_mutex channelKeysMutex_;
+        std::unordered_map<uint64_t, uint32_t> channelKeys_;
 
         std::unique_ptr<mongocxx::pool> pool_;
         std::string dbName_;

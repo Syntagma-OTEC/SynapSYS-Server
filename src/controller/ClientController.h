@@ -172,6 +172,9 @@ private:
      */
     bool aheadOfPeer();
 
+    /** @brief Answers MAGIC_SERVER_INFO_REQUEST: in full the first time, without the icon after. */
+    void answerServerInfo();
+
     /**
      * @brief The response a request expects, if it expects one.
      * @param requestMagic The request that was being handled.
@@ -421,6 +424,9 @@ private:
      *        signature over this connection's handshake, its name and icon.
      */
     QJsonObject serverInfo_;
+
+    /** @brief Whether the full answer (with the icon) has gone out on this connection. */
+    bool serverInfoSent_ = false;
 };
 
 } // namespace synapsys::controller

@@ -25,15 +25,12 @@
 namespace synapsys::controller {
 
     bool requireLogin(ServerContext& ctx, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic) {
+        // One lookup, not a scan of every session on the server: this runs
+        // for every request, under the mutex all of them share.
         bool isClientLoggedIn = false;
         {
             std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            for (const auto& c : ctx.state.clients) {
-                if (c.socket == clientSocket && c.user.isActive()) {
-                    isClientLoggedIn = true;
-                    break;
-                }
-            }
+            isClientLoggedIn = ctx.state.userOnSocket.count(clientSocket) != 0;
         }
 
         if (!isClientLoggedIn) {
@@ -52,9 +49,8 @@ namespace synapsys::controller {
 
     uint64_t userIdOn(ServerContext& ctx, SocketType clientSocket) {
         std::lock_guard<std::mutex> lock(ctx.state.mutex);
-        for (const auto& c : ctx.state.clients)
-            if (c.socket == clientSocket) return static_cast<uint64_t>(c.user.userId());
-        return 0;
+        const auto it = ctx.state.userOnSocket.find(clientSocket);
+        return it == ctx.state.userOnSocket.end() ? 0 : it->second;
     }
 
     quint64 serverPermissions(ServerContext& ctx, uint64_t userId) {
@@ -146,16 +142,13 @@ namespace synapsys::controller {
                 // now finds out when it comes to register.
                 ++revocations;
 
-                for (auto it = ctx.state.clients.begin(); it != ctx.state.clients.end();) {
-                    if (!ends(*it)) {
-                        ++it;
-                        continue;
-                    }
+                ctx.state.eraseClientsIf([&](const model::Client& c) {
+                    if (!ends(c)) return false;
 
-                    auto ch = ctx.state.channels.find(it->socket);
+                    auto ch = ctx.state.channels.find(c.socket);
                     if (ch != ctx.state.channels.end()) targets.push_back(ch->second);
-                    it = ctx.state.clients.erase(it);
-                }
+                    return true;
+                });
             }
 
             // Queued, not waited for: whoever ends them (a moderator's worker,
@@ -216,9 +209,7 @@ namespace synapsys::controller {
         disconnectUserSessions(ctx, userId, QStringLiteral("ACCOUNT_DELETED"), requesterSocket);
         if (requesterSocket >= 0) {
             std::lock_guard<std::mutex> lock(ctx.state.mutex);
-            auto& clients = ctx.state.clients;
-            clients.erase(std::remove_if(clients.begin(), clients.end(),
-                [requesterSocket](const model::Client& c) { return c.socket == requesterSocket; }), clients.end());
+            ctx.state.eraseClientsIf([requesterSocket](const model::Client& c) { return c.socket == requesterSocket; });
         }
 
         QSet<QString> changedChannels;

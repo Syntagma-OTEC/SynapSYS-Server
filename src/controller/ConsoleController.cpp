@@ -8,9 +8,12 @@
 #include "../utils/dotenv.h"
 #include "../services/ApoptosisSwitch.h"
 #include "../services/SecondApoptosis.h"
+#include "../services/ContentCipher.h"
+#include "../services/FieldCipher.h"
 #include "../services/ServerKey.h"
 #include "../services/StorageEraser.h"
 #include <unordered_set>
+#include <sodium.h>
 #include <unistd.h>
 #include <iostream>
 #include <chrono>
@@ -27,6 +30,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cstring>
+#include <csignal>
 
 namespace synapsys::controller {
 
@@ -35,6 +39,36 @@ namespace synapsys::controller {
 // ---------------------------------------------------------------------------
 
 namespace {
+    /** @brief How long a shutdown after Second Apoptosis may take before the process just ends. */
+    constexpr int kSecondApoptosisExitSeconds = 10;
+
+    /**
+     * @brief Set by onSigtermDuringErase(); polled by the deadline thread in fireSecondApoptosis().
+     *
+     * A lock-free atomic is the only thing a signal handler may touch here:
+     * nothing else runs inside the handler itself.
+     */
+    std::atomic<bool> g_sigtermDuringErase{false};
+
+    /**
+     * @brief Installed only while a drop is pending (fireSecondApoptosis(), the willDrop path).
+     *
+     * Default disposition would end the process on SIGTERM before the
+     * ordinary shutdown this file is also racing gets to the drop. Caught
+     * here, it only raises a flag; the deadline thread below does the rest,
+     * off the signal handler, where calling into Qt, SQL or Mongo is safe.
+     */
+    extern "C" void onSigtermDuringErase(int) {
+        g_sigtermDuringErase.store(true, std::memory_order_relaxed);
+    }
+
+    /** @brief Writes one line straight to the real stderr, bypassing std::cerr's console redirection. */
+    void writeStderrLine(const std::string& line) {
+        const std::string withNewline = line + "\n";
+        const ssize_t written = ::write(STDERR_FILENO, withNewline.data(), withNewline.size());
+        (void) written;
+    }
+
     bool isUtf8Continuation(char c) {
         return (static_cast<unsigned char>(c) & 0xC0) == 0x80;
     }
@@ -100,7 +134,7 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         { "fingerprint", "/fingerprint",              "Show the server identity fingerprint",       [&](const QStringList&)      { showFingerprint(); } },
         { "clear",       "/clear",                    "Clear the log pane",                         [&](const QStringList&)      { clearLog(); } },
         { "help",        "/help",                     "Show this command list",                     [&](const QStringList&)      { showHelp(); } },
-        { "shutdown",    "/shutdown [secs] [reason]", "Warn clients, then shut down",               [&](const QStringList& args) { scheduleShutdown(args); } },
+        { "shutdown",    "/shutdown [secs|cancel] [reason]", "Warn clients, then shut down", [&](const QStringList& args) { scheduleShutdown(args); } },
     };
 
     if (headless_) {
@@ -126,6 +160,13 @@ ConsoleController::~ConsoleController() {
     // Signal the input loop to stop and wait for it to actually exit before
     // it touches/destroys any ncurses window it might still be reading from.
     running_ = false;
+    {
+        std::lock_guard<std::mutex> lock(shutdownMutex_);
+        shutdownCancelled_ = true;
+    }
+    shutdownCv_.notify_all();
+    if (shutdownTimer_.joinable()) shutdownTimer_.join();
+
     if (inputThread_.joinable()) inputThread_.join();
 
     if (!torndown_) teardownCurses();
@@ -367,7 +408,23 @@ void ConsoleController::redrawInputPane() {
 // ---------------------------------------------------------------------------
 
 void ConsoleController::inputLoop() {
+    inputThreadId_.store(std::this_thread::get_id());
+
     while (running_.load()) {
+        drawLogIfDirty();
+
+        // A /shutdown countdown ran out; it is carried out here, where the
+        // windows are, as for a /shutdown without a delay.
+        if (shutdownDue_.exchange(false)) {
+            QString reason;
+            {
+                std::lock_guard<std::mutex> lock(shutdownMutex_);
+                reason = shutdownReason_;
+            }
+            poweroff(reason);
+            continue;
+        }
+
         int ch = wgetch(mode_.load() == Mode::Locked ? lockWin_ : inputWin_);
         if (ch == ERR) {
             // Nothing typed this tick (nodelay mode), sleep briefly and
@@ -381,6 +438,25 @@ void ConsoleController::inputLoop() {
             continue;
         }
         processKey(ch);
+    }
+}
+
+namespace {
+    /**
+     * @brief Whether a command line gives one of the secret-taking commands an argument.
+     *
+     * Those commands ask for their secret apart, hidden, and refuse it on the
+     * line; what was typed there must not be kept.
+     */
+    bool givesASecretArgument(const QString& line) {
+        if (!line.startsWith('/')) return false;
+
+        const QStringList words = line.split(' ', Qt::SkipEmptyParts);
+        if (words.size() < 2) return false;
+
+        const QString name = words.first().toLower();
+        return name == QLatin1String("/passphrase") || name == QLatin1String("/second-apoptosis")
+               || name == QLatin1String("/erase-server");
     }
 }
 
@@ -413,7 +489,19 @@ void ConsoleController::processKey(int ch) {
         }
 
         std::string raw = inputBuf_;
+        const QString typed = QString::fromStdString(raw).trimmed();
+        const bool secretGiven = givesASecretArgument(typed);
+        if (secretGiven) sodium_memzero(inputBuf_.data(), inputBuf_.size());
         inputBuf_.clear();
+
+        // A secret typed as an argument is refused below, but by then the line
+        // would be on the screen and in the history for good: only the
+        // command's name is kept.
+        if (secretGiven) {
+            const std::string name = typed.section(' ', 0, 0).toStdString();
+            sodium_memzero(raw.data(), raw.size());
+            raw = name;
+        }
 
         if (history_.empty() || history_.back() != raw) history_.push_back(raw);
         if (history_.size() > 100) history_.erase(history_.begin());
@@ -425,7 +513,7 @@ void ConsoleController::processKey(int ch) {
         logSensitive("[CMD] " + raw);
         synapsys::utils::FileLogger::instance().write("[CMD] " + raw.substr(0, raw.find(' ')));
 
-        QString line = QString::fromStdString(raw).trimmed();
+        QString line = typed;
         if (!line.startsWith('/')) {
             log("[ERR] Commands must start with '/'");
             std::lock_guard<std::mutex> lock(cursesMutex_);
@@ -1096,6 +1184,11 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
     const bool keyGone = synapsys::services::secondapoptosis::fire();
     const bool atTheLock = mode_.load() == Mode::Locked;
 
+    // Then its copies in memory, now and not when the shutdown is through:
+    // a worker stuck in a query could hold that off for as long as it likes.
+    synapsys::services::content::forget();
+    synapsys::services::FieldCipher::wipeAll();
+
     // Only the key is destroyed here. Dropping the databases too soon would
     // race the worker threads, the reactor, reflex runs and the scheduler,
     // which are still writing; Server::run drops them during its own
@@ -1115,6 +1208,57 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
         } else {
             log("[INFO] Server key destroyed. The stored data can no longer be read.");
         }
+    }
+
+    // The rest of the shutdown is let run, but not for ever. Without a drop
+    // pending, nothing more needs to finish, so a plain deadline is enough.
+    // With one pending it is worth waiting for the ordinary shutdown to get
+    // there cleanly, but not past a deadline: a worker stuck in a query, or
+    // the drop itself stuck on a database that stopped answering, must not
+    // keep the drop the operator asked for from running at all. A SIGTERM
+    // in that window is caught the same way, so a kill during it cannot
+    // lose the drop either.
+    if (!willDrop) {
+        std::thread([] {
+            std::this_thread::sleep_for(std::chrono::seconds(kSecondApoptosisExitSeconds));
+            ::_exit(0);
+        }).detach();
+    } else {
+        g_sigtermDuringErase.store(false, std::memory_order_relaxed);
+        struct sigaction action{};
+        action.sa_handler = onSigtermDuringErase;
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = SA_RESTART;
+        ::sigaction(SIGTERM, &action, nullptr);
+
+        const bool announce = context.pendingStorageEraseAnnounce.load();
+        std::thread([announce] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kSecondApoptosisExitSeconds);
+            while (std::chrono::steady_clock::now() < deadline
+                   && !g_sigtermDuringErase.load(std::memory_order_relaxed))
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+            // The ordinary shutdown (Server::run, once everything has
+            // stopped) may already have claimed and run this; a claim taken
+            // here means it had not, whether the deadline passed or SIGTERM
+            // arrived first.
+            if (!synapsys::services::storageeraser::claimErase()) return;
+
+            const auto erased = synapsys::services::storageeraser::eraseAll();
+            if (announce) {
+                writeStderrLine(erased.mysqlDropped
+                    ? "[INFO] MySQL tables dropped."
+                    : "[WARN] MySQL tables were not dropped"
+                      + (erased.mysqlError.empty() ? std::string(".") : ": " + erased.mysqlError)
+                      + " They are sealed under a key that no longer exists.");
+                writeStderrLine(erased.mongoDropped
+                    ? "[INFO] MongoDB database dropped."
+                    : "[WARN] MongoDB database was not dropped"
+                      + (erased.mongoError.empty() ? std::string(".") : ": " + erased.mongoError)
+                      + " It is sealed under a key that no longer exists.");
+            }
+            ::_exit(0);
+        }).detach();
     }
 
     poweroff(message);
@@ -1157,12 +1301,7 @@ void ConsoleController::logSensitive(const std::string& message) {
             logLines_.erase(logLines_.begin());
     }
 
-    if (torndown_) return;
-    std::lock_guard<std::mutex> lock(cursesMutex_);
-    if (!logWin_) return;
-    redrawLogPane();
-    redrawInputPane();
-    doupdate();
+    showLogChange();
 }
 
 void ConsoleController::log(const std::string& message) {
@@ -1190,13 +1329,42 @@ void ConsoleController::log(const std::string& message) {
             logLines_.erase(logLines_.begin());
     }
 
+    showLogChange();
+}
+
+void ConsoleController::showLogChange() {
+    // Not on the input thread, and one is running: marked, and drawn by it. A
+    // redraw per line from every thread cost a screen's worth of work for each,
+    // and a terminal that stopped taking output (flow control) held every
+    // thread that logged, the reactor's among them.
+    if (running_.load() && std::this_thread::get_id() != inputThreadId_.load()) {
+        logDirty_.store(true);
+        return;
+    }
+
     // log() runs on many threads at once, so every ncurses call below has to
-    // be serialised, not just the append above.
+    // be serialised, not just the append before it.
     if (torndown_) return; // console already shut down, nothing to draw into
     std::lock_guard<std::mutex> lock(cursesMutex_);
     if (!logWin_) return; // being torn down concurrently
     redrawLogPane();
     redrawInputPane(); // keep cursor position correct
+    doupdate();
+}
+
+void ConsoleController::drawLogIfDirty() {
+    if (!logDirty_.load()) return;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastLogDraw_ < std::chrono::milliseconds(100)) return;
+    lastLogDraw_ = now;
+    logDirty_.store(false);
+
+    if (torndown_) return;
+    std::lock_guard<std::mutex> lock(cursesMutex_);
+    if (!logWin_) return;
+    redrawLogPane();
+    redrawInputPane();
     doupdate();
 }
 
@@ -1239,6 +1407,7 @@ void ConsoleController::poweroff(const QString& reason) {
 
         context.sockets.clear();
         context.clients.clear();
+        context.userOnSocket.clear();
         context.channels.clear();
     }
 
@@ -1262,12 +1431,20 @@ void ConsoleController::poweroff(const QString& reason) {
 }
 
 void ConsoleController::listClients() {
-    std::lock_guard<std::mutex> lock(context.mutex);
-    log("[INFO] Connected clients: " + std::to_string(context.clients.size()));
-    for (const auto& c : context.clients) {
-        log("  - " + c.user.username().toStdString()
-            + " (socket " + std::to_string(c.socket) + ")");
+    // Copied first: a line is logged after the lock is let go, not while every
+    // worker, the accept thread and the reactor's teardown wait for it.
+    std::vector<std::string> lines;
+    {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        lines.reserve(context.clients.size());
+        for (const auto& c : context.clients) {
+            lines.push_back("  - " + c.user.username().toStdString()
+                            + " (socket " + std::to_string(c.socket) + ")");
+        }
     }
+
+    log("[INFO] Connected clients: " + std::to_string(lines.size()));
+    for (const auto& line : lines) log(line);
 }
 
 void ConsoleController::kickUser(const QStringList& args) {
@@ -1320,6 +1497,19 @@ void ConsoleController::clearLog() {
 
 void ConsoleController::scheduleShutdown(const QStringList& args) {
     QStringList rest = args;
+
+    if (!rest.isEmpty() && rest.first().compare(QLatin1String("cancel"), Qt::CaseInsensitive) == 0) {
+        bool counting = false;
+        {
+            std::lock_guard<std::mutex> lock(shutdownMutex_);
+            counting = shutdownCounting_;
+            if (counting) shutdownCancelled_ = true;
+        }
+        shutdownCv_.notify_all();
+        if (!counting) log("[INFO] No shutdown is counting down");
+        return;
+    }
+
     int delay = 0;
     if (!rest.isEmpty()) {
         bool isNumber = false;
@@ -1332,21 +1522,62 @@ void ConsoleController::scheduleShutdown(const QStringList& args) {
     }
     const QString reason = rest.join(' ');
 
-    const auto announce = [&](int left) {
-        QString text = "Shutting down in " + QString::number(left) + " seconds.";
-        if (!reason.isEmpty()) text += " " + reason;
-        QJsonObject payload;
-        payload["message"] = text;
-        sendToAll(MAGIC_SERVER_BROADCAST, payload);
-        log("[INFO] Shutdown in " + std::to_string(left) + "s");
-    };
-
-    for (int left = delay; left > 0; --left) {
-        if (left == delay || left == 60 || left == 30 || left == 10 || left <= 5) announce(left);
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+    if (delay == 0) {
+        poweroff(reason);
+        return;
     }
 
-    poweroff(reason);
+    {
+        std::lock_guard<std::mutex> lock(shutdownMutex_);
+        if (shutdownCounting_) {
+            log("[ERR] A shutdown is already counting down; /shutdown cancel stops it");
+            return;
+        }
+        shutdownCounting_ = true;
+        shutdownCancelled_ = false;
+        shutdownReason_ = reason;
+    }
+
+    // A thread of its own: the countdown used to sleep on the input thread,
+    // so for up to ten minutes the console could neither be locked, nor typed
+    // into, nor stopped. An earlier countdown has ended, or been cancelled
+    // and is about to.
+    if (shutdownTimer_.joinable()) shutdownTimer_.join();
+    shutdownTimer_ = std::thread([this, delay, reason] {
+        const auto announce = [&](int left) {
+            QString text = "Shutting down in " + QString::number(left) + " seconds.";
+            if (!reason.isEmpty()) text += " " + reason;
+            QJsonObject payload;
+            payload["message"] = text;
+            sendToAll(MAGIC_SERVER_BROADCAST, payload);
+            log("[INFO] Shutdown in " + std::to_string(left) + "s");
+        };
+
+        for (int left = delay; left > 0; --left) {
+            if (left == delay || left == 60 || left == 30 || left == 10 || left <= 5) announce(left);
+
+            std::unique_lock<std::mutex> lock(shutdownMutex_);
+            if (shutdownCv_.wait_for(lock, std::chrono::seconds(1), [this] { return shutdownCancelled_; })) {
+                shutdownCounting_ = false;
+                const bool stopping = !running_.load();
+                lock.unlock();
+
+                if (!stopping) {
+                    QJsonObject payload;
+                    payload["message"] = QStringLiteral("The planned shutdown was cancelled.");
+                    sendToAll(MAGIC_SERVER_BROADCAST, payload);
+                    log("[INFO] Shutdown cancelled");
+                }
+                return;
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(shutdownMutex_);
+            shutdownCounting_ = false;
+        }
+        shutdownDue_.store(true);
+    });
 }
 
 void ConsoleController::sendToAll(quint32 magic, const QJsonObject& payload) {
@@ -1632,6 +1863,7 @@ namespace {
             { "query",     &s.queryLimiter },
             { "search",    &s.searchLimiter },
             { "transfer",  &s.transferLimiter },
+            { "password",  &s.passwordOpLimiter },
         };
     }
 }

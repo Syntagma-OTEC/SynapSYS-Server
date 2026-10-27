@@ -102,6 +102,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `GIF_RATE_LIMIT` | `120` | GIF searches per account, at once and per minute. |
 | `TRANSFER_RATE_LIMIT` | `1200` | Attachment chunks of 256 KiB per account, at once and per minute. |
 | `PREKEY_RATE_LIMIT` | `30` | Requests for others' direct-message keys per account, at once and per minute. |
+| `PASSWORD_OP_RATE_LIMIT` | `6` | Actions that ask for an account's password again (a new password, new backup codes, setting or removing the Apoptosis Code, a recovery key, deleting the account) per account in ten minutes, correct passwords included. |
 | `RECOVERY_RATE_LIMIT` | `10` | Account-recovery requests one address may make in ten minutes; past it, recovery is refused for ten minutes. |
 | `MAX_SESSIONS_PER_ACCOUNT` | `5` | How many sessions one account may have at once, 1 to 50; a login past it is refused. |
 | `RESUME_DAYS` | `30` | How many days a device stays logged in unused, 0 to 90, after which its password is asked again; it is asked after 90 days in any case. A device logs back in with a single-use token instead of its password, so a reconnect costs no password check. 0 turns this off. |
@@ -258,6 +259,12 @@ never served, whatever the database says. Back up the database and
 `server.key` before upgrading: there is no going back to a server from before
 this update on the same database. Keep `sealed-text-v2` with `server.key`
 when the server moves to another machine.
+
+The update after that seals what decides what a reflex may do (whether it is
+on, who saved it) together with it. Its first start adds that to every stored
+reflex, picking up after an interruption, notes in `reflex-control-v1` beside
+the key file that it is done (keep it with `server.key` too), and builds three
+new indexes on the messages collection, which takes a while on a large one.
 
 **Deleting accounts.** An account holder can delete their own account from
 Settings → Profile & Settings → Security, choosing whether their channel

@@ -225,6 +225,11 @@ int Server::run(QCoreApplication& app) {
     // failed: a household's devices, not a loop holding the hash slots.
     loginAttemptLimiter_ = budget("LOGIN_RATE_LIMIT", 30, 300);
 
+    // Password changes and the checks before destructive actions, per account:
+    // six in ten minutes is a person changing their mind, not a loop keeping
+    // the hash slots busy with passwords that happen to be right.
+    passwordOpLimiter_ = budget("PASSWORD_OP_RATE_LIMIT", 6, 600);
+
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
@@ -267,7 +272,8 @@ int Server::run(QCoreApplication& app) {
         *scheduler_,
         *invitePause_,
         *slowMode_,
-        *blocks_
+        *blocks_,
+        *passwordOpLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();
@@ -424,23 +430,32 @@ int Server::run(QCoreApplication& app) {
     std::cerr.rdbuf(oldCerrBuf);
 
     // Second Apoptosis asked for the databases too, and everything that
-    // could still be writing to them has now stopped. Dropped either way;
-    // printed only for a deliberate /erase-server (pendingStorageEraseAnnounce).
+    // could still be writing to them has now stopped.
     if (context_.pendingStorageErase.load()) {
-        const auto erased = synapsys::services::storageeraser::eraseAll();
-        if (context_.pendingStorageEraseAnnounce.load()) {
-            if (erased.mysqlDropped)
-                std::cerr << "[INFO] MySQL tables dropped.\n";
-            else
-                std::cerr << "[WARN] MySQL tables were not dropped"
-                          << (erased.mysqlError.empty() ? "." : (": " + erased.mysqlError))
-                          << " They are sealed under a key that no longer exists.\n";
-            if (erased.mongoDropped)
-                std::cerr << "[INFO] MongoDB database dropped.\n";
-            else
-                std::cerr << "[WARN] MongoDB database was not dropped"
-                          << (erased.mongoError.empty() ? "." : (": " + erased.mongoError))
-                          << " It is sealed under a key that no longer exists.\n";
+        if (synapsys::services::storageeraser::claimErase()) {
+            // This shutdown got there first: it runs and announces the drop.
+            const auto erased = synapsys::services::storageeraser::eraseAll();
+            if (context_.pendingStorageEraseAnnounce.load()) {
+                if (erased.mysqlDropped)
+                    std::cerr << "[INFO] MySQL tables dropped.\n";
+                else
+                    std::cerr << "[WARN] MySQL tables were not dropped"
+                              << (erased.mysqlError.empty() ? "." : (": " + erased.mysqlError))
+                              << " They are sealed under a key that no longer exists.\n";
+                if (erased.mongoDropped)
+                    std::cerr << "[INFO] MongoDB database dropped.\n";
+                else
+                    std::cerr << "[WARN] MongoDB database was not dropped"
+                              << (erased.mongoError.empty() ? "." : (": " + erased.mongoError))
+                              << " It is sealed under a key that no longer exists.\n";
+            }
+        } else {
+            // The deadline thread in ConsoleController::fireSecondApoptosis claimed
+            // the drop first and is still running it; it ends the process itself
+            // with _exit(0) once the drop is done. Returning from here instead
+            // would let main() reach exit() mid-drop - one database dropped, the
+            // other not - so this thread waits rather than finishes run().
+            for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
         }
     }
 

@@ -285,7 +285,9 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
             return false;
         }
 
-        storedUser = ctx.userDatabase.getUser(0, username.toStdString());
+        // Without the avatar and the rest: what is read, and so the time it
+        // takes, must not depend on what the account keeps.
+        storedUser = ctx.userDatabase.getUserForLogin(0, username.toStdString());
         const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
         static const std::string decoyHash = hashPassword(std::string());
 
@@ -343,6 +345,13 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     }
 
     const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
+
+    // The password held, the whole account is read, for the session.
+    storedUser = ctx.userDatabase.getUser(userId);
+    if (storedUser.userId() == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+        return false;
+    }
 
     // The code erases first, before anything else is asked: the other
     // sessions it ends do not count against this one, and a refusal for
@@ -570,7 +579,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
                 for (const auto& c : ctx.state.clients)
                     if (static_cast<uint64_t>(c.user.userId()) == userId) ++sessions;
                 if (sessions >= maxSessionsPerAccount()) break;
-                ctx.state.clients.push_back(client);
+                ctx.state.addClient(client);
                 registered = true;
                 break;
             }
@@ -825,7 +834,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     // A taken name gives the invite back, but not the address's budget: a
     // valid code is not a way to probe names for free.
     // A name that passes for one already taken counts as taken.
-    if (ctx.userDatabase.getUser(0, username.toStdString()).userId() != 0
+    if (ctx.userDatabase.getUserForLogin(0, username.toStdString()).userId() != 0
         || ctx.userDatabase.usernameLooksTaken(username, 0) || ctx.userDatabase.usernameLooksLikeADisplayName(username, 0)) {
         ctx.services.inviteLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
@@ -873,7 +882,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
     // Checked again, now that nothing else can claim a name in between.
     std::unique_lock<std::mutex> claim(nameClaims());
-    const bool nameFree = ctx.userDatabase.getUser(0, username.toStdString()).userId() == 0
+    const bool nameFree = ctx.userDatabase.getUserForLogin(0, username.toStdString()).userId() == 0
                           && !ctx.userDatabase.usernameLooksTaken(username, 0)
                           && !ctx.userDatabase.usernameLooksLikeADisplayName(username, 0);
     const bool inserted = nameFree && ctx.userDatabase.insertUser(user);
@@ -1089,13 +1098,15 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         return false;
     }
 
+    if (!newPwd.isEmpty() && !spendPasswordOp(client, clientSocket, secureLayer, MAGIC_UPDATE_RESPONSE)) return false;
+
     // The current password is checked before the new one is hashed, and
     // before the database is touched: a wrong guess costs one hash, and no
     // pooled connection or row lock waits on a hashing slot. updateUser()
     // then writes only while the hash checked here is still the stored one.
     std::string checkedHash;
     if (!newPwd.isEmpty()) {
-        const User current = ctx.userDatabase.getUser(static_cast<uint64_t>(userId));
+        const User current = ctx.userDatabase.getUserForLogin(userId);
         bool matches = false;
         try {
             matches = !currentPwd.isEmpty() && !current.hashedPassword().isEmpty()
@@ -1324,6 +1335,16 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
     sendAvatars(ctx, answer, clientSocket, secureLayer);
 }
 
+bool AuthHandler::spendPasswordOp(const Client& client, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic) {
+    int retryAfter = 0;
+    if (ctx.services.passwordOpLimiter.trySpend(QStringLiteral("pw:") + QString::number(client.user.userId()), 1.0, &retryAfter))
+        return true;
+
+    secureLayer->sendSecure(clientSocket, responseMagic, 1,
+        {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", retryAfter}});
+    return false;
+}
+
 bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
                                         SecureLayer* secureLayer, quint32 responseMagic) {
     const QString limiterKey = sessionLimiterKeyFor(client);
@@ -1339,8 +1360,11 @@ bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType cl
         return false;
     }
 
+    // Before the hash, whether or not the password turns out right.
+    if (!spendPasswordOp(client, clientSocket, secureLayer, responseMagic)) return false;
+
     // Read fresh: the login snapshot predates a password changed on this session.
-    const User current = ctx.userDatabase.getUser(static_cast<uint64_t>(client.user.userId()));
+    const User current = ctx.userDatabase.getUserForLogin(static_cast<qint64>(client.user.userId()));
     if (!isTransportHash(currentPwd) || current.hashedPassword().isEmpty()
         || !validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString())) {
         ctx.services.loginLimiter.recordFailure(limiterKey);

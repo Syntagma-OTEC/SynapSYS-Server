@@ -4,7 +4,9 @@
 
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <new>
+#include <shared_mutex>
 #include <stdexcept>
 
 namespace synapsys::services::content {
@@ -20,6 +22,9 @@ namespace {
 
     /** @brief The content key, in a locked read-only page from install() on. */
     unsigned char* g_key = nullptr;
+
+    /** @brief Held shared while the key is used, alone to let it go: forget() may run while workers still seal. */
+    std::shared_mutex g_keyMutex;
 
     /** @brief Set once every stored value is 0x02; read by every thread that opens. */
     std::atomic<bool> g_legacyRefused{false};
@@ -41,6 +46,7 @@ namespace {
     }
 
     std::vector<std::uint8_t> sealWith(std::uint8_t version, const std::string& ad, const char* plain, std::size_t length) {
+        std::shared_lock<std::shared_mutex> lock(g_keyMutex);
         if (!g_key) throw std::runtime_error("the content key is not installed: nothing can be stored");
 
         std::vector<std::uint8_t> out(kOverhead + length);
@@ -60,6 +66,7 @@ namespace {
 
 void install(const unsigned char* dataKey) {
     static_assert(crypto_kdf_KEYBYTES == crypto_aead_xchacha20poly1305_ietf_KEYBYTES, "the data key is a crypto_kdf master key");
+    std::unique_lock<std::shared_mutex> lock(g_keyMutex);
     if (g_key) return;
 
     g_key = static_cast<unsigned char*>(sodium_malloc(crypto_aead_xchacha20poly1305_ietf_KEYBYTES));
@@ -69,10 +76,12 @@ void install(const unsigned char* dataKey) {
 }
 
 bool ready() {
+    std::shared_lock<std::shared_mutex> lock(g_keyMutex);
     return g_key != nullptr;
 }
 
 void forget() {
+    std::unique_lock<std::shared_mutex> lock(g_keyMutex);
     if (!g_key) return;
 
     // sodium_free zeroes the page before it lets it go.
@@ -93,6 +102,7 @@ std::vector<std::uint8_t> legacy::seal(const char* field, const char* plain, std
 
 std::optional<std::string> open(const Binding& binding, const char* field, const std::uint8_t* bytes, std::size_t length) {
     const std::uint8_t version = versionOf(bytes, length);
+    std::shared_lock<std::shared_mutex> lock(g_keyMutex);
     if (!g_key || version == 0) return std::nullopt;
     if (version == kLegacyVersion && g_legacyRefused.load(std::memory_order_acquire)) return std::nullopt;
     if (version == kVersion && (binding.collection.empty() || binding.identity.empty())) return std::nullopt;

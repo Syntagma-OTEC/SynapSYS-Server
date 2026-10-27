@@ -592,6 +592,39 @@ private slots:
         for (int i = 1; i < written.size(); ++i) QVERIFY(written[i] > written[i - 1]);
     }
 
+    void aWriteThatFailsIsTriedAgainAndNothingAfterItIsLost() {
+        using namespace synapsys::controller::reflexes;
+        ValueStore store;
+        store.putDefinition({ 1, SavedValue{ "points", true, true, 0, 1000, 0 }, 0 });
+
+        // The database drops while the second of three changes is written: the run goes on, nothing throws out of
+        // the change, and at the next flush the second and third are written, in order, ahead of anything newer.
+        QVector<qint64> written;
+        bool down = true;
+        store.setPersist([&](uint64_t, uint64_t, const ValueStore::Entry* e) {
+            if (e && e->number == 2 && down) throw std::runtime_error("connection lost");
+            written.append(e ? e->number : -1);
+        });
+        store.change(1, 11, false, 1, 9, 0, 1);
+        store.change(1, 11, false, 1, 9, 0, 2);
+        store.change(1, 11, false, 1, 9, 0, 3);
+        QCOMPARE(store.number(1, 11), qint64(3));      // what members see is the newest, written or not
+        QVERIFY(written.size() < 3);
+
+        down = false;
+        store.change(1, 11, false, 1, 9, 0, 4);
+        QCOMPARE(written, (QVector<qint64>{ 1, 2, 3, 4 }));
+
+        // One that never gets through is dropped after a few tries, and what follows it is written.
+        written.clear();
+        store.setPersist([&](uint64_t, uint64_t, const ValueStore::Entry* e) {
+            if (e && e->number == 5) throw std::runtime_error("too big");
+            written.append(e ? e->number : -1);
+        });
+        for (int i = 0; i < 6; ++i) store.change(1, 11, false, 1, 9, 0, 10 + i);   // 5 fails five flushes in a row
+        QCOMPARE(written, (QVector<qint64>{ 6, 7, 8, 9, 10 }));
+    }
+
     void aValueForgetsWhoChangedItByHand() {
         using namespace synapsys::controller::reflexes;
         ValueStore store;

@@ -170,10 +170,10 @@ namespace synapsys::controller {
         /**
          * @brief Sends a page of what the search index found, as handleSearch() and handleInbox() answer.
          * @param magic The response's magic.
-         * @param channels Where the asker may read: anything found elsewhere since is left out.
+         * @param where Where the asker may read: anything found elsewhere since is left out.
          */
         void sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
-                       const services::SearchIndex::Result& found, const std::unordered_set<uint64_t>& channels,
+                       const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
                        uint64_t userId);
 
         /** @brief Shared server context: state, user DB, message handler, services. */

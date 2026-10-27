@@ -16,6 +16,7 @@
 #include <mongocxx/uri.hpp>
 
 #include <unistd.h>
+#include <atomic>
 #include <mutex>
 
 using bsoncxx::builder::basic::kvp;
@@ -32,13 +33,43 @@ namespace {
         return dir + "/sealed-text-v2";
     }
 
+    /** @brief Where the reflex-control flag file sits: beside the key file, same rule as sealedFlagPath(). */
+    std::string reflexControlFlagPath() {
+        const std::string key = serverkey::path();
+        const auto slash = key.find_last_of('/');
+        const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : key.substr(0, slash));
+        return dir + "/reflex-control-v1";
+    }
+
+    /** @brief The user's own connect options, plus a short connect timeout: a database that is down must not hang the check or the drop. */
+    QString withEraserConnectTimeout(const std::string& connectOptions) {
+        QString opts = QString::fromStdString(connectOptions);
+        if (!opts.isEmpty()) opts += QLatin1Char(';');
+        opts += QStringLiteral("MYSQL_OPT_CONNECT_TIMEOUT=5;MYSQL_OPT_READ_TIMEOUT=10;MYSQL_OPT_WRITE_TIMEOUT=10");
+        return opts;
+    }
+
+    /** @brief A Mongo URI with the operator's own query parameters, plus short timeouts for the eraser's own connection. */
+    std::string withEraserMongoTimeouts(const std::string& uriStr) {
+        std::string uri = uriStr;
+        uri += (uri.find('?') == std::string::npos) ? '?' : '&';
+        uri += "connectTimeoutMS=5000&serverSelectionTimeoutMS=5000&socketTimeoutMS=30000";
+        return uri;
+    }
+
     std::mutex g_capabilityMutex;
     Capability g_cachedCapability;
+    std::atomic<bool> g_eraseClaimed{false};
 }
 
 void cacheCapability(const Capability& cap) {
     std::lock_guard<std::mutex> lock(g_capabilityMutex);
     g_cachedCapability = cap;
+}
+
+bool claimErase() {
+    bool expected = false;
+    return g_eraseClaimed.compare_exchange_strong(expected, true);
 }
 
 Capability cachedCapability() {
@@ -71,8 +102,7 @@ Capability checkCapability() {
                 conn.setUserName(QString::fromStdString(user));
                 conn.setPassword(QString::fromStdString(pass));
                 conn.setDatabaseName(QString::fromStdString(dbName));
-                if (!connectOptions.empty()) conn.setConnectOptions(QString::fromStdString(connectOptions));
-
+                conn.setConnectOptions(withEraserConnectTimeout(connectOptions));
                 if (conn.open()) {
                     QSqlQuery q(conn);
                     if (q.exec(QStringLiteral("SHOW GRANTS FOR CURRENT_USER()"))) {
@@ -161,6 +191,28 @@ Capability checkCapability() {
 Result eraseAll() {
     Result result;
 
+    // MongoDB first: it recreates its database on the next write regardless,
+    // so there is nothing for a hung MySQL drop to put at risk here, and a
+    // short connect/socket timeout bounds how long this can take.
+    {
+        const auto dbName = dotenv::config.get<std::string>("MSG_DB_NAME", "");
+        const auto uriStr = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
+
+        if (dbName.empty()) {
+            result.mongoError = "MSG_DB_NAME is not set";
+        } else {
+            try {
+                mongoInstance();
+                mongocxx::uri uri{withEraserMongoTimeouts(uriStr)};
+                mongocxx::client client{uri};
+                client[dbName].drop();
+                result.mongoDropped = true;
+            } catch (const std::exception& e) {
+                result.mongoError = e.what();
+            }
+        }
+    }
+
     // MySQL: every table, not the schema itself.
     {
         const auto host = dotenv::config.get<std::string>("USR_DB_HOST", "localhost");
@@ -181,11 +233,18 @@ Result eraseAll() {
                 conn.setUserName(QString::fromStdString(user));
                 conn.setPassword(QString::fromStdString(pass));
                 conn.setDatabaseName(QString::fromStdString(dbName));
-                if (!connectOptions.empty()) conn.setConnectOptions(QString::fromStdString(connectOptions));
+                conn.setConnectOptions(withEraserConnectTimeout(connectOptions));
 
                 if (!conn.open()) {
                     result.mysqlError = conn.lastError().text().toStdString();
                 } else {
+                    // A few seconds, not MariaDB's day-long default: a DROP TABLE
+                    // waiting on another connection's metadata lock - exactly the
+                    // stuck-worker case the deadline exists for - fails quickly
+                    // instead of sitting past it.
+                    QSqlQuery timeouts(conn);
+                    timeouts.exec(QStringLiteral("SET SESSION lock_wait_timeout = 5, innodb_lock_wait_timeout = 5"));
+
                     QSqlQuery fk(conn);
                     fk.exec(QStringLiteral("SET FOREIGN_KEY_CHECKS=0"));
 
@@ -215,29 +274,13 @@ Result eraseAll() {
         }
     }
 
-    // MongoDB: the whole database.
-    {
-        const auto dbName = dotenv::config.get<std::string>("MSG_DB_NAME", "");
-        const auto uriStr = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
-
-        if (dbName.empty()) {
-            result.mongoError = "MSG_DB_NAME is not set";
-        } else {
-            try {
-                mongoInstance();
-                mongocxx::uri uri{uriStr};
-                mongocxx::client client{uri};
-                client[dbName].drop();
-                result.mongoDropped = true;
-            } catch (const std::exception& e) {
-                result.mongoError = e.what();
-            }
-        }
+    // Worth nothing once Mongo is gone; if the drop failed, the databases
+    // are still sealed under a key that no longer exists, and the next
+    // start's own check should see the flag as it was.
+    if (result.mongoDropped) {
+        ::unlink(sealedFlagPath().c_str());
+        ::unlink(reflexControlFlagPath().c_str());
     }
-
-    // Worth nothing once both databases are gone or sealed for good either
-    // way, and a stale note here would read wrong against a fresh schema.
-    if (result.mongoDropped) ::unlink(sealedFlagPath().c_str());
 
     return result;
 }

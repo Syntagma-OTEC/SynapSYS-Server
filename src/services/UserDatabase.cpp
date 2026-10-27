@@ -58,6 +58,7 @@ UserDatabase::UserDatabase() {
         throw std::runtime_error("Failed to load .env file");
 
     cipher_.emplace(FieldCipher::fromServerKey());
+    decoySealed_ = cipher_->seal(QStringLiteral("decoy"), "username", 0);
 
     // A connection for every handler thread, and a few for the threads around
     // them: only threads borrow connections, so more than that would sit unused.
@@ -73,6 +74,10 @@ UserDatabase::UserDatabase() {
     // Passed to the driver as they are: how a database on another host is
     // reached over TLS, for one. See .env.example.
     const auto connectOptions = dotenv::config.get<std::string>("USR_DB_CONNECT_OPTIONS", "");
+
+    // No MYSQL_OPT_RECONNECT of our own: a connection that came back in the
+    // middle of a transaction would run its remaining statements outside it,
+    // each committed alone. acquire() checks an idle connection instead.
 
     // No account and no database made up for a .env that names none: a
     // server should not start against whatever happens to answer to defaults.
@@ -132,6 +137,7 @@ UserDatabase::UserDatabase() {
         }
 
         available_.push_back(conn.get());
+        idle_[conn.get()] = Idle{std::chrono::steady_clock::now(), false};
         connections_.push_back(std::move(conn));
     }
 }
@@ -204,13 +210,44 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
     QSqlDatabase *conn = available_.back();
     available_.pop_back();
 
-    return ConnectionGuard(this, conn);
+    const Idle idle = idle_[conn];
+    lock.unlock();
+
+    // The guard first, so the connection goes back to the pool whatever the
+    // check does.
+    ConnectionGuard guard(this, conn);
+
+    const bool stale = steady_clock::now() - idle.since >= seconds(kIdleCheckSeconds);
+    if (stale || idle.suspect) {
+        const bool alive = revive(*conn);
+
+        std::lock_guard<std::mutex> relock(mutex_);
+        idle_[conn].suspect = !alive;
+    }
+
+    return guard;
+}
+
+bool UserDatabase::revive(QSqlDatabase &db) {
+    if (db.isOpen()) {
+        QSqlQuery ping(db);
+        if (ping.exec("SELECT 1")) return true;
+    }
+
+    qWarning() << "UserDatabase: a pooled connection stopped answering; opening it again.";
+
+    db.close();
+    if (db.open()) return true;
+
+    qWarning() << "UserDatabase: could not open the connection again:" << db.lastError().text();
+    return false;
 }
 
 void UserDatabase::release(QSqlDatabase *conn) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         available_.push_back(conn);
+        idle_[conn].since = std::chrono::steady_clock::now();
     }
 
     cv_.notify_one();
@@ -572,6 +609,76 @@ User UserDatabase::getUser(
 
 User UserDatabase::getUser(uint64_t userId) {
     return getUser(static_cast<qint64>(userId), {});
+}
+
+User UserDatabase::getUserForLogin(qint64 userId, const std::string &username) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    // The same columns whichever way the row is found: one prepared
+    // statement each, the WHERE the only difference. No blobs.
+    if (userId != 0) {
+        query.prepare(R"SQL(
+            SELECT user_id, account_id, username, hashed_password, is_active
+            FROM users
+            WHERE user_id = :user_id
+              AND is_active = 1
+            LIMIT 1
+        )SQL");
+        query.bindValue(":user_id", userId);
+    } else {
+        query.prepare(R"SQL(
+            SELECT user_id, account_id, username, hashed_password, is_active
+            FROM users
+            WHERE username_index = :idx
+              AND is_active = 1
+            LIMIT 1
+        )SQL");
+        query.bindValue(":idx", cipher_->usernameIndex(QString::fromStdString(username)));
+    }
+
+    User user;
+
+    if (!query.exec()) {
+        qWarning() << "getUserForLogin failed:" << query.lastError().text();
+        return user;
+    }
+
+    if (!query.next()) {
+        // The open a known name pays, paid for a name nobody has.
+        (void) cipher_->open(decoySealed_, "username", 0);
+        return user;
+    }
+
+    user = User(
+        query.value("user_id").toLongLong(),
+        openColumn(query, "username"),
+        query.value("account_id").toString(),
+        QString(),
+        query.value("hashed_password").toString(),
+        QString(),
+        QDateTime(),
+        query.value("is_active").toBool(),
+        QStringList(),
+        false
+    );
+
+    return user;
+}
+
+bool UserDatabase::userExists(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare("SELECT 1 FROM users WHERE user_id = :user_id AND is_active = 1 LIMIT 1");
+    query.bindValue(":user_id", static_cast<qint64>(userId));
+
+    if (!query.exec()) {
+        qWarning() << "userExists failed:" << query.lastError().text();
+        return false;
+    }
+
+    return query.next();
 }
 
 User UserDatabase::getUserByAccountId(const QString &accountId) {
@@ -2271,7 +2378,7 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
 // DM control mailbox
 // ---------------------------------------------------------------------------
 
-bool UserDatabase::queueDmControl(
+quint64 UserDatabase::queueDmControl(
     uint64_t toUserId,
     uint64_t fromUserId,
     const QString &kind,
@@ -2279,13 +2386,13 @@ bool UserDatabase::queueDmControl(
     // What is held is a request, an answer or a small edit; anything larger
     // is not one, and is not stored to be replayed at the recipient later.
     const QString payloadJson = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    if (payloadJson.size() > kMaxDmControlPayloadBytes) return false;
+    if (payloadJson.size() > kMaxDmControlPayloadBytes) return 0;
 
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
     if (!beginTransaction(db, "queueDmControl"))
-        return false;
+        return 0;
 
     // A new request from the same person replaces the one before it: the
     // recipient answers the latest, and the table does not grow by one row
@@ -2303,7 +2410,7 @@ bool UserDatabase::queueDmControl(
         supersede.bindValue(":kind", kind);
         if (!supersede.exec()) {
             db.rollback();
-            return false;
+            return 0;
         }
     }
 
@@ -2323,7 +2430,7 @@ bool UserDatabase::queueDmControl(
         mine.bindValue(":kind", kind);
         if (!mine.exec() || !mine.next() || mine.value(0).toInt() >= kMaxDmEditsPerSender) {
             db.rollback();
-            return false;
+            return 0;
         }
     }
 
@@ -2341,7 +2448,7 @@ bool UserDatabase::queueDmControl(
     if (!count.exec() || !count.next() || count.value(0).toInt() >= kMaxDmControlPerUser
         || count.value(1).toLongLong() + payloadJson.toUtf8().size() > kMaxDmControlBytesPerUser) {
         db.rollback();
-        return false;
+        return 0;
     }
 
     QSqlQuery query(db);
@@ -2376,134 +2483,84 @@ bool UserDatabase::queueDmControl(
         qWarning() << "queueDmControl failed:"
                 << query.lastError().text();
         db.rollback();
-        return false;
+        return 0;
     }
 
-    return commitTransaction(db, "queueDmControl");
+    // Read before the commit ends the transaction's hold on the connection.
+    const quint64 rowId = query.lastInsertId().toULongLong();
+
+    return commitTransaction(db, "queueDmControl") ? rowId : 0;
 }
 
 QVector<UserDatabase::DmControlMessage>
-UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
+UserDatabase::dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes) {
     QVector<DmControlMessage> result;
 
     auto guard = acquire();
-    QSqlDatabase &db = guard.db();
+    QSqlQuery query(guard.db());
 
-    if (!beginTransaction(db, "drainDmControlMailbox"))
-        return result;
-
-    // Fixed boundary, so anything arriving mid-drain is left for the next one
-    // rather than deleted unread.
-    QSqlQuery boundaryQuery(db);
-
-    boundaryQuery.prepare(R"SQL(
-        SELECT COALESCE(MAX(id), 0)
-        FROM dm_control_mailbox
-        WHERE to_user_id = :to_user_id
-    )SQL");
-
-    boundaryQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-
-    if (!boundaryQuery.exec() ||
-        !boundaryQuery.next()) {
-        db.rollback();
-        return result;
-    }
-
-    const quint64 maxId =
-            boundaryQuery.value(0).toULongLong();
-
-    if (maxId == 0) {
-        db.rollback();
-        return result;
-    }
-
-    // Only the rows inside the boundary. The (to_user_id, id) index covers
-    // both the filter and the ordering.
-    QSqlQuery selectQuery(db);
-
-    selectQuery.prepare(R"SQL(
+    // The (to_user_id, id) index covers the filter and the ordering. The
+    // limit is a clamped number written into the statement, as elsewhere here.
+    query.prepare(QStringLiteral(R"SQL(
         SELECT id, from_user_id, kind, payload
         FROM dm_control_mailbox
         WHERE to_user_id = :to_user_id
-          AND id <= :max_id
+          AND id > :after
         ORDER BY id ASC
-    )SQL");
+        LIMIT %1
+    )SQL").arg(std::clamp(maxRows, 1, 1000)));
 
-    selectQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    selectQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
+    query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
 
-    if (!selectQuery.exec()) {
-        qWarning()
-                << "drainDmControlMailbox select failed:"
-                << selectQuery.lastError().text();
-
-        db.rollback();
+    if (!query.exec()) {
+        qWarning() << "dmControlPage failed:" << query.lastError().text();
         return result;
     }
 
-    while (selectQuery.next()) {
+    qint64 bytes = 0;
+    while (query.next()) {
+        const QString payload = query.value("payload").toString();
+
+        // Always one row, so a row bigger than the page still goes out.
+        if (!result.isEmpty() && bytes + payload.size() > maxBytes) break;
+        bytes += payload.size();
+
         DmControlMessage message;
-
-        message.fromUserId =
-                selectQuery.value("from_user_id").toULongLong();
-
-        message.kind =
-                selectQuery.value("kind").toString();
-
-        message.payload =
-                QJsonDocument::fromJson(
-                    selectQuery.value("payload")
-                    .toString()
-                    .toUtf8()
-                ).object();
+        message.id = query.value("id").toULongLong();
+        message.fromUserId = query.value("from_user_id").toULongLong();
+        message.kind = query.value("kind").toString();
+        message.payload = QJsonDocument::fromJson(payload.toUtf8()).object();
 
         result.push_back(std::move(message));
     }
 
-    // Recipient plus boundary identifies the drain, so no IN(...) list.
-    QSqlQuery deleteQuery(db);
-
-    deleteQuery.prepare(R"SQL(
-        DELETE FROM dm_control_mailbox
-        WHERE to_user_id = :to_user_id
-          AND id <= :max_id
-    )SQL");
-
-    deleteQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    deleteQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
-
-    if (!deleteQuery.exec()) {
-        qWarning()
-                << "drainDmControlMailbox delete failed:"
-                << deleteQuery.lastError().text();
-
-        db.rollback();
-        result.clear();
-        return result;
-    }
-
-    if (!commitTransaction(db, "drainDmControlMailbox")) {
-        result.clear();
-        return result;
-    }
-
     return result;
+}
+
+bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, quint64 messagesUpTo, quint64 controlsUpTo) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+
+    // Only this account's own rows, whatever number it names.
+    const auto remove = [&](const char *sql, quint64 upTo) {
+        if (upTo == 0) return true;
+
+        QSqlQuery query(db);
+        query.prepare(sql);
+        query.bindValue(":to_user_id", QVariant::fromValue<quint64>(userId));
+        query.bindValue(":up_to", QVariant::fromValue<quint64>(upTo));
+        if (query.exec()) return true;
+
+        qWarning() << "acknowledgeDmMailbox failed:" << query.lastError().text();
+        return false;
+    };
+
+    const bool messagesDone = remove("DELETE FROM dm_message_mailbox WHERE to_user_id = :to_user_id AND id <= :up_to",
+                                     messagesUpTo);
+    const bool controlsDone = remove("DELETE FROM dm_control_mailbox WHERE to_user_id = :to_user_id AND id <= :up_to",
+                                     controlsUpTo);
+    return messagesDone && controlsDone;
 }
 
 // ---------------------------------------------------------------------------
@@ -3069,7 +3126,8 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     quint32 previousChainLength,
     quint32 messageNumber,
     int maxTotal,
-    int maxPerSender)
+    int maxPerSender,
+    quint64 *rowId)
 {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
@@ -3149,141 +3207,55 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
         return MailboxResult::Failed;
     }
 
-    return commitTransaction(db, "queueDmMessageMailbox") ? MailboxResult::Queued : MailboxResult::Failed;
+    const quint64 id = query.lastInsertId().toULongLong();
+    if (!commitTransaction(db, "queueDmMessageMailbox")) return MailboxResult::Failed;
+
+    if (rowId) *rowId = id;
+    return MailboxResult::Queued;
 }
 
 QVector<UserDatabase::MailboxedDmMessage>
-UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
+UserDatabase::dmMessagePage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes) {
     QVector<MailboxedDmMessage> result;
 
     auto guard = acquire();
-    QSqlDatabase &db = guard.db();
+    QSqlQuery query(guard.db());
 
-    if (!beginTransaction(db, "drainDmMessageMailbox"))
-        return result;
-
-    // Fixed boundary, so anything arriving mid-drain is left for the next one.
-    QSqlQuery boundaryQuery(db);
-
-    boundaryQuery.prepare(R"SQL(
-        SELECT COALESCE(MAX(id), 0)
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT id, from_user_id, ciphertext, nonce, timestamp, ratchet_pub, prev_chain_len, msg_num
         FROM dm_message_mailbox
         WHERE to_user_id = :to_user_id
-    )SQL");
-
-    boundaryQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-
-    if (!boundaryQuery.exec() ||
-        !boundaryQuery.next()) {
-        db.rollback();
-        return result;
-    }
-
-    const quint64 maxId =
-            boundaryQuery.value(0).toULongLong();
-
-    if (maxId == 0) {
-        db.rollback();
-        return result;
-    }
-
-    QSqlQuery selectQuery(db);
-
-    selectQuery.prepare(R"SQL(
-        SELECT
-            id,
-            from_user_id,
-            ciphertext,
-            nonce,
-            timestamp,
-            ratchet_pub,
-            prev_chain_len,
-            msg_num
-        FROM dm_message_mailbox
-        WHERE to_user_id = :to_user_id
-          AND id <= :max_id
+          AND id > :after
         ORDER BY id ASC
-    )SQL");
+        LIMIT %1
+    )SQL").arg(std::clamp(maxRows, 1, 1000)));
 
-    selectQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    selectQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
+    query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
 
-    if (!selectQuery.exec()) {
-        qWarning()
-                << "drainDmMessageMailbox select failed:"
-                << selectQuery.lastError().text();
-
-        db.rollback();
+    if (!query.exec()) {
+        qWarning() << "dmMessagePage failed:" << query.lastError().text();
         return result;
     }
 
-    while (selectQuery.next()) {
+    qint64 bytes = 0;
+    while (query.next()) {
         MailboxedDmMessage message;
+        message.ciphertext = query.value("ciphertext").toString();
 
-        message.fromUserId =
-                selectQuery.value("from_user_id").toULongLong();
+        // Always one row, so a row bigger than the page still goes out.
+        if (!result.isEmpty() && bytes + message.ciphertext.size() > maxBytes) break;
+        bytes += message.ciphertext.size();
 
-        message.ciphertext =
-                selectQuery.value("ciphertext").toString();
-
-        message.nonce =
-                selectQuery.value("nonce").toString();
-
-        message.timestampMs =
-                selectQuery.value("timestamp").toLongLong();
-
-        message.ratchetKey =
-                selectQuery.value("ratchet_pub").toString();
-
-        message.previousChainLength =
-                selectQuery.value("prev_chain_len").toUInt();
-
-        message.messageNumber =
-                selectQuery.value("msg_num").toUInt();
+        message.id = query.value("id").toULongLong();
+        message.fromUserId = query.value("from_user_id").toULongLong();
+        message.nonce = query.value("nonce").toString();
+        message.timestampMs = query.value("timestamp").toLongLong();
+        message.ratchetKey = query.value("ratchet_pub").toString();
+        message.previousChainLength = query.value("prev_chain_len").toUInt();
+        message.messageNumber = query.value("msg_num").toUInt();
 
         result.push_back(std::move(message));
-    }
-
-    // Deletes exactly the rows this drain returned.
-    QSqlQuery deleteQuery(db);
-
-    deleteQuery.prepare(R"SQL(
-        DELETE FROM dm_message_mailbox
-        WHERE to_user_id = :to_user_id
-          AND id <= :max_id
-    )SQL");
-
-    deleteQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    deleteQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
-
-    if (!deleteQuery.exec()) {
-        qWarning()
-                << "drainDmMessageMailbox delete failed:"
-                << deleteQuery.lastError().text();
-
-        db.rollback();
-        result.clear();
-        return result;
-    }
-
-    if (!commitTransaction(db, "drainDmMessageMailbox")) {
-        result.clear();
-        return result;
     }
 
     return result;
