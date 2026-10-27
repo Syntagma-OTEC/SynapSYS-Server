@@ -9,6 +9,7 @@
 #include "../services/ApoptosisSwitch.h"
 #include "../services/SecondApoptosis.h"
 #include "../services/ServerKey.h"
+#include "../services/StorageEraser.h"
 #include <unordered_set>
 #include <unistd.h>
 #include <iostream>
@@ -771,7 +772,7 @@ void ConsoleController::endSteps() {
     doupdate();
 }
 
-void ConsoleController::showCodes() {
+    void ConsoleController::showCodes() {
     if (synapsys::services::apoptosis::armed())
         log("[INFO] Apoptosis Codes: armed. SYNAPSYS_APOPTOSIS=off in the .env and a restart disarm them.");
     else
@@ -784,6 +785,28 @@ void ConsoleController::showCodes() {
         log("[INFO] Second Apoptosis: set and armed.");
     else
         log("[INFO] Second Apoptosis: set, but off with the codes.");
+
+    if (!synapsys::services::storageeraser::dropEnabled()) {
+        log("[INFO] Second Apoptosis drop: off. SECOND_APOPTOSIS_DROP=on in the .env and a restart "
+            "make it also drop the databases.");
+    } else {
+        log("[INFO] Second Apoptosis drop: on. Firing also drops the databases.");
+        const auto cap = synapsys::services::storageeraser::cachedCapability();
+        if (cap.mysqlChecked)
+            log(cap.mysqlCanDrop
+                    ? "[INFO] MySQL: the database user may drop tables."
+                    : "[WARN] MySQL: could not confirm the database user may drop tables; "
+                      "firing may still succeed, or may leave them sealed.");
+        else
+            log("[WARN] MySQL: could not check the database user's privileges at start.");
+        if (cap.mongoChecked)
+            log(cap.mongoCanDrop
+                    ? "[INFO] MongoDB: the database user may drop the database."
+                    : "[WARN] MongoDB: could not confirm the database user may drop the database; "
+                      "firing may still succeed, or may leave it sealed.");
+        else
+            log("[WARN] MongoDB: could not check the database user's privileges at start.");
+    }
 }
 
 const char* ConsoleController::stepQuestion() const {
@@ -1073,10 +1096,25 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
     const bool keyGone = synapsys::services::secondapoptosis::fire();
     const bool atTheLock = mode_.load() == Mode::Locked;
 
+    // Only the key is destroyed here. Dropping the databases too soon would
+    // race the worker threads, the reactor, reflex runs and the scheduler,
+    // which are still writing; Server::run drops them during its own
+    // shutdown, once everything has stopped (see ServerState::pendingStorageErase).
+    const bool willDrop = keyGone && synapsys::services::storageeraser::dropEnabled();
+    context.pendingStorageErase = willDrop;
+    // A lock-screen fire is duress: /erase-server is the only deliberate path.
+    context.pendingStorageEraseAnnounce = willDrop && !atTheLock;
+
     if (!atTheLock) {
         endSteps();
-        log(keyGone ? "[INFO] Server key destroyed. The stored data can no longer be read."
-                    : "[ERR] The key file could not be removed: " + synapsys::services::serverkey::path());
+        if (!keyGone) {
+            log("[ERR] The key file could not be removed: " + synapsys::services::serverkey::path());
+        } else if (willDrop) {
+            log("[INFO] Server key destroyed. The stored data can no longer be read; "
+                "the databases will be dropped as the server shuts down.");
+        } else {
+            log("[INFO] Server key destroyed. The stored data can no longer be read.");
+        }
     }
 
     poweroff(message);

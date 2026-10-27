@@ -117,5 +117,8 @@ namespace synapsys::model {
         std::atomic<bool> shuttingDown{false};                                    ///< Indicates if the serer is shutting down.
 
         bool hardDelete = false;                                                    ///< If true, messages are being hard-deleted.
+
+        std::atomic<bool> pendingStorageErase{false};
+        std::atomic<bool> pendingStorageEraseAnnounce{false};
     };
 }

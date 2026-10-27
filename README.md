@@ -117,6 +117,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `SERVER_KEY_FILE` | `server.key` | The data key, wrapped under the server passphrase. Made on the first start; needed, with the passphrase, to read the database or any backup of it. |
 | `SYNAPSYS_APOPTOSIS` | `off` | `on` arms the Apoptosis Codes. Read once at start: changing it takes a restart. Clients are told before anyone registers. |
 | `SECOND_APOPTOSIS_FILE` | `second-apoptosis` beside `SERVER_KEY_FILE` | The Argon2id hash of the console's Second Apoptosis code, set with `/second-apoptosis`. Mode 600, like the key file. |
+| `SECOND_APOPTOSIS_DROP` | `off` | `on` makes Second Apoptosis also drop both databases (every MySQL table, the MongoDB database as a whole) once the key is destroyed, instead of leaving them sealed. Removes the readable leftovers (ids, times, names) along with the sealed data, at the cost of never being able to read them again, even with `server.key` restored from a backup. An invalid value refuses to start, like `SYNAPSYS_APOPTOSIS`. See SECURITY.md. |
 | `CONSOLE_LOCK_MINUTES` | `15` | The console locks itself after this many minutes without a key, `1` to `1440`; the passphrase unlocks it. |
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
@@ -228,11 +229,17 @@ Second Apoptosis is protection against theft and robbery. While
 that code at the console's passphrase prompt, at start or at the lock,
 destroys `server.key` at once, with no question asked, and the server stops.
 `/erase-server` does the same at an unlocked console, as a willful shutdown,
-after the passphrase, the code and the server's name. The databases are left
-as they are, sealed under a key that no longer exists: nothing in them can be
-read again, and a later start refuses to run over them until both are
-cleared. It must never be used against a lawful seizure or a preservation
-order. Say in your server's rules that the owner can erase the server.
+after the passphrase, the code and the server's name. By default the
+databases are left as they are, sealed under a key that no longer exists:
+nothing in them can be read again. With `SECOND_APOPTOSIS_DROP=on`, firing
+also drops both databases, removing the readable leftovers (ids, times,
+names) as well, at the cost of never being able to read them again, even
+with `server.key` restored from a backup; `/codes` shows whether the
+configured database users are able to. With the setting off, or if a drop
+fails, a later start refuses to run over them until both are cleared; after
+a complete drop it comes up as a new server. It must never be used against a lawful seizure or a preservation
+order, whichever setting is in use. Say in your server's rules that the
+owner can erase the server.
 
 A server from before this keeps `DATA_KEY_B64` in its `.env`. On its first
 start after the update it asks for a new passphrase, moves that key into

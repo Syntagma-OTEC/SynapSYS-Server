@@ -3,6 +3,8 @@
 #include "utils/dotenv.h"
 #include "utils/FileLogger.h"
 #include "services/ServerKeyStartup.h"
+#include "services/StorageEraser.h"
+#include "services/ApoptosisSwitch.h"
 
 #include <sodium.h>
 
@@ -174,10 +176,25 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    {
+        const std::string dropSetting = dotenv::config.get<std::string>("SECOND_APOPTOSIS_DROP", "off");
+        if (!synapsys::services::apoptosis::parse(dropSetting)) {
+            std::cerr << "FATAL: SECOND_APOPTOSIS_DROP must be on or off (got " << dropSetting << ")\n";
+            return 1;
+        }
+    }
+
     // Before anything reads the databases or listens: the passphrase opens
     // the key everything stored encrypted is under.
     try {
-        if (!synapsys::services::serverkey::unlockAtStart()) return 1;
+        if (!synapsys::services::serverkey::unlockAtStart()) {
+            if (synapsys::services::serverkey::firedAtStart()
+                && synapsys::services::storageeraser::dropEnabled()) {
+                // Duress: dropped, but never announced on screen.
+                synapsys::services::storageeraser::eraseAll();
+                }
+            return 1;
+        }
     } catch (const std::exception& e) {
         std::cerr << "FATAL: " << e.what() << "\n";
         return 1;

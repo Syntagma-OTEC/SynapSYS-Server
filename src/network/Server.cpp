@@ -15,6 +15,7 @@
 #include "src/services/ContentCipher.h"
 #include "src/services/FieldCipher.h"
 #include "src/services/ServerKeyStartup.h"
+#include "src/services/StorageEraser.h"
 
 #include <sodium.h>
 #include <sys/resource.h>
@@ -290,6 +291,21 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
+    // Checked once, here: a slow or unreachable database would otherwise
+    // hang whatever asked for this later. SYNAPSYS_APOPTOSIS and
+    // SECOND_APOPTOSIS_DROP were already validated in main.cpp before this
+    // ran, so an invalid value never reaches here.
+    if (synapsys::services::storageeraser::dropEnabled()) {
+        const auto cap = synapsys::services::storageeraser::checkCapability();
+        synapsys::services::storageeraser::cacheCapability(cap);
+        if (cap.mysqlChecked && !cap.mysqlCanDrop)
+            std::cerr << "[WARN] SECOND_APOPTOSIS_DROP is on, but could not confirm the MySQL user may "
+                         "drop tables; firing may leave them sealed.\n";
+        if (cap.mongoChecked && !cap.mongoCanDrop)
+            std::cerr << "[WARN] SECOND_APOPTOSIS_DROP is on, but could not confirm the MongoDB user may "
+                         "drop the database; firing may leave it sealed.\n";
+    }
+
     // messageController_ and services_ are both ready now - build the shared
     // context bundle before anything downstream (PresenceController,
     // ClientTask, ClientController, the command handlers) needs it.
@@ -406,6 +422,27 @@ int Server::run(QCoreApplication& app) {
 
     std::cout.rdbuf(oldCoutBuf);
     std::cerr.rdbuf(oldCerrBuf);
+
+    // Second Apoptosis asked for the databases too, and everything that
+    // could still be writing to them has now stopped. Dropped either way;
+    // printed only for a deliberate /erase-server (pendingStorageEraseAnnounce).
+    if (context_.pendingStorageErase.load()) {
+        const auto erased = synapsys::services::storageeraser::eraseAll();
+        if (context_.pendingStorageEraseAnnounce.load()) {
+            if (erased.mysqlDropped)
+                std::cerr << "[INFO] MySQL tables dropped.\n";
+            else
+                std::cerr << "[WARN] MySQL tables were not dropped"
+                          << (erased.mysqlError.empty() ? "." : (": " + erased.mysqlError))
+                          << " They are sealed under a key that no longer exists.\n";
+            if (erased.mongoDropped)
+                std::cerr << "[INFO] MongoDB database dropped.\n";
+            else
+                std::cerr << "[WARN] MongoDB database was not dropped"
+                          << (erased.mongoError.empty() ? "." : (": " + erased.mongoError))
+                          << " It is sealed under a key that no longer exists.\n";
+        }
+    }
 
     return result;
 }

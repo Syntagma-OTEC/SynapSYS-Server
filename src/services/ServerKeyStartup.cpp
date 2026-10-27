@@ -31,6 +31,9 @@ namespace {
     /** @brief The key file this start wrote, for discardIfCreatedThisStart(); empty when it opened one. */
     std::string g_createdThisStart;
 
+    /** @brief Whether the last unlockAtStart() ended because Second Apoptosis fired; see firedAtStart(). */
+    bool g_firedAtStart = false;
+
     // Colors only for a person at a terminal: cyan for who is speaking, green for the prompt.
     const char* cyan()  { return input::interactive() ? "\033[36m" : ""; }
     const char* green() { return input::interactive() ? "\033[32m" : ""; }
@@ -194,7 +197,7 @@ namespace {
             const bool fired = codeMatched && result != Result::Ok;
             if (fired) {
                 key.clear();
-                secondapoptosis::fire();
+                if (secondapoptosis::fire()) g_firedAtStart = true;
                 std::cerr << "Wrong passphrase, or the key file was altered." << std::endl;
                 std::cerr << "FATAL: the key file did not open.\n";
                 return false;
@@ -337,6 +340,10 @@ void discardIfCreatedThisStart() {
     // It wraps a key nothing was sealed with: removing it loses nothing.
     ::unlink(g_createdThisStart.c_str());
     g_createdThisStart.clear();
+}
+
+bool firedAtStart() {
+    return g_firedAtStart;
 }
 
 }

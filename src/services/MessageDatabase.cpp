@@ -1,4 +1,5 @@
 #include "MessageDatabase.h"
+#include "MongoInstance.h"
 #include "../utils/ThreadCounts.h"
 #include "../utils/dotenv.h"
 #include <bsoncxx/builder/basic/array.hpp>
@@ -61,11 +62,6 @@ namespace content = synapsys::services::content;
 #define SYNAPSYS_MONGO_OPTIONS_BEGIN
 #define SYNAPSYS_MONGO_OPTIONS_END
 #endif
-
-static mongocxx::instance& mongoInstance() {
-    static mongocxx::instance inst{};
-    return inst;
-}
 
 namespace {
     // Runs `func(collection)` while the pool connection lease is alive.
@@ -500,7 +496,7 @@ MessageDatabase::MessageDatabase() {
     if (!dotenv::config.load())
         throw std::runtime_error("Failed to load .env file\n");
 
-    mongoInstance();
+    synapsys::services::mongoInstance();
 
     // Named, never guessed: a server that came up on a database of a default name would look as if everything
     // it held were gone.

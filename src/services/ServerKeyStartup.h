@@ -33,4 +33,13 @@ namespace synapsys::services::serverkey {
      */
     void discardIfCreatedThisStart();
 
+    /**
+     * @brief Whether the last unlockAtStart() ended because Second Apoptosis fired.
+     *
+     * The key file is gone either way; this distinguishes that from an
+     * ordinary wrong passphrase, so main() can drop the databases too, when
+     * SECOND_APOPTOSIS_DROP is on.
+     */
+    bool firedAtStart();
+
 }

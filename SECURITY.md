@@ -575,7 +575,7 @@ it is written to disk or to the log.
   counted per address and per username; each lockout of a username is twice
   as long as the one before, up to an hour, and the count is forgotten a day
   after the last. A lockout lasts until it runs out, a recovery of the account
-succeeds or the server restarts; a crowd of other names never pushes one out.
+  succeeds or the server restarts; a crowd of other names never pushes one out.
 - **Presence and typing.** Who is online, idle or not to be disturbed is shown
   to every account, and who is typing to everyone who has that channel open and
   may see it. For that, each session tells the server which channel it has
@@ -641,7 +641,7 @@ server's user alone. Delete it once the owner has logged in.
   what you wrote:
 
   | Delete my messages | Delete my metadata | Your channel messages |
-    |---|---|---|
+  |---|---|---|
   | no | no | Stay under your account's id, shown as Deleted User |
   | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go, and nothing else names you either: who pinned a message, started or followed a thread, marked a forum answer, changed the rules, timed someone out, locked a channel, paused invites, or set off, pressed or was named by a reflex |
   | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time. A forum post or media item someone else replied under stays, with its replies, shown as Deleted User |
@@ -795,11 +795,34 @@ kept, in a file beside the key file. While codes are armed:
   the server's name typed to confirm.
 
 Firing it overwrites the key file with random bytes and removes it, then
-disconnects everyone and stops. The databases stay where they are, sealed
-under a key that no longer exists. Messages, files, profiles and names can't
-be read again by anyone, the operator included. Ids, times, permissions and
-the names of channels and categories are not sealed and stay readable. A
-later start refuses to run over that data until both databases are cleared.
+disconnects everyone and stops. Messages, files, profiles and names can't be
+read again by anyone, the operator included, from the moment the key is gone.
+
+By default the databases are left exactly where they are, sealed under a key
+that no longer exists. Ids, times, permissions and the names of channels and
+categories are not sealed and stay readable there, since the database needs
+them to find and order things. A later start refuses to run over that data
+until both databases are cleared by hand.
+
+With `SECOND_APOPTOSIS_DROP=on` in the server's settings, firing also drops
+both databases — every MySQL table, and the MongoDB database as a whole — right
+after the key is gone. This removes the readable leftovers (ids, timestamps,
+roles, channel and category names, who wrote what and when) along with
+everything sealed, and the next start comes up as a brand-new server instead
+of refusing to run over sealed data. It costs you any chance of getting the
+old data back: with the key only destroyed, restoring `server.key` from a
+backup and the old passphrase still opens the old databases; once they are
+dropped, that is gone too, same as the key itself. Dropping removes rows from
+the database's live tables, not necessarily their bytes on disk — a dropped
+table's or dropped database's files can persist until the storage engine
+overwrites them, the same caveat as for the key file below. It also needs the
+database users to hold `DROP` (MySQL) and `dropDatabase` (MongoDB); where they
+don't, the server falls back quietly to leaving the databases sealed, the same
+as with the setting off. `/codes` tells the owner at the console whether the
+configured database users are able to drop, checked once at start.
+
+Whichever way the databases are left, a later start refuses to run over
+sealed data until both are cleared.
 
 Overwriting the key file does not reach other copies of it. A copy in a
 backup, a snapshot, or older blocks kept by a copy-on-write filesystem or an
@@ -808,8 +831,10 @@ only where Second Apoptosis is meant to reach.
 
 Like every Apoptosis Code, Second Apoptosis is for theft and robbery. It
 must never be used against a lawful seizure, a preservation order or an
-investigation. Operators should say in their server's rules that the owner
-can erase the server.
+investigation — this applies exactly the same whether `SECOND_APOPTOSIS_DROP`
+is on or off; dropping the databases destroys data just as firing the code
+does, and the same law applies to both. Operators should say in their
+server's rules that the owner can erase the server.
 
 ### Running a server with them
 
@@ -823,6 +848,10 @@ can erase the server.
 - **No unattended restarts.** After a crash or a reboot the server waits at
   the console for the passphrase (see BUILD.md for running it on a terminal
   of its own).
+- **`SECOND_APOPTOSIS_DROP`** is an operator choice, not a client one: decide
+  before you need it whether you'd rather Second Apoptosis also drop the
+  databases, or leave them sealed and keep the option of restoring `server.key`
+  from a backup later.
 
 ## Server identity and trust
 
