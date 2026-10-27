@@ -153,6 +153,7 @@ private:
     std::unique_ptr<RateLimiter> loginIpLimiter_;
     std::unique_ptr<RateLimiter> loginAttemptLimiter_;
     std::unique_ptr<RateLimiter> recoveryLimiter_;
+    std::unique_ptr<RateLimiter> passwordOpLimiter_;
     std::unique_ptr<RateLimiter> uploadLimiter_;
     std::unique_ptr<RateLimiter> gifLimiter_;
     std::unique_ptr<RateLimiter> chatLimiter_;

@@ -2,7 +2,9 @@
 #include "network/Server.h"
 #include "utils/dotenv.h"
 #include "utils/FileLogger.h"
-#include "services/FieldCipher.h"
+#include "services/ServerKeyStartup.h"
+#include "services/StorageEraser.h"
+#include "services/ApoptosisSwitch.h"
 
 #include <sodium.h>
 
@@ -14,6 +16,7 @@
 #endif
 
 #include <cstdlib>
+#include <memory>
 #include <cstring>
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -173,10 +176,25 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Checked here rather than left to the database to throw, so a server
-    // started without the key says what to do instead of aborting.
+    {
+        const std::string dropSetting = dotenv::config.get<std::string>("SECOND_APOPTOSIS_DROP", "off");
+        if (!synapsys::services::apoptosis::parse(dropSetting)) {
+            std::cerr << "FATAL: SECOND_APOPTOSIS_DROP must be on or off (got " << dropSetting << ")\n";
+            return 1;
+        }
+    }
+
+    // Before anything reads the databases or listens: the passphrase opens
+    // the key everything stored encrypted is under.
     try {
-        synapsys::services::FieldCipher::fromEnvironment();
+        if (!synapsys::services::serverkey::unlockAtStart()) {
+            if (synapsys::services::serverkey::firedAtStart()
+                && synapsys::services::storageeraser::dropEnabled()) {
+                // Duress: dropped, but never announced on screen.
+                synapsys::services::storageeraser::eraseAll();
+                }
+            return 1;
+        }
     } catch (const std::exception& e) {
         std::cerr << "FATAL: " << e.what() << "\n";
         return 1;
@@ -185,8 +203,17 @@ int main(int argc, char* argv[]) {
     int port = dotenv::config.get<int>("PORT", 1644);
     std::string deleteMode = dotenv::config.get<std::string>("MSG_DELETE_MODE", "soft");
 
-    Server server(port);
-    server.setHardDelete(deleteMode == "hard");
+    // Its databases connect as it is built: a refusal there (wrong
+    // credentials, no server, too many connections) is a message and a
+    // clean exit, not std::terminate.
+    std::unique_ptr<Server> server;
+    try {
+        server = std::make_unique<Server>(port);
+    } catch (const std::exception& e) {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
+    server->setHardDelete(deleteMode == "hard");
 
-    return server.run(app);
+    return server->run(app);
 }

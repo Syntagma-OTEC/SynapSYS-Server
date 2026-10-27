@@ -87,19 +87,33 @@ namespace synapsys::services {
          * @brief One page of search results.
          * @param query What to search for; empty for trending.
          * @param page From 1.
-         * @return The page.
+         * @param owner Who asks, to bound how many fetches one account holds open; empty for no bound.
+         * @return The page, or RATE_LIMITED when the fetch slots are taken.
          */
-        Page search(const QString& query, int page);
+        Page search(const QString& query, int page, const QString& owner = {});
 
         /**
          * @brief GIF files by id, fetched side by side.
          * @param ids GIFs that appeared in a result.
          * @param full The file to send rather than the preview.
-         * @return One entry per id, in order.
+         * @param owner Who asks, to bound how many fetches one account holds open; empty for no bound.
+         * @return One entry per id, in order; RATE_LIMITED for files not cached when the fetch slots are taken.
          */
-        QVector<Media> media(const QStringList& ids, bool full);
+        QVector<Media> media(const QStringList& ids, bool full, const QString& owner = {});
 
     private:
+        /**
+         * @brief Takes a slot for a fetch that waits on the network.
+         *
+         * A fetch parks a request worker for up to twenty seconds, so only one
+         * per account and two in all run at a time; the rest are refused
+         * instead of queueing behind them and stalling every other member.
+         */
+        bool beginFetch(const QString& owner);
+
+        /** @brief Gives the slot back. */
+        void endFetch(const QString& owner);
+
         /** @brief Whether an address KLIPY gave is one to fetch from. */
         bool isProviderUrl(const QUrl& url) const;
 
@@ -116,6 +130,10 @@ namespace synapsys::services {
         QHash<QString, CachedPage> pages_;      ///< By query and page number.
         QHash<QString, Item> items_;            ///< Every GIF seen in a result lately, by id.
         QCache<QString, QByteArray> files_;     ///< Fetched files by id and size, cost in KiB.
+
+        std::mutex fetchMutex_;
+        QHash<QString, int> fetchingBy_;        ///< Fetches in flight per account.
+        int fetching_ = 0;                      ///< Fetches in flight in all.
     };
 
 }

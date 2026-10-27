@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <climits>
 #include <queue>
+#include <unordered_set>
 
 using synapsys::services::SearchIndex;
 namespace search = synapsys::model::search;
@@ -123,10 +124,18 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
     }
 
     const search::Searchable s = search::searchable(plain);
-    const QSet<QString> words = search::words(s.text);
-    p.words.reserve(static_cast<size_t>(words.size() + s.mentions.size()) + 4);
-    for (const QString& w : words) p.words.push_back(w.toStdString());
-    for (quint64 m : s.mentions) p.words.push_back(mentionWord(m));
+    // However much text there is, a message adds only so many keys to the
+    // dictionary: taken in the order written, so what stays is the same
+    // after every start. Words past that are not found by their words.
+    std::unordered_set<std::string> seen;
+    p.words.reserve(std::min<size_t>(static_cast<size_t>(s.text.size() / 4) + 1, kMaxWordsPerMessage) + 12);
+    search::eachWord(s.text, [&](int start, int length) {
+        if (seen.size() >= kMaxWordsPerMessage) return;
+        const QString w = search::fold(s.text.mid(start, length));
+        if (!w.isEmpty() && seen.insert(w.toStdString()).second) p.words.push_back(w.toStdString());
+    });
+    for (qsizetype i = 0; i < s.mentions.size() && static_cast<size_t>(i) < kMaxMentionsPerMessage; ++i)
+        p.words.push_back(mentionWord(s.mentions[i]));
 
     // Pings, as the inbox finds them: a reply's, and only the roles and the
     // @everyone the server let its author ping when it was sent.
@@ -327,8 +336,23 @@ void SearchIndex::insertLocked(const Prepared& p) {
     numberOf_[p.entry.id] = n;
     if (!p.entry.mentionRoles.empty()) stampedRoles_[p.entry.id] = p.entry.mentionRoles;
 
-    // The newest number there is, so it goes on the end of every list.
-    for (const std::string& w : p.words) postings_[w].push_back(n);
+    // The newest number there is, so it goes on the end of every list. A
+    // word the dictionary has no room for is skipped, so the memory is
+    // bounded however much is written; its list is only started while there is room.
+    for (const std::string& w : p.words) {
+        auto it = postings_.find(w);
+        if (it == postings_.end()) {
+            if (postings_.size() >= kMaxDictionary) {
+                if (!dictionaryFullLogged_) {
+                    dictionaryFullLogged_ = true;
+                    qWarning() << "Search: the word dictionary is full; new words are not indexed until some are freed";
+                }
+                continue;
+            }
+            it = postings_.emplace(w, std::vector<uint32_t>{}).first;
+        }
+        it->second.push_back(n);
+    }
     postings_[authorWord(p.entry.authorId)].push_back(n);
 }
 
@@ -366,6 +390,8 @@ void SearchIndex::compactLocked(bool force) {
         it = list.empty() ? postings_.erase(it) : std::next(it);
     }
 
+    if (postings_.size() < kMaxDictionary) dictionaryFullLogged_ = false;
+
     docs_.swap(kept);
     numberOf_.clear();
     numberOf_.reserve(docs_.size());
@@ -392,9 +418,15 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
         if (term.exact) {
             if (const auto it = postings_.find(word); it != postings_.end()) lists.push_back(&it->second);
         } else {
+            // A short start can be the start of most of the dictionary; the
+            // words read and their lists are bounded, so one query costs a bounded amount.
+            size_t entries = 0;
             for (auto it = postings_.lower_bound(word);
-                 it != postings_.end() && it->first.compare(0, word.size(), word) == 0; ++it)
+                 it != postings_.end() && it->first.compare(0, word.size(), word) == 0; ++it) {
+                if (lists.size() >= kMaxPrefixWords || entries >= kMaxPrefixPostings) break;
+                entries += it->second.size();
                 lists.push_back(&it->second);
+            }
         }
         Set s;
         if (!unite(lists, universe, s)) return result;
@@ -450,11 +482,14 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
     // The newest `limit` below the cursor, kept smallest on top.
     std::priority_queue<uint64_t, std::vector<uint64_t>, std::greater<uint64_t>> page;
     int64_t onwards = 0;
+    std::unordered_map<uint64_t, bool> readable;   // per channel, so a thread is looked up once
     auto consider = [&](uint32_t n) {
         const Doc& d = docs_[n];
         if (!d.alive || d.timestampMs <= query.afterMs || d.timestampMs >= query.beforeMs) return;
         if (query.pinned && d.pinned != *query.pinned) return;
-        if (!query.channels.count(d.channelId)) return;
+        auto known = readable.find(d.channelId);
+        if (known == readable.end()) known = readable.emplace(d.channelId, query.reads(d.channelId)).first;
+        if (!known->second) return;
         if (!query.skipAuthors.empty() && query.skipAuthors.count(d.authorId)) return;
         for (Set& s : sets)
             if (&s != lead && !contains(s, n)) return;
@@ -466,7 +501,10 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
     };
 
     if (!lead) {
-        for (size_t n = 0; n < universe; ++n) consider(static_cast<uint32_t>(n));
+        // Nothing to look up by, so the newest are walked: the page is exact,
+        // the total counts the ones walked, and the work is bounded.
+        const size_t stop = universe > kMaxFilterScan ? universe - kMaxFilterScan : 0;
+        for (size_t n = universe; n-- > stop;) consider(static_cast<uint32_t>(n));
     } else if (lead->list) {
         for (uint32_t n : *lead->list) consider(n);
     } else {

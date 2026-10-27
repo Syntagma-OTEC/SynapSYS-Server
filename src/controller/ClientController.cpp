@@ -4,6 +4,7 @@
 #include "../utils/AuthUtils.h"
 #include "../utils/SocketUtils.h"
 #include "handlers/HandlerSupport.h"
+#include "../services/ApoptosisSwitch.h"
 
 #include <QByteArray>
 #include <QJsonDocument>
@@ -179,6 +180,8 @@ bool ClientController::consumeHandshake() {
         {"signature",   QString::fromLatin1(signature.toBase64())},
         {"serverName",  context.services.identity.serverName()},
         {"icon",        context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString()},
+        // Shown before anyone registers, so members know what the owner can do.
+        {"apoptosis",   QJsonObject{ {"armed", synapsys::services::apoptosis::armed()} }},
     };
 
     QJsonObject ack;
@@ -227,6 +230,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_ACCOUNT_DELETE:          return MAGIC_ACCOUNT_DELETE_RESPONSE;
         case MAGIC_BLOCK_SET:               return MAGIC_BLOCK_SET_RESPONSE;
         case MAGIC_RECOVERY_PROVISION:      return MAGIC_RECOVERY_PROVISION_RESPONSE;
+        case MAGIC_APOPTOSIS_SET:           return MAGIC_APOPTOSIS_SET_RESPONSE;
+        case MAGIC_APOPTOSIS_REMOVE:        return MAGIC_APOPTOSIS_REMOVE_RESPONSE;
         case MAGIC_USER_MGMT_ACTION:        return MAGIC_USER_MGMT_ACTION_RESPONSE;
         case MAGIC_PREKEY_BUNDLE_REQUEST:   return MAGIC_PREKEY_BUNDLE_RESPONSE;
         case MAGIC_DM_KEY_REQUEST:          return MAGIC_DM_KEY_RESPONSE;
@@ -389,6 +394,11 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
 
+        // Two credentials and a flag.
+        case MAGIC_APOPTOSIS_SET:
+        case MAGIC_APOPTOSIS_REMOVE:
+            return 4 * KiB;
+
         // A resume token; a channel id; a presence; an invite pause.
         case MAGIC_INVITE_PAUSE:
         case MAGIC_INVITE_PAUSE_GET:
@@ -421,8 +431,9 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_EXPRESSION_ADD:
             return 1024 * KiB;
 
-        // A message id and an emoji.
+        // A message id and an emoji; two row ids.
         case MAGIC_REACTION_SET:
+        case MAGIC_DM_MAILBOX_ACK:
             return 4 * KiB;
 
         // Ids, an offset, a flag, and a thread's name of up to a hundred characters.
@@ -770,6 +781,21 @@ bool ClientController::consumeFrames() {
     return true;
 }
 
+void ClientController::answerServerInfo() {
+    // The icon is up to a quarter megabyte, base64: sent once, to a client that
+    // asks for the first time. Asking again, which a client never needs,
+    // answers with the rest, so a few bytes cannot be turned into megabytes.
+    if (!serverInfoSent_) {
+        serverInfoSent_ = true;
+        secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);
+        return;
+    }
+
+    QJsonObject small = serverInfo_;
+    small["icon"] = QString();
+    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, small);
+}
+
 bool ClientController::aheadOfPeer() {
     if (!outbound_) return false;
 
@@ -814,7 +840,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_LOGIN:                  handleLoginCommand(messageStr, false);                                                break;
         case MAGIC_LOGIN_RESUME:           handleLoginCommand(messageStr, true);                                                 break;
         case MAGIC_LOGIN_SALT:             auth_.handleLoginSalt(messageStr, socket, peerIp, secureLayer.get());                 break;
-        case MAGIC_SERVER_INFO_REQUEST:    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);                    break;
+        case MAGIC_SERVER_INFO_REQUEST:    answerServerInfo();                                                                   break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
         case MAGIC_ACCOUNT_DELETE:         if (!handleAccountDeleteCommand(messageStr)) return false;                           break;
         case MAGIC_LOGOUT:                 return handleLogoutCommand();
@@ -837,6 +863,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_PREKEY_BUNDLE_REQUEST:  dm_.handlePrekeyBundleRequest(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_DM_MESSAGE_SEND:        dm_.handleDmMessageSend(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_DM_MAILBOX_PREF_UPDATE: dm_.handleDmMailboxPrefUpdate(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_DM_MAILBOX_ACK:         dm_.handleDmMailboxAck(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_PRESENCE_SET:           handlePresenceSet(messageStr);                                                       break;
         case MAGIC_VIEWING:                handleViewing(messageStr);                                                           break;
         case MAGIC_DM_REQUEST:             dm_.handleDmRequest(messageStr, socket, client, secureLayer.get());                   break;
@@ -853,6 +880,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, peerIp, secureLayer.get());    break;
         case MAGIC_BACKUP_REGENERATE:      auth_.handleBackupCodeRegenerate(messageStr, socket, client, secureLayer.get());  break;
         case MAGIC_RECOVERY_PROVISION:     auth_.handleRecoveryProvision(messageStr, socket, client, secureLayer.get());      break;
+        case MAGIC_APOPTOSIS_SET:          auth_.handleApoptosisSet(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_APOPTOSIS_REMOVE:       auth_.handleApoptosisRemove(messageStr, socket, client, secureLayer.get());        break;
 
         case MAGIC_AVATAR_REQUEST:         auth_.handleAvatarRequest(messageStr, socket, secureLayer.get());                    break;
 
@@ -1141,9 +1170,7 @@ void ClientController::finish() {
         std::lock_guard<std::mutex> lock(context.state.mutex);
         context.state.channels.erase(socket);
 
-        auto it = std::remove_if(context.state.clients.begin(), context.state.clients.end(),
-            [this](const Client& c) { return c.socket == socket; });
-        context.state.clients.erase(it, context.state.clients.end());
+        context.state.eraseClientsIf([this](const Client& c) { return c.socket == socket; });
 
         auto sockIt = std::remove(context.state.sockets.begin(), context.state.sockets.end(), socket);
         context.state.sockets.erase(sockIt, context.state.sockets.end());

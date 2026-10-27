@@ -95,7 +95,19 @@ Messages in channels are **not** end-to-end encrypted.
   per channel — but **the server issues that key**, so the server can reverse
   it. That transform is obfuscation, not a security boundary, and is not
   intended as one.
-- Channel messages are stored server-side in MongoDB.
+- Channel messages are stored server-side in MongoDB, sealed at rest with
+  XChaCha20-Poly1305 under a key derived from the server's data key, which
+  exists on disk only wrapped under the operator's passphrase. The same goes
+  for forum posts, docs and their versions, list items, events, rules, cards
+  and their answers, scheduling answers, thread names and reflexes. What the
+  database uses to find and order things stays readable to it: ids, times,
+  kinds, channel and category names. Attachments were encrypted on the
+  sender's device already, under keys that travel inside the sealed message.
+  Each sealed value is bound to its collection, its field and the document it
+  belongs to, so a value copied into another document does not open there, and
+  plain text written where sealed text belongs is not served. This protects the
+  database's files, dumps, backups and a copy of the disk;
+  the running server reads everything, as it must to search and to send it.
 
 A forward into a channel is a copy of another message, and the server checks
 it before keeping it: the forwarder must be able to see the source, and the
@@ -237,6 +249,16 @@ any key the server then handed out for a peer would look like a first contact.
 Only removing the server from the list, or clearing its trust, forgets what was
 remembered for it. Whenever a vault does not open and is set aside, and a new
 DM identity is made, the app says so, rather than leaving it to the log.
+
+**The app lock** covers what is on this device: at a start it keeps the
+local vault (direct messages, the remembered login's wrap) closed until the
+password is typed, and while you are away it covers the window. It is not a
+sign-out: behind it the connection stays open, the master key stays in memory,
+channels keep arriving, and the remembered login stays valid. After three
+wrong passwords each further try waits, from 5 seconds doubling up to 15
+minutes; this is counted in memory, so a restart starts it again. DM requests
+and questions that arrive while it is up wait until it is unlocked; none is
+answered for you.
 
 On Linux and macOS the client keeps itself out of core files in release builds;
 on Windows, the system's error reporting can still write a dump of it. Release
@@ -430,8 +452,13 @@ by itself, from messages, joins or a schedule, pauses for ten minutes. A
 command or an action runs at most 120 times a minute; past that, members are
 asked to try again shortly and it does not pause. Buttons and dropdowns are
 limited per member instead: one press on a post every three seconds and 20 a
-minute. A member may have three runs of one reflex waiting at once, and one
-open form. The whole server runs at most 600 a minute, of which what members
+minute. One member sets off one reflex at most 8 times a minute through messages,
+reactions, mentions or links, and all reflexes together at most 40 times a
+minute; past that, their runs are dropped and nothing pauses, so no single
+member can pause a reflex meant to protect the server. A member may have three
+runs of one reflex waiting at once, and one open form. An event made by a
+reflex that an event soon set off sets no reflex off in turn, so reflexes
+cannot keep each other running through a calendar. The whole server runs at most 600 a minute, of which what members
 set off may use 450, so protection and schedules always have room; at most 256
 wait at any moment, and past that, runs are dropped.
 
@@ -454,6 +481,18 @@ under a key kept sealed among the server's settings, so that the rows naming
 someone can be found without opening every row. Every change to a reflex, switching it on or off, pressing a
 button on one of its posts, stopping a run and running one again is in the
 audit log.
+
+**What decides what a reflex may do is sealed with it.** Whether it is on,
+who saved it and whether it was deleted, and for a waiting run or a posted
+button which reflex and version it belongs to, are sealed into a note bound to
+the document, so someone who can write to the database but has no key cannot
+switch a reflex on or make it run as somebody else: a reflex whose fields no
+longer match its note is served switched off with no saver, and such a run or
+post is ignored. The note was added to existing reflexes at the first start of
+this version, from their fields as they stood then; a file `reflex-control-v1`
+beside the key file records that it is done. Keep it with the key file, as
+`sealed-text-v2`. A pause, the members a run names and whether a post was
+answered are not sealed this way.
 
 ## What the server keeps
 
@@ -508,12 +547,15 @@ and the time, which no client is ever sent. If the operator has turned on hard d
 marker either.
 
 **Usernames, display names, bios, statuses and recovery salts are encrypted in the database**, with
-XChaCha20-Poly1305 under a key from the server's `.env` (`DATA_KEY_B64`), each
+XChaCha20-Poly1305 under the server's data key, each
 value bound to its own column and row so it cannot be moved to another
-account. Finding an account by name at login goes through a keyed hash of the
+account. The data key is on disk only in the server's key file, wrapped under
+a passphrase the operator types at every start (Argon2id), and never stored.
+Finding an account by name at login goes through a keyed hash of the
 lower-cased name, which reveals nothing without the key. This protects the
-database whenever it travels without the `.env`: a dump, a backup, a database
-host run apart from the server. It does not hide anything from the server
+database whenever it travels without the key file and its passphrase: a dump,
+a backup, a database host run apart from the server, a copy of the server's
+disk. It does not hide anything from the server
 itself, which holds the key and has to read names to show them, nor from the
 operator.
 
@@ -538,10 +580,17 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 
 | What | How long | What for |
 |---|---|---|
-| A direct message sent while you were offline: the ciphertext, sender, recipient, time sent, and the ratchet header needed to decrypt it | Until your client next connects and collects it, then deleted. It does not otherwise expire | Delivering it when you are back. At most 1,000 wait per account, 200 of them from any one person |
+| A direct message sent while you were offline: the ciphertext, sender, recipient, time sent, and the ratchet header needed to decrypt it | Until your client has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at the next sign-in. It does not otherwise expire | Delivering it when you are back. At most 1,000 wait per account, 200 of them from any one person |
 | Conversation requests, acceptances, declines, edits, deletions and endings sent while you were offline | Until delivered. A new request from the same person replaces the old one | The same. At most 2,000 or 32 MB wait per account, and at most 200 edits from any one person |
 | A direct-message attachment: the encrypted file, who sent it, who may fetch it, and its size | Until the recipient's client releases it after fetching it, or 30 days if it never does | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
 | An upload that never made it into a message | One hour; one cut off by a restart, a day | Files are uploaded before the message that carries them is sent |
+
+The mailbox is handed over a page at a time, and a row goes only once your
+client has stored what it held and acknowledged it, never one another
+account's client names. With mailbox delivery on, a message sent while you are
+online waits there too until your client acknowledges it, so one written into
+a connection that is just dropping is not lost; your client knows one it has
+already handled and drops the copy.
 
 With mailbox delivery turned off, no direct message waits for you: one sent
 while you are offline is refused, and the sender is told, and an edit to one
@@ -560,7 +609,7 @@ it is written to disk or to the log.
   counted per address and per username; each lockout of a username is twice
   as long as the one before, up to an hour, and the count is forgotten a day
   after the last. A lockout lasts until it runs out, a recovery of the account
-succeeds or the server restarts; a crowd of other names never pushes one out.
+  succeeds or the server restarts; a crowd of other names never pushes one out.
 - **Presence and typing.** Who is online, idle or not to be disturbed is shown
   to every account, and who is typing to everyone who has that channel open and
   may see it. For that, each session tells the server which channel it has
@@ -626,7 +675,7 @@ server's user alone. Delete it once the owner has logged in.
   what you wrote:
 
   | Delete my messages | Delete my metadata | Your channel messages |
-    |---|---|---|
+  |---|---|---|
   | no | no | Stay under your account's id, shown as Deleted User |
   | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go, and nothing else names you either: who pinned a message, started or followed a thread, marked a forum answer, changed the rules, timed someone out, locked a channel, paused invites, or set off, pressed or was named by a reflex |
   | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time. A forum post or media item someone else replied under stays, with its replies, shown as Deleted User |
@@ -682,6 +731,12 @@ short. Only the app can: the server never sees the password, only the
 credential made from it, so it cannot tell how long or varied it was. A
 modified app could skip the rules, which weakens only its own user's account.
 
+**Actions that ask for your password again** (a new password, new backup
+codes, setting or removing your Apoptosis Code, a recovery key, deleting the
+account) are limited to 6 per 10 minutes per account (PASSWORD_OP_RATE_LIMIT),
+correct passwords included, and hash on a slot of their own, so one account
+cannot keep the server busy enough to hold up everyone else's sign-in.
+
 **Staying logged in.** A login is handed a resume token: 48 random bytes that
 log the device back in once, without the password, after a dropped connection
 or at the next start when the login is remembered. The device keeps the token
@@ -696,6 +751,152 @@ Disconnecting a login that is not remembered ends its chain on the server
 too, so a token copied from that device is worth nothing afterwards. A
 device is asked for the password again after 30 days unused (RESUME_DAYS) and
 90 days after it was last typed in any case.
+
+## Apoptosis Codes
+
+Apoptosis Codes protect against theft, robbery and coercion: someone who takes
+your device, or forces you to sign in, gets an empty account instead of your
+history. They are never meant to defeat a lawful seizure, a preservation order
+or an investigation. Destroying data once you know of one is a crime in most
+countries, and nothing here is offered for that.
+
+**Every account has one.** A new account gets a random 16-character code at
+registration, shown once, and an older account gets one at its next sign-in.
+You can replace it with a code of your own, or a new random one, at any time
+under Settings → Privacy. Choosing your own is recommended, because a code
+you made up is easier to type from memory under pressure. It can't be your
+password or close to it. Like the password, the code never leaves your device.
+The server is sent a credential derived from it in the same way, and keeps only
+an Argon2 hash of that.
+
+**They do nothing until the operator arms them.** `SYNAPSYS_APOPTOSIS=on` in
+the server's settings file arms them. It is read once at start, so arming or
+disarming them takes a restart and can never be done from a client, not even
+the owner's. While codes are off, a code is a wrong password like any other.
+The register screen says whether codes are armed before anyone joins, and so
+does About this server in the server menu. The owner sees the same under
+Server Settings → Security.
+
+**Typed in place of your password while armed**, your code:
+
+- ends your other sessions;
+- deletes for good what you wrote in channels, and your files, whatever the
+  server's delete setting otherwise keeps;
+- deletes your direct-message keys and the messages waiting for you, your
+  remembered sign-ins and your blocks, and resets your profile (display name,
+  bio, status and pictures);
+- takes your name out of the audit log's entries;
+- erases this device's copy: the sealed local store and everything in it
+  (your direct-message history among it), cached files and pictures, your
+  settings and the remembered sign-in.
+
+Then you are signed in to the now-empty account, as after any sign-in. Someone
+watching the screen sees an ordinary sign-in. The server does the same
+password-hashing work for every sign-in, whichever of the two matched or
+neither, and its answer has the same shape either way. After that, the code
+is only a second password for the empty account, and it erases nothing more:
+get a new code under Privacy if you want one again. Your account id, backup
+codes and recovery phrase stay, so you can still recover the account. An
+owner stays the owner.
+
+**What no code can reach:**
+
+- copies other people hold: direct messages already delivered to their devices,
+  their caches, files they saved and screenshots;
+- backups of the server made before;
+- other devices of yours. Each one erases its own copy the next time it signs
+  in, because the server tells it the account was erased.
+
+**Your device takes the server's word that the account was erased.** It
+erases its copy when the server says the account was erased since it last
+looked, or when its own sign-in with the code is answered that way. A hostile
+server could say so falsely and make the device erase its copy of that
+server's account, your direct-message history with its members included. It
+can't reach what the device keeps for other servers, and a resumed sign-in
+never erases anything on the server's word about that sign-in.
+
+Rows deleted from the database can linger in its files until they are
+overwritten. What people write is sealed there under the server's data key
+(see What the server keeps), so those leftovers can't be read without it.
+
+### Second Apoptosis, for the operator
+
+Second Apoptosis is the operator's code for the whole server. It lives at the
+server console only, never in a client. It is set at the console with
+`/second-apoptosis`, after the passphrase, and only an Argon2id hash of it is
+kept, in a file beside the key file. While codes are armed:
+
+- **Typed at the console's passphrase prompt**, at start or at the console's
+  lock screen, it destroys the key file at once, with no question asked, and
+  the server stops. Someone who forces the operator to unlock the console gets
+  a server that stops instead.
+- **`/erase-server`**, at an unlocked console, does the same as a deliberate
+  shutdown, after the passphrase, the code, an optional message to members and
+  the server's name typed to confirm.
+
+Firing it overwrites the key file with random bytes and removes it, wipes
+the keys made from it from the server's memory at once, then disconnects
+everyone and stops. Without a drop to wait for, the server ends within 10
+seconds whatever it was still doing. At the start prompt the code is answered
+as a wrong passphrase is, and the tries left are asked for as before (with
+`SECOND_APOPTOSIS_DROP=on` it ends at once instead, so the drop is not kept
+waiting). Messages, files, profiles and names can't be
+read again by anyone, the operator included, from the moment the key is gone.
+
+By default the databases are left exactly where they are, sealed under a key
+that no longer exists. Ids, times, permissions and the names of channels and
+categories are not sealed and stay readable there, since the database needs
+them to find and order things. A later start refuses to run over that data
+until both databases are cleared by hand.
+
+With `SECOND_APOPTOSIS_DROP=on` in the server's settings, firing also drops
+both databases — every MySQL table, and the MongoDB database as a whole — right
+after the key is gone. This removes the readable leftovers (ids, timestamps,
+roles, channel and category names, who wrote what and when) along with
+everything sealed, and the next start comes up as a brand-new server instead
+of refusing to run over sealed data. It costs you any chance of getting the
+old data back: with the key only destroyed, restoring `server.key` from a
+backup and the old passphrase still opens the old databases; once they are
+dropped, that is gone too, same as the key itself. Dropping removes rows from
+the database's live tables, not necessarily their bytes on disk — a dropped
+table's or dropped database's files can persist until the storage engine
+overwrites them, the same caveat as for the key file below. It also needs the
+database users to hold `DROP` (MySQL) and `dropDatabase` (MongoDB); where they
+don't, the server falls back quietly to leaving the databases sealed, the same
+as with the setting off. `/codes` tells the owner at the console whether the
+configured database users are able to drop, checked once at start.
+
+Whichever way the databases are left, a later start refuses to run over
+sealed data until both are cleared.
+
+Overwriting the key file does not reach other copies of it. A copy in a
+backup, a snapshot, or older blocks kept by a copy-on-write filesystem or an
+SSD still opens the data together with the passphrase. Keep `server.key`
+only where Second Apoptosis is meant to reach.
+
+Like every Apoptosis Code, Second Apoptosis is for theft and robbery. It
+must never be used against a lawful seizure, a preservation order or an
+investigation — this applies exactly the same whether `SECOND_APOPTOSIS_DROP`
+is on or off; dropping the databases destroys data just as firing the code
+does, and the same law applies to both. Operators should say in their
+server's rules that the owner can erase the server.
+
+### Running a server with them
+
+- **Encrypt the disk.** The key file is safe without the passphrase, but logs,
+  swap and the databases' own files are not sealed by the server.
+- **Backups:** a database backup without the key file and the passphrase can't
+  be read. One kept with the key file is protected by the passphrase alone.
+- **Swap:** the passphrase and the data key are kept in memory that is never
+  swapped out, but the keys made from it and what the server reads from the
+  databases are not. Encrypt or turn off swap.
+- **No unattended restarts.** After a crash or a reboot the server waits at
+  the console for the passphrase (see BUILD.md for running it on a terminal
+  of its own).
+- **`SECOND_APOPTOSIS_DROP`** is an operator choice, not a client one: decide
+  before you need it whether you'd rather Second Apoptosis also drop the
+  databases, or leave them sealed and keep the option of restoring `server.key`
+  from a backup later.
 
 ## Server identity and trust
 
@@ -721,6 +922,15 @@ that fingerprint out-of-band with the operator the first time if you can.
 
 These are real and currently unaddressed. They are listed because you should
 be able to make an informed decision, not because they are acceptable forever.
+
+**Someone who can write to the database can still change what is not sealed.**
+Sealing keeps the words unreadable and stops them being moved or forged, but
+it does not cover ids, times, authors, channels or permissions, which the
+database has to read. With write access but no key, someone could delete
+things, put back an older version of a document (with its older words), move
+a whole document to another channel, or reorder the entries of one list
+inside a single document (a rule's or a list item's history). Keep the
+database where only the server can write to it.
 
 **DM identities are pinned, but first contact is unverified.** The client
 remembers each peer's DM identity key the first time it sees it and refuses
@@ -781,6 +991,12 @@ than a hole, and changing it needs a new protocol version.
 **A docs page's files are freed only with the page.** The server cannot tell
 which files an older version of a page used without reading it, so they stay,
 counted against their uploader, until the page is deleted.
+
+**Search sees a bounded part of each message.** The server indexes at most 200
+different words and 20 mentions of a message, and stops adding new words once
+it knows two million; a search with no words looks through the newest 400,000
+messages. Past those, older or longer content is not found by search, though
+it is still there.
 
 **Metadata is not protected.** Encryption hides what is said, not who says it
 to whom. The server knows every account, who has a direct conversation with

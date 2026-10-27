@@ -95,7 +95,33 @@ namespace synapsys::services {
             int limit = 25;                        ///< The most ids to give.
             std::optional<Pings> pings;            ///< Pinging any of these; unset for no matter.
             std::unordered_set<uint64_t> skipAuthors; ///< Not written by any of these.
+
+            /// A thread's channel, 0 for a channel itself. Set, a thread is read where its channel is, so
+            /// `channels` need not list every thread there is; unset, only the listed ones are looked in.
+            std::function<uint64_t(uint64_t)> parentOf;
+            std::unordered_set<uint64_t> notChannels; ///< Left out although their channel is listed: muted threads.
+
+            /** @brief Whether messages in @p channel may be found: listed, or a thread of one that is, and not left out. */
+            bool reads(uint64_t channel) const {
+                if (!notChannels.empty() && notChannels.count(channel)) return false;
+                if (channels.count(channel)) return true;
+                if (!parentOf) return false;
+                const uint64_t parent = parentOf(channel);
+                return parent != 0 && channels.count(parent);
+            }
         };
+
+        /** @brief The most distinct words of one message that are indexed; the rest are not found by their words. */
+        static constexpr size_t kMaxWordsPerMessage = 200;
+        /** @brief The most accounts of one message that are indexed as mentioned. */
+        static constexpr size_t kMaxMentionsPerMessage = 20;
+        /** @brief The most distinct words and mentions in the dictionary; past it new ones are not indexed. */
+        static constexpr size_t kMaxDictionary = 2'000'000;
+        /** @brief The most words one typed word's start is expanded to, and the most entries of their lists. */
+        static constexpr size_t kMaxPrefixWords = 50'000;
+        static constexpr size_t kMaxPrefixPostings = 5'000'000;
+        /** @brief The newest messages a query with nothing to look up by (dates, pinned) walks through. */
+        static constexpr size_t kMaxFilterScan = 400'000;
 
         /** @brief What a query found. */
         struct Result {
@@ -204,6 +230,7 @@ namespace synapsys::services {
         /// The roles a message was let ping, by its id: kept for an edit to find it by them again. Only the few that have any.
         std::unordered_map<uint64_t, std::vector<uint64_t>> stampedRoles_;
         int64_t retired_ = 0;
+        bool dictionaryFullLogged_ = false;
 
         bool building_ = false;
         std::vector<Op> journal_;

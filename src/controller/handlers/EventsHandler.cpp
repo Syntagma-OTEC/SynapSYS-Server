@@ -149,9 +149,9 @@ namespace {
             return a;
         }
 
-        // Its organiser, while they still may add events here; or whoever manages events here.
+        // Its organiser, while they still may add events here; or whoever manages events here and outranks the organiser.
         const bool own = a.event->info.organizerId == userId && hasPermission(a.perms, CreateEvents);
-        a.mayChange = own || hasPermission(a.perms, ManageEvents);
+        a.mayChange = own || (hasPermission(a.perms, ManageEvents) && mayModerateAuthor(ctx, userId, a.event->info.organizerId));
         return a;
     }
 

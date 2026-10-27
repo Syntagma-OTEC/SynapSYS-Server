@@ -465,6 +465,37 @@ namespace synapsys::controller {
                 return result;
             }
 
+            // What one member sets off is counted against them first, before anything shared is spent: their
+            // excess is dropped (words, reactions) or answered BUSY (a command), and a refused run costs nobody
+            // else anything. Only several members at once can fill what is shared, and pause a reflex.
+            const rx::Trigger trigger = e.def->trigger;
+            const bool byWords = trigger == rx::Trigger::Message || trigger == rx::Trigger::Reaction
+                              || trigger == rx::Trigger::Flood || trigger == rx::Trigger::Mentions || trigger == rx::Trigger::NewLinks;
+            const bool ofMember = !budgetOnly && personId != 0 && (byWords || rx::isUsed(trigger));
+            if (ofMember) {
+                std::lock_guard uses(memberUsesMutex_);
+                if (const auto theirs = memberUses_.find(personId); theirs != memberUses_.end()) {
+                    std::deque<qint64>& all = theirs.value();
+                    while (!all.empty() && now - all.front() >= 60 * 1000) all.pop_front();
+                    if (static_cast<int>(all.size()) >= kRunsPerMemberPerMinute) {
+                        result.error = QStringLiteral("BUSY");
+                        result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - all.front()) + 999) / 1000);
+                        return result;
+                    }
+                }
+            }
+            if (ofMember && byWords) {
+                if (const auto theirs = e.recentByActor.find(personId); theirs != e.recentByActor.end()) {
+                    std::deque<qint64>& mine = theirs.value();
+                    while (!mine.empty() && now - mine.front() >= 60 * 1000) mine.pop_front();
+                    if (static_cast<int>(mine.size()) >= kRunsPerActorPerMinute) {
+                        result.error = QStringLiteral("BUSY");
+                        result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - mine.front()) + 999) / 1000);
+                        return result;
+                    }
+                }
+            }
+
             // The whole server's budget and what may wait, before anything of this one is spent. What members set
             // off themselves has a share of it: the rest is kept for protection and what runs by itself.
             const bool byMember = budgetOnly || rx::isUsed(e.def->trigger) || e.def->trigger == rx::Trigger::Message
@@ -510,6 +541,26 @@ namespace synapsys::controller {
                 runs.push_back(now);
                 serverBudget_.recordFailure(QStringLiteral("all"));
                 if (byMember) memberBudget_.recordFailure(QStringLiteral("all"));
+
+                // Counted against the member now that it runs. Forgotten once they hold nothing back; looked
+                // through only when the maps have doubled since, so many members cost no scan on every run.
+                if (ofMember) {
+                    if (byWords) {
+                        e.recentByActor[personId].push_back(now);
+                        if (e.recentByActor.size() > std::max(1024, 2 * e.recentByActorKept)) {
+                            for (auto m = e.recentByActor.begin(); m != e.recentByActor.end();)
+                                m = m->empty() || now - m->back() >= 60 * 1000 ? e.recentByActor.erase(m) : std::next(m);
+                            e.recentByActorKept = static_cast<int>(e.recentByActor.size());
+                        }
+                    }
+                    std::lock_guard uses(memberUsesMutex_);
+                    memberUses_[personId].push_back(now);
+                    if (memberUses_.size() > std::max(4096, 2 * memberUsesKept_)) {
+                        for (auto m = memberUses_.begin(); m != memberUses_.end();)
+                            m = m->empty() || now - m->back() >= 60 * 1000 ? memberUses_.erase(m) : std::next(m);
+                        memberUsesKept_ = static_cast<int>(memberUses_.size());
+                    }
+                }
                 e.lastOverall = now;
                 if (e.def->cooldown == rx::Cooldown::PerMember) {
                     e.lastByMember.insert(personId, now);
@@ -892,8 +943,10 @@ namespace synapsys::controller {
 
     void ReflexEngine::armWait(const MessageDatabase::ReflexWait& wait) {
         // Taken back on an engine thread: the Scheduler's own thread only hands it on, so many falling due at once
-        // never hold up a time-out or a lock that ends.
-        ctx_.services.scheduler.at(wait.dueMs, QStringLiteral("reflex-wait:") + QString::number(wait.id), [this, wait] {
+        // never hold up a time-out or a lock that ends. Keyed by member and role, as the record is: giving it
+        // again replaces the job of the first time, so the time starts over and the old job never takes it back.
+        const QString key = QStringLiteral("reflex-wait:%1:%2").arg(wait.userId).arg(wait.roleId);
+        ctx_.services.scheduler.at(wait.dueMs, key, [this, wait] {
             if (stopping_) return;
             startGuarded(pool_, "role back", [this, wait] {
                 if (stopping_) return;

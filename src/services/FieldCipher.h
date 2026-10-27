@@ -5,7 +5,7 @@
  *
  * A username, a bio and a custom status are what an account says about the
  * person behind it, so none is stored as plain text: each is sealed with
- * XChaCha20-Poly1305 under a key from the .env (DATA_KEY_B64), with the
+ * XChaCha20-Poly1305 under the server's data key (ServerKey.h), with the
  * column and the row's user id bound in, so a sealed value cannot be moved
  * to another row or column without failing to open.
  *
@@ -15,8 +15,8 @@
  * the lower-cased name, the same for the same name and meaningless without
  * the key. It is what login looks up and what keeps names unique.
  *
- * This protects a database that leaves the host without the .env: a dump, a
- * backup, a database server run apart from the application. It does not
+ * This protects a database that leaves the host without the key file and its
+ * passphrase: a dump, a backup, a database server run apart from the application. It does not
  * protect against the server itself, which holds the key and has to read
  * names to show them.
  */
@@ -47,12 +47,32 @@ namespace synapsys::services {
         explicit FieldCipher(const QByteArray& dataKey);
 
         /**
-         * @brief Reads DATA_KEY_B64 from the loaded .env.
-         * @return The cipher.
-         * @throws std::runtime_error if the setting is missing or malformed,
-         *         with a message saying how to create one.
+         * @brief Keeps the data key the server key file opened, for the ciphers made from it.
+         *
+         * Copied into a page of its own, locked and read-only. Called once at
+         * start, after the passphrase opened the key file.
+         *
+         * @param key kKeyBytes of key.
          */
-        static FieldCipher fromEnvironment();
+        static void installDataKey(const unsigned char* key);
+
+        /** @brief Zeroes and frees the kept key, once everything that needs it has its cipher. */
+        static void forgetDataKey();
+
+        /**
+         * @brief Zeroes the keys of every cipher there is, for good, while others may still be using them.
+         *
+         * For Second Apoptosis: from then on seal(), usernameIndex() and tag()
+         * throw and open() opens nothing, so no cipher still in memory can read
+         * what the destroyed key file was the only way to.
+         */
+        static void wipeAll();
+
+        /**
+         * @brief A cipher under the kept data key.
+         * @throws std::runtime_error if no key was installed, or it was forgotten.
+         */
+        static FieldCipher fromServerKey();
 
         ~FieldCipher();
 
@@ -103,6 +123,15 @@ namespace synapsys::services {
         QByteArray tag(const QByteArray& input, int bytes) const;
 
     private:
+        /** @brief Empty, for fromServerKey() to fill. */
+        FieldCipher();
+
+        /** @brief Throws once wipeAll() ran: the keys are zeroes by then. */
+        static void requireKeys();
+
+        /** @brief Derives the three keys from a kKeyBytes master key. */
+        void derive(const unsigned char* master);
+
         /** @brief Key for XChaCha20-Poly1305. */
         unsigned char sealKey_[kKeyBytes];
 

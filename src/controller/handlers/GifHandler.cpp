@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 #include <memory>
 
@@ -15,6 +16,9 @@ namespace synapsys::controller {
 namespace {
     /** @brief Previews asked for in one request: a page's worth. */
     constexpr int kMaxPreviewsPerRequest = 24;
+
+    /** @brief Entries of the id array looked at, however long the peer made it. */
+    constexpr int kMaxIdsLooked = 256;
 
     QJsonObject parse(const std::string& message) {
         const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
@@ -66,7 +70,7 @@ void GifHandler::handleSearch(const std::string& message, SocketType clientSocke
 
     const QString query = obj["q"].toString();
     const int pageNumber = obj["page"].toInt(1);
-    const auto page = ctx.services.gifs.search(query, pageNumber);
+    const auto page = ctx.services.gifs.search(query, pageNumber, limiterKey);
     if (!page.error.isEmpty()) return refuse(page.error);
 
     QJsonArray results;
@@ -92,15 +96,20 @@ void GifHandler::handleMedia(const std::string& message, SocketType clientSocket
 
     const QJsonObject obj = parse(message);
     const bool full = obj["full"].toBool();
+    // The limit is read off the array before anything is compared: a frame
+    // can hold tens of thousands of ids, and this runs before the rate limit.
+    const int limit = full ? 1 : kMaxPreviewsPerRequest;
+    const QJsonArray asked = obj["ids"].toArray();
     QStringList ids;
-    for (const QJsonValue& v : obj["ids"].toArray()) {
-        const QString id = v.toString();
-        if (!id.isEmpty() && !ids.contains(id)) ids << id.left(128);
+    QSet<QString> seen;
+    for (qsizetype i = 0; i < asked.size() && i < kMaxIdsLooked && ids.size() < limit; ++i) {
+        const QString id = asked[i].toString().left(128);
+        if (!id.isEmpty() && !seen.contains(id)) {
+            seen.insert(id);
+            ids << id;
+        }
     }
     if (ids.isEmpty()) return;
-
-    // The file to send is one at a time; previews come a page at a time.
-    if (ids.size() > (full ? 1 : kMaxPreviewsPerRequest)) ids = ids.mid(0, full ? 1 : kMaxPreviewsPerRequest);
 
     auto refuseAll = [&](const QString& code) {
         for (const QString& id : ids)
@@ -113,7 +122,7 @@ void GifHandler::handleMedia(const std::string& message, SocketType clientSocket
     // counts, not the request that asked for a page of them.
     for (int i = 0; i < ids.size(); ++i) ctx.services.gifLimiter.recordFailure(limiterKey);
 
-    sendMedia(std::make_shared<const QVector<services::GifSearch::Media>>(ctx.services.gifs.media(ids, full)), 0, full,
+    sendMedia(std::make_shared<const QVector<services::GifSearch::Media>>(ctx.services.gifs.media(ids, full, limiterKey)), 0, full,
               clientSocket, secureLayer);
 }
 

@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 #include <atomic>
 #include <chrono>
@@ -28,6 +29,9 @@
 #include <QThreadPool>
 
 #include "../network/SecureProtocol.h"
+#include "../utils/SecretBuffer.h"
+
+#include <memory>
 
 using synapsys::model::ServerContext;
 using synapsys::model::ServerState;
@@ -192,8 +196,87 @@ namespace synapsys::controller {
         /** @brief Cleared to stop the input thread. */
         std::atomic<bool> running_{true};
 
+        /** @brief Counts down a /shutdown without holding the input thread; see scheduleShutdown(). */
+        std::thread              shutdownTimer_;
+        std::mutex               shutdownMutex_;
+        std::condition_variable  shutdownCv_;
+        bool                     shutdownCounting_ = false;   ///< A countdown is running. Under shutdownMutex_.
+        bool                     shutdownCancelled_ = false;  ///< It was told to stop. Under shutdownMutex_.
+        QString                  shutdownReason_;             ///< What members are told once it is over. Under shutdownMutex_.
+
+        /** @brief The countdown ran out: the input thread shuts the server down, as it does for /shutdown 0. */
+        std::atomic<bool>        shutdownDue_{false};
+
+        /** @brief The input thread, once it runs: the one thread that may draw at once. */
+        std::atomic<std::thread::id> inputThreadId_{};
+
+        /**
+         * @brief Whether lines were logged that the log pane does not show yet.
+         *
+         * log() only appends: whichever thread logs, the reactor included,
+         * never waits on the terminal. The input thread draws what is new, at
+         * most ten times a second, however many lines came.
+         */
+        std::atomic<bool> logDirty_{false};
+
+        /** @brief When the input thread last drew the log pane. Its own. */
+        std::chrono::steady_clock::time_point lastLogDraw_{};
+
         /** @brief True once the windows are gone, or if there never were any. */
         bool              torndown_{false};
+
+        /**
+         * @brief Where keys go: the command line, the lock screen, or the
+         *        steps of /passphrase, /second-apoptosis or /erase-server.
+         *
+         * Changed by the input thread only; read by every thread that draws.
+         */
+        enum class Mode { Normal, Locked, ChangingPassphrase, SettingCode, ErasingServer };
+        std::atomic<Mode> mode_{Mode::Normal};
+
+        /** @brief The whole screen while locked; the three panes are gone meanwhile. */
+        WINDOW* lockWin_ = nullptr;
+
+        /** @brief A passphrase as it is typed, at the lock or a /passphrase step. Input thread only. */
+        std::unique_ptr<utils::SecretBuffer> typed_;
+
+        /**
+         * @brief The steps of /passphrase: the current one, then the new one until it is typed again.
+         *
+         * /second-apoptosis keeps the passphrase and the new code in them the same way.
+         */
+        std::unique_ptr<utils::SecretBuffer> currentPassphrase_;
+        std::unique_ptr<utils::SecretBuffer> nextPassphrase_;
+
+        /** @brief Characters typed so far, for the dots another thread may draw. */
+        std::atomic<std::size_t> typedDots_{0};
+
+        /**
+         * @brief Which step is asked.
+         *
+         * /passphrase and /second-apoptosis: 0 the passphrase, 1 the new one, 2 the new one again.
+         * /erase-server: 0 the passphrase, 1 the code, 2 the message, 3 the dialog.
+         */
+        std::atomic<int> passphraseStep_{0};
+
+        /** @brief /erase-server's message to members and the server name typed in its dialog. Under cursesMutex_. */
+        std::string eraseMessage_;
+        std::string eraseName_;
+
+        /** @brief What has the focus in /erase-server's dialog: 0 the name, 1 OK, 2 Cancel. Under cursesMutex_. */
+        int eraseFocus_ = 0;
+
+        /** @brief A line under the lock screen's prompt, such as a wrong passphrase. Under cursesMutex_. */
+        std::string lockNote_;
+
+        /** @brief The last key, for locking after a while without one. Input thread only. */
+        std::chrono::steady_clock::time_point lastInput_ = std::chrono::steady_clock::now();
+
+        /** @brief Wrong passphrases at the lock since it last opened; each waits a little longer. */
+        int lockFailures_ = 0;
+
+        /** @brief Minutes without a key before the console locks: CONSOLE_LOCK_MINUTES, 15 by default. */
+        int lockAfterMinutes_ = 15;
 
         /** @brief Starts ncurses, creates the panes and draws them. */
         void initCurses();
@@ -206,6 +289,14 @@ namespace synapsys::controller {
 
         /** @brief Frees the three panes. */
         void destroyWindows();
+
+        /**
+         * @brief Tells the log pane its lines changed: drawn now by the input thread (or when none runs), else soon by it.
+         */
+        void showLogChange();
+
+        /** @brief Draws the log pane if lines are waiting and a tenth of a second has passed. Input thread only. */
+        void drawLogIfDirty();
 
         /** @brief Redraws the log pane. Call with cursesMutex_ held. */
         void redrawLogPane();
@@ -385,6 +476,60 @@ namespace synapsys::controller {
 
         /** @brief Prints the category and channel tree. Backs /channels. */
         void listChannels();
+
+        /** @brief Hides everything behind the lock screen until the passphrase is typed. Backs /lock. */
+        void lock();
+
+        /** @brief Draws the lock screen into lockWin_. Requires cursesMutex_. */
+        void drawLockScreen();
+
+        /** @brief A key while locked or at a secret step: it goes into typed_, never the command line. */
+        void processSecretKey(int ch);
+
+        /**
+         * @brief Checks what was typed at the lock against the key file, and
+         *        against Second Apoptosis while it is armed.
+         */
+        void submitUnlock();
+
+        /** @brief Takes what was typed at the current /passphrase step. */
+        void submitPassphraseStep();
+
+        /** @brief Leaves the steps of /passphrase, /second-apoptosis or /erase-server, zeroing everything typed. */
+        void endSteps();
+
+        /** @brief The question of the step being asked, or null in Normal and Locked. */
+        const char* stepQuestion() const;
+
+        /** @brief Starts the steps of /second-apoptosis. */
+        void setSecondApoptosis(const QStringList& args);
+
+        /** @brief Takes what was typed at the current /second-apoptosis step. */
+        void submitCodeStep();
+
+        /** @brief Starts the steps of /erase-server. */
+        void eraseServer(const QStringList& args);
+
+        /** @brief Takes what was typed at /erase-server's passphrase or code step. */
+        void submitEraseSecretStep();
+
+        /** @brief A key at /erase-server's message step or in its dialog: plain text, shown as typed. */
+        void processEraseKey(int ch);
+
+        /** @brief Draws /erase-server's dialog over the panes. Requires cursesMutex_. */
+        void drawEraseDialog();
+
+        /**
+         * @brief Second Apoptosis: destroys the key file, then shuts the server down.
+         * @param message Sent to every client with the shutdown; empty for none.
+         */
+        void fireSecondApoptosis(const QString& message);
+
+        /** @brief Starts the steps of /passphrase. */
+        void changePassphrase(const QStringList& args);
+
+        /** @brief Says whether Apoptosis Codes are armed and Second Apoptosis is set. Backs /codes. */
+        void showCodes();
 
         // The UTF-8 helpers below exist so that Cyrillic and German input is
         // never cut mid-codepoint by a backspace or by pane truncation.

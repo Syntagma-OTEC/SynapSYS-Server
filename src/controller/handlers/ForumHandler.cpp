@@ -180,8 +180,11 @@ void ForumHandler::handleSolve(const std::string& message, SocketType clientSock
     const quint64 perms = post ? channelPermissions(ctx, actorId, QString::number(post->channelId)) : 0;
     if (!post || !hasPermission(perms, ViewChannel)) { fail("POST_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(actorId)) { fail("RULES_NOT_AGREED"); return; }
-    // Its author, who knows what solved it; or whoever manages messages there.
-    if (post->authorId != actorId && !hasPermission(perms, ManageForumPosts)) { fail("FORBIDDEN"); return; }
+    // Its author, who knows what solved it; or whoever manages posts there and outranks the author.
+    if (post->authorId != actorId && (!hasPermission(perms, ManageForumPosts) || !mayModerateAuthor(ctx, actorId, post->authorId))) {
+        fail("FORBIDDEN");
+        return;
+    }
 
     // Settling one's own post changes what everyone reads: not while timed out or locked out.
     if (!hasPermission(perms, ManageForumPosts)) {
@@ -229,7 +232,10 @@ void ForumHandler::handleTags(const std::string& message, SocketType clientSocke
     const quint64 perms = post ? channelPermissions(ctx, actorId, QString::number(post->channelId)) : 0;
     if (!post || !hasPermission(perms, ViewChannel)) { fail("POST_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(actorId)) { fail("RULES_NOT_AGREED"); return; }
-    if (post->authorId != actorId && !hasPermission(perms, ManageForumPosts)) { fail("FORBIDDEN"); return; }
+    if (post->authorId != actorId && (!hasPermission(perms, ManageForumPosts) || !mayModerateAuthor(ctx, actorId, post->authorId))) {
+        fail("FORBIDDEN");
+        return;
+    }
 
     // Retagging one's own post changes what everyone reads: not while timed out or locked out.
     if (!hasPermission(perms, ManageForumPosts)) {

@@ -43,8 +43,8 @@
 #define MAGIC_SERVER_INFO               0x10000001  // server -> client, {identityKey, signature, serverName, icon}
 
 // --- Auth (0x01) ------------------------------------------------------------
-#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password, resume}; see LoginCredential.h
-#define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client
+#define MAGIC_LOGIN                     0x00010001  // client -> server, {username, password, resume, apoptosis?, apoptosisOwn?}; see LoginCredential.h
+#define MAGIC_LOGIN_RESPONSE            0x10010001  // server -> client; with apoptosis {state, own, usedMs}, localPurge, wipeMark, erased
 #define MAGIC_LOGOUT                    0x00010002  // client -> server
 #define MAGIC_LOGIN_SALT                0x00010003  // client -> server, before login: {username}
 #define MAGIC_LOGIN_SALT_RESPONSE       0x10010003  // server -> client, {salt}; a name nobody has gets a salt too
@@ -63,6 +63,10 @@
 #define MAGIC_BLOCK_SET                 0x00030004  // client -> server, {userId, blocked}: block or unblock someone
 #define MAGIC_BLOCK_SET_RESPONSE        0x10030004  // server -> client, {status, userId} or {error, userId}
 #define MAGIC_BLOCKS_CHANGED            0x20030004  // server -> every session of the account, {userId, blocked, at}
+#define MAGIC_APOPTOSIS_SET             0x00030005  // client -> server, {current, code, own}: sets the account's Apoptosis Code
+#define MAGIC_APOPTOSIS_SET_RESPONSE    0x10030005  // server -> client, {status, apoptosis} or {error}
+#define MAGIC_APOPTOSIS_REMOVE          0x00030006  // client -> server, {current}: removes the extra sign-in a used code left
+#define MAGIC_APOPTOSIS_REMOVE_RESPONSE 0x10030006  // server -> client, {status, apoptosis} or {error}
 
 // --- Chat / messaging (0x04) --------------------------------------------------
 // A forward (model/Forward.h) is MAGIC_CHAT_SEND with forward: {messageId} for
@@ -555,6 +559,10 @@
 #define MAGIC_DM_MESSAGE_EDIT             0x00EE000F  // client -> server
 #define MAGIC_DM_MESSAGE_EDIT_RECEIVE     0x10EE000F  // server -> recipient
 
+// Mailbox acknowledgement (protocol 24): mailbox frames carry "mailboxId"; the client
+// names the highest it has handled, and only those rows are deleted.
+#define MAGIC_DM_MAILBOX_ACK              0x00EE0010  // client -> server, {"messages":"<id>","controls":"<id>"}
+
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients
 
@@ -584,7 +592,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 21;
+    constexpr quint8 kProtocolVersion = 24;
 
     /**
      * @brief Largest body a frame may declare.

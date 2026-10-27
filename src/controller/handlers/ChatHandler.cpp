@@ -603,6 +603,32 @@ namespace {
         if (!fwd::agree(from, *written)) return std::nullopt;
         return fwd::stamp(from);
     }
+
+    /**
+     * @brief The threads of a forum post or media item that somebody other than its author wrote in.
+     *
+     * Deleting the item takes these along, so this is what an author needs
+     * the channel's Manage permission for; empty when every word is theirs.
+     * One rule for the single and the bulk delete.
+     */
+    std::vector<model::Thread> othersThreadsOf(ServerContext& ctx, const QString& messageId, uint64_t channel, uint64_t author) {
+        std::vector<model::Thread> threads = ctx.messageController.threadsGoingWith(messageId.toULongLong(), channel);
+        if (!ctx.messageController.othersWroteIn(threads, author)) threads.clear();
+        return threads;
+    }
+
+    /** @brief The permission that lets an author delete an item together with others' replies in it. */
+    model::Permission takesOthersWith(ServerContext& ctx, uint64_t channel) {
+        return ctx.messageController.channelType(channel) == model::ChannelType::Media ? ManageMedia : ManageForumPosts;
+    }
+
+    /** @brief Puts the others' threads an author's delete took along on the record, thread by thread. */
+    void auditThreadsTaken(ServerContext& ctx, uint64_t actor, const std::vector<model::Thread>& threads) {
+        for (const model::Thread& t : threads)
+            recordAudit(ctx, actor, model::audit::ThreadDelete, model::AuditTarget::Channel, t.channelId,
+                        { {"name", ctx.messageController.itemName(t.channelId, false)}, {"thread", t.name},
+                          {"messages", t.messageCount} });
+    }
 }
 
 ChatHandler::ChatHandler(ServerContext& context)
@@ -1482,15 +1508,10 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     // permission, and goes on the record. A moderator deleting someone
     // else's item already holds that permission.
     const uint64_t channelNumber = actualChannel.toULongLong();
-    std::vector<model::Thread> othersThreads = ctx.messageController.threadsGoingWith(messageId.toULongLong(), channelNumber);
-    if (!ctx.messageController.othersWroteIn(othersThreads, authorUserId)) othersThreads.clear();
-    if (isOwnMessage && !othersThreads.empty()) {
-        const model::Permission manages = ctx.messageController.channelType(channelNumber) == model::ChannelType::Media
-                                              ? ManageMedia : ManageForumPosts;
-        if (!hasPermission(perms, manages)) {
-            secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
-            return;
-        }
+    std::vector<model::Thread> othersThreads = othersThreadsOf(ctx, messageId, channelNumber, authorUserId);
+    if (isOwnMessage && !othersThreads.empty() && !hasPermission(perms, takesOthersWith(ctx, channelNumber))) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_DELETE, 1, {{"error", "FORBIDDEN"}});
+        return;
     }
 
     if (!ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
@@ -1499,11 +1520,7 @@ void ChatHandler::handleMessageDelete(const std::string& message, SocketType cli
     }
 
     // Others' replies gone with one's own post: on the record, thread by thread.
-    if (isOwnMessage)
-        for (const model::Thread& t : othersThreads)
-            recordAudit(ctx, requesterUserId, model::audit::ThreadDelete, model::AuditTarget::Channel, t.channelId,
-                        { {"name", ctx.messageController.itemName(t.channelId, false)}, {"thread", t.name},
-                          {"messages", t.messageCount} });
+    if (isOwnMessage) auditThreadsTaken(ctx, requesterUserId, othersThreads);
 
     // Someone else's is moderation; one's own is nobody's business.
     if (!isOwnMessage) {
@@ -1825,12 +1842,15 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
 
     // Only where they may read, decided now. A channel asked for that they
     // may not read, or that is not there, is the same: nothing is in it.
-    for (uint64_t channel : ctx.messageController.allChannels())
-        if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+    // Those asked for, each looked at once; else every channel, and a thread
+    // is read where its channel is, so the threads are never listed.
     if (!wanted.empty()) {
-        std::unordered_set<uint64_t> asked(wanted.begin(), wanted.end());
-        for (auto it = query.channels.begin(); it != query.channels.end();)
-            it = asked.count(*it) ? std::next(it) : query.channels.erase(it);
+        for (uint64_t channel : wanted)
+            if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+    } else {
+        for (uint64_t channel : ctx.messageController.topLevelChannels())
+            if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+        query.parentOf = [this](uint64_t channel) { return ctx.messageController.parentOf(channel); };
     }
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
@@ -1840,7 +1860,7 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
         return;
     }
 
-    sendFound(clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE, requestId, *found, query.channels, userId);
+    sendFound(clientSocket, secureLayer, MAGIC_SEARCH_RESPONSE, requestId, *found, query, userId);
 }
 
 void ChatHandler::handleInbox(const std::string& message, SocketType clientSocket, SecureLayer* secureLayer) {
@@ -1909,12 +1929,10 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
     query.limit = search::kPageSize;
 
     // Only where they may read, decided now; a skipped channel takes its threads with it.
-    for (uint64_t channel : ctx.messageController.allChannels()) {
-        if (skip.count(channel)) continue;
-        const uint64_t parent = ctx.messageController.parentOf(channel);
-        if (parent != 0 && skip.count(parent)) continue;
-        if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
-    }
+    for (uint64_t channel : ctx.messageController.topLevelChannels())
+        if (!skip.count(channel) && ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
+    query.notChannels = skip;
+    query.parentOf = [this](uint64_t channel) { return ctx.messageController.parentOf(channel); };
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
     const auto found = index.search(query);
@@ -1923,11 +1941,11 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
         return;
     }
 
-    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query.channels, userId);
+    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query, userId);
 }
 
 void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
-                            const services::SearchIndex::Result& found, const std::unordered_set<uint64_t>& channels,
+                            const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
                             uint64_t userId) {
     // In the order found; any deleted between the query and now are left out.
     QVector<int64_t> ids;
@@ -1942,7 +1960,7 @@ void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, q
         const auto it = at.constFind(QString::number(id));
         if (it == at.constEnd()) continue;
         const Message& m = fetched[*it];
-        if (m.deleted() || !channels.count(m.channelId().toULongLong())) continue;
+        if (m.deleted() || !where.reads(m.channelId().toULongLong())) continue;
         messages.push_back(m);
     }
 
@@ -2014,9 +2032,19 @@ void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType
             && !hasPermission(perms, moderationFor(ctx.messageController.getMessageKind(messageId)))) continue;
         if (!mayModerateAuthor(ctx, requesterUserId, authorUserId)) continue;
 
+        // The same rule as deleting one: an author takes a post with others'
+        // replies in it only where they could moderate those, and it is on the record.
+        std::vector<model::Thread> othersThreads;
+        if (authorUserId == requesterUserId) {
+            const uint64_t channelNumber = channel.toULongLong();
+            othersThreads = othersThreadsOf(ctx, messageId, channelNumber, authorUserId);
+            if (!othersThreads.empty() && !hasPermission(perms, takesOthersWith(ctx, channelNumber))) continue;
+        }
+
         if (ctx.messageController.deleteMessage(messageId, authorUserId, ctx.state.hardDelete)) {
             touched.insert(channel);
             if (authorUserId != requesterUserId) ++othersDeleted[channel];
+            else auditThreadsTaken(ctx, requesterUserId, othersThreads);
         }
     }
 

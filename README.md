@@ -44,14 +44,9 @@ cmake --preset linux-release && cmake --build --preset linux-release
    ```bash
    ./idKeygen
    ```
-   It prints two lines for `.env`, and both are secret:
-   - `SERVER_IDENTITY_SEED_B64` proves your server's identity to clients.
-     Losing it means every client sees an identity-changed warning and has to
-     re-trust you.
-   - `DATA_KEY_B64` is what usernames, bios and statuses are encrypted under
-     in the database. Keep a copy with your database backups: without it a
-     backup cannot be read, and neither can the database if the key is lost.
-     Never replace it on a server that has accounts.
+   It prints `SERVER_IDENTITY_SEED_B64` for `.env`, which is secret: it
+   proves your server's identity to clients. Losing it means every client
+   sees an identity-changed warning and has to re-trust you.
 
 2. **Configure `.env`** — copy `env.example` and fill it in, and make it
    readable by the server's user only (`chmod 600 .env`). The server refuses
@@ -59,9 +54,12 @@ cmake --preset linux-release && cmake --build --preset linux-release
    controlled some other way, such as a container's secret mount, set
    `SYNAPSYS_ALLOW_SHARED_ENV=1` in the environment to start anyway.
 
-3. **Start the server.** The schema is created and migrated automatically. The
-   startup log prints your identity fingerprint — publish it so users can
-   verify it on first connect.
+3. **Start the server.** On its first start it asks you to choose a server
+   passphrase (twice, at least 12 characters), makes a random data key and
+   keeps it in `server.key`, wrapped under that passphrase. From then on it
+   asks for the passphrase at every start, before anything else happens. The
+   schema is created and migrated automatically. The startup log prints your
+   identity fingerprint — publish it so users can verify it on first connect.
 
 4. **Log in as the owner.** On a first start with no accounts, the server
    creates the account `admin`, gives it the Owner role and prints a one-time
@@ -104,6 +102,7 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `GIF_RATE_LIMIT` | `120` | GIF searches per account, at once and per minute. |
 | `TRANSFER_RATE_LIMIT` | `1200` | Attachment chunks of 256 KiB per account, at once and per minute. |
 | `PREKEY_RATE_LIMIT` | `30` | Requests for others' direct-message keys per account, at once and per minute. |
+| `PASSWORD_OP_RATE_LIMIT` | `6` | Actions that ask for an account's password again (a new password, new backup codes, setting or removing the Apoptosis Code, a recovery key, deleting the account) per account in ten minutes, correct passwords included. |
 | `RECOVERY_RATE_LIMIT` | `10` | Account-recovery requests one address may make in ten minutes; past it, recovery is refused for ten minutes. |
 | `MAX_SESSIONS_PER_ACCOUNT` | `5` | How many sessions one account may have at once, 1 to 50; a login past it is refused. |
 | `RESUME_DAYS` | `30` | How many days a device stays logged in unused, 0 to 90, after which its password is asked again; it is asked after 90 days in any case. A device logs back in with a single-use token instead of its password, so a reconnect costs no password check. 0 turns this off. |
@@ -116,7 +115,11 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MAX_EMOJI` / `MAX_ANIMATED_EMOJI` / `MAX_STICKERS` | `50` / `50` / `30` | How many still emoji, animated emoji and stickers the server may keep, `0` to `500` each. Defaults only, like the pin limit: changed in the app under Server Settings → Limits. Emoji are up to 128 × 128 and 256 KB, stickers up to 320 × 320 and 512 KB. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
 | `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
-| `DATA_KEY_B64` | — | **Required.** From `idKeygen`, or `idKeygen --data-key` for an existing server. Encrypts usernames, bios and statuses at rest. Secret, and needed to read any backup. |
+| `SERVER_KEY_FILE` | `server.key` | The data key, wrapped under the server passphrase. Made on the first start; needed, with the passphrase, to read the database or any backup of it. |
+| `SYNAPSYS_APOPTOSIS` | `off` | `on` arms the Apoptosis Codes. Read once at start: changing it takes a restart. Clients are told before anyone registers. |
+| `SECOND_APOPTOSIS_FILE` | `second-apoptosis` beside `SERVER_KEY_FILE` | The Argon2id hash of the console's Second Apoptosis code, set with `/second-apoptosis`. Mode 600, like the key file. |
+| `SECOND_APOPTOSIS_DROP` | `off` | `on` makes Second Apoptosis also drop both databases (every MySQL table, the MongoDB database as a whole) once the key is destroyed, instead of leaving them sealed. Removes the readable leftovers (ids, times, names) along with the sealed data, at the cost of never being able to read them again, even with `server.key` restored from a backup. An invalid value refuses to start, like `SYNAPSYS_APOPTOSIS`. See SECURITY.md. |
+| `CONSOLE_LOCK_MINUTES` | `15` | The console locks itself after this many minutes without a key, `1` to `1440`; the passphrase unlocks it. |
 | `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
 | `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
 | `MOTD` | `Welcome!` | Shown under the server's name after login |
@@ -150,6 +153,8 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `/invites`, `/revoke <code>` | List codes; withdraw an unused one |
 | `/lockouts`, `/unlock <key>` | Rate-limited usernames and addresses; clear one |
 | `/channels` | The channel tree |
+| `/second-apoptosis` | Set the Second Apoptosis code, after the passphrase |
+| `/erase-server` | Destroy the server key and shut down for good: the passphrase, the code, a message to members, then the server's name |
 | `/fingerprint` | The server identity fingerprint |
 | `/clear` | Clear the log pane |
 | `/shutdown [secs] [reason]` | Warn clients, then shut down |
@@ -198,16 +203,68 @@ convenience.
 **Schema migrations** run at startup, in order, recorded in `schema_version`;
 the first is the whole schema. Migrations are not atomic — MariaDB commits DDL
 implicitly — so if one fails the server refuses to start rather than serve a
-half-migrated schema. Back up before upgrading.
+half-migrated schema. Back up before upgrading. A database older than the
+baseline (version 27) is refused: start a server from before that baseline on
+it once to bring it up to date.
 
 A database older than the
 baseline (version 27) is refused: start a server from before that baseline on
 it once to bring it up to date.
 
-**The data key.** Usernames, bios, statuses and recovery salts are encrypted
-under `DATA_KEY_B64`, and the server will not start without it. `./idKeygen
---data-key` prints a new one without touching the identity. Back it up with
-the database: without it the database cannot be read.
+**The server key and passphrase.** Usernames, bios, statuses and recovery
+salts, and in MongoDB everything people write (messages, posts, docs, list
+items, events, rules, cards, answers, reflexes), are encrypted under a data
+key that exists on disk only in
+`server.key`, wrapped under the server passphrase (Argon2id and
+XChaCha20-Poly1305). The passphrase is typed at the console at every start
+and never stored, so the server cannot start unattended: after a crash or a
+reboot it waits for it. Without a terminal it reads the passphrase as the
+first line of its standard input. Back `server.key` up with the database and
+keep the passphrase somewhere safe: without both, the database cannot be
+read. `/passphrase` at the console changes it without touching the data;
+`/lock` locks the console, which also locks itself after
+`CONSOLE_LOCK_MINUTES`.
+
+Second Apoptosis is protection against theft and robbery. While
+`SYNAPSYS_APOPTOSIS=on` and a code is set with `/second-apoptosis`, typing
+that code at the console's passphrase prompt, at start or at the lock,
+destroys `server.key` at once, with no question asked, and the server stops.
+`/erase-server` does the same at an unlocked console, as a willful shutdown,
+after the passphrase, the code and the server's name. By default the
+databases are left as they are, sealed under a key that no longer exists:
+nothing in them can be read again. With `SECOND_APOPTOSIS_DROP=on`, firing
+also drops both databases, removing the readable leftovers (ids, times,
+names) as well, at the cost of never being able to read them again, even
+with `server.key` restored from a backup; `/codes` shows whether the
+configured database users are able to. With the setting off, or if a drop
+fails, a later start refuses to run over them until both are cleared; after
+a complete drop it comes up as a new server. It must never be used against a lawful seizure or a preservation
+order, whichever setting is in use. Say in your server's rules that the
+owner can erase the server.
+
+A server from before this keeps `DATA_KEY_B64` in its `.env`. On its first
+start after the update it asks for a new passphrase, moves that key into
+`server.key` and takes the line out of the `.env`. Delete any other copies of
+the old `.env`, which still hold the key. The same first start seals the text already stored in MongoDB, collection
+by collection, printing its progress; an interrupted run picks up where it
+stopped, and nothing is served until it is done. A server from before this update cannot read the sealed text, so there is no
+going back to one on the same database.
+
+A later update binds each sealed value to the document it belongs to as
+well. The first start after that update seals every stored value again
+in the bound format, field by field, picking up after an interruption, and
+then notes in `sealed-text-v2` beside the key file that it is done. From then
+on values in the older format, and plain text where sealed text belongs, are
+never served, whatever the database says. Back up the database and
+`server.key` before upgrading: there is no going back to a server from before
+this update on the same database. Keep `sealed-text-v2` with `server.key`
+when the server moves to another machine.
+
+The update after that seals what decides what a reflex may do (whether it is
+on, who saved it) together with it. Its first start adds that to every stored
+reflex, picking up after an interruption, notes in `reflex-control-v1` beside
+the key file that it is done (keep it with `server.key` too), and builds three
+new indexes on the messages collection, which takes a while on a large one.
 
 **Deleting accounts.** An account holder can delete their own account from
 Settings → Profile & Settings → Security, choosing whether their channel

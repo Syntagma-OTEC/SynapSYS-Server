@@ -18,6 +18,7 @@
 #include "../../model/ServerContext.h"
 
 #include <QJsonObject>
+#include <memory>
 #include <QString>
 #include <QtGlobal>
 #include <string>
@@ -28,6 +29,9 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     using SocketType = int;
+
+    /** @brief What a login's mailbox delivery has sent and had acknowledged; see DMHandler.cpp. */
+    struct MailboxDrain;
 
     /**
      * @class DMHandler
@@ -40,6 +44,7 @@ namespace synapsys::controller {
          * @param context Shared server state, databases and services.
          */
         explicit DMHandler(ServerContext& context);
+        ~DMHandler();
 
         // --- Key distribution --------------------------------------------------
 
@@ -180,6 +185,20 @@ namespace synapsys::controller {
          */
         void sendDmPostLoginData(SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /**
+         * @brief Deletes the mailbox rows the client says it has handled.
+         *
+         * Only this account's rows up to the ids named, and the next page of a
+         * login's delivery goes out once the one before has been acknowledged.
+         * Nothing answers it.
+         *
+         * @param message      Decrypted request body: {messages, controls}, decimal ids as strings, either optional.
+         * @param clientSocket Socket the request arrived on.
+         * @param client       This connection's client record.
+         * @param secureLayer  Session crypto, used to send the next page.
+         */
+        void handleDmMailboxAck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
         /**
          * @brief Delivers a control message live, or queues it for the
@@ -199,8 +218,27 @@ namespace synapsys::controller {
                                     const QString& kind, quint32 liveMagic,
                                     const QJsonObject& relayPayload);
 
+        /**
+         * @brief Sends the next page of the mailbox, if the last one is acknowledged.
+         * @param clientSocket Socket to push to.
+         * @param secureLayer  Session crypto, used to send.
+         */
+        void sendNextMailboxPage(SocketType clientSocket, SecureLayer* secureLayer);
+
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
+
+        /**
+         * @brief This connection's login delivery, or null before one began.
+         *
+         * One worker serves a connection at a time, so only that worker
+         * touches it.
+         */
+        std::shared_ptr<MailboxDrain> drain_;
+
+        /** @brief The highest ids this connection has acknowledged: an id only ever goes up. */
+        quint64 ackedMessages_ = 0;
+        quint64 ackedControls_ = 0;
     };
 
 }

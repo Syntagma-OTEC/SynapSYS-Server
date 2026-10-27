@@ -27,6 +27,7 @@ private slots:
     void validateRejectsGarbageStoredHash_data();
     void validateRejectsGarbageStoredHash();
     void aFullGateRefusesWithinTheThreadsWait();
+    void membersHashOnAGateOfTheirOwn();
 };
 
 void TestAuthUtils::hashThenValidateSucceeds_data() {
@@ -126,6 +127,47 @@ void TestAuthUtils::aFullGateRefusesWithinTheThreadsWait() {
     // Out of the scopes, a hash waits as before and runs.
     const std::string stored = hashPassword("after the gate");
     QVERIFY(validateUser("after the gate", stored));
+}
+
+void TestAuthUtils::membersHashOnAGateOfTheirOwn() {
+    using synapsys::auth_detail::HashGate;
+    using synapsys::auth_detail::HashGateBusy;
+    using synapsys::auth_detail::HashSlot;
+
+    // Every login slot taken: what logins wait for is all in use.
+    const int taken = HashGate::concurrency();
+    for (int i = 0; i < taken; ++i) QVERIFY(HashGate::instance().acquire());
+
+    // A member's hash does not wait on them.
+    {
+        const HashGate::WaitScope member(0, true);
+        QElapsedTimer clock;
+        clock.start();
+        bool busy = false;
+        try { HashSlot slot; } catch (const HashGateBusy&) { busy = true; }
+        QVERIFY(!busy);
+        QVERIFY2(clock.elapsed() < 1000, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // And a login's still does: the members' gate is not the logins'.
+    {
+        const HashGate::WaitScope login(0, false);
+        bool busy = false;
+        try { HashSlot slot; } catch (const HashGateBusy&) { busy = true; }
+        QVERIFY(busy);
+    }
+
+    // The members' gate is one slot: a second member hash while one runs is refused.
+    {
+        const HashGate::WaitScope member(0, true);
+        QVERIFY(HashGate::members().acquire());
+        bool busy = false;
+        try { HashSlot slot; } catch (const HashGateBusy&) { busy = true; }
+        HashGate::members().release();
+        QVERIFY(busy);
+    }
+
+    for (int i = 0; i < taken; ++i) HashGate::instance().release();
 }
 
 QTEST_APPLESS_MAIN(TestAuthUtils)

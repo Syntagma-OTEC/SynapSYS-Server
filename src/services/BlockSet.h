@@ -109,6 +109,9 @@ namespace synapsys::services {
             }
         }
 
+        /** @brief Forgets whom an account blocked, and nothing else: who blocked it is theirs. */
+        void forgetBlocker(uint64_t userId) { byBlocker_.erase(userId); }
+
     private:
         std::unordered_map<uint64_t, std::unordered_map<uint64_t, qint64>> byBlocker_;
     };

@@ -48,6 +48,10 @@ synapsys_add_test(tst_forward)          # header-only
 synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
+synapsys_add_test(tst_serverkey ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
+synapsys_add_test(tst_secondapoptosis ${CMAKE_SOURCE_DIR}/src/services/SecondApoptosis.cpp
+                                       ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
+synapsys_add_test(tst_contentcipher ${CMAKE_SOURCE_DIR}/src/services/ContentCipher.cpp)
 synapsys_add_test(tst_searchindex ${CMAKE_SOURCE_DIR}/src/services/SearchIndex.cpp ${CMAKE_SOURCE_DIR}/src/utils/NCCrypt.cpp)
 synapsys_add_test(tst_logincredential)  # header-only
 synapsys_add_test(tst_gifsanitizer)     # header-only; Qt Gui only to check that what it keeps decodes
@@ -55,4 +59,5 @@ target_link_libraries(tst_gifsanitizer PRIVATE Qt6::Gui)
 synapsys_add_test(tst_scheduler ${CMAKE_SOURCE_DIR}/src/services/Scheduler.cpp)
 synapsys_add_test(tst_outboundqueue ${CMAKE_SOURCE_DIR}/src/network/OutboundQueue.cpp)
 synapsys_add_test(tst_reflex ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexMatcher.cpp ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexValues.cpp)
+synapsys_add_test(tst_reflexcontrol ${CMAKE_SOURCE_DIR}/src/services/ContentCipher.cpp)
 synapsys_add_test(tst_reflexfuzz ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexMatcher.cpp)

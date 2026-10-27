@@ -1,6 +1,9 @@
 #include "ReflexValues.h"
 
+#include <QDebug>
+
 #include <algorithm>
+#include <iterator>
 #include <mutex>
 
 namespace synapsys::controller::reflexes {
@@ -40,7 +43,36 @@ namespace synapsys::controller::reflexes {
             std::lock_guard queued(pendingMutex_);
             batch.swap(pending_);
         }
-        for (const Write& w : batch) persist_(w.value, w.member, w.entry ? &*w.entry : nullptr);
+
+        // A write that fails (the database dropped for a moment) stays queued with everything after it, ahead of
+        // what was queued meanwhile, and is tried again at the next flush: the numbers members see and the ones
+        // kept do not drift apart, and the run that changed the value goes on. One that keeps failing is dropped.
+        size_t done = 0;
+        try {
+            for (; done < batch.size(); ++done) {
+                const Write& w = batch[done];
+                persist_(w.value, w.member, w.entry ? &*w.entry : nullptr);
+                headFailures_ = 0;
+            }
+        } catch (const std::exception& e) {
+            if (++headFailures_ >= kWriteTries) {
+                qWarning() << "A saved value's write failed" << kWriteTries << "times and was dropped:" << e.what();
+                headFailures_ = 0;
+                ++done;
+            } else {
+                qWarning() << "A saved value could not be written, it is tried again:" << e.what();
+            }
+
+            std::lock_guard queued(pendingMutex_);
+            pending_.insert(pending_.begin(), std::make_move_iterator(batch.begin() + static_cast<std::ptrdiff_t>(done)),
+                            std::make_move_iterator(batch.end()));
+
+            // Bounded however long the database stays away: the oldest go first.
+            if (pending_.size() > kMaxPending) {
+                qWarning() << "Too many saved-value writes waiting;" << pending_.size() - kMaxPending << "of the oldest were dropped";
+                pending_.erase(pending_.begin(), pending_.end() - static_cast<std::ptrdiff_t>(kMaxPending));
+            }
+        }
     }
 
     void ValueStore::rebuildCatalog() {

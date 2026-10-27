@@ -16,6 +16,7 @@
 
 #include "../../model/ServerContext.h"
 
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <string>
@@ -127,6 +128,21 @@ namespace synapsys::controller {
                                      Client& client, SecureLayer* secureLayer);
 
         /**
+         * @brief Sets the account's Apoptosis Code, replacing what the slot held.
+         *
+         * Takes the current password, as everything that changes how the
+         * account is signed in to does, and the new code's credential, which
+         * must not be the password's. A used code's extra sign-in goes with
+         * it. Codes are set whether or not the server has them armed.
+         */
+        void handleApoptosisSet(const std::string& message, SocketType clientSocket,
+                                Client& client, SecureLayer* secureLayer);
+
+        /** @brief Removes the extra sign-in a used code left, with the current password. */
+        void handleApoptosisRemove(const std::string& message, SocketType clientSocket,
+                                   Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Returns the avatar images behind a list of content hashes.
          *
          * The roster carries a hash per user rather than the image, so a client
@@ -148,6 +164,12 @@ namespace synapsys::controller {
             bool    started = false; ///< Whether this login started the chain.
         };
 
+        /** @brief How a login proved its account, beyond which account it was. */
+        struct Proof {
+            bool viaCode = false; ///< With the account's Apoptosis Code, a used one included.
+            bool erased  = false; ///< And the code erased the account's data just now.
+        };
+
         /**
          * @brief Answers a login that has proved its account and makes the connection that account.
          *
@@ -157,10 +179,38 @@ namespace synapsys::controller {
          * @param storedUser The account, as read when it was proved.
          * @param epoch The revocation epoch read before it was proved.
          * @param resuming Its chain of resume tokens.
+         * @param proof How it was proved.
          * @return true if the connection is now the account's.
          */
-        bool completeLogin(User storedUser, uint64_t epoch, const Resuming& resuming,
+        bool completeLogin(User storedUser, uint64_t epoch, const Resuming& resuming, const Proof& proof,
                            SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
+         * @brief Erases what this server holds of an account whose Apoptosis Code was just typed.
+         *
+         * Its channel messages and files, hard deleted whatever the server's
+         * delete mode; then, in one transaction, its profile, DM keys,
+         * mailboxes, conversations, blocks, resume chains and its name in
+         * the audit log; the code itself becomes an extra sign-in last. Its
+         * other sessions end as a revoked session would. The username,
+         * password, recovery, roles and memberships stay. Safe to run again
+         * after a failure part-way: the code stays armed until the end.
+         *
+         * @param user The account, as read for the login.
+         * @param slot Its code, as read for the login.
+         * @param clientSocket The connection the code came on, which stays.
+         * @return false if the account could not be erased; the login is then refused.
+         */
+        bool eraseForApoptosis(const User& user, const UserDatabase::ApoptosisSlot& slot, SocketType clientSocket);
+
+        /**
+         * @brief What a session is told of its account's Apoptosis Code.
+         *
+         * A session that came in with the code is told what it would have been
+         * told before the code was used: whoever made someone type it learns
+         * nothing from the settings either.
+         */
+        static QJsonObject apoptosisJson(const UserDatabase::ApoptosisSlot& slot, bool viaCode);
 
         /**
          * @brief How many sessions an account has now.
@@ -190,6 +240,21 @@ namespace synapsys::controller {
      */
     bool verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
                                SecureLayer* secureLayer, quint32 responseMagic);
+
+    /**
+     * @brief Spends one of the account's password-operation budget.
+     *
+     * Counts a correct password too, which the login limiter does not: a
+     * member sending valid verifiers in a loop would otherwise keep the hash
+     * slots busy. Answered on @p responseMagic when the budget is empty.
+     *
+     * @param client The logged-in client.
+     * @param clientSocket The connection.
+     * @param secureLayer Its session crypto.
+     * @param responseMagic Where a refusal goes.
+     * @return false if the budget is empty and the request must stop.
+     */
+    bool spendPasswordOp(const Client& client, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic);
     };
 
 }

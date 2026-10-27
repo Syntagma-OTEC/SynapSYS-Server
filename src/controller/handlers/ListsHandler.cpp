@@ -63,7 +63,7 @@ namespace {
         if (v.toString() == QLatin1String("0")) return 0;
 
         const uint64_t id = idFrom(v);
-        if (id == 0 || static_cast<uint64_t>(ctx.userDatabase.getUser(id).userId()) != id) return std::nullopt;
+        if (id == 0 || !ctx.userDatabase.userExists(id)) return std::nullopt;
         return id;
     }
 
@@ -102,10 +102,12 @@ namespace {
         }
         a.perms = channelPermissions(ctx, userId, QString::number(a.item->channelId));
 
-        // Its maker or the one it is assigned to, while they write here; or whoever manages list items here.
+        // Its maker or the one it is assigned to, while they write here; or whoever manages list items
+        // here and outranks its maker.
         const bool own = a.item->info.createdBy == userId || a.item->info.assignee == userId;
         const bool writes = hasPermission(a.perms, CreateListItems) || hasPermission(a.perms, SendMessages);
-        a.mayChange = hasPermission(a.perms, ManageListItems) || (own && writes);
+        const bool manages = hasPermission(a.perms, ManageListItems) && mayModerateAuthor(ctx, userId, a.item->info.createdBy);
+        a.mayChange = manages || (own && writes);
         return a;
     }
 }
@@ -381,7 +383,8 @@ void ListsHandler::handleDelete(const std::string& message, SocketType clientSoc
     // is not being given it to throw away. Its comments go with it, so its
     // maker deletes it alone only while every comment is theirs too; past
     // either, it is moderation, and goes on the record.
-    const bool moderator = hasPermission(access.perms, ManageListItems);
+    const bool moderator = hasPermission(access.perms, ManageListItems)
+                        && mayModerateAuthor(ctx, userId, access.item->info.createdBy);
     const bool maker = access.item->info.createdBy == userId;
     const uint64_t threadId = access.item->info.threadId;
     std::vector<model::Thread> comments;

@@ -28,6 +28,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <memory>
+#include <unordered_map>
 #include "../model/AuditEntry.h"
 #include "../model/Expressions.h"
 #include "../model/User.h"
@@ -152,12 +153,30 @@ namespace synapsys::services {
         bool initializeDatabase();
 
         /**
+         * @brief Whether initializeDatabase() stopped because the accounts are sealed under another server key.
+         *
+         * The key file is not the one the data was sealed with: lost,
+         * destroyed by Second Apoptosis, or swapped for another.
+         */
+        bool sealedUnderAnotherKey() const { return sealedUnderAnotherKey_; }
+
+        /**
         * @brief Applies every migration newer than the recorded version.
         *
         * Must be called with the schema advisory lock held, on @p db - the
         * same connection the lock was taken on.
         */
         bool runMigrations(QSqlDatabase& db);
+
+        /**
+         * @brief Whether the accounts open under this server key; true when there are none yet.
+         *
+         * One sealed username decides it: under another key, none opens.
+         */
+        bool opensUnderThisKey(QSqlDatabase& db);
+
+        /** @brief Set by initializeDatabase() when opensUnderThisKey() said no. */
+        bool sealedUnderAnotherKey_ = false;
 
         // --- User operations ---
         /**
@@ -185,6 +204,28 @@ namespace synapsys::services {
          * @return The user, or a default-constructed one if there is none.
          */
         User getUser(uint64_t userId);
+
+        /**
+         * @brief Loads what a password check needs of one active account, and no more.
+         *
+         * Id, account id, name, password hash, state and salt: no avatar, bio
+         * or banner, so what it costs does not depend on how much the account
+         * keeps. An unknown name does the same work (a decoy value is opened)
+         * and returns nothing. For the sign-in and for checks of a password
+         * already held; whoever needs the whole account asks getUser().
+         *
+         * @param userId The account, or 0 to look up @p username.
+         * @param username A username, matched through the username index.
+         * @return The user, or a default-constructed one if there is none.
+         */
+        User getUserForLogin(qint64 userId, const std::string& username = {});
+
+        /**
+         * @brief Whether an active account has this id, without loading it.
+         * @param userId The account.
+         * @return true if it exists and is active.
+         */
+        bool userExists(uint64_t userId);
 
         /**
          * @brief Looks a user up by account id and nothing else.
@@ -357,9 +398,10 @@ namespace synapsys::services {
          *
          * Also clears a pending password change: a recovered account has
          * just chosen its password. And voids the recovery key and every
-         * backup code: whoever forced the recovery may have set their own
-         * up first, and the account is not its holder's again while they work.
-         * The client sets up new ones at the next login; see hasRecoveryKey().
+         * backup code, and the Apoptosis Code: whoever forced the recovery may
+         * have set their own up first, and the account is not its holder's
+         * again while they work. The client sets up new ones at the next
+         * login; see hasRecoveryKey() and apoptosisOf().
          *
          * @param userId The account.
          * @param newHash Argon2 over the credential.
@@ -382,6 +424,85 @@ namespace synapsys::services {
          * @param userId The account.
          */
         bool hasRecoveryKey(uint64_t userId);
+
+        /**
+         * @struct ApoptosisSlot
+         * @brief An account's Apoptosis Code, as the users table holds it.
+         *
+         * One slot, so every login checks exactly one hash besides the
+         * password's. A code that was used becomes an extra sign-in in the
+         * same slot: it still logs in, and erases nothing.
+         */
+        struct ApoptosisSlot {
+            /** @brief What the slot holds. */
+            enum class Kind {
+                None,  ///< Never set, or cleared by a recovery: the client sets one up.
+                Code,  ///< A code that erases the account's data when typed at sign-in.
+                Extra  ///< A code that was used: it only signs in.
+            };
+
+            Kind    kind = Kind::None; ///< What it holds.
+            QString hash;              ///< The Argon2 hash of its credential; empty for None.
+            bool    own = false;       ///< Whether its holder chose it, rather than taking a generated one.
+            qint64  usedMs = 0;        ///< When it was used, for Extra; 0 otherwise.
+            QString wipeMark;          ///< The account's current wipe mark, 32 hex characters.
+        };
+
+        /**
+         * @brief Reads an account's Apoptosis Code and wipe mark.
+         *
+         * An account without a wipe mark is given one here.
+         *
+         * @param userId The account.
+         * @param ok Set to false when it could not be read; the slot is then empty.
+         */
+        ApoptosisSlot apoptosisOf(uint64_t userId, bool* ok = nullptr);
+
+        /**
+         * @brief Sets an account's Apoptosis Code, replacing whatever the slot held.
+         * @param userId The account.
+         * @param hash The Argon2 hash of the code's credential.
+         * @param own Whether its holder chose it.
+         * @return false if nothing was written.
+         */
+        bool setApoptosisCode(uint64_t userId, const QString& hash, bool own);
+
+        /**
+         * @brief Sets an account's first Apoptosis Code, if it has none yet.
+         * @return false if it already had one, or nothing was written.
+         */
+        bool setFirstApoptosisCode(uint64_t userId, const QString& hash, bool own);
+
+        /**
+         * @brief Empties the slot, if it holds an extra sign-in.
+         * @return false if it held something else, or nothing was written.
+         */
+        bool removeApoptosisExtra(uint64_t userId);
+
+        /** @brief What erasing an account's data leaves in place of its profile. */
+        struct ErasedProfile {
+            QString avatarBase64; ///< The default picture.
+            QString wipeMark;     ///< The account's new wipe mark.
+            QString extraHash;    ///< The used code's hash, kept as an extra sign-in.
+            bool    own = false;  ///< Whether its holder had chosen that code.
+            qint64  usedMs = 0;   ///< When it was used.
+        };
+
+        /**
+         * @brief Erases what the users database holds of an account, in one transaction.
+         *
+         * Its profile goes back to a new account's, its DM keys, prekeys,
+         * mailboxes and conversations go, and so do its blocks of others and
+         * its resume chains. Its name leaves the audit log. The username,
+         * password, recovery key, backup codes and roles stay. The code that
+         * was used moves to the extra sign-in, last: a failure part-way leaves
+         * it armed, so the next sign-in with it erases again.
+         *
+         * @param userId The account.
+         * @param profile What takes the profile's place.
+         * @return false if nothing was changed.
+         */
+        bool eraseAccountData(uint64_t userId, const ErasedProfile& profile);
 
 
         /**
@@ -637,26 +758,47 @@ namespace synapsys::services {
          * @param fromUserId Sender.
          * @param kind Which control message this is, used to pick a magic.
          * @param payload Body to deliver unchanged.
-         * @return false on a write error.
+         * @return The held row's id, which the recipient acknowledges; 0 on a write error.
          */
-        bool queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload);
+        quint64 queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload);
 
         /**
          * @struct DmControlMessage
          * @brief One held control message, as it comes back out.
          */
         struct DmControlMessage {
+            quint64 id = 0;          ///< Its row, which the recipient acknowledges.
             uint64_t fromUserId = 0; ///< Who sent it.
             QString kind;            ///< Which control message it is.
             QJsonObject payload;     ///< The body, unchanged.
         };
 
         /**
-         * @brief Takes every held control message for a user.
-         * @param toUserId The recipient now connecting.
-         * @return The messages, oldest first. They are deleted as they are read.
+         * @brief Reads a page of the control messages held for a user, deleting nothing.
+         *
+         * They stay until the recipient acknowledges them (acknowledgeDmMailbox()),
+         * so a connection that ends mid-delivery loses none.
+         *
+         * @param toUserId The recipient.
+         * @param afterId Only rows with a higher id, so the next page starts where this one ended.
+         * @param maxRows Most rows in the page.
+         * @param maxBytes Most payload bytes in it, past its first row.
+         * @return The messages, oldest first; empty when none are left.
          */
-        QVector<DmControlMessage> drainDmControlMailbox(uint64_t toUserId);
+        QVector<DmControlMessage> dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes);
+
+        /**
+         * @brief Deletes what a recipient has acknowledged.
+         *
+         * Only rows held for @p userId, whatever ids are named: nobody can
+         * delete another account's mailbox.
+         *
+         * @param userId The acknowledging account.
+         * @param messagesUpTo Highest direct-message row handled, or 0 for none.
+         * @param controlsUpTo Highest control-message row handled, or 0 for none.
+         * @return false on a write error.
+         */
+        bool acknowledgeDmMailbox(uint64_t userId, quint64 messagesUpTo, quint64 controlsUpTo);
 
         /**
          * @brief The server settings set from the app.
@@ -737,6 +879,7 @@ namespace synapsys::services {
             uint64_t userId  = 0;                ///< The account, unless Refused.
             QString  chain;                      ///< The chain, unless Refused.
             QString  nextToken;                  ///< What the device resumes with next time, when Resumed.
+            bool     viaCode = false;            ///< Whether the chain began with the account's Apoptosis Code.
         };
 
         /** @return Whether resume tokens are handed out and taken; RESUME_DAYS of 0 turns them off. */
@@ -750,9 +893,10 @@ namespace synapsys::services {
          *
          * @param userId The account that logged in.
          * @param chain Set to the new chain's id.
+         * @param viaCode Whether it logged in with its Apoptosis Code, which its resumed sessions remember.
          * @return The first token, or an empty string when resuming is off or the write failed.
          */
-        QString startResumeChain(uint64_t userId, QString& chain);
+        QString startResumeChain(uint64_t userId, QString& chain, bool viaCode = false);
 
         /**
          * @brief Checks a resume token and hands out the next one.
@@ -819,14 +963,16 @@ namespace synapsys::services {
          *
          * @param maxTotal Most messages the mailbox holds for this recipient, from anyone.
          * @param maxPerSender Most it holds from this one sender.
+         * @param rowId Set to the new row's id when it was queued, which the recipient acknowledges.
          * @return Queued, Full when either bound is reached, Failed on a database error.
          */
         MailboxResult queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
                                             const QString& nonceB64, qint64 timestampMs,
                                             const QString& ratchetKeyB64,
                                             quint32 previousChainLength, quint32 messageNumber,
-                                            int maxTotal, int maxPerSender);
+                                            int maxTotal, int maxPerSender, quint64* rowId = nullptr);
         struct MailboxedDmMessage {
+            quint64 id = 0;
             uint64_t fromUserId = 0;
             QString ciphertext;
             QString nonce;
@@ -837,11 +983,17 @@ namespace synapsys::services {
         };
 
         /**
-         * @brief Takes every held direct message for a user.
-         * @param toUserId The recipient now connecting.
-         * @return The messages, oldest first. They are deleted as they are read.
+         * @brief Reads a page of the direct messages held for a user, deleting nothing.
+         *
+         * See dmControlPage(): they stay until acknowledged.
+         *
+         * @param toUserId The recipient.
+         * @param afterId Only rows with a higher id.
+         * @param maxRows Most rows in the page.
+         * @param maxBytes Most ciphertext characters in it, past its first row.
+         * @return The messages, oldest first; empty when none are left.
          */
-        QVector<MailboxedDmMessage> drainDmMessageMailbox(uint64_t toUserId);
+        QVector<MailboxedDmMessage> dmMessagePage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes);
 
         // --- Audit log ---------------------------------------------------------
 
@@ -963,7 +1115,7 @@ namespace synapsys::services {
         /**
          * @brief Opens a sealed column of the row @p query is on.
          *
-         * A value that does not open, with the wrong DATA_KEY_B64 or after
+         * A value that does not open, under the wrong server key or after
          * tampering, reads as empty: an account with no name is one nothing
          * can log into or be shown as, which is the safe way to fail.
          *
@@ -979,14 +1131,37 @@ namespace synapsys::services {
          */
         void release(QSqlDatabase* conn);
 
+        /**
+         * @brief Makes sure a borrowed connection still reaches the database.
+         *
+         * A database restart, a backup tool or the server's wait_timeout kills
+         * the pooled connections without telling anyone, and every statement
+         * on a dead one fails as "no row". Runs a trivial statement and, when
+         * it fails, closes and opens the connection again.
+         *
+         * @param db The borrowed connection.
+         * @return False when it could not be brought back (the database is down).
+         */
+        bool revive(QSqlDatabase& db);
+
+        /** @brief When a pooled connection was given back, and whether the last check on it failed. */
+        struct Idle {
+            std::chrono::steady_clock::time_point since{};
+            bool suspect = false;
+        };
+
         std::vector<std::unique_ptr<QSqlDatabase>> connections_;
         std::vector<QSqlDatabase*>                 available_;
+        std::unordered_map<QSqlDatabase*, Idle>    idle_;
         std::mutex                                 mutex_;
         std::condition_variable                    cv_;
         std::vector<std::string>                   connectionNames_;
 
         /** @brief Seals usernames, bios and custom statuses; set once the .env is loaded. */
         std::optional<FieldCipher>                 cipher_;
+
+        /** @brief A sealed value no account owns, opened for an unknown name so it costs what a known one does. */
+        QString                                    decoySealed_;
 
         /** @brief How many callers are currently blocked in acquire(). */
         int waiting_ = 0;
@@ -1002,6 +1177,15 @@ namespace synapsys::services {
 
         /** @brief How long a wait goes unreported, and how often it repeats. */
         static constexpr int kStallReportSeconds = 5;
+
+        /**
+         * @brief A connection idle this long is tested before it is lent out.
+         *
+         * Short enough that a connection killed by a database restart is
+         * found by the check and not by a member's request; connections in
+         * steady use never pay the round trip.
+         */
+        static constexpr int kIdleCheckSeconds = 5;
 
 
         /**

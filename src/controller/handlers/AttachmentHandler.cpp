@@ -136,8 +136,11 @@ bool AttachmentHandler::isAttachmentId(const QString& id) {
 
 bool AttachmentHandler::isOnline(uint64_t userId) {
     std::lock_guard<std::mutex> lock(ctx.state.mutex);
-    for (const auto& c : ctx.state.clients)
-        if (static_cast<uint64_t>(c.user.userId()) == userId) return true;
+    for (const auto& c : ctx.state.clients) {
+        // Invisible shows as not connected, to the sender's question as to
+        // everyone else's: this answer would otherwise give it away.
+        if (static_cast<uint64_t>(c.user.userId()) == userId && c.user.presence() != model::Presence::Invisible) return true;
+    }
     return false;
 }
 
@@ -190,6 +193,15 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
         // The same conditions a DM's text meets: a file nobody could ever
         // collect should not be taken in the first place.
         if (!ctx.userDatabase.dmSessionAccepted(userId, to)) return refuse("NO_DM_SESSION");
+
+        // As a DM's text is refused, either way round: the session stays
+        // accepted after a block, and a file parked for someone who blocked
+        // the sender could never be named by a message.
+        switch (ctx.services.blocks.between(userId, to)) {
+            case services::BlockList::Between::First:  return refuse("BLOCKED_BY_YOU");
+            case services::BlockList::Between::Second: return refuse("BLOCKED");
+            case services::BlockList::Between::None:   break;
+        }
         if (!isOnline(to) && !ctx.userDatabase.getDmMailboxPreference(to))
             return refuse("RECIPIENT_OFFLINE_NO_MAILBOX");
         if (ctx.messageController.attachments().parkedCountForRecipient(to) >= kMaxParkedPerRecipient

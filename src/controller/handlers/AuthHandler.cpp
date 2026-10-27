@@ -5,6 +5,7 @@
 #include "../reflexes/ReflexEngine.h"
 #include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/ApoptosisSwitch.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/GifSanitizer.h"
@@ -219,6 +220,10 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     QString passwordHash = obj["password"].toString().trimmed();
     // Whether the device wants to log back in later without the password.
     const bool wantsResume = obj["resume"].toBool(false);
+    // The Apoptosis Code a new account chose before it first signed in, set
+    // if the account has none yet; see setFirstApoptosisCode().
+    const QString firstCode = obj["apoptosis"].toString().trimmed();
+    const bool firstCodeOwn = obj["apoptosisOwn"].toBool(false);
 
     if (username.isEmpty() || passwordHash.isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 3, {{"error", "MISSING_FIELDS"}});
@@ -264,6 +269,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     }
 
     User storedUser;
+    UserDatabase::ApoptosisSlot slot;
+    Proof proof;
     {
         // Asking the limiter, checking the password and telling the limiter
         // happen as one step per account.
@@ -278,20 +285,52 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
             return false;
         }
 
-        storedUser = ctx.userDatabase.getUser(0, username.toStdString());
+        // Without the avatar and the rest: what is read, and so the time it
+        // takes, must not depend on what the account keeps.
+        storedUser = ctx.userDatabase.getUserForLogin(0, username.toStdString());
         const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
         static const std::string decoyHash = hashPassword(std::string());
 
+        // Read before either hash, so nothing between them depends on the account.
+        // An unknown name reads a row that is not there, so both cost one query.
+        bool slotRead = true;
+        if (known) slot = ctx.userDatabase.apoptosisOf(static_cast<uint64_t>(storedUser.userId()), &slotRead);
+        else ctx.userDatabase.apoptosisOf(0);
+        const bool hasCode = known && slot.kind != UserDatabase::ApoptosisSlot::Kind::None;
+
         // Waiting too long for a turn at the hash counts against the address
         // as a failure would: otherwise it is a way to hold a worker for free.
+        //
+        // Armed, every login checks two hashes in the same order, the
+        // password's and then the code's, or a hash of nothing for an
+        // account without one: what the time taken shows is the same for
+        // every account, whichever of the two matched or neither.
         bool valid = false;
+        bool codeMatched = false;
         try {
             valid = validateUser(passwordHash.toStdString(),
                                  known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
+            if (synapsys::services::apoptosis::armed()) {
+                codeMatched = validateUser(passwordHash.toStdString(),
+                                           hasCode ? slot.hash.toStdString() : decoyHash) && hasCode;
+            }
         } catch (const synapsys::auth_detail::HashGateBusy&) {
             ctx.services.loginIpLimiter.recordFailure(peerIp);
             throw;
         }
+
+        // The password wins if both ever matched; the code is never set to it.
+        if (!valid && codeMatched) {
+            // Unread, the code cannot be known to be armed: refused, as the database is busy.
+            if (!slotRead) {
+                secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+                return false;
+            }
+            valid = true;
+            proof.viaCode = true;
+            proof.erased  = slot.kind == UserDatabase::ApoptosisSlot::Kind::Code;
+        }
+
         if (!valid) {
             ctx.services.loginLimiter.recordFailure(limiterKey);
             ctx.services.loginIpLimiter.recordFailure(peerIp);
@@ -307,21 +346,62 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
 
     const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
 
+    // The password held, the whole account is read, for the session.
+    storedUser = ctx.userDatabase.getUser(userId);
+    if (storedUser.userId() == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+        return false;
+    }
+
+    // The code erases first, before anything else is asked: the other
+    // sessions it ends do not count against this one, and a refusal for
+    // too many sessions would otherwise tell that the account is not empty.
+    if (proof.erased) {
+        if (!eraseForApoptosis(storedUser, slot, clientSocket)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+            return false;
+        }
+
+        // The account as it is now, and the revocation that was this login's own.
+        storedUser = ctx.userDatabase.getUser(userId);
+        if (storedUser.userId() == 0) {
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        epoch = revocationEpochLocked();
+    }
+
     // A few sessions per account, so one account cannot hold every slot.
     if (sessionsOf(userId) >= maxSessionsPerAccount()) {
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_SESSIONS"}});
         return false;
     }
 
+    // A new account's first code, chosen before it could sign in. Only with
+    // the password, and only into an empty slot: any other change of code
+    // goes through MAGIC_APOPTOSIS_SET.
+    if (!proof.viaCode && slot.kind == UserDatabase::ApoptosisSlot::Kind::None && isTransportHash(firstCode)
+        && firstCode != passwordHash) {
+        try {
+            if (!ctx.userDatabase.setFirstApoptosisCode(userId, QString::fromStdString(hashPassword(firstCode.toStdString())),
+                                                        firstCodeOwn))
+                qWarning() << "A first Apoptosis Code was not stored";
+        } catch (const std::exception& e) {
+            // Not stored: the account is asked for one again at its next sign-in.
+            qWarning() << "A first Apoptosis Code could not be hashed:" << e.what();
+        }
+    }
+
     // A device that asks is handed the first of a chain of resume tokens, to
     // log back in with instead of its password. None if resuming is off.
     Resuming resuming;
     if (wantsResume) {
-        resuming.token   = ctx.userDatabase.startResumeChain(userId, resuming.chain);
+        resuming.token   = ctx.userDatabase.startResumeChain(userId, resuming.chain, proof.viaCode);
         resuming.started = !resuming.chain.isEmpty();
     }
 
-    return completeLogin(storedUser, epoch, resuming, clientSocket, client, secureLayer);
+    return completeLogin(storedUser, epoch, resuming, proof, clientSocket, client, secureLayer);
 }
 
 bool AuthHandler::handleResume(const std::string& message, SocketType clientSocket, const QString& peerIp,
@@ -399,10 +479,14 @@ bool AuthHandler::handleResume(const std::string& message, SocketType clientSock
     Resuming resuming;
     resuming.chain = resumption.chain;
     resuming.token = resumption.nextToken;
-    return completeLogin(storedUser, epoch, resuming, clientSocket, client, secureLayer);
+
+    // A device that came in with the code goes on as one that did.
+    Proof proof;
+    proof.viaCode = resumption.viaCode;
+    return completeLogin(storedUser, epoch, resuming, proof, clientSocket, client, secureLayer);
 }
 
-bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming& resuming,
+bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming& resuming, const Proof& proof,
                                 SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     const uint64_t userId = static_cast<uint64_t>(storedUser.userId());
 
@@ -455,6 +539,20 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // makes a new seed phrase and backup codes and shows them.
     if (!ctx.userDatabase.hasRecoveryKey(userId)) payload["recoveryUnset"] = true;
 
+    // The account's Apoptosis Code as this session may know it, and whether
+    // this device is to erase its own copy: just now, or because its account
+    // was erased since it last saw the mark. Every field is in every answer,
+    // the same size, however the login was proved.
+    const UserDatabase::ApoptosisSlot slot = ctx.userDatabase.apoptosisOf(userId);
+    payload["apoptosis"]  = apoptosisJson(slot, proof.viaCode);
+    payload["localPurge"] = proof.erased ? 1 : 0;
+    payload["wipeMark"]   = slot.wipeMark.isEmpty() ? QString(32, QLatin1Char('0')) : slot.wipeMark;
+    // Whether the account was erased by its code, which then signs in as the
+    // password does: a device's vault is under whichever was typed last, and
+    // one that does not open holds nothing worth keeping. Told to every
+    // session alike, for the client's files; it is never shown.
+    payload["erased"]     = slot.kind == UserDatabase::ApoptosisSlot::Kind::Extra ? 1 : 0;
+
     // What the device logs back in with next time, instead of its password.
     if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;
 
@@ -471,6 +569,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // change has already taken away.
     client.user = storedUser;
     client.resumeChain = resuming.chain;
+    client.viaCode = proof.viaCode;
     bool registered = false;
     for (int attempt = 0; attempt < 3 && !registered; ++attempt) {
         {
@@ -480,7 +579,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
                 for (const auto& c : ctx.state.clients)
                     if (static_cast<uint64_t>(c.user.userId()) == userId) ++sessions;
                 if (sessions >= maxSessionsPerAccount()) break;
-                ctx.state.clients.push_back(client);
+                ctx.state.addClient(client);
                 registered = true;
                 break;
             }
@@ -499,6 +598,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         if (resuming.started) ctx.userDatabase.endResumeChain(resuming.chain);
         client.user = User();
         client.resumeChain.clear();
+        client.viaCode = false;
         qInfo() << "A login was withdrawn: the account changed while it was being checked";
         ::shutdown(clientSocket, SHUT_RDWR);
         return false;
@@ -508,6 +608,146 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // learns of it from the roster, which lists an invisible account as not connected.
     qInfo() << storedUser.username() << " has logged in.";
     return true;
+}
+
+QJsonObject AuthHandler::apoptosisJson(const UserDatabase::ApoptosisSlot& slot, bool viaCode) {
+    using Kind = UserDatabase::ApoptosisSlot::Kind;
+
+    // Came in with the code: as the account looked before it was used.
+    const Kind kind = viaCode && slot.kind == Kind::Extra ? Kind::Code : slot.kind;
+
+    QString state;
+    switch (kind) {
+        case Kind::Code:  state = QStringLiteral("code");  break;
+        case Kind::Extra: state = QStringLiteral("extra"); break;
+        case Kind::None:  state = QStringLiteral("none");  break;
+    }
+    // The same size whatever the slot holds: the time at its full 13 digits,
+    // and a filler for the one or two characters "code", "none" and true
+    // are shorter than "extra" and false.
+    const qint64 usedMs = kind == Kind::Extra ? std::clamp<qint64>(slot.usedMs, 0, 9999999999999LL) : 0;
+    const int filler = (5 - static_cast<int>(state.size())) + (slot.own ? 1 : 0);
+    return QJsonObject{
+        {"state", state},
+        {"own", slot.own},
+        {"usedMs", QStringLiteral("%1").arg(usedMs, 13, 10, QLatin1Char('0'))},
+        {"pad", QString(filler, QLatin1Char('.'))},
+    };
+}
+
+bool AuthHandler::eraseForApoptosis(const User& user, const UserDatabase::ApoptosisSlot& slot, SocketType clientSocket) {
+    const uint64_t userId = static_cast<uint64_t>(user.userId());
+    if (userId == 0 || slot.kind != UserDatabase::ApoptosisSlot::Kind::Code) return false;
+
+    // Every other session goes first, as a revoked one would, so nothing is
+    // written as the account while it is being erased. This one stays: it
+    // is answered as an ordinary login once the account is empty.
+    disconnectUserSessions(ctx, userId, QStringLiteral("SESSION_REVOKED"), clientSocket);
+
+    // What it wrote in the channels, and its files: gone outright, whatever
+    // the server keeps of deleted messages otherwise. Others' words stay.
+    QSet<QString> changedChannels;
+    try {
+        changedChannels = ctx.messageController.purgeAuthor(userId, true, true, true);
+    } catch (const std::exception& e) {
+        qWarning() << "An account could not be erased: its messages could not be removed:" << e.what();
+        return false;
+    }
+
+    // Then what the users database holds, the code last.
+    static const QString defaultPfpBase64 = defaultAvatarBase64("assets/user.png");
+    UserDatabase::ErasedProfile profile;
+    profile.avatarBase64 = defaultPfpBase64;
+    profile.extraHash = slot.hash;
+    profile.own = slot.own;
+    profile.usedMs = QDateTime::currentMSecsSinceEpoch();
+    {
+        unsigned char raw[16];
+        randombytes_buf(raw, sizeof(raw));
+        profile.wipeMark = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(raw), sizeof(raw)).toHex());
+    }
+    if (!ctx.userDatabase.eraseAccountData(userId, profile)) return false;
+
+    // Memory follows the rows: whom it blocked, the invites it made.
+    ctx.services.blocks.forgetBlocksBy(userId);
+    ctx.services.invites.forgetUser(QString::number(userId));
+
+    // Everyone else sees an account like a new one, and channels that lost
+    // messages reload. Nothing names why.
+    for (const QString& channelId : changedChannels) {
+        if (channelId.isEmpty()) continue;
+        ctx.messageController.broadcastBulkDelete({{"channelId", channelId}, {"hard", true}});
+    }
+    return true;
+}
+
+void AuthHandler::handleApoptosisSet(const std::string& message, SocketType clientSocket, Client& client,
+                                     SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject();
+    const QString current = obj.value("current").toString();
+    const QString code = obj.value("code").toString();
+    if (!isTransportHash(current) || !isTransportHash(code) || !obj.value("own").isBool()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_SET_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
+    if (!verifyCurrentPassword(current, clientSocket, client, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
+
+    // The password just checked is the account's: a code equal to it would
+    // never be told apart at sign-in. Both credentials are derived the same
+    // way, so equal codes give equal credentials.
+    if (code == current) {
+        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_SET_RESPONSE, 1, {{"error", "CODE_IS_PASSWORD"}});
+        return;
+    }
+
+    QString hash;
+    try {
+        hash = QString::fromStdString(hashPassword(code.toStdString()));
+    } catch (const synapsys::auth_detail::HashGateBusy&) {
+        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_SET_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+        return;
+    }
+
+    if (!ctx.userDatabase.setApoptosisCode(userId, hash, obj.value("own").toBool())) {
+        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_SET_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        return;
+    }
+
+    // Set with the password, so this session knows the account as it is.
+    client.viaCode = false;
+    secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_SET_RESPONSE, 0,
+                            {{"status", "success"}, {"apoptosis", apoptosisJson(ctx.userDatabase.apoptosisOf(userId), false)}});
+}
+
+void AuthHandler::handleApoptosisRemove(const std::string& message, SocketType clientSocket, Client& client,
+                                        SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    const QString current = doc.isObject() ? doc.object().value("current").toString() : QString();
+    if (!isTransportHash(current)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_REMOVE_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
+        return;
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
+    if (!verifyCurrentPassword(current, clientSocket, client, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
+
+    if (!ctx.userDatabase.removeApoptosisExtra(userId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_REMOVE_RESPONSE, 1, {{"error", "NOTHING_TO_REMOVE"}});
+        return;
+    }
+
+    client.viaCode = false;
+    secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_REMOVE_RESPONSE, 0,
+                            {{"status", "success"}, {"apoptosis", apoptosisJson(ctx.userDatabase.apoptosisOf(userId), false)}});
 }
 
 void AuthHandler::handleRegister(const std::string& message, SocketType clientSocket,
@@ -594,7 +834,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     // A taken name gives the invite back, but not the address's budget: a
     // valid code is not a way to probe names for free.
     // A name that passes for one already taken counts as taken.
-    if (ctx.userDatabase.getUser(0, username.toStdString()).userId() != 0
+    if (ctx.userDatabase.getUserForLogin(0, username.toStdString()).userId() != 0
         || ctx.userDatabase.usernameLooksTaken(username, 0) || ctx.userDatabase.usernameLooksLikeADisplayName(username, 0)) {
         ctx.services.inviteLimiter.recordFailure(peerIp);
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
@@ -642,7 +882,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
 
     // Checked again, now that nothing else can claim a name in between.
     std::unique_lock<std::mutex> claim(nameClaims());
-    const bool nameFree = ctx.userDatabase.getUser(0, username.toStdString()).userId() == 0
+    const bool nameFree = ctx.userDatabase.getUserForLogin(0, username.toStdString()).userId() == 0
                           && !ctx.userDatabase.usernameLooksTaken(username, 0)
                           && !ctx.userDatabase.usernameLooksLikeADisplayName(username, 0);
     const bool inserted = nameFree && ctx.userDatabase.insertUser(user);
@@ -858,13 +1098,15 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         return false;
     }
 
+    if (!newPwd.isEmpty() && !spendPasswordOp(client, clientSocket, secureLayer, MAGIC_UPDATE_RESPONSE)) return false;
+
     // The current password is checked before the new one is hashed, and
     // before the database is touched: a wrong guess costs one hash, and no
     // pooled connection or row lock waits on a hashing slot. updateUser()
     // then writes only while the hash checked here is still the stored one.
     std::string checkedHash;
     if (!newPwd.isEmpty()) {
-        const User current = ctx.userDatabase.getUser(static_cast<uint64_t>(userId));
+        const User current = ctx.userDatabase.getUserForLogin(userId);
         bool matches = false;
         try {
             matches = !currentPwd.isEmpty() && !current.hashedPassword().isEmpty()
@@ -886,6 +1128,15 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     if (!newPwd.isEmpty()) {
         try {
             argon2NewPwd = hashPassword(newPwd.toStdString());
+
+            // A password equal to the account's Apoptosis Code would leave the
+            // code unable to be told apart at sign-in, and so do nothing.
+            const UserDatabase::ApoptosisSlot slot = ctx.userDatabase.apoptosisOf(static_cast<uint64_t>(userId));
+            if (slot.kind != UserDatabase::ApoptosisSlot::Kind::None
+                && validateUser(newPwd.toStdString(), slot.hash.toStdString())) {
+                secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "PASSWORD_IS_CODE"}});
+                return false;
+            }
         } catch (const std::exception& e) {
             qWarning() << "Password hashing failed: " << e.what() << "\n";
             const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
@@ -1084,6 +1335,16 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
     sendAvatars(ctx, answer, clientSocket, secureLayer);
 }
 
+bool AuthHandler::spendPasswordOp(const Client& client, SocketType clientSocket, SecureLayer* secureLayer, quint32 responseMagic) {
+    int retryAfter = 0;
+    if (ctx.services.passwordOpLimiter.trySpend(QStringLiteral("pw:") + QString::number(client.user.userId()), 1.0, &retryAfter))
+        return true;
+
+    secureLayer->sendSecure(clientSocket, responseMagic, 1,
+        {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", retryAfter}});
+    return false;
+}
+
 bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
                                         SecureLayer* secureLayer, quint32 responseMagic) {
     const QString limiterKey = sessionLimiterKeyFor(client);
@@ -1099,8 +1360,11 @@ bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType cl
         return false;
     }
 
+    // Before the hash, whether or not the password turns out right.
+    if (!spendPasswordOp(client, clientSocket, secureLayer, responseMagic)) return false;
+
     // Read fresh: the login snapshot predates a password changed on this session.
-    const User current = ctx.userDatabase.getUser(static_cast<uint64_t>(client.user.userId()));
+    const User current = ctx.userDatabase.getUserForLogin(static_cast<qint64>(client.user.userId()));
     if (!isTransportHash(currentPwd) || current.hashedPassword().isEmpty()
         || !validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString())) {
         ctx.services.loginLimiter.recordFailure(limiterKey);

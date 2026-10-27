@@ -27,6 +27,7 @@ private slots:
     void indexIsStableAndCaseBlind();
     void indexDependsOnTheKey();
     void rejectsAShortKey();
+    void wipeAllEndsEveryCipher();
 
 private:
     static QByteArray key(char fill) { return QByteArray(FieldCipher::kKeyBytes, fill); }
@@ -96,6 +97,21 @@ void TestFieldCipher::indexDependsOnTheKey() {
 
 void TestFieldCipher::rejectsAShortKey() {
     QVERIFY_THROWS_EXCEPTION(std::runtime_error, FieldCipher(QByteArray(16, 'a')));
+}
+
+void TestFieldCipher::wipeAllEndsEveryCipher() {
+    // Last: once wiped, no cipher in this process works again.
+    const FieldCipher kept(key('a'));
+    const FieldCipher copy = kept;
+    const QString sealed = kept.seal(QStringLiteral("alice"), "username", 7);
+
+    FieldCipher::wipeAll();
+
+    QVERIFY(!kept.open(sealed, "username", 7).has_value());
+    QVERIFY(!copy.open(sealed, "username", 7).has_value());
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error, kept.seal(QStringLiteral("alice"), "username", 7));
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error, copy.usernameIndex(QStringLiteral("alice")));
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error, FieldCipher(key('b')).tag("x", 16));
 }
 
 QTEST_APPLESS_MAIN(TestFieldCipher)

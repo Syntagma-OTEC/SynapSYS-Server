@@ -162,8 +162,13 @@ namespace synapsys::controller::reflexes {
         model::reflex::Catalog catalog_;   ///< Every saved value by key; a copy is shared, not copied.
         Persist persist_;
 
+        /** @brief How often one write is tried before it is dropped, and how many may wait for the database. */
+        static constexpr int kWriteTries = 5;
+        static constexpr size_t kMaxPending = 100000;
+
         std::mutex pendingMutex_;          ///< Around pending_.
         std::vector<Write> pending_;
-        std::mutex writeMutex_;            ///< One writer at a time.
+        std::mutex writeMutex_;            ///< One writer at a time; around headFailures_.
+        int headFailures_ = 0;             ///< Flushes in a row the first waiting write has failed.
     };
 }

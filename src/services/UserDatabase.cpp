@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QDateTime>
 #include <QTimeZone>
+#include <QRegularExpression>
 #include <QUuid>
 #include <QVariant>
 #include <sodium.h>
@@ -56,7 +57,8 @@ UserDatabase::UserDatabase() {
     if (!dotenv::config.load())
         throw std::runtime_error("Failed to load .env file");
 
-    cipher_.emplace(FieldCipher::fromEnvironment());
+    cipher_.emplace(FieldCipher::fromServerKey());
+    decoySealed_ = cipher_->seal(QStringLiteral("decoy"), "username", 0);
 
     // A connection for every handler thread, and a few for the threads around
     // them: only threads borrow connections, so more than that would sit unused.
@@ -72,6 +74,10 @@ UserDatabase::UserDatabase() {
     // Passed to the driver as they are: how a database on another host is
     // reached over TLS, for one. See .env.example.
     const auto connectOptions = dotenv::config.get<std::string>("USR_DB_CONNECT_OPTIONS", "");
+
+    // No MYSQL_OPT_RECONNECT of our own: a connection that came back in the
+    // middle of a transaction would run its remaining statements outside it,
+    // each committed alone. acquire() checks an idle connection instead.
 
     // No account and no database made up for a .env that names none: a
     // server should not start against whatever happens to answer to defaults.
@@ -131,6 +137,7 @@ UserDatabase::UserDatabase() {
         }
 
         available_.push_back(conn.get());
+        idle_[conn.get()] = Idle{std::chrono::steady_clock::now(), false};
         connections_.push_back(std::move(conn));
     }
 }
@@ -203,13 +210,44 @@ UserDatabase::ConnectionGuard UserDatabase::acquire() {
     QSqlDatabase *conn = available_.back();
     available_.pop_back();
 
-    return ConnectionGuard(this, conn);
+    const Idle idle = idle_[conn];
+    lock.unlock();
+
+    // The guard first, so the connection goes back to the pool whatever the
+    // check does.
+    ConnectionGuard guard(this, conn);
+
+    const bool stale = steady_clock::now() - idle.since >= seconds(kIdleCheckSeconds);
+    if (stale || idle.suspect) {
+        const bool alive = revive(*conn);
+
+        std::lock_guard<std::mutex> relock(mutex_);
+        idle_[conn].suspect = !alive;
+    }
+
+    return guard;
+}
+
+bool UserDatabase::revive(QSqlDatabase &db) {
+    if (db.isOpen()) {
+        QSqlQuery ping(db);
+        if (ping.exec("SELECT 1")) return true;
+    }
+
+    qWarning() << "UserDatabase: a pooled connection stopped answering; opening it again.";
+
+    db.close();
+    if (db.open()) return true;
+
+    qWarning() << "UserDatabase: could not open the connection again:" << db.lastError().text();
+    return false;
 }
 
 void UserDatabase::release(QSqlDatabase *conn) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         available_.push_back(conn);
+        idle_[conn].since = std::chrono::steady_clock::now();
     }
 
     cv_.notify_one();
@@ -221,7 +259,7 @@ QString UserDatabase::openColumn(const QSqlQuery& query, const char* column) con
     if (plain) return *plain;
 
     qWarning() << "users." << column << "of" << userId
-               << "does not open: DATA_KEY_B64 is not the key it was sealed with, or the value was altered";
+               << "does not open: the server key is not the one it was sealed with, or the value was altered";
     return {};
 }
 
@@ -244,6 +282,18 @@ bool UserDatabase::initializeDatabase() {
         return false;
         }
 
+    // Before any migration writes: under another key it would seal new values
+    // beside old ones nothing opens.
+    if (!opensUnderThisKey(db)) {
+        sealedUnderAnotherKey_ = true;
+        QSqlQuery unlock(db);
+        unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
+        std::cerr << "FATAL: the databases hold data sealed under a server key this server does not have.\n"
+                     "       Put back the key file they were sealed with, or clear both databases (the MySQL\n"
+                     "       schema and the MongoDB database) to start a new server.\n";
+        return false;
+    }
+
     const bool ok = runMigrations(db);
     if (ok) purgeExpiredResumeChains(db);
 
@@ -251,6 +301,20 @@ bool UserDatabase::initializeDatabase() {
     unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
 
     return ok;
+}
+
+bool UserDatabase::opensUnderThisKey(QSqlDatabase &db) {
+    QSqlQuery tables(db);
+    if (!tables.exec("SHOW TABLES LIKE 'users'")) return false;
+    if (!tables.next()) return true;
+
+    // Any error here is a no: the server does not start on data it cannot vouch for.
+    QSqlQuery query(db);
+    if (!query.exec("SELECT user_id, username FROM users WHERE username <> '' LIMIT 1")) return false;
+    if (!query.next()) return true;
+
+    return cipher_->open(query.value("username").toString(), "username", query.value("user_id").toULongLong())
+               .has_value();
 }
 
 bool UserDatabase::runMigrations(QSqlDatabase &db) {
@@ -545,6 +609,76 @@ User UserDatabase::getUser(
 
 User UserDatabase::getUser(uint64_t userId) {
     return getUser(static_cast<qint64>(userId), {});
+}
+
+User UserDatabase::getUserForLogin(qint64 userId, const std::string &username) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    // The same columns whichever way the row is found: one prepared
+    // statement each, the WHERE the only difference. No blobs.
+    if (userId != 0) {
+        query.prepare(R"SQL(
+            SELECT user_id, account_id, username, hashed_password, is_active
+            FROM users
+            WHERE user_id = :user_id
+              AND is_active = 1
+            LIMIT 1
+        )SQL");
+        query.bindValue(":user_id", userId);
+    } else {
+        query.prepare(R"SQL(
+            SELECT user_id, account_id, username, hashed_password, is_active
+            FROM users
+            WHERE username_index = :idx
+              AND is_active = 1
+            LIMIT 1
+        )SQL");
+        query.bindValue(":idx", cipher_->usernameIndex(QString::fromStdString(username)));
+    }
+
+    User user;
+
+    if (!query.exec()) {
+        qWarning() << "getUserForLogin failed:" << query.lastError().text();
+        return user;
+    }
+
+    if (!query.next()) {
+        // The open a known name pays, paid for a name nobody has.
+        (void) cipher_->open(decoySealed_, "username", 0);
+        return user;
+    }
+
+    user = User(
+        query.value("user_id").toLongLong(),
+        openColumn(query, "username"),
+        query.value("account_id").toString(),
+        QString(),
+        query.value("hashed_password").toString(),
+        QString(),
+        QDateTime(),
+        query.value("is_active").toBool(),
+        QStringList(),
+        false
+    );
+
+    return user;
+}
+
+bool UserDatabase::userExists(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare("SELECT 1 FROM users WHERE user_id = :user_id AND is_active = 1 LIMIT 1");
+    query.bindValue(":user_id", static_cast<qint64>(userId));
+
+    if (!query.exec()) {
+        qWarning() << "userExists failed:" << query.lastError().text();
+        return false;
+    }
+
+    return query.next();
 }
 
 User UserDatabase::getUserByAccountId(const QString &accountId) {
@@ -1444,7 +1578,8 @@ bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, cons
             must_change_password = 0,
             recovery_public_key = NULL,
             recovery_salt = NULL,
-            backup_codes = :no_codes
+            backup_codes = :no_codes,
+            apoptosis = NULL
         WHERE user_id = :user_id
           AND is_active = 1
     )SQL");
@@ -1507,6 +1642,247 @@ bool UserDatabase::hasRecoveryKey(uint64_t userId) {
     // Unread, it is taken as there: nothing is asked of the client on a failed read.
     if (!query.exec() || !query.next()) return true;
     return query.value(0).toBool();
+}
+
+namespace {
+    /** @brief A random wipe mark: 16 bytes as 32 hex characters. */
+    QString newWipeMark() {
+        unsigned char raw[16];
+        randombytes_buf(raw, sizeof(raw));
+        const QString mark = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(raw), sizeof(raw)).toHex());
+        sodium_memzero(raw, sizeof(raw));
+        return mark;
+    }
+
+    bool isWipeMark(const QString& text) {
+        static const QRegularExpression shape(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+        return shape.match(text).hasMatch();
+    }
+
+    /**
+     * @brief The slot as it is sealed: "kind|own|used|hash".
+     *
+     * The same length for every slot of one kind of hash, used or not, so
+     * what the column holds says nothing by its size.
+     */
+    QString slotText(char kind, bool own, qint64 usedMs, const QString& hash) {
+        return QStringLiteral("%1|%2|%3|%4")
+            .arg(QChar::fromLatin1(kind))
+            .arg(own ? 1 : 0)
+            .arg(std::clamp<qint64>(usedMs, 0, 9999999999999LL), 13, 10, QLatin1Char('0'))
+            .arg(hash);
+    }
+}
+
+UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok) {
+    if (ok) *ok = false;
+    ApoptosisSlot slot;
+
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    QSqlQuery query(db);
+    query.prepare(R"SQL(
+        SELECT user_id, apoptosis, wipe_mark
+        FROM users
+        WHERE user_id = :user_id
+        LIMIT 1
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec() || !query.next()) {
+        if (query.lastError().isValid()) qWarning() << "apoptosisOf failed:" << query.lastError().text();
+        return slot;
+    }
+
+    // A value that does not open, or does not parse, reads as no code: the
+    // client then sets one up again, rather than the account keeping one
+    // nobody can check.
+    const bool sealed = !query.value("apoptosis").isNull();
+    const QString text = sealed ? openColumn(query, "apoptosis") : QString();
+    const QStringList parts = text.split(QLatin1Char('|'));
+    if (parts.size() == 4 && (parts[0] == QLatin1String("c") || parts[0] == QLatin1String("x"))
+        && parts[3].startsWith(QLatin1String("$argon2"))) {
+        slot.kind   = parts[0] == QLatin1String("c") ? ApoptosisSlot::Kind::Code : ApoptosisSlot::Kind::Extra;
+        slot.own    = parts[1] == QLatin1String("1");
+        slot.usedMs = parts[2].toLongLong();
+        slot.hash   = parts[3];
+    } else if (sealed) {
+        qWarning() << "users.apoptosis of" << userId << "is not a slot this server reads; it is taken as empty";
+    }
+
+    slot.wipeMark = query.value("wipe_mark").toString();
+    query.finish();
+
+    // Accounts from before the column are given their mark the first time it is asked for.
+    if (!isWipeMark(slot.wipeMark)) {
+        const QString mark = newWipeMark();
+        QSqlQuery give(db);
+        give.prepare(QStringLiteral("UPDATE users SET wipe_mark = :mark WHERE user_id = :user_id AND wipe_mark IS NULL"));
+        give.bindValue(":mark", mark);
+        give.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        // On a failure the code read above is still returned, unconfirmed:
+        // a login that matched it is then refused as busy, not as wrong.
+        if (!give.exec()) {
+            qWarning() << "apoptosisOf: could not give a wipe mark:" << give.lastError().text();
+            slot.wipeMark.clear();
+            return slot;
+        }
+
+        // Another login may have given it one first.
+        QSqlQuery again(db);
+        again.prepare(QStringLiteral("SELECT wipe_mark FROM users WHERE user_id = :user_id"));
+        again.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        if (!again.exec() || !again.next() || !isWipeMark(again.value(0).toString())) {
+            slot.wipeMark.clear();
+            return slot;
+        }
+        slot.wipeMark = again.value(0).toString();
+    }
+
+    if (ok) *ok = true;
+    return slot;
+}
+
+bool UserDatabase::setApoptosisCode(uint64_t userId, const QString& hash, bool own) {
+    if (!hash.startsWith(QLatin1String("$argon2"))) return false;
+
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(QStringLiteral("UPDATE users SET apoptosis = :slot WHERE user_id = :user_id AND is_active = 1"));
+    update.bindValue(":slot", cipher_->seal(slotText('c', own, 0, hash), "apoptosis", static_cast<quint64>(userId)));
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!update.exec()) {
+        qWarning() << "setApoptosisCode failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
+}
+
+bool UserDatabase::setFirstApoptosisCode(uint64_t userId, const QString& hash, bool own) {
+    if (!hash.startsWith(QLatin1String("$argon2"))) return false;
+
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(QStringLiteral(
+        "UPDATE users SET apoptosis = :slot WHERE user_id = :user_id AND is_active = 1 AND apoptosis IS NULL"));
+    update.bindValue(":slot", cipher_->seal(slotText('c', own, 0, hash), "apoptosis", static_cast<quint64>(userId)));
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!update.exec()) {
+        qWarning() << "setFirstApoptosisCode failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
+}
+
+bool UserDatabase::removeApoptosisExtra(uint64_t userId) {
+    // Read and cleared in one transaction, so a code set meanwhile is never the one removed.
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "removeApoptosisExtra")) return false;
+
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral("SELECT user_id, apoptosis FROM users WHERE user_id = :user_id FOR UPDATE"));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec() || !query.next() || query.value("apoptosis").isNull()
+        || !openColumn(query, "apoptosis").startsWith(QLatin1String("x|"))) {
+        db.rollback();
+        return false;
+    }
+    query.finish();
+
+    QSqlQuery clear(db);
+    clear.prepare(QStringLiteral("UPDATE users SET apoptosis = NULL WHERE user_id = :user_id"));
+    clear.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!clear.exec()) {
+        qWarning() << "removeApoptosisExtra failed:" << clear.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "removeApoptosisExtra");
+}
+
+bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profile) {
+    if (userId == 0 || !isWipeMark(profile.wipeMark) || !profile.extraHash.startsWith(QLatin1String("$argon2")))
+        return false;
+
+    // Whatever happens below, the account is read again when next wanted.
+    const MemberWrite touched{ *this, userId };
+
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "eraseAccountData")) return false;
+
+    const QVariant id = QVariant::fromValue<quint64>(userId);
+    const auto run = [&db, &id](const char* sql) {
+        QSqlQuery query(db);
+        query.prepare(QString::fromLatin1(sql));
+        query.bindValue(":user_id", id);
+        if (query.exec()) return true;
+        qWarning() << "eraseAccountData:" << query.lastError().text();
+        return false;
+    };
+
+    // The code that was typed must still be the account's: one set meanwhile
+    // from another session stays, and only the data goes.
+    bool replaceSlot = false;
+    {
+        QSqlQuery current(db);
+        current.prepare(QStringLiteral("SELECT user_id, apoptosis FROM users WHERE user_id = :user_id FOR UPDATE"));
+        current.bindValue(":user_id", id);
+        if (!current.exec() || !current.next()) {
+            db.rollback();
+            return false;
+        }
+        const QString text = current.value("apoptosis").isNull() ? QString() : openColumn(current, "apoptosis");
+        replaceSlot = text.startsWith(QLatin1String("c|")) && text.endsWith(QLatin1Char('|') + profile.extraHash);
+    }
+
+    // Its DM keys and everything waiting to or from it, its conversations,
+    // its blocks of others and every device's way back in without the password.
+    const bool cleared =
+           run("DELETE FROM dm_signed_prekeys WHERE user_id = :user_id")
+        && run("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id")
+        && run("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
+        && run("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
+        && run("DELETE FROM dm_sessions WHERE user_lo = :user_id OR user_hi = :user_id")
+        && run("DELETE FROM user_blocks WHERE blocker_id = :user_id")
+        && run("DELETE FROM resume_chains WHERE user_id = :user_id");
+    if (!cleared || !forgetInAuditLog(db, userId)) {
+        db.rollback();
+        return false;
+    }
+
+    // The profile a new account has, and the used code as an extra sign-in.
+    QSqlQuery update(db);
+    update.prepare(QStringLiteral(R"SQL(
+        UPDATE users
+        SET profile_picture = :picture,
+            profile_picture_hash = :picture_hash,
+            banner = NULL,
+            banner_hash = NULL,
+            bio = NULL,
+            custom_status = NULL,
+            display_name = NULL,
+            presence = 0,
+            dm_public_key = NULL,
+            dm_sign_public_key = NULL,
+            dm_mailbox_on = 1,
+            %1
+            wipe_mark = :mark
+        WHERE user_id = :user_id
+    )SQL").arg(replaceSlot ? QStringLiteral("apoptosis = :slot,") : QString()));
+    update.bindValue(":picture", profile.avatarBase64);
+    update.bindValue(":picture_hash", User::avatarHashOf(profile.avatarBase64));
+    if (replaceSlot)
+        update.bindValue(":slot", cipher_->seal(slotText('x', profile.own, profile.usedMs, profile.extraHash), "apoptosis", userId));
+    update.bindValue(":mark", profile.wipeMark);
+    update.bindValue(":user_id", id);
+    if (!update.exec() || update.numRowsAffected() != 1) {
+        qWarning() << "eraseAccountData: the profile could not be reset:" << update.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    return commitTransaction(db, "eraseAccountData");
 }
 
 QString UserDatabase::getRecoveryKey(
@@ -2002,7 +2378,7 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
 // DM control mailbox
 // ---------------------------------------------------------------------------
 
-bool UserDatabase::queueDmControl(
+quint64 UserDatabase::queueDmControl(
     uint64_t toUserId,
     uint64_t fromUserId,
     const QString &kind,
@@ -2010,13 +2386,13 @@ bool UserDatabase::queueDmControl(
     // What is held is a request, an answer or a small edit; anything larger
     // is not one, and is not stored to be replayed at the recipient later.
     const QString payloadJson = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    if (payloadJson.size() > kMaxDmControlPayloadBytes) return false;
+    if (payloadJson.size() > kMaxDmControlPayloadBytes) return 0;
 
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
     if (!beginTransaction(db, "queueDmControl"))
-        return false;
+        return 0;
 
     // A new request from the same person replaces the one before it: the
     // recipient answers the latest, and the table does not grow by one row
@@ -2034,7 +2410,7 @@ bool UserDatabase::queueDmControl(
         supersede.bindValue(":kind", kind);
         if (!supersede.exec()) {
             db.rollback();
-            return false;
+            return 0;
         }
     }
 
@@ -2054,7 +2430,7 @@ bool UserDatabase::queueDmControl(
         mine.bindValue(":kind", kind);
         if (!mine.exec() || !mine.next() || mine.value(0).toInt() >= kMaxDmEditsPerSender) {
             db.rollback();
-            return false;
+            return 0;
         }
     }
 
@@ -2072,7 +2448,7 @@ bool UserDatabase::queueDmControl(
     if (!count.exec() || !count.next() || count.value(0).toInt() >= kMaxDmControlPerUser
         || count.value(1).toLongLong() + payloadJson.toUtf8().size() > kMaxDmControlBytesPerUser) {
         db.rollback();
-        return false;
+        return 0;
     }
 
     QSqlQuery query(db);
@@ -2107,134 +2483,84 @@ bool UserDatabase::queueDmControl(
         qWarning() << "queueDmControl failed:"
                 << query.lastError().text();
         db.rollback();
-        return false;
+        return 0;
     }
 
-    return commitTransaction(db, "queueDmControl");
+    // Read before the commit ends the transaction's hold on the connection.
+    const quint64 rowId = query.lastInsertId().toULongLong();
+
+    return commitTransaction(db, "queueDmControl") ? rowId : 0;
 }
 
 QVector<UserDatabase::DmControlMessage>
-UserDatabase::drainDmControlMailbox(uint64_t toUserId) {
+UserDatabase::dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes) {
     QVector<DmControlMessage> result;
 
     auto guard = acquire();
-    QSqlDatabase &db = guard.db();
+    QSqlQuery query(guard.db());
 
-    if (!beginTransaction(db, "drainDmControlMailbox"))
-        return result;
-
-    // Fixed boundary, so anything arriving mid-drain is left for the next one
-    // rather than deleted unread.
-    QSqlQuery boundaryQuery(db);
-
-    boundaryQuery.prepare(R"SQL(
-        SELECT COALESCE(MAX(id), 0)
-        FROM dm_control_mailbox
-        WHERE to_user_id = :to_user_id
-    )SQL");
-
-    boundaryQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-
-    if (!boundaryQuery.exec() ||
-        !boundaryQuery.next()) {
-        db.rollback();
-        return result;
-    }
-
-    const quint64 maxId =
-            boundaryQuery.value(0).toULongLong();
-
-    if (maxId == 0) {
-        db.rollback();
-        return result;
-    }
-
-    // Only the rows inside the boundary. The (to_user_id, id) index covers
-    // both the filter and the ordering.
-    QSqlQuery selectQuery(db);
-
-    selectQuery.prepare(R"SQL(
+    // The (to_user_id, id) index covers the filter and the ordering. The
+    // limit is a clamped number written into the statement, as elsewhere here.
+    query.prepare(QStringLiteral(R"SQL(
         SELECT id, from_user_id, kind, payload
         FROM dm_control_mailbox
         WHERE to_user_id = :to_user_id
-          AND id <= :max_id
+          AND id > :after
         ORDER BY id ASC
-    )SQL");
+        LIMIT %1
+    )SQL").arg(std::clamp(maxRows, 1, 1000)));
 
-    selectQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    selectQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
+    query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
 
-    if (!selectQuery.exec()) {
-        qWarning()
-                << "drainDmControlMailbox select failed:"
-                << selectQuery.lastError().text();
-
-        db.rollback();
+    if (!query.exec()) {
+        qWarning() << "dmControlPage failed:" << query.lastError().text();
         return result;
     }
 
-    while (selectQuery.next()) {
+    qint64 bytes = 0;
+    while (query.next()) {
+        const QString payload = query.value("payload").toString();
+
+        // Always one row, so a row bigger than the page still goes out.
+        if (!result.isEmpty() && bytes + payload.size() > maxBytes) break;
+        bytes += payload.size();
+
         DmControlMessage message;
-
-        message.fromUserId =
-                selectQuery.value("from_user_id").toULongLong();
-
-        message.kind =
-                selectQuery.value("kind").toString();
-
-        message.payload =
-                QJsonDocument::fromJson(
-                    selectQuery.value("payload")
-                    .toString()
-                    .toUtf8()
-                ).object();
+        message.id = query.value("id").toULongLong();
+        message.fromUserId = query.value("from_user_id").toULongLong();
+        message.kind = query.value("kind").toString();
+        message.payload = QJsonDocument::fromJson(payload.toUtf8()).object();
 
         result.push_back(std::move(message));
     }
 
-    // Recipient plus boundary identifies the drain, so no IN(...) list.
-    QSqlQuery deleteQuery(db);
-
-    deleteQuery.prepare(R"SQL(
-        DELETE FROM dm_control_mailbox
-        WHERE to_user_id = :to_user_id
-          AND id <= :max_id
-    )SQL");
-
-    deleteQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    deleteQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
-
-    if (!deleteQuery.exec()) {
-        qWarning()
-                << "drainDmControlMailbox delete failed:"
-                << deleteQuery.lastError().text();
-
-        db.rollback();
-        result.clear();
-        return result;
-    }
-
-    if (!commitTransaction(db, "drainDmControlMailbox")) {
-        result.clear();
-        return result;
-    }
-
     return result;
+}
+
+bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, quint64 messagesUpTo, quint64 controlsUpTo) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+
+    // Only this account's own rows, whatever number it names.
+    const auto remove = [&](const char *sql, quint64 upTo) {
+        if (upTo == 0) return true;
+
+        QSqlQuery query(db);
+        query.prepare(sql);
+        query.bindValue(":to_user_id", QVariant::fromValue<quint64>(userId));
+        query.bindValue(":up_to", QVariant::fromValue<quint64>(upTo));
+        if (query.exec()) return true;
+
+        qWarning() << "acknowledgeDmMailbox failed:" << query.lastError().text();
+        return false;
+    };
+
+    const bool messagesDone = remove("DELETE FROM dm_message_mailbox WHERE to_user_id = :to_user_id AND id <= :up_to",
+                                     messagesUpTo);
+    const bool controlsDone = remove("DELETE FROM dm_control_mailbox WHERE to_user_id = :to_user_id AND id <= :up_to",
+                                     controlsUpTo);
+    return messagesDone && controlsDone;
 }
 
 // ---------------------------------------------------------------------------
@@ -2540,7 +2866,7 @@ namespace {
     }
 } // namespace
 
-QString UserDatabase::startResumeChain(uint64_t userId, QString& chain) {
+QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool viaCode) {
     chain.clear();
     if (!resumesEnabled() || userId == 0) return {};
 
@@ -2594,10 +2920,11 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain) {
 
         QSqlQuery insert(db);
         insert.prepare(R"SQL(
-            INSERT INTO resume_chains (chain_id, user_id, current_hash, created_at, used_at)
-            VALUES (:chain, :user_id, :digest, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+            INSERT INTO resume_chains (chain_id, user_id, current_hash, created_at, used_at, via_code)
+            VALUES (:chain, :user_id, :digest, UTC_TIMESTAMP(), UTC_TIMESTAMP(), :via_code)
         )SQL");
         insert.bindValue(":chain", chainId);
+        insert.bindValue(":via_code", viaCode ? 1 : 0);
         insert.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
         insert.bindValue(":digest", QString::fromLatin1(resumeDigest(secret)));
 
@@ -2636,7 +2963,8 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     query.prepare(R"SQL(
         SELECT user_id, current_hash, next_hash,
                used_at > UTC_TIMESTAMP() - INTERVAL :idle DAY
-                   AND created_at > UTC_TIMESTAMP() - INTERVAL :lifetime DAY
+                   AND created_at > UTC_TIMESTAMP() - INTERVAL :lifetime DAY,
+               via_code
         FROM resume_chains
         WHERE chain_id = :chain
         FOR UPDATE
@@ -2660,6 +2988,7 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     const QByteArray current = query.value(1).toString().toLatin1();
     const QByteArray next    = query.value(2).toString().toLatin1();
     const bool live          = query.value(3).toInt() == 1;
+    const bool viaCode       = query.value(4).toInt() == 1;
     query.finish();
 
     const bool isNext    = !next.isEmpty() && sameDigest(next, presented);
@@ -2723,6 +3052,7 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     result.userId    = userId;
     result.chain     = chain;
     result.nextToken = chain + QString::fromLatin1(fresh.toHex());
+    result.viaCode   = viaCode;
     synapsys::auth::detail::wipe(fresh);
     return result;
 }
@@ -2796,7 +3126,8 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     quint32 previousChainLength,
     quint32 messageNumber,
     int maxTotal,
-    int maxPerSender)
+    int maxPerSender,
+    quint64 *rowId)
 {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
@@ -2876,141 +3207,55 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
         return MailboxResult::Failed;
     }
 
-    return commitTransaction(db, "queueDmMessageMailbox") ? MailboxResult::Queued : MailboxResult::Failed;
+    const quint64 id = query.lastInsertId().toULongLong();
+    if (!commitTransaction(db, "queueDmMessageMailbox")) return MailboxResult::Failed;
+
+    if (rowId) *rowId = id;
+    return MailboxResult::Queued;
 }
 
 QVector<UserDatabase::MailboxedDmMessage>
-UserDatabase::drainDmMessageMailbox(uint64_t toUserId) {
+UserDatabase::dmMessagePage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes) {
     QVector<MailboxedDmMessage> result;
 
     auto guard = acquire();
-    QSqlDatabase &db = guard.db();
+    QSqlQuery query(guard.db());
 
-    if (!beginTransaction(db, "drainDmMessageMailbox"))
-        return result;
-
-    // Fixed boundary, so anything arriving mid-drain is left for the next one.
-    QSqlQuery boundaryQuery(db);
-
-    boundaryQuery.prepare(R"SQL(
-        SELECT COALESCE(MAX(id), 0)
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT id, from_user_id, ciphertext, nonce, timestamp, ratchet_pub, prev_chain_len, msg_num
         FROM dm_message_mailbox
         WHERE to_user_id = :to_user_id
-    )SQL");
-
-    boundaryQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-
-    if (!boundaryQuery.exec() ||
-        !boundaryQuery.next()) {
-        db.rollback();
-        return result;
-    }
-
-    const quint64 maxId =
-            boundaryQuery.value(0).toULongLong();
-
-    if (maxId == 0) {
-        db.rollback();
-        return result;
-    }
-
-    QSqlQuery selectQuery(db);
-
-    selectQuery.prepare(R"SQL(
-        SELECT
-            id,
-            from_user_id,
-            ciphertext,
-            nonce,
-            timestamp,
-            ratchet_pub,
-            prev_chain_len,
-            msg_num
-        FROM dm_message_mailbox
-        WHERE to_user_id = :to_user_id
-          AND id <= :max_id
+          AND id > :after
         ORDER BY id ASC
-    )SQL");
+        LIMIT %1
+    )SQL").arg(std::clamp(maxRows, 1, 1000)));
 
-    selectQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    selectQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
+    query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
 
-    if (!selectQuery.exec()) {
-        qWarning()
-                << "drainDmMessageMailbox select failed:"
-                << selectQuery.lastError().text();
-
-        db.rollback();
+    if (!query.exec()) {
+        qWarning() << "dmMessagePage failed:" << query.lastError().text();
         return result;
     }
 
-    while (selectQuery.next()) {
+    qint64 bytes = 0;
+    while (query.next()) {
         MailboxedDmMessage message;
+        message.ciphertext = query.value("ciphertext").toString();
 
-        message.fromUserId =
-                selectQuery.value("from_user_id").toULongLong();
+        // Always one row, so a row bigger than the page still goes out.
+        if (!result.isEmpty() && bytes + message.ciphertext.size() > maxBytes) break;
+        bytes += message.ciphertext.size();
 
-        message.ciphertext =
-                selectQuery.value("ciphertext").toString();
-
-        message.nonce =
-                selectQuery.value("nonce").toString();
-
-        message.timestampMs =
-                selectQuery.value("timestamp").toLongLong();
-
-        message.ratchetKey =
-                selectQuery.value("ratchet_pub").toString();
-
-        message.previousChainLength =
-                selectQuery.value("prev_chain_len").toUInt();
-
-        message.messageNumber =
-                selectQuery.value("msg_num").toUInt();
+        message.id = query.value("id").toULongLong();
+        message.fromUserId = query.value("from_user_id").toULongLong();
+        message.nonce = query.value("nonce").toString();
+        message.timestampMs = query.value("timestamp").toLongLong();
+        message.ratchetKey = query.value("ratchet_pub").toString();
+        message.previousChainLength = query.value("prev_chain_len").toUInt();
+        message.messageNumber = query.value("msg_num").toUInt();
 
         result.push_back(std::move(message));
-    }
-
-    // Deletes exactly the rows this drain returned.
-    QSqlQuery deleteQuery(db);
-
-    deleteQuery.prepare(R"SQL(
-        DELETE FROM dm_message_mailbox
-        WHERE to_user_id = :to_user_id
-          AND id <= :max_id
-    )SQL");
-
-    deleteQuery.bindValue(
-        ":to_user_id",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    deleteQuery.bindValue(
-        ":max_id",
-        QVariant::fromValue<quint64>(maxId)
-    );
-
-    if (!deleteQuery.exec()) {
-        qWarning()
-                << "drainDmMessageMailbox delete failed:"
-                << deleteQuery.lastError().text();
-
-        db.rollback();
-        result.clear();
-        return result;
-    }
-
-    if (!commitTransaction(db, "drainDmMessageMailbox")) {
-        result.clear();
-        return result;
     }
 
     return result;

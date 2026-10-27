@@ -40,6 +40,7 @@ namespace synapsys::model {
         bool away = false;  ///< Whether this session says its device has been left alone; see Presence.h.
         QString resumeChain; ///< The chain of resume tokens this session logged in on, or empty; see UserDatabase::resume().
         uint64_t viewing = 0; ///< The channel this session shows, as it last said (MAGIC_VIEWING); 0 for none. Typing there reaches it.
+        bool viaCode = false; ///< Signed in with the account's Apoptosis Code, or resumed a chain that was; see AuthHandler::apoptosisJson().
 
         /**
          * @brief Constructs a Client object.
@@ -109,12 +110,53 @@ namespace synapsys::model {
      */
     struct ServerState {
         std::vector<Client> clients;                                                ///< List of currently connected clients.
+
+        /**
+         * @brief The account each logged-in socket belongs to: the answer to "is this connection signed in" without a scan of every session.
+         *
+         * Kept with @ref clients, under the same mutex, by addClient() and
+         * eraseClientsIf(): nothing else adds or removes a client.
+         */
+        std::unordered_map<SocketType, uint64_t> userOnSocket;
         std::vector<SocketType> sockets;                                            ///< List of active socket descriptors.
         std::unordered_map<SocketType, std::shared_ptr<ClientChannel>> channels;    ///< Descriptor and session crypto per connected socket.
         std::unordered_map<std::string, int> connectionsPerAddress;                 ///< Open connections by peer address, for the per-address cap.
         std::mutex mutex;                                                           ///< Mutex to protect concurrent access to server state.
         std::atomic<bool> shuttingDown{false};                                    ///< Indicates if the serer is shutting down.
 
+        /**
+         * @brief Adds a signed-in client. Call with @ref mutex held.
+         * @param c The client; its user's id is what the socket is signed in as.
+         */
+        void addClient(const Client& c) {
+            clients.push_back(c);
+            userOnSocket[c.socket] = static_cast<uint64_t>(c.user.userId());
+        }
+
+        /**
+         * @brief Removes every client @p ends picks out. Call with @ref mutex held.
+         * @param ends Takes a Client, returns true to remove it.
+         * @return How many were removed.
+         */
+        template <typename Pred>
+        size_t eraseClientsIf(Pred ends) {
+            size_t removed = 0;
+            for (auto it = clients.begin(); it != clients.end();) {
+                if (!ends(*it)) {
+                    ++it;
+                    continue;
+                }
+
+                userOnSocket.erase(it->socket);
+                it = clients.erase(it);
+                ++removed;
+            }
+            return removed;
+        }
+
         bool hardDelete = false;                                                    ///< If true, messages are being hard-deleted.
+
+        std::atomic<bool> pendingStorageErase{false};
+        std::atomic<bool> pendingStorageEraseAnnounce{false};
     };
 }
