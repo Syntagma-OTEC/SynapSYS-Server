@@ -123,7 +123,32 @@ namespace synapsys::model {
     }
 
     /**
+     * @return The call permissions that mean something in a channel of kind @p t.
+     *
+     * A voice channel is sound only, with rooms: screens and cameras belong
+     * to streaming channels, which have no rooms and so none of the ways of
+     * talking across them. Other kinds hold no calls.
+     */
+    inline quint64 callPermissionsIn(ChannelType t) {
+        switch (t) {
+            case ChannelType::Voice:
+                return kCallPermissions & ~(ShareScreen | Camera);
+            case ChannelType::Streaming:
+                return Connect | Speak | UseVoiceActivity | MoveMembers | MuteMembers | DeafenMembers | ShareScreen | Camera;
+            default:
+                return 0;
+        }
+    }
+
+    /** @return Whether a channel of kind @p t holds calls. */
+    inline bool holdsCalls(ChannelType t) {
+        return t == ChannelType::Voice || t == ChannelType::Streaming;
+    }
+
+    /**
      * @brief What @p held comes to in a channel of kind @p t.
+     *
+     * A call permission counts only in the kinds callPermissionsIn() gives it to.
      *
      * A channel without messages lets nobody send, attach, ping, pin or
      * move messages there, whatever roles say, administrators included.
@@ -138,6 +163,7 @@ namespace synapsys::model {
      * one is free, are what it is there.
      */
     inline quint64 permissionsIn(ChannelType t, quint64 held) {
+        held &= ~(kCallPermissions & ~callPermissionsIn(t));
         if (holdsMessages(t)) return held;
 
         quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;

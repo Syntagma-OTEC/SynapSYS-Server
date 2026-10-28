@@ -446,6 +446,38 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                29,
+                "calls",
+                {
+                    // @everyone gains what Role.h's kEveryoneDefault now
+                    // starts with: Connect, Speak and Use voice activity
+                    // (bits 35 to 37). OR-ing them in is safe to repeat.
+                    R"SQL(
+                        UPDATE roles
+                        SET permissions = permissions | 240518168576
+                        WHERE role_id = 1
+                    )SQL",
+                    // Who is muted or deafened in every call by a moderator,
+                    // and by whom. Goes with the account; a row with neither
+                    // is removed rather than kept.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS call_moderation (
+                            user_id     BIGINT UNSIGNED NOT NULL,
+                            muted       TINYINT(1)      NOT NULL DEFAULT 0,
+                            deafened    TINYINT(1)      NOT NULL DEFAULT 0,
+                            set_by      BIGINT UNSIGNED NOT NULL,
+                            set_ms      BIGINT          NOT NULL,
+                            PRIMARY KEY (user_id),
+                            CONSTRAINT fk_call_moderation_user
+                                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

@@ -61,3 +61,5 @@ synapsys_add_test(tst_outboundqueue ${CMAKE_SOURCE_DIR}/src/network/OutboundQueu
 synapsys_add_test(tst_reflex ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexMatcher.cpp ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexValues.cpp)
 synapsys_add_test(tst_reflexcontrol ${CMAKE_SOURCE_DIR}/src/services/ContentCipher.cpp)
 synapsys_add_test(tst_reflexfuzz ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexMatcher.cpp)
+synapsys_add_test(tst_callregistry ${CMAKE_SOURCE_DIR}/src/services/CallRegistry.cpp ${CMAKE_SOURCE_DIR}/src/services/LiveKit.cpp)
+target_link_libraries(tst_callregistry PRIVATE Qt6::Network)

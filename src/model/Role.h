@@ -96,6 +96,21 @@ namespace synapsys::model {
         ManagePages         = 1ull << 32,  ///< Delete other people's pages.
         CreateMedia         = 1ull << 33,  ///< Upload pictures and videos, and add links, to a media channel.
         ManageMedia         = 1ull << 34,  ///< Delete other people's media.
+
+        // Voice and streaming channels (Phase 14). Each means something only in
+        // the kinds of call channel callPermissionsIn() gives it to.
+        Connect             = 1ull << 35,  ///< Join a call: listen, and watch streams.
+        Speak               = 1ull << 36,  ///< Send one's voice in a call.
+        UseVoiceActivity    = 1ull << 37,  ///< Talk without holding a key; without it, push to talk only.
+        Whisper             = 1ull << 38,  ///< Talk to one person or one room of the same voice channel.
+        Broadcast           = 1ull << 39,  ///< Talk to every room of a voice channel at once.
+        PrioritySpeaker     = 1ull << 40,  ///< Turn the rest of one's room down while talking.
+        CreateRooms         = 1ull << 41,  ///< Add temporary rooms to a voice channel.
+        MoveMembers         = 1ull << 42,  ///< Move people between rooms, and take them out of a call.
+        MuteMembers         = 1ull << 43,  ///< Mute someone for everyone; also stops their stream.
+        DeafenMembers       = 1ull << 44,  ///< Stop someone hearing anything in calls.
+        ShareScreen         = 1ull << 45,  ///< Show a screen or a window in a streaming channel.
+        Camera              = 1ull << 46,  ///< Show one's camera in a streaming channel.
     };
 
     /** @brief The content pairs: everything a channel holds besides messages. */
@@ -103,25 +118,33 @@ namespace synapsys::model {
         CreateEvents | ManageEvents | CreateAnnouncements | ManageAnnouncements | CreateForumPosts | ManageForumPosts
         | CreateListItems | ManageListItems | CreatePages | ManagePages | CreateMedia | ManageMedia;
 
+    /** @brief What a voice or streaming channel's calls take. */
+    inline constexpr quint64 kCallPermissions =
+        Connect | Speak | UseVoiceActivity | Whisper | Broadcast | PrioritySpeaker | CreateRooms | MoveMembers
+        | MuteMembers | DeafenMembers | ShareScreen | Camera;
+
     /** @brief Every permission there is. */
     inline constexpr quint64 kAllPermissions =
         Administrator | ManageRoles | ManageChannels | ManagePermissions | CreateInvites
         | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions | TimeoutMembers
         | ManageReflexes
         | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages
-        | kContentPermissions;
+        | kContentPermissions | kCallPermissions;
 
     /** @brief The permissions an overwrite may allow or deny. */
     inline constexpr quint64 kChannelPermissions =
-        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages | kContentPermissions;
+        ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages | kContentPermissions
+        | kCallPermissions;
 
     /**
-     * @brief What the @everyone role starts out with: reading and writing messages.
+     * @brief What the @everyone role starts out with: reading and writing messages, and talking in calls.
      *
      * No content: what each kind of channel holds besides messages is for the
-     * roles the server's administration gives it to.
+     * roles the server's administration gives it to. Calls likewise keep
+     * screens, cameras and the louder ways of talking for roles.
      */
-    inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles;
+    inline constexpr quint64 kEveryoneDefault = ViewChannel | SendMessages | AttachFiles | Connect | Speak
+                                              | UseVoiceActivity;
 
     /**
      * @brief Permissions the @everyone role may never be given.
@@ -681,7 +704,9 @@ namespace synapsys::model {
                  ManageReflexes,
                  ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages,
                  CreateAnnouncements, ManageAnnouncements, CreateForumPosts, ManageForumPosts, CreateListItems,
-                 ManageListItems, CreatePages, ManagePages, CreateMedia, ManageMedia, CreateEvents, ManageEvents };
+                 ManageListItems, CreatePages, ManagePages, CreateMedia, ManageMedia, CreateEvents, ManageEvents,
+                 Connect, Speak, UseVoiceActivity, Whisper, Broadcast, PrioritySpeaker, CreateRooms, MoveMembers,
+                 MuteMembers, DeafenMembers, ShareScreen, Camera };
     }
 
     /**
@@ -722,6 +747,18 @@ namespace synapsys::model {
             case ManagePages:         return "manage_pages";
             case CreateMedia:         return "create_media";
             case ManageMedia:         return "manage_media";
+            case Connect:             return "connect";
+            case Speak:               return "speak";
+            case UseVoiceActivity:    return "use_voice_activity";
+            case Whisper:             return "whisper";
+            case Broadcast:           return "broadcast";
+            case PrioritySpeaker:     return "priority_speaker";
+            case CreateRooms:         return "create_rooms";
+            case MoveMembers:         return "move_members";
+            case MuteMembers:         return "mute_members";
+            case DeafenMembers:       return "deafen_members";
+            case ShareScreen:         return "share_screen";
+            case Camera:              return "camera";
         }
         return "unknown";
     }

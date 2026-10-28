@@ -1,0 +1,36 @@
+#pragma once
+
+#include "../../model/ServerContext.h"
+
+#include <string>
+
+using synapsys::model::ServerContext;
+using synapsys::model::Client;
+
+namespace synapsys::controller {
+
+    /**
+     * @class CallHandler
+     * @brief Calls in voice and streaming channels: tickets, joining, leaving, muting, moderating, listing.
+     *
+     * Per connection and stateless; what calls share is CallService's. Each
+     * request that reaches LiveKit blocks its worker for up to
+     * LiveKit::kTimeoutMs, as a database request may. See "Calls (0x19)" in
+     * SecureProtocol.h for the requests and answers.
+     */
+    class CallHandler {
+    public:
+        explicit CallHandler(ServerContext& context);
+
+        void handleTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleJoined(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleLeave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleSelf(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleModerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+    private:
+        ServerContext& ctx;
+    };
+
+}

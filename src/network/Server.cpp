@@ -11,6 +11,7 @@
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
 #include "src/controller/reflexes/ReflexEngine.h"
+#include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"
 #include "src/services/ContentCipher.h"
 #include "src/services/FieldCipher.h"
@@ -336,6 +337,20 @@ int Server::run(QCoreApplication& app) {
     reflexes_->load();
     serverContext_->reflexes = reflexes_.get();
 
+    // Calls: LiveKit beside this server, if the .env names one.
+    try {
+        calls_ = std::make_unique<synapsys::controller::CallService>(*serverContext_, userDatabase_);
+    } catch (const std::exception& e) {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return -1;
+    }
+    serverContext_->calls = calls_.get();
+    if (calls_->liveKit().enabled())
+        std::cout << "[INFO] Calls are on (LiveKit at " << calls_->liveKit().clientUrl().toStdString() << ").\n";
+    else
+        std::cout << "[INFO] Calls are off: " << calls_->liveKit().whyOff().toStdString() << ".\n";
+    calls_->start();
+
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
 
@@ -416,6 +431,7 @@ int Server::run(QCoreApplication& app) {
     workers_.waitForDone();
     // Nothing reports events any more; runs under way finish before what they use goes.
     if (reflexes_) reflexes_->stop();
+    if (calls_) calls_->stop();
     // Its jobs reach the message controller and the roster; nothing schedules any more.
     if (scheduler_) scheduler_->stop();
     // The retention sweep it handed off reaches the databases: done before they go.

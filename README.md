@@ -127,6 +127,10 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
 | `KLIPY_LOCALE` | empty | Regional results, e.g. `de_DE`; empty for KLIPY's default |
 | `KLIPY_API_BASE` | `https://api.klipy.com/api/v1` | Where the KLIPY API is. Only for a stand-in during testing; anything not `https://` is refused unless it is on the loopback |
+| `LIVEKIT_URL` | empty | Where clients reach LiveKit for calls, `ws://` or `wss://` with a host and port (e.g. `ws://203.0.113.7:7880`); empty turns voice and streaming off |
+| `LIVEKIT_API_URL` | `LIVEKIT_URL` over `http`/`https` | Where this server reaches LiveKit's server API. Plain `http://` only on this machine or the local network, e.g. `http://127.0.0.1:7880` when LiveKit runs here |
+| `LIVEKIT_API_KEY` | empty | The key from LiveKit's `keys:` setting |
+| `LIVEKIT_API_SECRET` | empty | Its secret, at least 32 characters; never shared with clients |
 | `LOG_FILE` | empty | Also log to this file; empty keeps logging to the console only |
 | `LOG_MAX_MB` | `16` | Size at which the log file is rotated |
 | `LOG_KEEP` | `5` | Rotated files kept, as `<LOG_FILE>.1` onwards |

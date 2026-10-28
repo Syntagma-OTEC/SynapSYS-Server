@@ -36,6 +36,8 @@
 //   0x09 attachments      0x0A GIF search        0x0B roles and invites
 //   0x0C server settings  0x0D server emoji and stickers
 //   0x0E threads          0x0F polls and forms     0x10 rules and announcements
+//   0x11 forums  0x12 docs  0x13 lists  0x14 media  0x15 calendars  0x16 scheduling
+//   0x17 server templates  0x18 reflexes  0x19 calls
 // ============================================================================
 
 // --- Connection (0x00) --------------------------------------------------------
@@ -485,6 +487,33 @@
 #define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|link, before?}
 #define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more} or {channelId, error}
 
+// --- Calls (0x19) -------------------------------------------------------------
+// Protocol 25: voice and streaming channels' calls. Sound and pictures go
+// through LiveKit beside this server, never through it: the server only says
+// who may join and send, in a short-lived ticket LiveKit checks, and hands out
+// the key every frame is encrypted with once LiveKit confirms the join.
+// LiveKit knows people as "u<account id>" and calls as "c<channel id>".
+// A member is {id, muted, deafened, serverMuted, serverDeafened}; muted and
+// deafened are their own, the server ones a moderator's, for every call.
+// Errors: VOICE_UNAVAILABLE (no LiveKit, or it did not answer),
+// CHANNEL_NOT_FOUND, FORBIDDEN, TIMED_OUT, CALL_FULL, NO_TICKET (none, used, or
+// too old), NOT_IN_CALL (LiveKit has not seen them join), CANNOT_TARGET_SELF.
+#define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId}
+#define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt} or {channelId, error}
+#define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
+#define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members} or {channelId, error}; key is 32 bytes, base64
+#define MAGIC_CALL_LEAVE                 0x00190003  // client -> server, {}: out of whatever call they are in
+#define MAGIC_CALL_LEAVE_RESPONSE        0x10190003  // server -> client, {status} or {error}
+#define MAGIC_CALL_SELF                  0x00190004  // client -> server, {muted, deafened}: their own, shown to the others
+#define MAGIC_CALL_SELF_RESPONSE         0x10190004  // server -> client, {status} or {error}
+#define MAGIC_CALL_MODERATE              0x00190005  // client -> server, {channelId, userId, action: mute|unmute|deafen|undeafen|disconnect}
+#define MAGIC_CALL_MODERATE_RESPONSE     0x10190005  // server -> client, {status, channelId, userId, action} or {error, channelId, userId, action}
+#define MAGIC_CALL_LIST                  0x00190006  // client -> server, {}
+#define MAGIC_CALL_LIST_RESPONSE         0x10190006  // server -> client, {status, calls: [{channelId, members}]}: the calls of channels they see
+#define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
+#define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
+#define MAGIC_CALL_ENDED                 0x20190003  // server -> whom it took out, {channelId, reason: disconnected|permissions|channel}
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
@@ -592,7 +621,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 24;
+    constexpr quint8 kProtocolVersion = 25;
 
     /**
      * @brief Largest body a frame may declare.

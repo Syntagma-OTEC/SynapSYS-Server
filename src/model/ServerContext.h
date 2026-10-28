@@ -18,7 +18,7 @@
 using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;
 
-namespace synapsys::controller { class PresenceController; class ReflexEngine; }
+namespace synapsys::controller { class PresenceController; class ReflexEngine; class CallService; }
 
 namespace synapsys::model {
     /**
@@ -49,5 +49,6 @@ namespace synapsys::model {
          */
         controller::PresenceController* presence = nullptr;
         controller::ReflexEngine* reflexes = nullptr;   ///< Set once at startup, before any connection; see ReflexEngine.
+        controller::CallService* calls = nullptr;       ///< Set once at startup, before any connection; see CallService.
     };
 }

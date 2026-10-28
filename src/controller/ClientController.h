@@ -45,6 +45,7 @@
 #include "handlers/ForumHandler.h"
 #include "handlers/ListsHandler.h"
 #include "handlers/MediaHandler.h"
+#include "handlers/CallHandler.h"
 #include "handlers/EventsHandler.h"
 #include "handlers/SchedulingHandler.h"
 #include "handlers/TemplateHandler.h"
@@ -361,6 +362,7 @@ private:
     DocsHandler docs_;
     ListsHandler lists_;
     MediaHandler media_;
+    CallHandler calls_;
     EventsHandler events_;
     SchedulingHandler scheduling_;
     TemplateHandler templates_;

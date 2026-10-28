@@ -1,0 +1,168 @@
+#pragma once
+
+#include <QByteArray>
+#include <QHash>
+#include <QString>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+namespace synapsys::services {
+
+    /** @brief A connection's socket, as CallSocket has it. */
+    using CallSocket = int;
+
+    /**
+     * @class CallRegistry
+     * @brief Who is in which call, the tickets on their way there, each call's key, and who a moderator muted.
+     *
+     * A call is a voice or streaming channel's; an account is in at most one.
+     * Membership lives in memory only: after a restart, nobody is in a call,
+     * and LiveKit's rooms empty as their clients find this server gone.
+     * Muting and deafening by a moderator hold for every call; CallService
+     * keeps them in call_moderation and loads them here at startup.
+     *
+     * Each call has a key its members encrypt every frame with. It is made
+     * when the call starts and replaced whenever someone leaves, so whoever
+     * left cannot follow what is said after; the index moves round LiveKit's
+     * key ring, so frames still on their way under the old key are read.
+     *
+     * Thread-safe; every method takes one lock for its whole work.
+     */
+    class CallRegistry {
+    public:
+        /** @brief Most people in one call. */
+        static constexpr int kMaxMembers = 99;
+
+        /** @brief How long after its ticket a join is accepted, in milliseconds: the ticket's minute and a minute more. */
+        static constexpr qint64 kTicketGraceMs = 120 * 1000;
+
+        /** @brief How many key indices LiveKit's key ring holds. */
+        static constexpr int kKeyRingSize = 16;
+
+        /** @brief The length of a call key, in bytes. */
+        static constexpr int kKeyBytes = 32;
+
+        /** @brief One person in a call. */
+        struct Member {
+            uint64_t userId = 0;
+            CallSocket socket = -1;  ///< The connection that joined; its end ends the call for them.
+            bool muted = false;             ///< By themselves.
+            bool deafened = false;          ///< By themselves.
+            quint8 sources = 0;             ///< What LiveKit was last told they may send (LiveKit::Source bits).
+            bool canSubscribe = true;       ///< What LiveKit was last told about hearing the rest.
+        };
+
+        /** @brief A call's key. */
+        struct Key {
+            QByteArray bytes;
+            int index = 0;
+        };
+
+        /** @brief Who is left in a call someone has gone from, and its new key; channelId 0 when they were in none. */
+        struct Departure {
+            uint64_t channelId = 0;
+            Key key;                         ///< Empty when nobody is left.
+            std::vector<uint64_t> remaining;
+        };
+
+        /** @brief What a ticket let its holder send and receive. */
+        struct Grant {
+            quint8 sources = 0;
+            bool canSubscribe = true;
+        };
+
+        /** @brief A moderator's mute and deafen on an account. */
+        struct Moderation {
+            bool muted = false;
+            bool deafened = false;
+        };
+
+        CallRegistry() = default;
+
+        CallRegistry(const CallRegistry&) = delete;
+        CallRegistry& operator=(const CallRegistry&) = delete;
+
+        /** @brief Remembers a ticket @p userId was given for @p channelId, replacing any earlier one. */
+        void issueTicket(uint64_t userId, uint64_t channelId, const Grant& grant, qint64 nowMs);
+
+        /**
+         * @return What @p userId's ticket for @p channelId granted, if they hold one young enough to join
+         *         with; nothing otherwise. The ticket is used up either way.
+         */
+        std::optional<Grant> takeTicket(uint64_t userId, uint64_t channelId, qint64 nowMs);
+
+        /** @return How many are in @p channelId's call. */
+        int size(uint64_t channelId) const;
+
+        /** @return The channel whose call @p userId is in, or 0. */
+        uint64_t callOf(uint64_t userId) const;
+
+        /**
+         * @brief Puts @p member in @p channelId's call, out of any other first.
+         * @param key Set to the call's key.
+         * @param left Set to the call they were in before, if another.
+         * @return false when the call is full and they were not in it already.
+         */
+        bool join(uint64_t channelId, const Member& member, Key& key, Departure& left);
+
+        /**
+         * @brief Takes @p userId out of their call.
+         * @param onlySocket Only if they joined from this connection; -1 for any.
+         */
+        Departure leave(uint64_t userId, CallSocket onlySocket = -1);
+
+        /** @return The channel of their call, or 0 when they are in none. */
+        uint64_t setSelf(uint64_t userId, bool muted, bool deafened);
+
+        /** @brief Records what LiveKit now lets @p userId send and receive. */
+        void setGrants(uint64_t userId, quint8 sources, bool canSubscribe);
+
+        /** @return Everyone in @p channelId's call, oldest first. */
+        std::vector<Member> members(uint64_t channelId) const;
+
+        /** @return @p userId in their call, if they are in one. */
+        std::optional<Member> member(uint64_t userId) const;
+
+        /** @return Every call there is, by channel. */
+        std::vector<std::pair<uint64_t, std::vector<Member>>> calls() const;
+
+        /** @return The current key of @p channelId's call; empty when there is no call. */
+        Key key(uint64_t channelId) const;
+
+        /** @return What moderators have done to @p userId's sound. */
+        Moderation moderation(uint64_t userId) const;
+
+        /** @brief Sets a moderator's mute and deafen on @p userId; neither forgets them. */
+        void setModeration(uint64_t userId, const Moderation& m);
+
+        /** @brief Forgets @p userId's moderation, as the database does with the account. */
+        void forget(uint64_t userId);
+
+    private:
+        struct Ticket {
+            uint64_t channelId = 0;
+            qint64 issuedMs = 0;
+            Grant grant;
+        };
+
+        struct Call {
+            std::vector<Member> members;
+            Key key;
+        };
+
+        /** @return A fresh key at @p index. */
+        static Key freshKey(int index);
+
+        /** @brief leave() under the lock. */
+        Departure leaveLocked(uint64_t userId, CallSocket onlySocket);
+
+        mutable std::mutex mutex_;
+        QHash<uint64_t, Call> calls_;
+        QHash<uint64_t, uint64_t> callOf_;
+        QHash<uint64_t, Ticket> tickets_;
+        mutable std::mutex moderationMutex_;  ///< Guards moderation_ alone, never held with mutex_.
+        QHash<uint64_t, Moderation> moderation_;
+    };
+
+}

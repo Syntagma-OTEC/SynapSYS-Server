@@ -1577,7 +1577,10 @@ bool MessageController::mustAgreeToRules(uint64_t userId) {
 }
 
 quint64 MessageController::gatedByRules(uint64_t userId, quint64 permissions) {
-    constexpr quint64 writes = model::SendMessages | model::AttachFiles | model::MentionEveryone | model::kContentPermissions;
+    // Talking and showing count as writing; listening does not, nor does moderating a call.
+    constexpr quint64 writes = model::SendMessages | model::AttachFiles | model::MentionEveryone | model::kContentPermissions
+                             | (model::kCallPermissions & ~(model::Connect | model::MoveMembers | model::MuteMembers
+                                                            | model::DeafenMembers));
     if (!(permissions & writes) || !mustAgreeToRules(userId)) return permissions;
     return permissions & ~(writes | model::Administrator);
 }

@@ -1,4 +1,5 @@
 #include "HandlerSupport.h"
+#include "../CallService.h"
 #include "../PresenceController.h"
 #include "../reflexes/ReflexEngine.h"
 
@@ -235,6 +236,7 @@ namespace synapsys::controller {
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));
         ctx.services.blocks.forgetUser(userId);
+        if (ctx.calls) ctx.calls->registry().forget(userId);
 
         // Nor any time-out, lock or invite pause they set as a moderator.
         if (options.removeMetadata) {

@@ -1,0 +1,238 @@
+#include "LiveKit.h"
+#include "../utils/dotenv.h"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QEventLoop>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMessageAuthenticationCode>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QTimer>
+
+using synapsys::services::LiveKit;
+
+namespace {
+    QByteArray base64Url(const QByteArray& bytes) {
+        return bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    }
+
+    /** @return Whether @p url is a bare address of one of @p schemes: a host, maybe a port, nothing else. */
+    bool isBareAddress(const QUrl& url, const QStringList& schemes) {
+        return url.isValid() && schemes.contains(url.scheme()) && !url.host().isEmpty() && url.userInfo().isEmpty()
+            && !url.hasQuery() && !url.hasFragment() && (url.path().isEmpty() || url.path() == QLatin1String("/"));
+    }
+
+    /**
+     * @return Whether @p url is close enough for plain http: this machine or the local network.
+     *
+     * Every server API call carries an admin token; across the internet it
+     * must go over https, or anyone on the way could reuse it for a minute.
+     */
+    bool isNearby(const QUrl& url) {
+        if (url.host() == QLatin1String("localhost")) return true;
+        const QHostAddress address(url.host());
+        return !address.isNull() && (address.isLoopback() || address.isPrivateUse() || address.isLinkLocal());
+    }
+
+    /** @return The sources a ticket lists, as LiveKit's grant spells them. */
+    QJsonArray grantSources(quint8 sources) {
+        QJsonArray out;
+        if (sources & LiveKit::Microphone) out.append(QStringLiteral("microphone"));
+        if (sources & LiveKit::ScreenShare) {
+            out.append(QStringLiteral("screen_share"));
+            out.append(QStringLiteral("screen_share_audio"));
+        }
+        if (sources & LiveKit::CameraVideo) out.append(QStringLiteral("camera"));
+        return out;
+    }
+
+    /** @return The same, as the server API's track source enum spells them. */
+    QJsonArray apiSources(quint8 sources) {
+        QJsonArray out;
+        if (sources & LiveKit::Microphone) out.append(QStringLiteral("MICROPHONE"));
+        if (sources & LiveKit::ScreenShare) {
+            out.append(QStringLiteral("SCREEN_SHARE"));
+            out.append(QStringLiteral("SCREEN_SHARE_AUDIO"));
+        }
+        if (sources & LiveKit::CameraVideo) out.append(QStringLiteral("CAMERA"));
+        return out;
+    }
+}
+
+LiveKit::LiveKit() {
+    dotenv::config.load();
+    const auto setting = [](const char* key) {
+        return QString::fromStdString(dotenv::config.get<std::string>(key, "")).trimmed();
+    };
+    configure(setting("LIVEKIT_URL"), setting("LIVEKIT_API_URL"), setting("LIVEKIT_API_KEY"),
+              setting("LIVEKIT_API_SECRET"));
+}
+
+LiveKit::LiveKit(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret) {
+    configure(clientUrl, apiUrl, apiKey, apiSecret);
+}
+
+void LiveKit::configure(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret) {
+    if (clientUrl.isEmpty() && apiKey.isEmpty() && apiSecret.isEmpty()) {
+        whyOff_ = QStringLiteral("no LIVEKIT_URL in the .env");
+        return;
+    }
+
+    clientUrl_ = QUrl(clientUrl, QUrl::StrictMode);
+    if (!isBareAddress(clientUrl_, { QStringLiteral("ws"), QStringLiteral("wss") })) {
+        whyOff_ = QStringLiteral("LIVEKIT_URL must be ws:// or wss:// with a host and nothing after it");
+        return;
+    }
+
+    // The server API sits at the same place over HTTP unless the operator says otherwise.
+    if (apiUrl.isEmpty()) {
+        apiUrl_ = clientUrl_;
+        apiUrl_.setScheme(clientUrl_.scheme() == QLatin1String("wss") ? QStringLiteral("https") : QStringLiteral("http"));
+    } else {
+        apiUrl_ = QUrl(apiUrl, QUrl::StrictMode);
+    }
+    if (!isBareAddress(apiUrl_, { QStringLiteral("http"), QStringLiteral("https") })) {
+        whyOff_ = QStringLiteral("LIVEKIT_API_URL must be http:// or https:// with a host and nothing after it");
+        return;
+    }
+    if (apiUrl_.scheme() == QLatin1String("http") && !isNearby(apiUrl_)) {
+        whyOff_ = QStringLiteral("LiveKit's server API needs https:// unless it is on this machine or the local network; "
+                                 "set LIVEKIT_API_URL, e.g. http://127.0.0.1:7880 when LiveKit runs here");
+        return;
+    }
+
+    static const QRegularExpression keyShape(QStringLiteral("^[A-Za-z0-9_-]{1,128}$"));
+    if (!keyShape.match(apiKey).hasMatch()) {
+        whyOff_ = QStringLiteral("LIVEKIT_API_KEY is missing or not letters, digits, _ and -");
+        return;
+    }
+
+    static const QRegularExpression secretShape(QStringLiteral("^[\\x21-\\x7e]{32,256}$"));
+    if (!secretShape.match(apiSecret).hasMatch()) {
+        whyOff_ = QStringLiteral("LIVEKIT_API_SECRET must be 32 to 256 visible characters");
+        return;
+    }
+
+    apiKey_ = apiKey;
+    apiSecret_ = apiSecret.toLatin1();
+    enabled_ = true;
+}
+
+QString LiveKit::sign(const QJsonObject& claims, const QByteArray& secret) {
+    const QByteArray header = base64Url(R"({"alg":"HS256","typ":"JWT"})");
+    const QByteArray payload = base64Url(QJsonDocument(claims).toJson(QJsonDocument::Compact));
+    const QByteArray signedPart = header + '.' + payload;
+    const QByteArray mac = QMessageAuthenticationCode::hash(signedPart, secret, QCryptographicHash::Sha256);
+    return QString::fromLatin1(signedPart + '.' + base64Url(mac));
+}
+
+QString LiveKit::joinToken(const QString& room, const QString& identity, quint8 sources, bool canSubscribe,
+                           qint64 nowSeconds) const {
+    if (!enabled_) return {};
+
+    // canPublish with no sources listed would allow every source: a listener says false.
+    const QJsonObject video{
+        { "roomJoin", true },
+        { "room", room },
+        { "canPublish", sources != 0 },
+        { "canPublishSources", grantSources(sources) },
+        { "canSubscribe", canSubscribe },
+        { "canPublishData", false },
+        { "canUpdateOwnMetadata", false },
+    };
+
+    quint64 nonce[2];
+    QRandomGenerator::system()->fillRange(nonce);
+    return sign({
+        { "iss", apiKey_ },
+        { "sub", identity },
+        { "exp", nowSeconds + kTicketSeconds },
+        { "jti", QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(nonce), sizeof nonce).toHex()) },
+        { "video", video },
+    }, apiSecret_);
+}
+
+QByteArray LiveKit::call(const QString& method, const QString& room, const QJsonObject& body, int* status) const {
+    *status = 0;
+    if (!enabled_) return {};
+
+    // Each call carries a short admin token for its one room.
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const QString token = sign({
+        { "iss", apiKey_ },
+        { "exp", now + 60 },
+        { "video", QJsonObject{ { "roomAdmin", true }, { "room", room } } },
+    }, apiSecret_);
+
+    QUrl url = apiUrl_;
+    url.setPath(QStringLiteral("/twirp/livekit.RoomService/") + method);
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SynapSYS-Server"));
+    request.setRawHeader("Authorization", "Bearer " + token.toLatin1());
+
+    // No redirects: the server API answers where it was configured, or not at all.
+    QNetworkAccessManager nam;
+    nam.setRedirectPolicy(QNetworkRequest::ManualRedirectPolicy);
+    nam.setTransferTimeout(kTimeoutMs);
+    QEventLoop loop;
+    QNetworkReply* reply = nam.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+
+    bool tooLarge = false;
+    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&tooLarge, reply](qint64 got, qint64 total) {
+        if (got > kMaxAnswerBytes || total > kMaxAnswerBytes) {
+            tooLarge = true;
+            reply->abort();
+        }
+    });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+
+    // Past the transfer timeout already; only here so nothing can hang the worker.
+    QTimer::singleShot(kTimeoutMs * 2, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    QByteArray answer;
+    if (reply->isFinished() && !tooLarge) {
+        *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        answer = reply->read(kMaxAnswerBytes);
+    } else {
+        reply->abort();
+    }
+    reply->deleteLater();
+    return answer;
+}
+
+LiveKit::Presence LiveKit::presence(const QString& room, const QString& identity) const {
+    int status = 0;
+    call(QStringLiteral("GetParticipant"), room, { { "room", room }, { "identity", identity } }, &status);
+    if (status == 200) return Presence::Present;
+    if (status == 404) return Presence::Absent;
+    return Presence::Unreachable;
+}
+
+bool LiveKit::remove(const QString& room, const QString& identity) const {
+    int status = 0;
+    call(QStringLiteral("RemoveParticipant"), room, { { "room", room }, { "identity", identity } }, &status);
+    return status == 200 || status == 404;
+}
+
+bool LiveKit::setPermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const {
+    const QJsonObject permission{
+        { "canSubscribe", canSubscribe },
+        { "canPublish", sources != 0 },
+        { "canPublishSources", apiSources(sources) },
+        { "canPublishData", false },
+        { "canUpdateMetadata", false },
+    };
+
+    int status = 0;
+    call(QStringLiteral("UpdateParticipant"), room,
+         { { "room", room }, { "identity", identity }, { "permission", permission } }, &status);
+    return status == 200 || status == 404;
+}

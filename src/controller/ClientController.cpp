@@ -1,4 +1,5 @@
 #include "ClientController.h"
+#include "CallService.h"
 #include "../network/SecureProtocol.h"
 
 #include "../utils/AuthUtils.h"
@@ -80,6 +81,7 @@ ClientController::ClientController(
     docs_(context),
     lists_(context),
     media_(context),
+    calls_(context),
     events_(context),
     scheduling_(context),
     templates_(context),
@@ -275,6 +277,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
         case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
         case MAGIC_MEDIA_LIST:              return MAGIC_MEDIA_LIST_RESPONSE;
+        case MAGIC_CALL_TICKET:             return MAGIC_CALL_TICKET_RESPONSE;
+        case MAGIC_CALL_JOINED:             return MAGIC_CALL_JOINED_RESPONSE;
+        case MAGIC_CALL_LEAVE:              return MAGIC_CALL_LEAVE_RESPONSE;
+        case MAGIC_CALL_SELF:               return MAGIC_CALL_SELF_RESPONSE;
+        case MAGIC_CALL_MODERATE:           return MAGIC_CALL_MODERATE_RESPONSE;
+        case MAGIC_CALL_LIST:               return MAGIC_CALL_LIST_RESPONSE;
         case MAGIC_EVENT_LIST:              return MAGIC_EVENT_LIST_RESPONSE;
         case MAGIC_EVENT_GET:               return MAGIC_EVENT_GET_RESPONSE;
         case MAGIC_EVENT_CREATE:            return MAGIC_EVENT_CREATE_RESPONSE;
@@ -485,6 +493,15 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // A media channel, a kind and an item.
         case MAGIC_MEDIA_LIST:
             return 4 * KiB;
+
+        // A channel, an account, an action and two flags at most.
+        case MAGIC_CALL_TICKET:
+        case MAGIC_CALL_JOINED:
+        case MAGIC_CALL_LEAVE:
+        case MAGIC_CALL_SELF:
+        case MAGIC_CALL_MODERATE:
+        case MAGIC_CALL_LIST:
+            return 1 * KiB;
 
         // A calendar and a stretch of time; an event and an occurrence; a page.
         case MAGIC_EVENT_LIST:
@@ -921,6 +938,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_MEDIA_LIST:             media_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_TICKET:            calls_.handleTicket(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_CALL_JOINED:            calls_.handleJoined(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_CALL_LEAVE:             calls_.handleLeave(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_CALL_SELF:              calls_.handleSelf(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_MODERATE:          calls_.handleModerate(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_CALL_LIST:              calls_.handleList(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;
@@ -1188,6 +1211,10 @@ void ClientController::finish() {
         ServerContext& ctx = context;
         QThreadPool::globalInstance()->start([&ctx, unlocked] { ctx.messageController.announceDocUnlocks(unlocked); });
     }
+
+    // Their call ends with the connection they joined it from, on a worker: it talks to LiveKit.
+    if (context.calls && client.user.userId() > 0)
+        context.calls->connectionClosed(static_cast<uint64_t>(client.user.userId()), socket);
 
     // Everyone else learns of it from the roster, built on its own thread:
     // this only asks for one, which finish(), on the reactor's thread, may do.
