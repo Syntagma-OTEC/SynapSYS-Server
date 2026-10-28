@@ -97,29 +97,29 @@ namespace synapsys::model {
      * An announcements channel's messages are its posts, each with a thread
      * for its comments; a forum's likewise, each with a thread for its replies;
      * a media channel's are its pictures, videos and links, each with a thread
-     * for its comments.
+     * for its comments. A voice channel keeps a chat below its rooms.
      */
     inline bool holdsMessages(ChannelType t) {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
-            || t == ChannelType::Media;
+            || t == ChannelType::Media || t == ChannelType::Voice;
     }
 
     /**
-     * @return Whether a channel of kind @p t is shown as its messages, one after another: text and
-     *         announcements. A forum and a media channel hold messages too, but show them as posts
-     *         and a gallery, from requests of their own.
+     * @return Whether a channel of kind @p t is shown as its messages, one after another: text,
+     *         announcements, and a voice channel's chat. A forum and a media channel hold messages
+     *         too, but show them as posts and a gallery, from requests of their own.
      */
     inline bool listsMessages(ChannelType t) {
-        return t == ChannelType::Text || t == ChannelType::Announcements;
+        return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Voice;
     }
 
     /**
      * @return Whether anyone may write a message straight into a channel of kind @p t:
-     *         text, and cards. An announcements channel or a forum takes posts, a media channel
+     *         text and a voice channel's chat, and cards. An announcements channel or a forum takes posts, a media channel
      *         items; their threads take comments and replies.
      */
     inline bool takesChat(ChannelType t) {
-        return t == ChannelType::Text;
+        return t == ChannelType::Text || t == ChannelType::Voice;
     }
 
     /**
