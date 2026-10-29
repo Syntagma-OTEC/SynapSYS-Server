@@ -164,7 +164,7 @@ someone who could lift that lock themselves.
 
 ### Calls go through LiveKit, which sees who talks with whom, not what is said
 
-Sound, and later screens and cameras, go through LiveKit, a media server the
+Sound, screens and cameras go through LiveKit, a media server the
 operator runs beside this server. This server never carries them: it decides
 who may join and send, in a ticket valid for 60 seconds and one join, and hands
 out the call's key.
@@ -193,6 +193,15 @@ otherwise. What still shows is whether a microphone is open at all (muting
 stops its packets; mute is shown to the channel anyway) and how much traffic a
 call makes. A modified client can send at a variable bitrate; that exposes
 only its own user.
+
+**Streams are encrypted as voice is.** A shared screen, window or camera, and
+a stream's sound, are encrypted on the sending device under the call's key;
+each viewer receives only the pictures it shows (none it paused) and a
+stream's sound only while it has not muted it.
+A shared window brings only its own program's sound; a whole screen brings
+what the device plays except this app's own, so the call's voices never go
+back into the call. The client reads that sound only while it is being sent.
+LiveKit sees that a stream exists, its sizes and its traffic, not the picture.
 
 **Signalling is encrypted, and pinned when asked.** The client reaches LiveKit
 over `wss://`; plain `ws://` is used only on the same machine or the local
