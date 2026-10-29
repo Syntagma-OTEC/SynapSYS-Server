@@ -131,8 +131,8 @@ This copies `assets/` and, if there is none yet, a starter `.env` (from
 `env.example`) next to the binary. Edit `build/linux-release/.env` before
 running. An existing `.env` is never overwritten.
 
-Run the unit tests with `./runtest.sh` (debug preset) or
-`./runtest.sh linux-release`.
+Run the unit tests with `./runtest.sh` (debug preset), or
+`./runtest.sh linux-clang-debug`. The release presets build no tests.
 
 ### With Clang
 

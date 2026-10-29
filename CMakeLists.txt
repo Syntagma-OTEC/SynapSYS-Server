@@ -130,12 +130,12 @@ endif()
 # SERVER_ICON_PATH at the installed copy. For local (non-packaged) builds
 # we still copy them next to the binary so `cmake --build` +
 # `./SynapSYS-Server` keeps working out of the box.
+# No COMMENTs on these: Ninja folds a POST_BUILD comment into the link step's one status line.
 # ---------------------------------------------------------------------------
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_SOURCE_DIR}/assets
         $<TARGET_FILE_DIR:SynapSYS-Server>/assets
-        COMMENT "Copying assets"
 )
 
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
@@ -143,7 +143,6 @@ add_custom_command(TARGET SynapSYS-Server POST_BUILD
         -DSRC=${CMAKE_SOURCE_DIR}/packaging/linux/env.example
         -DDST=$<TARGET_FILE_DIR:SynapSYS-Server>/.env
         -P ${CMAKE_SOURCE_DIR}/cmake/SeedEnv.cmake
-        COMMENT "Seeding a starter .env if there is not one already"
 )
 
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
