@@ -64,6 +64,7 @@ private slots:
     void aTicketIsUsedOnce();
     void aTicketIsForOneChannelAndAWhile();
     void joiningGivesTheCallsKey();
+    void goingLiveIsCountedAndTimed();
     void oneCallAtATime();
     void leavingChangesTheKey();
     void theLastOneOutEndsTheCall();
@@ -125,6 +126,39 @@ void TestCallRegistry::joiningGivesTheCallsKey() {
     QCOMPARE(a.index, 0);
     QCOMPARE(r.size(100), 2);
     QCOMPARE(r.callOf(2), uint64_t(100));
+}
+
+void TestCallRegistry::goingLiveIsCountedAndTimed() {
+    CallRegistry r;
+    CallRegistry::Key key;
+    CallRegistry::Departure left;
+    QVERIFY(r.join(100, member(1), key, left));
+    QVERIFY(r.join(100, member(2), key, left));
+    QCOMPARE(r.liveCount(100), 0);
+
+    // Live from the first picture; showing more keeps the time, the title follows.
+    QCOMPARE(r.setStream(1, true, false, QStringLiteral("Speed run"), 1000), uint64_t(100));
+    QCOMPARE(r.setStream(1, true, true, QStringLiteral("Speed run, any%"), 5000), uint64_t(100));
+    CallRegistry::Member m = *r.member(1);
+    QVERIFY(m.screen && m.camera);
+    QCOMPARE(m.liveSinceMs, qint64(1000));
+    QCOMPARE(m.title, QStringLiteral("Speed run, any%"));
+    QCOMPARE(r.liveCount(100), 1);
+
+    // Ending clears it all; someone outside a call shows nothing.
+    r.setStream(1, false, false, QStringLiteral("ignored"), 6000);
+    m = *r.member(1);
+    QVERIFY(!m.live());
+    QCOMPARE(m.liveSinceMs, qint64(0));
+    QVERIFY(m.title.isEmpty());
+    QCOMPARE(r.liveCount(100), 0);
+    QCOMPARE(r.setStream(9, true, false, QString(), 1), uint64_t(0));
+
+    // Watching only, then talking along.
+    QCOMPARE(r.setVoice(2, false), uint64_t(100));
+    QVERIFY(!r.member(2)->voice);
+    r.setVoice(2, true);
+    QVERIFY(r.member(2)->voice);
 }
 
 void TestCallRegistry::oneCallAtATime() {
@@ -484,6 +518,22 @@ void TestCallRegistry::roomsAndSettingsAreChecked() {
     s.maxRooms = 3;
     s.defaultLimit = -1;
     QVERIFY(!VoiceRooms::validSettings(s));
+    s.defaultLimit = 0;
+
+    // Streaming: a known picture cap, and 1 to 16 people live.
+    for (int cap : { -1, 3 }) {
+        VoiceRooms::Settings v = s;
+        v.videoCap = cap;
+        QVERIFY(!VoiceRooms::validSettings(v));
+    }
+    for (int most : { 0, VoiceRooms::kMaxStreams + 1 }) {
+        VoiceRooms::Settings v = s;
+        v.maxStreams = most;
+        QVERIFY(!VoiceRooms::validSettings(v));
+    }
+    s.videoCap = VoiceRooms::Video720p30;
+    s.maxStreams = 1;
+    QVERIFY(VoiceRooms::validSettings(s));
 
     VoiceRooms rooms;
     QCOMPARE(rooms.settings(7).bitrateKbps, VoiceRooms::kDefaultBitrate);

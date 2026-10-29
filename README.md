@@ -144,6 +144,12 @@ LiveKit with Docker on the same machine, behind a small TLS front (Caddy) with
 a self-signed certificate that this server pins, so no host name or
 certificate authority is needed. Run them as a user who may use Docker.
 
+**Any free ports will do.** The ports below (7880 to 7882, 3478, 7443) are only
+examples. Pick whichever suit the machine; just use the same numbers
+everywhere: `port`, `rtc.tcp_port`, `rtc.udp_port` and `turn.udp_port` in
+`livekit.yaml`, the `:<port>` and `reverse_proxy` lines of the Caddyfile, the
+ports in `LIVEKIT_URL` and `LIVEKIT_API_URL`, and the firewall and router.
+
 **1. LiveKit.** Make a key pair and a config:
 
 ```bash

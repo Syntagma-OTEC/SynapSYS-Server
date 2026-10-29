@@ -289,6 +289,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_CALL_MOVE:               return MAGIC_CALL_MOVE_RESPONSE;
         case MAGIC_CALL_TALK:               return MAGIC_CALL_TALK_RESPONSE;
         case MAGIC_CALL_VOICE_SETTINGS:     return MAGIC_CALL_VOICE_SETTINGS_RESPONSE;
+        case MAGIC_CALL_VOICE:              return MAGIC_CALL_VOICE_RESPONSE;
+        case MAGIC_CALL_STREAM:             return MAGIC_CALL_STREAM_RESPONSE;
         case MAGIC_EVENT_LIST:              return MAGIC_EVENT_LIST_RESPONSE;
         case MAGIC_EVENT_GET:               return MAGIC_EVENT_GET_RESPONSE;
         case MAGIC_EVENT_CREATE:            return MAGIC_EVENT_CREATE_RESPONSE;
@@ -511,6 +513,8 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_CALL_ROOM_DELETE:
         case MAGIC_CALL_MOVE:
         case MAGIC_CALL_VOICE_SETTINGS:
+        case MAGIC_CALL_VOICE:
+        case MAGIC_CALL_STREAM:
             return 1 * KiB;
 
         // A room's name and roles; whisper targets, five of each kind.
@@ -965,6 +969,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CALL_MOVE:              calls_.handleMove(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_CALL_TALK:              calls_.handleTalk(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_CALL_VOICE_SETTINGS:    calls_.handleVoiceSettings(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_CALL_VOICE:             calls_.handleVoice(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_CALL_STREAM:            calls_.handleStream(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;

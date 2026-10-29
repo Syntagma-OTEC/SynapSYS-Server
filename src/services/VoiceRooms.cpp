@@ -10,7 +10,8 @@ bool VoiceRooms::validBitrate(int kbps) {
 
 bool VoiceRooms::validSettings(const Settings& s) {
     return validBitrate(s.bitrateKbps) && s.maxRooms >= 1 && s.maxRooms <= kMaxRooms
-        && s.defaultLimit >= 0 && s.defaultLimit <= kMaxLimit;
+        && s.defaultLimit >= 0 && s.defaultLimit <= kMaxLimit && s.videoCap >= Video720p30 && s.videoCap <= Video1080p60
+        && s.maxStreams >= 1 && s.maxStreams <= kMaxStreams;
 }
 
 QString VoiceRooms::checkRoom(const Room& room) {

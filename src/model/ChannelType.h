@@ -37,7 +37,7 @@ namespace synapsys::model {
         Scheduling,    ///< Finding when people are free.
         Rules,         ///< The server's rules.
         Voice,         ///< Talking; later.
-        Streaming,     ///< Showing a screen; later.
+        Streaming,     ///< Screens and cameras, with voice and a chat beside them.
     };
 
     /** @return Every kind, in the order they are offered. */
@@ -97,29 +97,31 @@ namespace synapsys::model {
      * An announcements channel's messages are its posts, each with a thread
      * for its comments; a forum's likewise, each with a thread for its replies;
      * a media channel's are its pictures, videos and links, each with a thread
-     * for its comments. A voice channel keeps a chat below its rooms.
+     * for its comments. A voice channel keeps a chat below its rooms, a streaming
+     * channel one beside its streams.
      */
     inline bool holdsMessages(ChannelType t) {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
-            || t == ChannelType::Media || t == ChannelType::Voice;
+            || t == ChannelType::Media || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 
     /**
      * @return Whether a channel of kind @p t is shown as its messages, one after another: text,
-     *         announcements, and a voice channel's chat. A forum and a media channel hold messages
+     *         announcements, and a voice or streaming channel's chat. A forum and a media channel hold messages
      *         too, but show them as posts and a gallery, from requests of their own.
      */
     inline bool listsMessages(ChannelType t) {
-        return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Voice;
+        return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Voice
+            || t == ChannelType::Streaming;
     }
 
     /**
      * @return Whether anyone may write a message straight into a channel of kind @p t:
-     *         text and a voice channel's chat, and cards. An announcements channel or a forum takes posts, a media channel
+     *         text, a voice or streaming channel's chat, and cards. An announcements channel or a forum takes posts, a media channel
      *         items; their threads take comments and replies.
      */
     inline bool takesChat(ChannelType t) {
-        return t == ChannelType::Text || t == ChannelType::Voice;
+        return t == ChannelType::Text || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 
     /**

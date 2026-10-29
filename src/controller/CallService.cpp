@@ -41,11 +41,13 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
 
     // Voice settings and rooms. What is out of bounds was not written by this
     // server: such settings fall back to the defaults, such rooms are left out.
-    if (!q.exec(QStringLiteral("SELECT channel_id, bitrate_kbps, temp_rooms, max_rooms, default_limit FROM voice_settings")))
+    if (!q.exec(QStringLiteral("SELECT channel_id, bitrate_kbps, temp_rooms, max_rooms, default_limit, video_cap, max_streams "
+                               "FROM voice_settings")))
         throw std::runtime_error("Calls: cannot read voice_settings: " + q.lastError().text().toStdString());
 
     while (q.next()) {
-        VoiceRooms::Settings settings{ q.value(1).toInt(), q.value(2).toBool(), q.value(3).toInt(), q.value(4).toInt() };
+        const VoiceRooms::Settings settings{ q.value(1).toInt(), q.value(2).toBool(), q.value(3).toInt(), q.value(4).toInt(),
+                                             q.value(5).toInt(), q.value(6).toInt() };
         if (VoiceRooms::validSettings(settings)) rooms_->setSettings(q.value(0).toULongLong(), settings);
     }
 
@@ -89,20 +91,61 @@ void CallService::stop() {
     for (int waited = 0; (sweeping_.load() || leaving_.load() > 0) && waited < 200; ++waited) QThread::msleep(50);
 }
 
-quint8 CallService::grantsFor(uint64_t userId, uint64_t channelId, quint64 perms, bool& canSubscribe) const {
+quint8 CallService::grantsFor(uint64_t userId, uint64_t channelId, quint64 perms, bool& canSubscribe, const Wants& wants) const {
     const CallRegistry::Moderation mod = registry_->moderation(userId);
     canSubscribe = !mod.deafened;
 
     // A moderator's mute stops everything they send, streams included.
     if (mod.muted) return 0;
 
+    // Only what they asked for: a stream is granted when it starts (setStream()), never with the ticket.
     quint8 sources = 0;
-    if (hasPermission(perms, Speak)) sources |= LiveKit::Microphone;
+    if (wants.voice && hasPermission(perms, Speak)) sources |= LiveKit::Microphone;
     if (ctx_.messageController.channelType(channelId) == ChannelType::Streaming) {
-        if (hasPermission(perms, ShareScreen)) sources |= LiveKit::ScreenShare;
-        if (hasPermission(perms, Camera)) sources |= LiveKit::CameraVideo;
+        if (wants.screen && hasPermission(perms, ShareScreen)) sources |= LiveKit::ScreenShare;
+        if (wants.camera && hasPermission(perms, Camera)) sources |= LiveKit::CameraVideo;
     }
     return sources;
+}
+
+QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen, bool camera, const QString& title, quint64 perms) {
+    std::lock_guard<std::mutex> order(streamWrites_);
+    const std::optional<CallRegistry::Member> m = registry_->member(userId);
+    if (!m || registry_->callOf(userId) != channelId) return QStringLiteral("NOT_IN_CALL");
+
+    // Each part needs its permission, and a moderator's mute stops both.
+    const bool live = screen || camera;
+    if (ctx_.messageController.channelType(channelId) != ChannelType::Streaming
+        || (screen && !hasPermission(perms, ShareScreen)) || (camera && !hasPermission(perms, Camera))
+        || (live && registry_->moderation(userId).muted))
+        return QStringLiteral("FORBIDDEN");
+
+    // A newcomer to the live ones needs a free place.
+    if (live && !m->live() && registry_->liveCount(channelId) >= rooms_->settings(channelId).maxStreams)
+        return QStringLiteral("STREAMS_FULL");
+
+    // LiveKit first: what it refuses is not shown as live.
+    bool canSubscribe = true;
+    const quint8 sources = grantsFor(userId, channelId, perms, canSubscribe, { m->voice, screen, camera });
+    if ((sources != m->sources || canSubscribe != m->canSubscribe)
+        && !liveKit_->setPermissions(LiveKit::roomFor(channelId), LiveKit::identityFor(userId), sources, canSubscribe))
+        return QStringLiteral("VOICE_UNAVAILABLE");
+
+    registry_->setGrants(userId, sources, canSubscribe);
+    registry_->setStream(userId, screen, camera, title, QDateTime::currentMSecsSinceEpoch());
+    announce(channelId);
+    return {};
+}
+
+QString CallService::setVoice(uint64_t userId, uint64_t channelId, bool voice) {
+    const std::optional<CallRegistry::Member> m = registry_->member(userId);
+    if (!m || registry_->callOf(userId) != channelId) return QStringLiteral("NOT_IN_CALL");
+    if (m->voice == voice) return {};
+
+    registry_->setVoice(userId, voice);
+    refreshGrants(userId);
+    announce(channelId);
+    return {};
 }
 
 QJsonArray CallService::membersJson(uint64_t channelId) const {
@@ -118,6 +161,11 @@ QJsonArray CallService::membersJson(uint64_t channelId) const {
             { "room", QString::number(m.roomId) },
             { "broadcasting", m.talk == CallRegistry::Talk::Broadcast },
             { "priority", m.talk == CallRegistry::Talk::Priority },
+            { "voice", m.voice },
+            { "screen", m.screen },
+            { "camera", m.camera },
+            { "title", m.title },
+            { "liveSince", m.liveSinceMs },
         });
     }
     return out;
@@ -177,6 +225,8 @@ QJsonObject CallService::roomsJson(uint64_t channelId) const {
             { "tempRooms", settings.temporaryRooms },
             { "maxRooms", settings.maxRooms },
             { "defaultLimit", settings.defaultLimit },
+            { "videoCap", settings.videoCap },
+            { "maxStreams", settings.maxStreams },
         } },
         { "rooms", rooms },
     };
@@ -277,14 +327,17 @@ QString CallService::saveSettings(uint64_t channelId, const VoiceRooms::Settings
         auto guard = db_.acquire();
         QSqlQuery q(guard.db());
         q.prepare(QStringLiteral(
-            "INSERT INTO voice_settings (channel_id, bitrate_kbps, temp_rooms, max_rooms, default_limit) "
-            "VALUES (:c, :b, :t, :m, :d) ON DUPLICATE KEY UPDATE bitrate_kbps = VALUES(bitrate_kbps), "
-            "temp_rooms = VALUES(temp_rooms), max_rooms = VALUES(max_rooms), default_limit = VALUES(default_limit)"));
+            "INSERT INTO voice_settings (channel_id, bitrate_kbps, temp_rooms, max_rooms, default_limit, video_cap, max_streams) "
+            "VALUES (:c, :b, :t, :m, :d, :v, :s) ON DUPLICATE KEY UPDATE bitrate_kbps = VALUES(bitrate_kbps), "
+            "temp_rooms = VALUES(temp_rooms), max_rooms = VALUES(max_rooms), default_limit = VALUES(default_limit), "
+            "video_cap = VALUES(video_cap), max_streams = VALUES(max_streams)"));
         q.bindValue(":c", QVariant::fromValue<quint64>(channelId));
         q.bindValue(":b", s.bitrateKbps);
         q.bindValue(":t", s.temporaryRooms ? 1 : 0);
         q.bindValue(":m", s.maxRooms);
         q.bindValue(":d", s.defaultLimit);
+        q.bindValue(":v", s.videoCap);
+        q.bindValue(":s", s.maxStreams);
         if (!q.exec()) {
             qWarning() << "Calls: voice settings were not saved:" << q.lastError().text();
             return QStringLiteral("SERVER_ERROR");
@@ -356,20 +409,28 @@ QString CallService::setModeration(uint64_t userId, const CallRegistry::Moderati
     return {};
 }
 
-void CallService::refreshGrants(uint64_t userId) {
-    const std::optional<CallRegistry::Member> m = registry_->member(userId);
+bool CallService::refreshGrants(uint64_t userId) {
+    std::optional<CallRegistry::Member> m = registry_->member(userId);
     const uint64_t channelId = registry_->callOf(userId);
-    if (!m || channelId == 0) return;
+    if (!m || channelId == 0) return false;
+
+    // What they show and may no longer: a lost permission, or a moderator's mute.
+    const quint64 perms = channelPermissions(ctx_, userId, QString::number(channelId));
+    const bool muted = registry_->moderation(userId).muted;
+    const bool screen = m->screen && !muted && hasPermission(perms, ShareScreen);
+    const bool camera = m->camera && !muted && hasPermission(perms, Camera);
+    const bool trimmed = screen != m->screen || camera != m->camera;
+    if (trimmed) registry_->setStream(userId, screen, camera, m->title, QDateTime::currentMSecsSinceEpoch());
 
     bool canSubscribe = true;
-    const quint64 perms = channelPermissions(ctx_, userId, QString::number(channelId));
-    const quint8 sources = grantsFor(userId, channelId, perms, canSubscribe);
-    if (sources == m->sources && canSubscribe == m->canSubscribe) return;
+    const quint8 sources = grantsFor(userId, channelId, perms, canSubscribe, { m->voice, screen, camera });
+    if (sources == m->sources && canSubscribe == m->canSubscribe) return trimmed;
 
     if (liveKit_->setPermissions(LiveKit::roomFor(channelId), LiveKit::identityFor(userId), sources, canSubscribe))
         registry_->setGrants(userId, sources, canSubscribe);
     else
         qWarning() << "Calls: LiveKit did not take a change of what someone may send.";
+    return trimmed;
 }
 
 void CallService::connectionClosed(uint64_t userId, SocketType socket) {
@@ -466,7 +527,7 @@ void CallService::sweep() {
                 takeOut(m.userId, -1, channelStands ? QStringLiteral("permissions") : QStringLiteral("channel"));
                 continue;
             }
-            refreshGrants(m.userId);
+            if (refreshGrants(m.userId)) changed = true;
 
             // A room they may no longer be in: back to the lobby.
             if (m.roomId != 0) {

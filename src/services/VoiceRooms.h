@@ -42,16 +42,24 @@ namespace synapsys::services {
         /** @brief The bitrate a channel starts at, in kbps. */
         static constexpr int kDefaultBitrate = 96;
 
-        /** @brief A voice channel's settings. */
+        /** @brief The most people live at once in a streaming channel. */
+        static constexpr int kMaxStreams = 16;
+
+        /** @brief The highest picture a streaming channel allows. */
+        enum VideoCap : int { Video720p30 = 0, Video1080p30 = 1, Video1080p60 = 2 };
+
+        /** @brief A voice or streaming channel's settings; rooms are voice channels' only. */
         struct Settings {
             int bitrateKbps = kDefaultBitrate;
             bool temporaryRooms = true;      ///< Whether Create rooms may add temporary ones.
             int maxRooms = kMaxRooms;        ///< 1 to kMaxRooms.
             int defaultLimit = 0;            ///< What a new room's people limit starts at.
+            int videoCap = Video1080p60;     ///< A VideoCap.
+            int maxStreams = kMaxStreams;    ///< 1 to kMaxStreams people live at once.
 
             bool operator==(const Settings& o) const {
                 return bitrateKbps == o.bitrateKbps && temporaryRooms == o.temporaryRooms && maxRooms == o.maxRooms
-                    && defaultLimit == o.defaultLimit;
+                    && defaultLimit == o.defaultLimit && videoCap == o.videoCap && maxStreams == o.maxStreams;
             }
         };
 

@@ -62,12 +62,33 @@ namespace synapsys::controller {
         /** @brief Stops the sweep and waits for work in progress; before the context goes. */
         void stop();
 
+        /** @brief What someone in a call asked to send: their voice, a screen, their camera. */
+        struct Wants {
+            bool voice = true;
+            bool screen = false;
+            bool camera = false;
+        };
+
         /**
          * @brief What @p userId may send and receive in @p channelId's call, as LiveKit::Source bits.
          * @param perms Their permissions there (channelPermissions()).
          * @param canSubscribe Set to whether they may hear and see the rest.
+         * @param wants What they asked for; nothing beyond it is granted.
          */
-        quint8 grantsFor(uint64_t userId, uint64_t channelId, quint64 perms, bool& canSubscribe) const;
+        quint8 grantsFor(uint64_t userId, uint64_t channelId, quint64 perms, bool& canSubscribe, const Wants& wants) const;
+
+        /**
+         * @brief Starts, changes or ends what @p userId shows in @p channelId's call (a streaming channel).
+         * @param perms Their permissions there.
+         * @return Empty, or NOT_IN_CALL, FORBIDDEN, STREAMS_FULL, VOICE_UNAVAILABLE.
+         */
+        QString setStream(uint64_t userId, uint64_t channelId, bool screen, bool camera, const QString& title, quint64 perms);
+
+        /**
+         * @brief Joins @p userId's voice to @p channelId's call, a streaming channel, or leaves it watching.
+         * @return Empty, or NOT_IN_CALL, VOICE_UNAVAILABLE.
+         */
+        QString setVoice(uint64_t userId, uint64_t channelId, bool voice);
 
         /** @return @p channelId's members, as the protocol shows them. */
         QJsonArray membersJson(uint64_t channelId) const;
@@ -127,8 +148,11 @@ namespace synapsys::controller {
          */
         QString setModeration(uint64_t userId, const services::CallRegistry::Moderation& m, uint64_t byUserId);
 
-        /** @brief Tells LiveKit what @p userId may now send and receive, if that changed. */
-        void refreshGrants(uint64_t userId);
+        /**
+         * @brief Ends what @p userId may no longer show, then tells LiveKit what they may send and receive, if that changed.
+         * @return Whether what they show changed (announce() it).
+         */
+        bool refreshGrants(uint64_t userId);
 
         /** @brief A connection went away: its call ends for that account. Returns at once; the work is on a worker. */
         void connectionClosed(uint64_t userId, model::SocketType socket);
@@ -154,6 +178,7 @@ namespace synapsys::controller {
         std::unique_ptr<services::VoiceRooms> rooms_;
         services::RateLimiter talkBudget_ = services::RateLimiter::refilling(40, 10);
         std::mutex roomWrites_;          ///< One room or settings write at a time, so memory follows the database's order.
+        std::mutex streamWrites_;        ///< One start of a stream at a time, so the channel's cap holds.
         std::atomic<bool> stopping_{false};
         std::atomic<bool> sweeping_{false};
         std::atomic<int> leaving_{0};      ///< Leaves of closed connections still on a worker.

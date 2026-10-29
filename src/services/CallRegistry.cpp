@@ -124,6 +124,42 @@ uint64_t CallRegistry::setSelf(uint64_t userId, bool muted, bool deafened) {
     return channelId;
 }
 
+uint64_t CallRegistry::setVoice(uint64_t userId, bool voice) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t channelId = callOf_.value(userId, 0);
+    if (channelId == 0) return 0;
+
+    for (Member& m : calls_[channelId].members)
+        if (m.userId == userId) m.voice = voice;
+    return channelId;
+}
+
+uint64_t CallRegistry::setStream(uint64_t userId, bool screen, bool camera, const QString& title, qint64 nowMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t channelId = callOf_.value(userId, 0);
+    if (channelId == 0) return 0;
+
+    for (Member& m : calls_[channelId].members) {
+        if (m.userId != userId) continue;
+
+        // Live since the first picture; a change of what is shown keeps the time.
+        const bool wasLive = m.live();
+        m.screen = screen;
+        m.camera = camera;
+        m.title = m.live() ? title : QString();
+        if (!m.live()) m.liveSinceMs = 0;
+        else if (!wasLive) m.liveSinceMs = nowMs;
+    }
+    return channelId;
+}
+
+int CallRegistry::liveCount(uint64_t channelId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = calls_.constFind(channelId);
+    if (it == calls_.cend()) return 0;
+    return static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(), [](const Member& m) { return m.live(); }));
+}
+
 void CallRegistry::setGrants(uint64_t userId, quint8 sources, bool canSubscribe) {
     std::lock_guard<std::mutex> lock(mutex_);
     const uint64_t channelId = callOf_.value(userId, 0);

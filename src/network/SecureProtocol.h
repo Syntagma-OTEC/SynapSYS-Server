@@ -515,7 +515,16 @@
 // client accepts that certificate and no other, whoever signed it; without
 // them a wss:// address needs a certificate the system trusts. A ws:// address
 // is used only on this machine or the local network.
-#define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId}
+//
+// Protocol 28: streaming. A ticket may ask only to watch (voice false: no
+// microphone); CALL_VOICE joins the talk later. Showing a screen or a camera is
+// granted by CALL_STREAM, never by the ticket: it needs Share screen or Camera,
+// no moderator's mute, and a free place under the channel's maxStreams. A
+// member also carries {voice, screen, camera, title, liveSince}; settings gain
+// {videoCap (0: 720p30, 1: 1080p30, 2: 1080p60), maxStreams (1-16)}.
+// CALL_MODERATE gains stopstream (Mute members). Errors besides the above:
+// STREAMS_FULL.
+#define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId, voice?}: voice false only watches (streaming)
 #define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt, tlsPins?} or {channelId, error}
 #define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
 #define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members} or {channelId, error}; key is 32 bytes, base64
@@ -539,6 +548,10 @@
 #define MAGIC_CALL_TALK_RESPONSE         0x1019000B  // server -> client, {status, mode} or {mode, error}
 #define MAGIC_CALL_VOICE_SETTINGS        0x0019000C  // client -> server, {channelId, bitrate, tempRooms, maxRooms, defaultLimit}: Manage Channels
 #define MAGIC_CALL_VOICE_SETTINGS_RESPONSE 0x1019000C  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_CALL_VOICE                 0x0019000D  // client -> server, {on}: join voice in a streaming channel's call, or only watch
+#define MAGIC_CALL_VOICE_RESPONSE        0x1019000D  // server -> client, {status, on} or {error}
+#define MAGIC_CALL_STREAM                0x0019000E  // client -> server, {screen, camera, title?}: what one shows; both false ends it
+#define MAGIC_CALL_STREAM_RESPONSE       0x1019000E  // server -> client, {status, screen, camera, title} or {error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
 #define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
 #define MAGIC_CALL_ENDED                 0x20190003  // server -> whom it took out, {channelId, reason: disconnected|permissions|channel}
@@ -652,7 +665,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 27;
+    constexpr quint8 kProtocolVersion = 28;
 
     /**
      * @brief Largest body a frame may declare.

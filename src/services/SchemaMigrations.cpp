@@ -531,6 +531,20 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                31,
+                "streaming settings",
+                {
+                    // A streaming channel's highest picture (0: 720p30,
+                    // 1: 1080p30, 2: 1080p60) and most people live at once.
+                    R"SQL(
+                        ALTER TABLE voice_settings
+                            ADD COLUMN IF NOT EXISTS video_cap   INT NOT NULL DEFAULT 2,
+                            ADD COLUMN IF NOT EXISTS max_streams INT NOT NULL DEFAULT 16
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

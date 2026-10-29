@@ -35,6 +35,11 @@ namespace synapsys::controller {
         void handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleTalk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleVoiceSettings(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVoice(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleStream(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief The longest stream title, in characters. */
+        static constexpr int kMaxStreamTitle = 64;
 
     private:
         ServerContext& ctx;

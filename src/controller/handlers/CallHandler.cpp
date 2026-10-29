@@ -91,7 +91,7 @@ void CallHandler::handleTicket(const std::string& message, SocketType clientSock
     auto fail = [&](const QString& error) {
         secureLayer->sendSecure(clientSocket, MAGIC_CALL_TICKET_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
     };
-    if (channel == 0) {
+    if (channel == 0 || (obj.contains("voice") && !obj["voice"].isBool())) {
         fail(QStringLiteral("INVALID_FORMAT"));
         return;
     }
@@ -126,8 +126,10 @@ void CallHandler::handleTicket(const std::string& message, SocketType clientSock
         return;
     }
 
+    // In a streaming channel one may only watch; a voice channel's call is for talking.
     CallRegistry::Grant grant;
-    grant.sources = calls.grantsFor(userId, channel, perms, grant.canSubscribe);
+    grant.voice = ctx.messageController.channelType(channel) != ChannelType::Streaming || obj["voice"].toBool(true);
+    grant.sources = calls.grantsFor(userId, channel, perms, grant.canSubscribe, { grant.voice, false, false });
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     const QString token = calls.liveKit().joinToken(LiveKit::roomFor(channel), LiveKit::identityFor(userId),
                                                     grant.sources, grant.canSubscribe, now);
@@ -200,6 +202,7 @@ void CallHandler::handleJoined(const std::string& message, SocketType clientSock
     member.deafened = obj["deafened"].toBool(false);
     member.sources = grant->sources;
     member.canSubscribe = grant->canSubscribe;
+    member.voice = grant->voice;
 
     CallRegistry::Key key;
     CallRegistry::Departure left;
@@ -285,6 +288,7 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
         { "deafen",     DeafenMembers, &audit::MemberCallDeafen },
         { "undeafen",   DeafenMembers, &audit::MemberCallUndeafen },
         { "disconnect", MoveMembers,   &audit::MemberCallDisconnect },
+        { "stopstream", MuteMembers,   &audit::MemberCallStopStream },
     };
     const Kind* kind = nullptr;
     for (const Kind& k : kinds)
@@ -331,6 +335,16 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
     bool changed = true;
     if (action == QLatin1String("disconnect")) {
         calls.takeOut(target, -1, QStringLiteral("disconnected"));
+    } else if (action == QLatin1String("stopstream")) {
+        const std::optional<CallRegistry::Member> m = calls.registry().member(target);
+        changed = m && m->live();
+        if (changed) {
+            const QString error = calls.setStream(target, channel, false, false, QString(), 0);
+            if (!error.isEmpty()) {
+                fail(error);
+                return;
+            }
+        }
     } else {
         CallRegistry::Moderation mod = calls.registry().moderation(target);
         const CallRegistry::Moderation before = mod;
@@ -392,7 +406,7 @@ void CallHandler::handleRooms(const std::string& message, SocketType clientSocke
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_ROOMS_RESPONSE)) return;
 
     // Rooms are readable without calls on: they are the channel's, not a call's.
-    if (!ctx.calls || !isVoiceChannel(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
+    if (!ctx.calls || !isCallChannel(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
         secureLayer->sendSecure(clientSocket, MAGIC_CALL_ROOMS_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", "CHANNEL_NOT_FOUND"}});
         return;
     }
@@ -729,7 +743,9 @@ void CallHandler::handleVoiceSettings(const std::string& message, SocketType cli
     const std::optional<int> bitrate = intIn(obj["bitrate"], 1, 1000);
     const std::optional<int> maxRooms = intIn(obj["maxRooms"], 0, 1000);
     const std::optional<int> defaultLimit = intIn(obj["defaultLimit"], 0, 1000);
-    if (channel == 0 || !bitrate || !maxRooms || !defaultLimit || !obj["tempRooms"].isBool()) {
+    const std::optional<int> videoCap = obj.contains("videoCap") ? intIn(obj["videoCap"], 0, 1000) : std::optional<int>(-1);
+    const std::optional<int> maxStreams = obj.contains("maxStreams") ? intIn(obj["maxStreams"], 0, 1000) : std::optional<int>(-1);
+    if (channel == 0 || !bitrate || !maxRooms || !defaultLimit || !obj["tempRooms"].isBool() || !videoCap || !maxStreams) {
         fail(QStringLiteral("INVALID_FORMAT"));
         return;
     }
@@ -737,7 +753,7 @@ void CallHandler::handleVoiceSettings(const std::string& message, SocketType cli
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_VOICE_SETTINGS_RESPONSE)) return;
 
-    const quint64 perms = ctx.calls && isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
+    const quint64 perms = ctx.calls && isCallChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) {
         fail(QStringLiteral("CHANNEL_NOT_FOUND"));
         return;
@@ -747,7 +763,11 @@ void CallHandler::handleVoiceSettings(const std::string& message, SocketType cli
         return;
     }
 
-    const VoiceRooms::Settings settings{ *bitrate, obj["tempRooms"].toBool(), *maxRooms, *defaultLimit };
+    // Left out, the video settings stay as they are (a client from before streaming).
+    const VoiceRooms::Settings current = ctx.calls->rooms().settings(channel);
+    const VoiceRooms::Settings settings{ *bitrate, obj["tempRooms"].toBool(), *maxRooms, *defaultLimit,
+                                         *videoCap < 0 ? current.videoCap : *videoCap,
+                                         *maxStreams < 0 ? current.maxStreams : *maxStreams };
     if (!VoiceRooms::validSettings(settings)) {
         fail(QStringLiteral("INVALID_SETTINGS"));
         return;
@@ -764,11 +784,84 @@ void CallHandler::handleVoiceSettings(const std::string& message, SocketType cli
         recordAudit(ctx, actorId, audit::ChannelVoiceSettings, AuditTarget::Channel, channel, {
             {"name", ctx.messageController.itemName(channel, false)},
             {"bitrate", settings.bitrateKbps}, {"tempRooms", settings.temporaryRooms},
-            {"maxRooms", settings.maxRooms}, {"defaultLimit", settings.defaultLimit}
+            {"maxRooms", settings.maxRooms}, {"defaultLimit", settings.defaultLimit},
+            {"videoCap", settings.videoCap}, {"maxStreams", settings.maxStreams}
         });
     }
 
     secureLayer->sendSecure(clientSocket, MAGIC_CALL_VOICE_SETTINGS_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+}
+
+void CallHandler::handleVoice(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_VOICE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_VOICE_RESPONSE, 1, {{"error", error}});
+    };
+    if (!obj["on"].isBool()) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_VOICE_RESPONSE)) return;
+
+    // Only a streaming channel's call can be watched without talking.
+    const uint64_t channel = ctx.calls ? ctx.calls->registry().callOf(userId) : 0;
+    if (channel == 0) {
+        fail(QStringLiteral("NOT_IN_CALL"));
+        return;
+    }
+    if (ctx.messageController.channelType(channel) != ChannelType::Streaming) {
+        fail(QStringLiteral("FORBIDDEN"));
+        return;
+    }
+
+    if (const QString error = ctx.calls->setVoice(userId, channel, obj["on"].toBool()); !error.isEmpty()) {
+        fail(error);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_VOICE_RESPONSE, 0, {{"status", "success"}, {"on", obj["on"].toBool()}});
+}
+
+void CallHandler::handleStream(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_STREAM_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_STREAM_RESPONSE, 1, {{"error", error}});
+    };
+    if (!obj["screen"].isBool() || !obj["camera"].isBool() || (obj.contains("title") && !obj["title"].isString())) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const QString title = cleanName(obj["title"].toString());
+    if (title.size() > kMaxStreamTitle) {
+        fail(QStringLiteral("INVALID_NAME"));
+        return;
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_STREAM_RESPONSE)) return;
+
+    const uint64_t channel = ctx.calls ? ctx.calls->registry().callOf(userId) : 0;
+    if (channel == 0) {
+        fail(QStringLiteral("NOT_IN_CALL"));
+        return;
+    }
+
+    const quint64 perms = isCallChannel(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    const bool screen = obj["screen"].toBool();
+    const bool camera = obj["camera"].toBool();
+    if (const QString error = ctx.calls->setStream(userId, channel, screen, camera, title, perms); !error.isEmpty()) {
+        fail(error);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_STREAM_RESPONSE, 0, {
+        {"status", "success"}, {"screen", screen}, {"camera", camera}, {"title", title}
+    });
 }
 
 }

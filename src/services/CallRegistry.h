@@ -79,6 +79,13 @@ namespace synapsys::services {
             std::vector<uint64_t> whisperRooms;  ///< and to everyone in these rooms.
             Route route;                    ///< As last sent to them.
             bool routed = false;            ///< Whether a route was sent to them at all.
+            bool voice = true;              ///< Talking along; false: watching a streaming channel, microphone off.
+            bool screen = false;            ///< Showing a screen or a window (streaming channels).
+            bool camera = false;            ///< Showing their camera (streaming channels).
+            QString title;                  ///< Their stream's title; may be empty.
+            qint64 liveSinceMs = 0;         ///< When they went live; 0 while they are not.
+
+            bool live() const { return screen || camera; }
         };
 
         /** @brief How a move went. */
@@ -101,6 +108,7 @@ namespace synapsys::services {
         struct Grant {
             quint8 sources = 0;
             bool canSubscribe = true;
+            bool voice = true;  ///< Joined to talk, not only to watch.
         };
 
         /** @brief A moderator's mute and deafen on an account. */
@@ -148,6 +156,18 @@ namespace synapsys::services {
 
         /** @brief Records what LiveKit now lets @p userId send and receive. */
         void setGrants(uint64_t userId, quint8 sources, bool canSubscribe);
+
+        /** @return The channel of their call, or 0 when they are in none. */
+        uint64_t setVoice(uint64_t userId, bool voice);
+
+        /**
+         * @brief What @p userId shows in their call; neither ends their stream.
+         * @return The channel of their call, or 0 when they are in none.
+         */
+        uint64_t setStream(uint64_t userId, bool screen, bool camera, const QString& title, qint64 nowMs);
+
+        /** @return How many in @p channelId's call show a screen or a camera. */
+        int liveCount(uint64_t channelId) const;
 
         /**
          * @brief Moves @p userId into room @p roomId of their call, @p channelId.
