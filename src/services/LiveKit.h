@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
@@ -85,6 +87,11 @@ namespace synapsys::services {
 
         /** @return LiveKit's room for a channel's call. */
         static QString roomFor(uint64_t channelId) { return QStringLiteral("c%1").arg(channelId); }
+
+        /** @return LiveKit's room for the call of a DM conversation: the same for both, whoever calls. */
+        static QString roomForDm(uint64_t a, uint64_t b) {
+            return QStringLiteral("d%1_%2").arg(std::min(a, b)).arg(std::max(a, b));
+        }
 
         /** @return LiveKit's name for an account. */
         static QString identityFor(uint64_t userId) { return QStringLiteral("u%1").arg(userId); }

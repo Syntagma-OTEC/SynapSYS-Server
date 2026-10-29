@@ -524,6 +524,14 @@
 // {videoCap (0: 720p30, 1: 1080p30, 2: 1080p60), maxStreams (1-16)}.
 // CALL_MODERATE gains stopstream (Mute members). Errors besides the above:
 // STREAMS_FULL.
+//
+// Protocol 29: DM calls. CALL_DM_TICKET gives a ticket for the call room of
+// the conversation with peerId, shared by the two of them only, with the
+// microphone, camera and screen allowed. It needs a conversation both have
+// accepted and no block either way. The server keeps no state of the call: the
+// ring, the answer and the call's key go inside the conversation, sealed end to
+// end, and the server never has the key. Errors besides the above:
+// NO_DM_SESSION, BLOCKED, BLOCKED_BY_YOU.
 #define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId, voice?}: voice false only watches (streaming)
 #define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt, tlsPins?} or {channelId, error}
 #define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
@@ -552,6 +560,8 @@
 #define MAGIC_CALL_VOICE_RESPONSE        0x1019000D  // server -> client, {status, on} or {error}
 #define MAGIC_CALL_STREAM                0x0019000E  // client -> server, {screen, camera, title?}: what one shows; both false ends it
 #define MAGIC_CALL_STREAM_RESPONSE       0x1019000E  // server -> client, {status, screen, camera, title} or {error}
+#define MAGIC_CALL_DM_TICKET             0x0019000F  // client -> server, {peerId}: a ticket for the call room of a DM conversation
+#define MAGIC_CALL_DM_TICKET_RESPONSE    0x1019000F  // server -> client, {status, peerId, url, token, expiresAt, tlsPins?} or {peerId, error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
 #define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
 #define MAGIC_CALL_ENDED                 0x20190003  // server -> whom it took out, {channelId, reason: disconnected|permissions|channel}
@@ -665,7 +675,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 28;
+    constexpr quint8 kProtocolVersion = 29;
 
     /**
      * @brief Largest body a frame may declare.

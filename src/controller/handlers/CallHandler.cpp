@@ -864,4 +864,47 @@ void CallHandler::handleStream(const std::string& message, SocketType clientSock
     });
 }
 
+void CallHandler::handleDmTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t peer = idFrom(obj["peerId"]);
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_DM_TICKET_RESPONSE, 1, {{"peerId", QString::number(peer)}, {"error", error}});
+    };
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (peer == 0 || peer == userId) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+    if (!callsOn(ctx)) {
+        fail(QStringLiteral("VOICE_UNAVAILABLE"));
+        return;
+    }
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
+
+    // As for the conversation's messages: two people who agreed to talk, neither blocking the other.
+    switch (ctx.services.blocks.between(userId, peer)) {
+        case services::BlockList::Between::First:  fail(QStringLiteral("BLOCKED_BY_YOU")); return;
+        case services::BlockList::Between::Second: fail(QStringLiteral("BLOCKED")); return;
+        case services::BlockList::Between::None:   break;
+    }
+    if (!ctx.userDatabase.dmSessionAccepted(userId, peer)) {
+        fail(QStringLiteral("NO_DM_SESSION"));
+        return;
+    }
+
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const quint8 sources = LiveKit::Microphone | LiveKit::ScreenShare | LiveKit::CameraVideo;
+    const QString token = ctx.calls->liveKit().joinToken(LiveKit::roomForDm(userId, peer), LiveKit::identityFor(userId),
+                                                         sources, true, now);
+    QJsonObject answer{
+        {"status", "success"}, {"peerId", QString::number(peer)}, {"url", ctx.calls->liveKit().clientUrl()},
+        {"token", token}, {"expiresAt", (now + LiveKit::kTicketSeconds) * 1000}
+    };
+    const QStringList pins = ctx.calls->liveKit().tlsPins();
+    if (!pins.isEmpty()) answer["tlsPins"] = QJsonArray::fromStringList(pins);
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_DM_TICKET_RESPONSE, 0, answer);
+}
+
 }

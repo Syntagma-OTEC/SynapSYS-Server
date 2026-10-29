@@ -38,6 +38,14 @@ namespace synapsys::controller {
         void handleVoice(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleStream(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /**
+         * @brief A ticket for a DM conversation's call: the two of them only, microphone, camera and screen.
+         *
+         * Only for a conversation both accepted, with no block either way. Nothing of the call is kept: the
+         * ring, the answer and the key travel sealed in the conversation, and the server never has the key.
+         */
+        void handleDmTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief The longest stream title, in characters. */
         static constexpr int kMaxStreamTitle = 64;
 

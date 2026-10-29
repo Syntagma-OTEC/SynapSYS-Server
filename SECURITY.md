@@ -176,6 +176,16 @@ encrypted with it (AES-GCM) inside WebRTC's own encryption, so LiveKit forwards
 frames it cannot decode. Every leave brings a new key: someone who left stops
 hearing.
 
+**DM calls are end to end; the operator cannot listen.** The caller's device
+makes the call's key and sends it inside the conversation, sealed by its
+Double Ratchet together with the ring, as a message is; the answer, a refusal
+and the end go the same way. This server only gives each of the two a ticket
+for their room, and only for a conversation both accepted with no block
+either way; it never has the key, and keeps nothing of the call. A ticket it
+makes for itself, or for anyone else, joins the room and hears nothing: the
+frames do not decrypt. Each call leaves one line in the conversation, kept or
+not with its history.
+
 **What LiveKit sees and keeps.** Each participant's IP address and port; who is
 in which call and when they join and leave, as account and channel numbers
 (`u12`, `c34`) and never a name; who sends and who listens, and when a
