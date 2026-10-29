@@ -3,6 +3,8 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
+#include <QSslCertificate>
+#include <QStringList>
 #include <QUrl>
 
 namespace synapsys::services {
@@ -22,7 +24,12 @@ namespace synapsys::services {
      * over http or https), LIVEKIT_API_KEY and LIVEKIT_API_SECRET. Without
      * all of them, or with a secret shorter than LiveKit accepts, calls are off.
      * The server API takes plain http only on this machine or the local
-     * network: every call carries an admin token.
+     * network: every call carries an admin token. Clients get a ws:// address
+     * under the same rule: over it anyone on the way reads the ticket and sees
+     * who joins. LIVEKIT_TLS_PIN (SHA-256 fingerprints of the certificate at
+     * the wss:// address, commas between them) lets clients, and this server's
+     * own calls to that address, trust that certificate and no other, e.g. a
+     * self-signed one for a LiveKit reached by IP address.
      *
      * The server API calls block for at most kTimeoutMs on their own event
      * loop: make them from worker threads only, never from the reactor.
@@ -51,11 +58,15 @@ namespace synapsys::services {
         /** @brief The shortest secret LiveKit accepts. */
         static constexpr int kMinSecretLength = 32;
 
+        /** @brief The most certificate fingerprints LIVEKIT_TLS_PIN may list (one now, the next for a change). */
+        static constexpr int kMaxTlsPins = 4;
+
         /** @brief Reads the configuration from the .env. */
         LiveKit();
 
         /** @brief For tests: a configuration given outright, checked as the .env's is. */
-        LiveKit(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret);
+        LiveKit(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret,
+                const QString& tlsPins = QString());
 
         LiveKit(const LiveKit&) = delete;
         LiveKit& operator=(const LiveKit&) = delete;
@@ -68,6 +79,9 @@ namespace synapsys::services {
 
         /** @return The address clients connect to. */
         QString clientUrl() const { return clientUrl_.toString(); }
+
+        /** @return The certificate fingerprints clients pin for clientUrl(), 64 hex digits each; empty: none. */
+        QStringList tlsPins() const;
 
         /** @return LiveKit's room for a channel's call. */
         static QString roomFor(uint64_t channelId) { return QStringLiteral("c%1").arg(channelId); }
@@ -115,12 +129,18 @@ namespace synapsys::services {
          */
         QByteArray call(const QString& method, const QString& room, const QJsonObject& body, int* status) const;
 
-        void configure(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret);
+        void configure(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret,
+                       const QString& tlsPins);
+
+        /** @return Whether @p certificate is one of the pinned ones. */
+        bool pinned(const QSslCertificate& certificate) const;
 
         bool enabled_ = false;
         QString whyOff_;
         QUrl clientUrl_;
         QUrl apiUrl_;
+        QList<QByteArray> pins_;  ///< SHA-256 of each pinned certificate (DER).
+        bool pinApi_ = false;     ///< The server API sits at the pinned address: its certificate is checked too.
         QString apiKey_;
         QByteArray apiSecret_;
     };

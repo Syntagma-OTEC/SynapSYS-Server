@@ -71,6 +71,7 @@ private slots:
     void aFullCallTakesNobodyNew();
     void moderationIsKeptApart();
     void configurationIsChecked();
+    void certificatePinsAreChecked();
     void theTicketSaysWhatItAllows();
     void roomsSplitWhoHearsWhom();
     void aWhisperReachesOnlyItsTargets();
@@ -247,10 +248,36 @@ void TestCallRegistry::configurationIsChecked() {
     // The admin token goes over plain http only to this machine or the local network.
     QVERIFY(!LiveKit(QStringLiteral("ws://203.0.113.5:7880"), QString(), QStringLiteral("k"), kSecret).enabled());
     QVERIFY(!LiveKit(QStringLiteral("wss://media.example.org"), QStringLiteral("http://media.example.org"), QStringLiteral("k"), kSecret).enabled());
-    QVERIFY(LiveKit(QStringLiteral("ws://203.0.113.5:7880"), QStringLiteral("http://127.0.0.1:7880"), QStringLiteral("k"), kSecret).enabled());
-    QVERIFY(LiveKit(QStringLiteral("ws://203.0.113.5:7880"), QStringLiteral("http://localhost:7880"), QStringLiteral("k"), kSecret).enabled());
-    QVERIFY(LiveKit(QStringLiteral("ws://203.0.113.5:7880"), QStringLiteral("http://192.168.1.20:7880"), QStringLiteral("k"), kSecret).enabled());
-    QVERIFY(LiveKit(QStringLiteral("ws://203.0.113.5:7880"), QStringLiteral("https://203.0.113.5:7880"), QStringLiteral("k"), kSecret).enabled());
+    QVERIFY(LiveKit(QStringLiteral("wss://203.0.113.5:7443"), QStringLiteral("http://127.0.0.1:7880"), QStringLiteral("k"), kSecret).enabled());
+    QVERIFY(LiveKit(QStringLiteral("wss://203.0.113.5:7443"), QStringLiteral("http://localhost:7880"), QStringLiteral("k"), kSecret).enabled());
+    QVERIFY(LiveKit(QStringLiteral("wss://203.0.113.5:7443"), QStringLiteral("http://192.168.1.20:7880"), QStringLiteral("k"), kSecret).enabled());
+    QVERIFY(LiveKit(QStringLiteral("wss://203.0.113.5:7443"), QStringLiteral("https://203.0.113.5:7443"), QStringLiteral("k"), kSecret).enabled());
+
+    // Clients get plain ws:// only on this machine or the local network too.
+    QVERIFY(!LiveKit(QStringLiteral("ws://203.0.113.5:7880"), QStringLiteral("http://127.0.0.1:7880"), QStringLiteral("k"), kSecret).enabled());
+    QVERIFY(!LiveKit(QStringLiteral("ws://media.example.org"), QStringLiteral("http://127.0.0.1:7880"), QStringLiteral("k"), kSecret).enabled());
+    QVERIFY(LiveKit(QStringLiteral("ws://localhost:7880"), QString(), QStringLiteral("k"), kSecret).enabled());
+}
+
+void TestCallRegistry::certificatePinsAreChecked() {
+    const QString a = QStringLiteral("69:E0:6D:49:AD:34:FD:05:E2:FD:BD:5E:D8:DD:60:AD:53:7C:EA:90:04:58:1C:52:91:C3:0E:C3:BE:1E:C0:21");
+    const QString b = QString(64, QLatin1Char('b'));
+    const QString wss = QStringLiteral("wss://203.0.113.5:7443");
+
+    // As openssl prints them or bare, one or several; handed out as lower-case hex.
+    const LiveKit one(wss, QString(), QStringLiteral("k"), kSecret, a);
+    QVERIFY(one.enabled());
+    QCOMPARE(one.tlsPins(), QStringList{ QStringLiteral("69e06d49ad34fd05e2fdbd5ed8dd60ad537cea9004581c5291c30ec3be1ec021") });
+    const LiveKit two(wss, QString(), QStringLiteral("k"), kSecret, a + QStringLiteral(" , ") + b);
+    QVERIFY(two.enabled());
+    QCOMPARE(two.tlsPins().size(), 2);
+    QVERIFY(LiveKit(wss, QString(), QStringLiteral("k"), kSecret).tlsPins().isEmpty());
+
+    // Anything else turns calls off rather than trusting less than asked.
+    QVERIFY(!LiveKit(wss, QString(), QStringLiteral("k"), kSecret, b.left(63)).enabled());
+    QVERIFY(!LiveKit(wss, QString(), QStringLiteral("k"), kSecret, QString(64, QLatin1Char('g'))).enabled());
+    QVERIFY(!LiveKit(wss, QString(), QStringLiteral("k"), kSecret, QStringList(5, b).join(QLatin1Char(','))).enabled());
+    QVERIFY(!LiveKit(QStringLiteral("ws://10.0.0.1:7880"), QString(), QStringLiteral("k"), kSecret, b).enabled());
 }
 
 void TestCallRegistry::theTicketSaysWhatItAllows() {

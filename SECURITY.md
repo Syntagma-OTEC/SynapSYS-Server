@@ -162,6 +162,53 @@ Likewise the rules channel and the place of an event are named only to those
 who can see that channel, and a role that a lock lets through is given only by
 someone who could lift that lock themselves.
 
+### Calls go through LiveKit, which sees who talks with whom, not what is said
+
+Sound, and later screens and cameras, go through LiveKit, a media server the
+operator runs beside this server. This server never carries them: it decides
+who may join and send, in a ticket valid for 60 seconds and one join, and hands
+out the call's key.
+
+**The operator can listen to channel calls**, as they can read channel text.
+The server makes a key for each call and gives it to members over the
+encrypted connection, only once LiveKit confirms they joined. Every frame is
+encrypted with it (AES-GCM) inside WebRTC's own encryption, so LiveKit forwards
+frames it cannot decode. Every leave brings a new key: someone who left stops
+hearing.
+
+**What LiveKit sees and keeps.** Each participant's IP address and port; who is
+in which call and when they join and leave, as account and channel numbers
+(`u12`, `c34`) and never a name; who sends and who listens, and when a
+microphone is muted; the size and timing of every packet. Nothing is recorded.
+Its log, at the default level, holds joins and leaves with those numbers and
+addresses. Someone who runs both LiveKit and this server can put names to the
+numbers.
+
+**Packet sizes do not show when someone speaks.** Voice goes out at a constant
+bitrate: every voice packet has the same size whether someone speaks or
+pauses, and packets keep their pace while the microphone is open (between
+words, and while push to talk is let go, it sends silence). The client checks
+that LiveKit agreed to the constant bitrate and keeps the microphone off
+otherwise. What still shows is whether a microphone is open at all (muting
+stops its packets; mute is shown to the channel anyway) and how much traffic a
+call makes. A modified client can send at a variable bitrate; that exposes
+only its own user.
+
+**Signalling is encrypted, and pinned when asked.** The client reaches LiveKit
+over `wss://`; plain `ws://` is used only on the same machine or the local
+network, and both sides refuse it otherwise. With `LIVEKIT_TLS_PIN` this
+server names the certificate's SHA-256 fingerprint over its own trusted
+connection, and the client accepts that certificate and no other, whoever
+signed it; that is how a self-signed certificate works for a LiveKit reached
+by IP address. Nothing, not even the ticket, is sent before the check.
+Without a pin, the system's certificate authorities decide.
+
+**Media goes straight between each device and LiveKit**, over UDP or TCP. On
+the way, anyone sees the addresses and the traffic described above, not the
+sound.
+
+**Not yet:** TURN over TLS, for networks that let only port 443 through.
+
 ### What is stored on your own device
 
 Under your user data directory, sealed at rest with XSalsa20-Poly1305 under a

@@ -509,8 +509,14 @@
 // ROOM_NOT_FOUND, ROOM_FULL, TOO_MANY_ROOMS, TEMPORARY_ROOMS_OFF,
 // INVALID_NAME, INVALID_LIMIT, INVALID_SETTINGS, TOO_MANY_ROLES, ROLE_NOT_FOUND,
 // INSUFFICIENT_RANK.
+//
+// Protocol 27: the ticket may carry tlsPins, SHA-256 fingerprints (64 hex
+// digits) of the certificate LiveKit's wss:// address presents. With them the
+// client accepts that certificate and no other, whoever signed it; without
+// them a wss:// address needs a certificate the system trusts. A ws:// address
+// is used only on this machine or the local network.
 #define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId}
-#define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt} or {channelId, error}
+#define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt, tlsPins?} or {channelId, error}
 #define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
 #define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members} or {channelId, error}; key is 32 bytes, base64
 #define MAGIC_CALL_LEAVE                 0x00190003  // client -> server, {}: out of whatever call they are in
@@ -646,7 +652,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 26;
+    constexpr quint8 kProtocolVersion = 27;
 
     /**
      * @brief Largest body a frame may declare.

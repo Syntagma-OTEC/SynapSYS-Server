@@ -133,10 +133,13 @@ void CallHandler::handleTicket(const std::string& message, SocketType clientSock
                                                     grant.sources, grant.canSubscribe, now);
     calls.registry().issueTicket(userId, channel, grant, now * 1000);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_CALL_TICKET_RESPONSE, 0, {
+    QJsonObject answer{
         {"status", "success"}, {"channelId", QString::number(channel)}, {"url", calls.liveKit().clientUrl()},
         {"token", token}, {"expiresAt", (now + LiveKit::kTicketSeconds) * 1000}
-    });
+    };
+    const QStringList pins = calls.liveKit().tlsPins();
+    if (!pins.isEmpty()) answer["tlsPins"] = QJsonArray::fromStringList(pins);
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_TICKET_RESPONSE, 0, answer);
 }
 
 void CallHandler::handleJoined(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

@@ -13,6 +13,8 @@
 #include <QNetworkRequest>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSslConfiguration>
+#include <QSslError>
 #include <QTimer>
 
 using synapsys::services::LiveKit;
@@ -71,14 +73,16 @@ LiveKit::LiveKit() {
         return QString::fromStdString(dotenv::config.get<std::string>(key, "")).trimmed();
     };
     configure(setting("LIVEKIT_URL"), setting("LIVEKIT_API_URL"), setting("LIVEKIT_API_KEY"),
-              setting("LIVEKIT_API_SECRET"));
+              setting("LIVEKIT_API_SECRET"), setting("LIVEKIT_TLS_PIN"));
 }
 
-LiveKit::LiveKit(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret) {
-    configure(clientUrl, apiUrl, apiKey, apiSecret);
+LiveKit::LiveKit(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret,
+                 const QString& tlsPins) {
+    configure(clientUrl, apiUrl, apiKey, apiSecret, tlsPins);
 }
 
-void LiveKit::configure(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret) {
+void LiveKit::configure(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret,
+                        const QString& tlsPins) {
     if (clientUrl.isEmpty() && apiKey.isEmpty() && apiSecret.isEmpty()) {
         whyOff_ = QStringLiteral("no LIVEKIT_URL in the .env");
         return;
@@ -87,6 +91,29 @@ void LiveKit::configure(const QString& clientUrl, const QString& apiUrl, const Q
     clientUrl_ = QUrl(clientUrl, QUrl::StrictMode);
     if (!isBareAddress(clientUrl_, { QStringLiteral("ws"), QStringLiteral("wss") })) {
         whyOff_ = QStringLiteral("LIVEKIT_URL must be ws:// or wss:// with a host and nothing after it");
+        return;
+    }
+    if (clientUrl_.scheme() == QLatin1String("ws") && !isNearby(clientUrl_)) {
+        whyOff_ = QStringLiteral("LIVEKIT_URL needs wss:// unless LiveKit is on this machine or the local network; "
+                                 "a self-signed certificate will do with LIVEKIT_TLS_PIN");
+        return;
+    }
+
+    // Pins: "AB:CD:…" as openssl prints them, or bare hex; one or more, commas between.
+    static const QRegularExpression pinShape(QStringLiteral("^[0-9a-f]{64}$"));
+    for (QString pin : tlsPins.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        pin = pin.trimmed().remove(QLatin1Char(':')).toLower();
+        if (!pinShape.match(pin).hasMatch() || pins_.size() >= kMaxTlsPins) {
+            whyOff_ = QStringLiteral("LIVEKIT_TLS_PIN must be up to 4 SHA-256 fingerprints (64 hex digits, colons allowed), "
+                                     "commas between them");
+            pins_.clear();
+            return;
+        }
+        pins_.append(QByteArray::fromHex(pin.toLatin1()));
+    }
+    if (!pins_.isEmpty() && clientUrl_.scheme() != QLatin1String("wss")) {
+        whyOff_ = QStringLiteral("LIVEKIT_TLS_PIN needs a wss:// LIVEKIT_URL");
+        pins_.clear();
         return;
     }
 
@@ -119,9 +146,23 @@ void LiveKit::configure(const QString& clientUrl, const QString& apiUrl, const Q
         return;
     }
 
+    // The server API at the pinned address presents the same certificate.
+    pinApi_ = !pins_.isEmpty() && apiUrl_.scheme() == QLatin1String("https") && apiUrl_.host() == clientUrl_.host()
+              && apiUrl_.port(443) == clientUrl_.port(443);
+
     apiKey_ = apiKey;
     apiSecret_ = apiSecret.toLatin1();
     enabled_ = true;
+}
+
+QStringList LiveKit::tlsPins() const {
+    QStringList out;
+    for (const QByteArray& pin : pins_) out.append(QString::fromLatin1(pin.toHex()));
+    return out;
+}
+
+bool LiveKit::pinned(const QSslCertificate& certificate) const {
+    return !certificate.isNull() && pins_.contains(certificate.digest(QCryptographicHash::Sha256));
 }
 
 QString LiveKit::sign(const QJsonObject& claims, const QByteArray& secret) {
@@ -183,6 +224,16 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
     nam.setTransferTimeout(kTimeoutMs);
     QEventLoop loop;
     QNetworkReply* reply = nam.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+
+    // A pinned certificate is the one trusted, signed by anyone or nobody; no other gets the token.
+    if (pinApi_) {
+        QObject::connect(reply, &QNetworkReply::sslErrors, reply, [this, reply](const QList<QSslError>& errors) {
+            if (pinned(reply->sslConfiguration().peerCertificate())) reply->ignoreSslErrors(errors);
+        });
+        QObject::connect(reply, &QNetworkReply::encrypted, reply, [this, reply] {
+            if (!pinned(reply->sslConfiguration().peerCertificate())) reply->abort();
+        });
+    }
 
     bool tooLarge = false;
     QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&tooLarge, reply](qint64 got, qint64 total) {
