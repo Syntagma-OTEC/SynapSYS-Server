@@ -226,7 +226,12 @@ Without a pin, the system's certificate authorities decide.
 the way, anyone sees the addresses and the traffic described above, not the
 sound.
 
-**Not yet:** TURN over TLS, for networks that let only port 443 through.
+**Networks that let only port 443 through** are reached by TURN over TLS,
+when the operator sets it up (the server's README): the media then goes
+inside a TLS connection to LiveKit on port 443, under a certificate from a
+certificate authority that the call engine checks. It changes what is seen on
+the way, not what is protected: inside it, the media is encrypted as always,
+end to end.
 
 ### What is stored on your own device
 

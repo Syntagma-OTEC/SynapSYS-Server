@@ -233,6 +233,90 @@ then drop the old fingerprint. **With a host name** for LiveKit and ports
 `livekit.example.org { reverse_proxy 127.0.0.1:7880 }` as the whole
 Caddyfile, `LIVEKIT_URL=wss://livekit.example.org` and no `LIVEKIT_TLS_PIN`.
 
+### Networks that let only port 443 through
+
+Some networks (offices, schools, hotels, some mobile carriers) block
+everything but web traffic, so calls cannot reach the ports above. LiveKit can
+then carry the media as TURN over TLS on port 443, which looks like any other
+secure web connection. Its clients are told about it when they join; nothing
+changes in SynapSYS.
+
+This needs **two host names** pointing at the machine (say
+`livekit.example.org` and `turn.example.org`), **ports 80 and 443 free**, and
+**certificates from a certificate authority**: the call engine checks the TURN
+certificate against its own list of authorities, so a pinned self-signed one
+does not work there. Caddy gets both certificates by itself. LiveKit always
+names port 443 for TURN over TLS, so signalling and TURN share it, told apart
+by host name; that takes Caddy's layer4 module, which LiveKit's own build of
+Caddy has.
+
+**1.** In `livekit.yaml`, give TURN the host name and a plain local port that
+Caddy hands the TLS connections to:
+
+```yaml
+turn:
+  enabled: true
+  udp_port: 3478
+  domain: turn.example.org
+  tls_port: 5349          # plain TCP from Caddy; keep it closed
+  external_tls: true      # Caddy does the TLS
+```
+
+Restart LiveKit (`docker restart livekit`).
+
+**2.** Replace the TLS front with `~/livekit-tls/caddy.yaml`:
+
+```yaml
+storage:
+  module: file_system
+  root: /data
+apps:
+  tls:
+    certificates:
+      automate:
+        - livekit.example.org
+        - turn.example.org
+  layer4:
+    servers:
+      main:
+        listen: [":443"]
+        routes:
+          - match:
+              - tls:
+                  sni: ["turn.example.org"]
+            handle:
+              - handler: tls
+              - handler: proxy
+                upstreams:
+                  - dial: ["127.0.0.1:5349"]
+          - match:
+              - tls:
+                  sni: ["livekit.example.org"]
+            handle:
+              - handler: tls
+                connection_policies:
+                  - alpn: ["http/1.1"]
+              - handler: proxy
+                upstreams:
+                  - dial: ["127.0.0.1:7880"]
+```
+
+```bash
+docker rm -f livekit-tls
+mkdir -p ~/livekit-tls/data
+docker run -d --name livekit-tls --restart unless-stopped --network host \
+  -v ~/livekit-tls/caddy.yaml:/etc/caddy.yaml:ro -v ~/livekit-tls/data:/data \
+  livekit/caddyl4:v2.11.3 run --config /etc/caddy.yaml --adapter yaml
+```
+
+**3.** In this server's `.env`: `LIVEKIT_URL=wss://livekit.example.org` and no
+`LIVEKIT_TLS_PIN`; restart the server.
+
+**4. Ports:** TCP 443, TCP 80 (for Caddy to get and renew the
+certificates), and TCP 7881, UDP 7882 and UDP 3478 as before; 7443 is no longer
+used, and 5349 and 7880 stay closed. Devices on open networks still use UDP;
+TURN over TLS is only the way out for the others, and slower.
+
 ## Console
 
 | Command | Effect |
