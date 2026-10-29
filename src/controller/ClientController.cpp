@@ -181,7 +181,9 @@ bool ClientController::consumeHandshake() {
         {"identityKey", QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64())},
         {"signature",   QString::fromLatin1(signature.toBase64())},
         {"serverName",  context.services.identity.serverName()},
-        {"icon",        context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString()},
+        // Filled in when the answer is sent: the icon is up to a third of a
+        // megabyte, and most connections never ask for it.
+        {"icon",        QString()},
         // Shown before anyone registers, so members know what the owner can do.
         {"apoptosis",   QJsonObject{ {"armed", synapsys::services::apoptosis::armed()} }},
     };
@@ -825,13 +827,13 @@ void ClientController::answerServerInfo() {
     // answers with the rest, so a few bytes cannot be turned into megabytes.
     if (!serverInfoSent_) {
         serverInfoSent_ = true;
-        secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);
+        QJsonObject full = serverInfo_;
+        full["icon"] = context.services.icon.iconBase64();
+        secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, full);
         return;
     }
 
-    QJsonObject small = serverInfo_;
-    small["icon"] = QString();
-    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, small);
+    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);
 }
 
 bool ClientController::aheadOfPeer() {

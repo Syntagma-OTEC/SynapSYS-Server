@@ -19,6 +19,8 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <functional>
+#include <optional>
 #include <string>
 
 using synapsys::model::ServerContext;
@@ -167,14 +169,29 @@ namespace synapsys::controller {
         /** @brief How a login proved its account, beyond which account it was. */
         struct Proof {
             bool viaCode = false; ///< With the account's Apoptosis Code, a used one included.
-            bool erased  = false; ///< And the code erased the account's data just now.
+            bool erased  = false; ///< And the code is erasing the account's data, as the answer says.
+
+            /** @brief The account's code slot as the erase leaves it; the answer is made from it, as the erase is not done yet. */
+            std::optional<UserDatabase::ApoptosisSlot> slotAfter;
+
+            /**
+             * @brief The erase itself, run once the answer has gone out and before the connection becomes the account.
+             *
+             * The answer to a login does not wait for it, so how long an
+             * erase takes is not what the time to answer shows. false
+             * withdraws the login, the code still armed.
+             */
+            std::function<bool()> erase;
         };
 
         /**
          * @brief Answers a login that has proved its account and makes the connection that account.
          *
          * Registered only if nothing was revoked meanwhile, or if the account,
-         * and the chain it resumed, still stand once read again.
+         * and the chain it resumed, still stand once read again. A login that
+         * erases the account (see Proof::erase) does it between the answer and
+         * the registration, so nothing the connection sends is read as the
+         * account's before it is done.
          *
          * @param storedUser The account, as read when it was proved.
          * @param epoch The revocation epoch read before it was proved.
@@ -191,17 +208,19 @@ namespace synapsys::controller {
          * Its channel messages and files, hard deleted whatever the server's
          * delete mode; then, in one transaction, its profile, DM keys,
          * mailboxes, conversations, blocks, resume chains and its name in
-         * the audit log; the code itself becomes an extra sign-in last. Its
-         * other sessions end as a revoked session would. The username,
-         * password, recovery, roles and memberships stay. Safe to run again
-         * after a failure part-way: the code stays armed until the end.
+         * the audit log; the code itself becomes an extra sign-in last. The
+         * username, password, recovery, roles and memberships stay. Safe to
+         * run again after a failure part-way: the code stays armed until the
+         * end. The channels that lost messages are told so a few seconds
+         * apart, at random, so the moment of the erase is not one every
+         * member's client shows at once. Its other sessions are ended by the
+         * caller, before.
          *
-         * @param user The account, as read for the login.
-         * @param slot Its code, as read for the login.
-         * @param clientSocket The connection the code came on, which stays.
-         * @return false if the account could not be erased; the login is then refused.
+         * @param userId The account.
+         * @param profile What its profile becomes, and the resume chain to keep.
+         * @return false if the account could not be erased; the login is then withdrawn.
          */
-        bool eraseForApoptosis(const User& user, const UserDatabase::ApoptosisSlot& slot, SocketType clientSocket);
+        bool eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedProfile& profile);
 
         /**
          * @brief What a session is told of its account's Apoptosis Code.

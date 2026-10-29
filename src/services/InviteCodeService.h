@@ -17,6 +17,7 @@
 #include <sodium.h>
 #include <mutex>
 #include <algorithm>
+#include <optional>
 
 namespace synapsys::services {
 
@@ -53,11 +54,14 @@ namespace synapsys::services {
         /** @brief Most codes that may wait unused at once; each is a way in, and the list goes to every inviter. */
         static constexpr int kMaxLive = 200;
 
+        /** @brief Most one member may have waiting at once, so they cannot take every place in the pool. */
+        static constexpr int kMaxLivePerCreator = 50;
+
         /**
          * @brief Mints a single-use code and writes it to the file.
          * @param validForHours How long the code may be redeemed for.
          * @param createdBy User id of whoever asked; empty for the console.
-         * @return The new code; empty when kMaxLive are already waiting.
+         * @return The new code; empty when kMaxLive are already waiting, or kMaxLivePerCreator of @p createdBy's.
          */
         QString generate(int validForHours = 72, const QString& createdBy = QString()) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -67,6 +71,13 @@ namespace synapsys::services {
             const auto live = std::count_if(codes_.cbegin(), codes_.cend(),
                 [&](const InviteCode& ic) { return !ic.used && ic.expiresAt >= now; });
             if (live >= kMaxLive) return {};
+
+            // The console has the pool to itself; a member only their share of it.
+            if (!createdBy.isEmpty()) {
+                const auto mine = std::count_if(codes_.cbegin(), codes_.cend(),
+                    [&](const InviteCode& ic) { return !ic.used && ic.expiresAt >= now && ic.createdBy == createdBy; });
+                if (mine >= kMaxLivePerCreator) return {};
+            }
 
             InviteCode ic;
             ic.code = randomCode();
@@ -175,6 +186,19 @@ namespace synapsys::services {
             for (const auto& ic : codes_)
                 if (!ic.used && ic.expiresAt >= now) out.push_back(ic);
             return out;
+        }
+
+        /**
+         * @brief Who made an unused code, for deciding whether someone may withdraw it.
+         * @param code The code, as printed.
+         * @return Nothing if there is no unused code by that name; else the creator's user id, empty for the console.
+         */
+        std::optional<QString> creatorOf(const QString& code) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto it = std::find_if(codes_.cbegin(), codes_.cend(),
+                [&](const InviteCode& ic) { return ic.code == code && !ic.used; });
+            if (it == codes_.cend()) return std::nullopt;
+            return it->createdBy;
         }
 
         /**

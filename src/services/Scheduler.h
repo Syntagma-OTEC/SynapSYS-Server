@@ -58,6 +58,9 @@ namespace synapsys::services {
         /** @brief Drops the job with a key, if one waits. */
         void cancel(const QString& key);
 
+        /** @return Whether a job with this key waits. */
+        bool has(const QString& key) const;
+
         /** @return How many jobs wait. */
         int pending() const;
 

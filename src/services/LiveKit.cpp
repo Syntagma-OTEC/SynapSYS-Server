@@ -15,6 +15,7 @@
 #include <QRegularExpression>
 #include <QSslConfiguration>
 #include <QSslError>
+#include <QThreadStorage>
 #include <QTimer>
 
 using synapsys::services::LiveKit;
@@ -40,6 +41,18 @@ namespace {
         if (url.host() == QLatin1String("localhost")) return true;
         const QHostAddress address(url.host());
         return !address.isNull() && (address.isLoopback() || address.isPrivateUse() || address.isLinkLocal());
+    }
+
+    /**
+     * @return This thread's network manager, made on first use and ended with the thread.
+     *
+     * It keeps connections to LiveKit alive between calls. QThreadStorage deletes it while the thread's
+     * event data is still there, which a thread_local object could not promise.
+     */
+    QNetworkAccessManager& threadManager() {
+        static QThreadStorage<QNetworkAccessManager*> managers;
+        if (!managers.hasLocalData()) managers.setLocalData(new QNetworkAccessManager());
+        return *managers.localData();
     }
 
     /** @return The sources a ticket lists, as LiveKit's grant spells them. */
@@ -203,6 +216,9 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
     *status = 0;
     if (!enabled_) return {};
 
+    // Down a moment ago, twice running: no waiting for a third answer that will not come.
+    if (QDateTime::currentMSecsSinceEpoch() < downUntilMs_.load()) return {};
+
     // Each call carries a short admin token for its one room.
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     const QString token = sign({
@@ -219,11 +235,10 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
     request.setRawHeader("Authorization", "Bearer " + token.toLatin1());
 
     // No redirects: the server API answers where it was configured, or not at all.
-    QNetworkAccessManager nam;
-    nam.setRedirectPolicy(QNetworkRequest::ManualRedirectPolicy);
-    nam.setTransferTimeout(kTimeoutMs);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setTransferTimeout(kTimeoutMs);
     QEventLoop loop;
-    QNetworkReply* reply = nam.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    QNetworkReply* reply = threadManager().post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
 
     // A pinned certificate is the one trusted, signed by anyone or nobody; no other gets the token.
     if (pinApi_) {
@@ -255,7 +270,17 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
     } else {
         reply->abort();
     }
-    reply->deleteLater();
+
+    // Not deleteLater(): this thread runs no loop but the one above, and the manager is kept.
+    delete reply;
+
+    // Two calls running with no answer at all mean LiveKit is down; any answer, even a refusal, means it is not.
+    if (*status == 0) {
+        if (failedInARow_.fetch_add(1) + 1 >= 2) downUntilMs_.store(QDateTime::currentMSecsSinceEpoch() + kBreakerMs);
+    } else {
+        failedInARow_.store(0);
+        downUntilMs_.store(0);
+    }
     return answer;
 }
 

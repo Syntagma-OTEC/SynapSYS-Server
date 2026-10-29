@@ -8,6 +8,8 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QHash>
+
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -37,6 +39,12 @@ namespace synapsys::controller {
 
         /** @brief How often it checks everyone regardless, in milliseconds. */
         static constexpr qint64 kFullSweepMs = 30000;
+
+        /** @brief Announcements of one call's roster closer than this fold into one, in milliseconds. */
+        static constexpr qint64 kAnnounceFoldMs = 250;
+
+        /** @brief How often the sweep tries again to tell LiveKit what someone may send, before the full sweep's turn. */
+        static constexpr int kGrantRetries = 5;
 
         /**
          * @param ctx The server's shared context.
@@ -93,7 +101,13 @@ namespace synapsys::controller {
         /** @return @p channelId's members, as the protocol shows them. */
         QJsonArray membersJson(uint64_t channelId) const;
 
-        /** @brief Tells the channel's viewers who is in its call now, and its members whom they reach and hear. */
+        /**
+         * @brief Tells the channel's viewers who is in its call now, and its members whom they reach and hear.
+         *
+         * The first one goes at once; those within kAnnounceFoldMs after it fold into one more, sent when
+         * that time is up, with the roster as it is then. Whoever joins gets the whole roster in their
+         * answer, not from here.
+         */
         void announce(uint64_t channelId);
 
         /** @brief Sends each member of @p channelId's call whose route changed the new one. */
@@ -114,8 +128,12 @@ namespace synapsys::controller {
 
         /**
          * @brief Keeps @p room: a permanent one in voice_rooms first, a temporary one in memory only.
+         *
+         * A new room is counted against the channel's room limit, and a new temporary one against its
+         * creator's one, here under the write lock, so concurrent saves cannot pass the same check.
+         * A new permanent room is put last.
          * @param isNew Whether it is added rather than changed.
-         * @return Empty, or SERVER_ERROR.
+         * @return Empty, or TOO_MANY_ROOMS, SERVER_ERROR.
          */
         QString saveRoom(const services::VoiceRooms::Room& room, bool isNew);
 
@@ -144,20 +162,46 @@ namespace synapsys::controller {
 
         /**
          * @brief Sets a moderator's mute and deafen on @p userId: kept in call_moderation, then in memory.
+         *
+         * Who set it stays whoever outranks the other: a lower moderator adding to what a higher one set
+         * does not become its setter, so lifting it stays with the higher one.
          * @return Empty, or SERVER_ERROR when it could not be kept.
          */
         QString setModeration(uint64_t userId, const services::CallRegistry::Moderation& m, uint64_t byUserId);
 
+        /** @brief What refreshGrants() did. */
+        struct GrantRefresh {
+            bool changed = false;  ///< What they show changed (announce() it).
+            bool told = true;      ///< LiveKit has what they may send and receive now; false: it did not answer.
+        };
+
         /**
          * @brief Ends what @p userId may no longer show, then tells LiveKit what they may send and receive, if that changed.
-         * @return Whether what they show changed (announce() it).
+         *
+         * When LiveKit does not answer, it is asked once more; if it still does not, the sweep tries again
+         * in a few seconds (kGrantRetries times) rather than waiting for its next full turn.
          */
-        bool refreshGrants(uint64_t userId);
+        GrantRefresh refreshGrants(uint64_t userId);
 
         /** @brief A connection went away: its call ends for that account. Returns at once; the work is on a worker. */
         void connectionClosed(uint64_t userId, model::SocketType socket);
 
     private:
+        /** @brief The announcements of one call's roster. */
+        struct Fold {
+            qint64 lastMs = 0;     ///< When the last one went.
+            bool pending = false;  ///< One is scheduled for when kAnnounceFoldMs is up.
+        };
+
+        /** @brief What announce() does: the roster to the viewers, the routes to the members. */
+        void sendAnnounce(uint64_t channelId);
+
+        /** @return The lock of @p channelId's streams, so its cap holds while other channels go on. */
+        std::shared_ptr<std::mutex> streamLock(uint64_t channelId);
+
+        /** @brief Remembers that @p userId's grants did not reach LiveKit, for the sweep to try again. */
+        void retryGrantsSoon(uint64_t userId);
+
         /** @brief Removes the temporary rooms empty long enough. */
         void expireRooms();
 
@@ -178,10 +222,15 @@ namespace synapsys::controller {
         std::unique_ptr<services::VoiceRooms> rooms_;
         services::RateLimiter talkBudget_ = services::RateLimiter::refilling(40, 10);
         std::mutex roomWrites_;          ///< One room or settings write at a time, so memory follows the database's order.
-        std::mutex streamWrites_;        ///< One start of a stream at a time, so the channel's cap holds.
+        std::mutex streamLocksMutex_;    ///< Guards streamLocks_ alone, never held while one of them is.
+        QHash<uint64_t, std::shared_ptr<std::mutex>> streamLocks_;  ///< One start of a stream at a time in a channel, so its cap holds.
+        std::mutex announceMutex_;       ///< Guards folds_ alone.
+        QHash<uint64_t, Fold> folds_;
+        std::mutex retryMutex_;          ///< Guards grantRetries_ alone.
+        QHash<uint64_t, int> grantRetries_;  ///< Accounts whose grants LiveKit did not take, with the tries made.
         std::atomic<bool> stopping_{false};
         std::atomic<bool> sweeping_{false};
-        std::atomic<int> leaving_{0};      ///< Leaves of closed connections still on a worker.
+        std::atomic<int> leaving_{0};      ///< Leaves of closed connections and folded announcements still on a worker.
         uint64_t sweptGeneration_ = 0;   ///< Only the sweep, which never runs twice at once, touches these.
         qint64 lastFullSweepMs_ = 0;
     };

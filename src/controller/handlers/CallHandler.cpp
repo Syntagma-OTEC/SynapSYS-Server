@@ -58,7 +58,9 @@ namespace {
     std::optional<int> intIn(const QJsonValue& v, int low, int high) {
         if (!v.isDouble()) return std::nullopt;
         const double d = v.toDouble();
-        if (d != static_cast<double>(static_cast<int>(d)) || d < low || d > high) return std::nullopt;
+
+        // The range first: a number past int's is not converted at all.
+        if (!(d >= low && d <= high) || d != static_cast<double>(static_cast<int>(d))) return std::nullopt;
         return static_cast<int>(d);
     }
 
@@ -332,6 +334,16 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
         return;
     }
 
+    // What a higher moderator set stays: lifting needs rank over whoever set it too, unless the owner or an Administrator does.
+    if (lifting) {
+        const CallRegistry::Moderation held = calls.registry().moderation(target);
+        const bool actorFree = ctx.roles.isOwner(actorId) || hasPermission(ctx.roles.serverPermissions(actorId), Administrator);
+        if ((held.muted || held.deafened) && !actorFree && !mayModerateAuthor(ctx, actorId, held.setBy)) {
+            fail(QStringLiteral("INSUFFICIENT_RANK"));
+            return;
+        }
+    }
+
     bool changed = true;
     if (action == QLatin1String("disconnect")) {
         calls.takeOut(target, -1, QStringLiteral("disconnected"));
@@ -339,7 +351,9 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
         const std::optional<CallRegistry::Member> m = calls.registry().member(target);
         changed = m && m->live();
         if (changed) {
-            const QString error = calls.setStream(target, channel, false, false, QString(), 0);
+            // With the target's own permissions: they still speak, only the picture ends.
+            const quint64 targetPerms = channelPermissions(ctx, target, QString::number(channel));
+            const QString error = calls.setStream(target, channel, false, false, QString(), targetPerms);
             if (!error.isEmpty()) {
                 fail(error);
                 return;
@@ -472,19 +486,10 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
             return;
         }
 
-        // One temporary room each at a time, so nobody fills a channel with them.
-        const std::vector<VoiceRooms::Room> existing = calls.rooms().rooms(channel);
-        const bool ownTemporary = std::any_of(existing.cbegin(), existing.cend(),
-                                              [actorId](const VoiceRooms::Room& r) { return r.temporary && r.createdBy == actorId; });
-        if (static_cast<int>(existing.size()) >= std::min(settings.maxRooms, VoiceRooms::kMaxRooms) || (room.temporary && ownTemporary)) {
-            fail(QStringLiteral("TOO_MANY_ROOMS"));
-            return;
-        }
-
+        // The room limit and one temporary room each are checked in saveRoom(), with the write.
         room.id = generateSnowflake();
         room.channelId = channel;
         room.createdBy = actorId;
-        room.position = room.temporary ? 0 : calls.rooms().nextPosition(channel);
     } else {
         const std::optional<VoiceRooms::Room> found = calls.rooms().room(channel, *roomId);
         if (!found) {
@@ -502,6 +507,7 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
     room.limit = *limit;
     room.pushToTalkOnly = obj["pttOnly"].toBool();
     room.roles.clear();
+    room.rolesGone = false;  // Saved by a manager: its roles are what they chose, none included.
     for (uint64_t role : *roles) {
         const std::optional<model::RoleDef> def = ctx.roles.role(role);
         if (!def || def->divider || def->isEveryone()) {

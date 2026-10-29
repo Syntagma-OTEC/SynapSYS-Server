@@ -76,6 +76,7 @@ private slots:
     void theTicketSaysWhatItAllows();
     void roomsSplitWhoHearsWhom();
     void aWhisperReachesOnlyItsTargets();
+    void aWhisperSkipsWhoeverIsBlocked();
     void aBroadcastReachesTheWholeCall();
     void aPrioritySpeakerIsToldToTheirRoom();
     void onlyChangedRoutesAreSent();
@@ -84,6 +85,7 @@ private slots:
     void comingBackKeepsTheRoom();
     void roomsAndSettingsAreChecked();
     void roomsComeInOrder();
+    void aRoomKeepsThatItsRolesAreGone();
     void anEmptyTemporaryRoomExpires();
     void theSignatureIsHs256();
 };
@@ -260,6 +262,10 @@ void TestCallRegistry::moderationIsKeptApart() {
     // Holds outside any call, and goes with forget().
     r.setModeration(1, { false, false });
     QVERIFY(!r.moderation(1).muted);
+
+    // Who set it is kept with it, for lifting it later.
+    r.setModeration(3, { true, false, 42 });
+    QCOMPARE(r.moderation(3).setBy, uint64_t(42));
     r.setModeration(2, { false, true });
     r.forget(2);
     QVERIFY(!r.moderation(2).deafened);
@@ -402,6 +408,29 @@ void TestCallRegistry::aWhisperReachesOnlyItsTargets() {
     QVERIFY(routes[3].whisperers.empty());
 
     QCOMPARE(calls.setTalk(99, CallRegistry::Talk::Whisper, { 1 }, {}), uint64_t(0));
+}
+
+void TestCallRegistry::aWhisperSkipsWhoeverIsBlocked() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3, 4 });
+    calls.move(3, 7, 50, 0);
+    calls.move(4, 7, 50, 0);
+
+    // 3 blocked 1, and 1 blocked 4: either way round, the whisper does not reach them.
+    const auto blocked = [](uint64_t a, uint64_t b) {
+        return (a == 1 && b == 3) || (a == 3 && b == 1) || (a == 1 && b == 4) || (a == 4 && b == 1);
+    };
+
+    calls.setTalk(1, CallRegistry::Talk::Whisper, { 2, 3 }, { 50 });
+    calls.reroute(7, blocked);
+    QCOMPARE(calls.member(1)->route.audience, Ids({ 2 }));
+    QVERIFY(calls.member(3)->route.whisperers.empty());
+    QVERIFY(calls.member(4)->route.whisperers.empty());
+    QCOMPARE(calls.member(2)->route.whisperers, Ids({ 1 }));
+
+    // Not blocked: as before.
+    calls.reroute(7);
+    QCOMPARE(calls.member(1)->route.audience, Ids({ 2, 3, 4 }));
 }
 
 void TestCallRegistry::aBroadcastReachesTheWholeCall() {
@@ -578,6 +607,24 @@ void TestCallRegistry::roomsComeInOrder() {
     rooms.dropChannel(7);
     QCOMPARE(rooms.count(7), 0);
     QVERIFY(rooms.channels().empty());
+}
+
+void TestCallRegistry::aRoomKeepsThatItsRolesAreGone() {
+    VoiceRooms rooms;
+    VoiceRooms::Room room;
+    room.id = 5;
+    room.channelId = 7;
+    room.name = QStringLiteral("Staff");
+    room.roles = { 3 };
+    rooms.put(room);
+    QVERIFY(!rooms.room(7, 5)->rolesGone);
+
+    // Its last role went: no roles, and shut rather than open to everyone.
+    room.roles.clear();
+    room.rolesGone = true;
+    rooms.put(room);
+    QVERIFY(rooms.room(7, 5)->rolesGone);
+    QVERIFY(rooms.room(7, 5)->roles.isEmpty());
 }
 
 void TestCallRegistry::anEmptyTemporaryRoomExpires() {

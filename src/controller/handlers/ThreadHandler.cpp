@@ -243,7 +243,7 @@ void ThreadHandler::handleFollow(const std::string& message, SocketType clientSo
     if (!now) { fail("THREAD_NOT_FOUND"); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_FOLLOW_RESPONSE, 0, {{"status", "success"}, {"thread", now->toJson()}});
-    ctx.messageController.broadcastThread(*now, QStringLiteral("updated"));
+    ctx.messageController.broadcastThread(*now, QStringLiteral("updated"), actorId);
 }
 
 }

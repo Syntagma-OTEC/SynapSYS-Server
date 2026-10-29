@@ -33,6 +33,7 @@
 #include "../../model/User.h"
 #include "../../services/MessageDatabase.h"
 #include "../../services/RateLimiter.h"
+#include "../../utils/SecretBuffer.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -52,6 +53,11 @@
 namespace synapsys::model { struct ServerContext; }
 
 namespace synapsys::controller {
+
+    /** @brief The scheduler's key for taking back a role a reflex gave for a while: one per member and role. */
+    inline QString reflexWaitKey(uint64_t userId, uint64_t roleId) {
+        return QStringLiteral("reflex-wait:%1:%2").arg(userId).arg(roleId);
+    }
 
     class ReflexEngine {
     public:
@@ -103,6 +109,14 @@ namespace synapsys::controller {
 
         /** @brief Lets the runs under way finish and takes no more; before the services they use go. */
         void stop();
+
+        /**
+         * @brief Zeroes the key accounts are tagged with, and its twin for post definitions.
+         *
+         * Safe from any thread and at any time; tags and definitions made after it are refused. Called by stop().
+         * The Second Apoptosis fire would call it beside the other wipes (FieldCipher::wipeAll()).
+         */
+        void wipeKeys();
 
         // --- Events, from any thread, after the change is done ---
 
@@ -609,8 +623,9 @@ namespace synapsys::controller {
         mutable std::mutex postDefsMutex_;                      ///< Around the definitions below.
         mutable QHash<uint64_t, Def> postDefs_;                 ///< Definitions posts were made with, read; a few.
         QHash<uint64_t, qint64> postDefsWritten_;               ///< When each was last kept, so it is kept once a while.
-        QByteArray tagKey_;                                     ///< For tagOf(); set once in load().
-        QByteArray defKey_;                                     ///< For keepPostDefinition(): tagKey_, or one for this run without it.
+        mutable std::shared_mutex keysMutex_;                   ///< Held shared while a key below is used, alone while it is set or wiped.
+        utils::SecretBuffer tagKey_{ crypto_generichash_KEYBYTES };   ///< For tagOf(); set once in load(); empty when none opens.
+        utils::SecretBuffer defKey_{ crypto_generichash_KEYBYTES };   ///< For keepPostDefinition(): tagKey_, or one for this run without it.
         std::atomic<bool> changedQueued_{ false };              ///< A broadcastNow() is on its way.
         std::mutex windowsMutex_;                               ///< Around the windows below.
         QHash<QString, std::deque<qint64>> floodWindows_;       ///< "reflex:member:channel" → message times.
@@ -619,6 +634,7 @@ namespace synapsys::controller {
         std::atomic<bool> eventsLookQueued_{ false };           ///< A look at the calendars is queued and not yet begun.
         std::mutex eventsMutex_;
         QSet<QString> firedOccurrences_;                        ///< "reflex:event:start" run already; under eventsMutex_.
+        QHash<QString, qint64> eventRetryAt_;                   ///< Same keys: when a run that was refused may be tried again; under eventsMutex_.
         QThreadPool pool_;
     };
 }

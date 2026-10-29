@@ -227,7 +227,8 @@ uint64_t CallRegistry::setTalk(uint64_t userId, Talk talk, const std::vector<uin
     return channelId;
 }
 
-std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint64_t channelId) {
+std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint64_t channelId,
+                                                                           const std::function<bool(uint64_t, uint64_t)>& blocked) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<std::pair<uint64_t, Route>> changed;
     const auto it = calls_.find(channelId);
@@ -236,7 +237,8 @@ std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint
     auto has = [](const std::vector<uint64_t>& list, uint64_t id) { return std::find(list.cbegin(), list.cend(), id) != list.cend(); };
 
     // Who hears whom: a broadcast reaches the whole call, a whisper its
-    // targets alone, anything else the speaker's own room.
+    // targets alone, anything else the speaker's own room. A whisper skips
+    // whoever blocked the whisperer or was blocked by them, without a word.
     std::vector<Member>& members = it->members;
     QHash<uint64_t, Route> routes;
     for (const Member& speaker : members) {
@@ -247,7 +249,10 @@ std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint
             bool hears = false;
             switch (speaker.talk) {
                 case Talk::Broadcast: hears = true; break;
-                case Talk::Whisper:   hears = has(speaker.whisperUsers, listener.userId) || has(speaker.whisperRooms, listener.roomId); break;
+                case Talk::Whisper:
+                    hears = (has(speaker.whisperUsers, listener.userId) || has(speaker.whisperRooms, listener.roomId))
+                            && !(blocked && blocked(speaker.userId, listener.userId));
+                    break;
                 default:              hears = listener.roomId == speaker.roomId; break;
             }
 

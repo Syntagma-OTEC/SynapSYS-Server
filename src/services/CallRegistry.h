@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -115,6 +116,7 @@ namespace synapsys::services {
         struct Moderation {
             bool muted = false;
             bool deafened = false;
+            uint64_t setBy = 0;  ///< Who set it, as call_moderation keeps it; 0 when unmoderated.
         };
 
         CallRegistry() = default;
@@ -189,9 +191,11 @@ namespace synapsys::services {
 
         /**
          * @brief Works out every route in @p channelId's call again (see Route).
+         * @param blocked Whether two people are blocked either way; a whisper never reaches such a pair. Optional.
          * @return The members whose route changed, or was never sent, with the new one; it counts as sent.
          */
-        std::vector<std::pair<uint64_t, Route>> reroute(uint64_t channelId);
+        std::vector<std::pair<uint64_t, Route>> reroute(uint64_t channelId,
+                                                        const std::function<bool(uint64_t, uint64_t)>& blocked = {});
 
         /** @return Everyone in @p channelId's call, oldest first. */
         std::vector<Member> members(uint64_t channelId) const;

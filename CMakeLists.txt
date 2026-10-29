@@ -23,7 +23,6 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 option(ENABLE_LTO "Enable interprocedural/link-time optimization in Release builds" ON)
 option(ENABLE_PACKAGING "Include CPack packaging rules" ON)
-option(BUILD_TOOLS "Build the tools/ helper executables (e.g. idKeygen)" ON)
 
 # ---------------------------------------------------------------------------
 # Compiler warnings & hardening
@@ -98,28 +97,6 @@ target_link_libraries(SynapSYS-Server PRIVATE
 # there's nothing to link here. The plugin is a *runtime* dependency
 # instead (the libqt6sql6-mysql package on Debian/Ubuntu, or equivalent),
 # and it's up to whoever deploys the tarball to make sure it's present.
-
-# ---------------------------------------------------------------------------
-# Optional dev tools (tools/idKeygen.cpp) - not part of the default build
-# ---------------------------------------------------------------------------
-if(BUILD_TOOLS)
-    add_executable(idKeygen tools/idKeygen.cpp)
-    target_link_libraries(idKeygen PRIVATE Sodium::sodium)
-endif()
-
-# ---------------------------------------------------------------------------
-# idKeygen install
-#
-# idKeygen isn't optional in practice: SERVER_IDENTITY_SEED_B64 has to come
-# from somewhere before the server will start, and this is that somewhere.
-# It ships flat alongside SynapSYS-Server (see the main Install section
-# below) rather than being left as a build-only artifact - the packaged
-# tarball needs to be runnable on its own, not dependent on someone
-# separately building tools/ themselves.
-# ---------------------------------------------------------------------------
-if(BUILD_TOOLS)
-    install(TARGETS idKeygen RUNTIME DESTINATION .)
-endif()
 
 # ---------------------------------------------------------------------------
 # Bundled read-only assets (default server icon, default user avatar)

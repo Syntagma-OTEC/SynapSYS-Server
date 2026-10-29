@@ -35,6 +35,8 @@ private slots:
     void codeFormatIsHumanReadable();
     void generatedCodesAreDistinct();
     void longExpiredCodesGoWithoutANewOne();
+    void oneCreatorCannotTakeTheWholePool();
+    void creatorOfNamesWhoMadeAnUnusedCode();
 
 private:
     QTemporaryDir dir_;
@@ -207,6 +209,38 @@ void TestInviteCodeService::generatedCodesAreDistinct() {
     QVERIFY(svc.generate().isEmpty());
     QVERIFY(svc.revoke(*seen.begin()));
     QVERIFY(!svc.generate().isEmpty());
+}
+
+void TestInviteCodeService::oneCreatorCannotTakeTheWholePool() {
+    InviteCodeService svc(path_);
+    const QString spammer = QStringLiteral("7");
+    for (int i = 0; i < InviteCodeService::kMaxLivePerCreator; ++i) QVERIFY(!svc.generate(72, spammer).isEmpty());
+    QVERIFY(svc.generate(72, spammer).isEmpty());
+
+    // Another member and the console still have room.
+    QVERIFY(!svc.generate(72, QStringLiteral("8")).isEmpty());
+    QVERIFY(!svc.generate(72).isEmpty());
+
+    // A revoked one frees a place for its maker.
+    const QString first = svc.live().first().code;
+    QVERIFY(svc.revoke(first));
+    QVERIFY(!svc.generate(72, spammer).isEmpty());
+}
+
+void TestInviteCodeService::creatorOfNamesWhoMadeAnUnusedCode() {
+    InviteCodeService svc(path_);
+    const QString mine = svc.generate(72, QStringLiteral("7"));
+    const QString console = svc.generate(72);
+
+    QVERIFY(svc.creatorOf(mine).has_value());
+    QCOMPARE(*svc.creatorOf(mine), QStringLiteral("7"));
+    QVERIFY(svc.creatorOf(console).has_value());
+    QVERIFY(svc.creatorOf(console)->isEmpty());
+    QVERIFY(!svc.creatorOf(QStringLiteral("ABCD-EFGHJ")).has_value());
+
+    // A used one is nobody's to withdraw.
+    QCOMPARE(svc.validateAndConsume(mine, QStringLiteral("42")), InviteResult::Valid);
+    QVERIFY(!svc.creatorOf(mine).has_value());
 }
 
 QTEST_APPLESS_MAIN(TestInviteCodeService)

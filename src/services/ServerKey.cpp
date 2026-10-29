@@ -108,7 +108,7 @@ namespace {
      * @brief Puts @p bytes at @p file, all or nothing.
      * @param replace Rename over an existing file; otherwise refuse to, atomically.
      */
-    Result writeAtomically(const std::string& file, const std::array<unsigned char, kFileBytes>& bytes, bool replace) {
+    Result writeAtomically(const std::string& file, const unsigned char* data, std::size_t length, bool replace) {
         const std::string temp = file + ".new";
         ::unlink(temp.c_str());
 
@@ -116,7 +116,7 @@ namespace {
         const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd < 0) return Result::WriteFailed;
 
-        const bool written = writeAll(fd, bytes.data(), bytes.size()) && ::fsync(fd) == 0;
+        const bool written = writeAll(fd, data, length) && ::fsync(fd) == 0;
         ::close(fd);
         if (!written) { ::unlink(temp.c_str()); return Result::WriteFailed; }
 
@@ -134,23 +134,31 @@ namespace {
         return Result::Ok;
     }
 
-    Result readFile(const std::string& file, std::array<unsigned char, kFileBytes>& bytes) {
+    Result readExactly(const std::string& file, unsigned char* out, std::size_t length) {
         const int fd = ::open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) return errno == ENOENT ? Result::Missing : Result::Unreadable;
 
         struct stat st{};
         if (::fstat(fd, &st) != 0) { ::close(fd); return Result::Unreadable; }
-        if (!S_ISREG(st.st_mode) || st.st_size != static_cast<off_t>(kFileBytes)) { ::close(fd); return Result::Damaged; }
+        if (!S_ISREG(st.st_mode) || st.st_size != static_cast<off_t>(length)) { ::close(fd); return Result::Damaged; }
 
         std::size_t got = 0;
-        while (got < kFileBytes) {
-            const ssize_t n = ::read(fd, bytes.data() + got, kFileBytes - got);
+        while (got < length) {
+            const ssize_t n = ::read(fd, out + got, length - got);
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
             got += static_cast<std::size_t>(n);
         }
         ::close(fd);
-        return got == kFileBytes ? Result::Ok : Result::Unreadable;
+        return got == length ? Result::Ok : Result::Unreadable;
+    }
+
+    Result readFile(const std::string& file, std::array<unsigned char, kFileBytes>& bytes) {
+        return readExactly(file, bytes.data(), bytes.size());
+    }
+
+    Result writeAtomically(const std::string& file, const std::array<unsigned char, kFileBytes>& bytes, bool replace) {
+        return writeAtomically(file, bytes.data(), bytes.size(), replace);
     }
 }
 
@@ -170,6 +178,15 @@ const char* describe(Result result) {
 
 std::string path() {
     return dotenv::config.get<std::string>("SERVER_KEY_FILE", "server.key");
+}
+
+std::string identityFilePath() {
+    const std::string named = dotenv::config.get<std::string>("SERVER_IDENTITY_FILE", "");
+    if (!named.empty()) return named;
+
+    const std::string key = path();
+    const auto slash = key.find_last_of('/');
+    return slash == std::string::npos ? std::string("server.identity") : key.substr(0, slash + 1) + "server.identity";
 }
 
 Result unlock(const std::string& file, const SecretBuffer& passphrase, SecretBuffer& key) {
@@ -252,6 +269,14 @@ Result erase(const std::string& file) {
     syncDirectoryOf(file);
 
     return overwritten && removed ? Result::Ok : Result::WriteFailed;
+}
+
+Result readPrivateFile(const std::string& file, unsigned char* out, std::size_t length) {
+    return readExactly(file, out, length);
+}
+
+Result writePrivateFile(const std::string& file, const unsigned char* data, std::size_t length, bool replace) {
+    return writeAtomically(file, data, length, replace);
 }
 
 }

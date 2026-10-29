@@ -19,6 +19,8 @@ using synapsys::services::SearchIndex;
 namespace search = synapsys::model::search;
 
 namespace {
+    constexpr int64_t kDayMs = 24LL * 60 * 60 * 1000;
+
     // Words nobody can type: what is not text, kept in the same dictionary.
     // Typed words never start with a control character.
     std::string authorWord(uint64_t id)  { return "\x01" "a" + std::to_string(id); }
@@ -159,6 +161,8 @@ void SearchIndex::beginBuild(int64_t expected) {
     numberOf_.clear();
     postings_.clear();
     stampedRoles_.clear();
+    newWordsBy_.clear();
+    quotaLogged_.clear();
     retired_ = 0;
     expected_ = std::max<int64_t>(expected, 0);
     built_ = 0;
@@ -344,6 +348,11 @@ void SearchIndex::insertLocked(const Prepared& p) {
     // The newest number there is, so it goes on the end of every list. A
     // word the dictionary has no room for is skipped, so the memory is
     // bounded however much is written; its list is only started while there is room.
+    // The words are everyone's, so how many new ones one author can add in a
+    // day is bounded too: a member filling the dictionary with junk would
+    // otherwise leave nobody's new words searchable. Counted by the day of
+    // the message, so a rebuild reads the same days as they were written.
+    const int64_t day = p.entry.timestampMs / kDayMs;
     for (const std::string& w : p.words) {
         auto it = postings_.find(w);
         if (it == postings_.end()) {
@@ -354,6 +363,17 @@ void SearchIndex::insertLocked(const Prepared& p) {
                 }
                 continue;
             }
+
+            // Past an author's share the word is not indexed: the message
+            // is still found by its author and by the words already known.
+            NewWords& spent = newWordsBy_[p.entry.authorId];
+            if (spent.day != day) spent = NewWords{ day, 0 };
+            if (spent.count >= kNewWordsPerAuthorPerDay) {
+                if (quotaLogged_.insert(p.entry.authorId).second)
+                    qWarning() << "Search: an author passed the daily limit of new words; the rest of theirs are not indexed";
+                continue;
+            }
+            ++spent.count;
             it = postings_.emplace(w, std::vector<uint32_t>{}).first;
         }
         it->second.push_back(n);

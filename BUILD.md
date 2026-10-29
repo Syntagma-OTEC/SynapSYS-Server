@@ -209,7 +209,6 @@ That gives you a single flat directory:
 ```
 synapsys-server-1.0.0-linux-x86_64/
 ├── SynapSYS-Server
-├── idKeygen
 ├── env.example
 ├── assets/
 │   ├── icon.png
@@ -228,24 +227,12 @@ chmod 600 .env
 $EDITOR .env
 ```
 
-`SERVER_IDENTITY_SEED_B64` needs a real value before the server will start.
-`idKeygen` ships in the package for exactly this. Run it once, paste the
-printed line into `.env`, then delete the binary (or leave it, it's harmless
-idle):
-
-```bash
-./idKeygen   # paste the printed line into .env
-rm idKeygen  # optional, it has no further use after this
-```
-
-The data key is not made here: the server makes it on its first start and
-keeps it in `server.key`, wrapped under the passphrase you choose then. Keep
-`server.key` wherever the database backups are kept, and the passphrase
-somewhere safe; the backups cannot be read without both.
-
-If you're building from source directly rather than from the packaged
-tarball, `idKeygen` is included by default (`BUILD_TOOLS` defaults to `ON`).
-Build with `-DBUILD_TOOLS=OFF` if you specifically don't want it.
+No key is made here: on its first start the server makes the data key and
+keeps it in `server.key`, wrapped under the passphrase you choose then, and
+makes its identity key (the one clients pin) and keeps it in
+`server.identity`, sealed under the data key. Keep both files wherever the
+database backups are kept, and the passphrase somewhere safe; the backups
+cannot be read without them.
 
 ### Running it
 

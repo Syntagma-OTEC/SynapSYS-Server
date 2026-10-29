@@ -11,7 +11,9 @@
 #include <stdexcept>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
+#include "src/utils/SecretBuffer.h"
 #include "src/utils/dotenv.h"
 
 namespace synapsys::network {
@@ -19,57 +21,52 @@ namespace synapsys::network {
     class ServerIdentity {
     public:
         /**
-         * Loads SERVER_IDENTITY_SEED_B64 from the environment (populated by
-         * your .env loader before this is constructed) and derives the
-         * Ed25519 signing keypair. Call once at server startup.
-         * @throws std::runtime_error if the env var is missing or malformed.
+         * @brief Derives the Ed25519 signing keypair from the identity's seed.
+         *
+         * The seed comes sealed from its file (serverkey::identitySeedAtStart);
+         * the secret key is kept in locked memory, never as plain heap.
+         * @throws std::runtime_error if the seed is not 32 bytes.
          */
-        ServerIdentity() {
-            std::string seedEnv = dotenv::config.get<std::string>("SERVER_IDENTITY_SEED_B64", "");
-            if (seedEnv.empty())
-                throw std::runtime_error("SERVER_IDENTITY_SEED_B64 not set in environment");
-
-            unsigned char seed[crypto_sign_SEEDBYTES];
-            size_t decodedLen = 0;
-            if (sodium_base642bin(
-                    seed, sizeof(seed),
-                    seedEnv.c_str(), std::strlen(seedEnv.c_str()),
-                    nullptr, &decodedLen, nullptr,
-                    sodium_base64_VARIANT_ORIGINAL) != 0
-                || decodedLen != crypto_sign_SEEDBYTES) {
-                throw std::runtime_error("SERVER_IDENTITY_SEED_B64 is malformed");
-            }
+        explicit ServerIdentity(const utils::SecretBuffer& seed) : secretKey(crypto_sign_SECRETKEYBYTES) {
+            if (seed.size() != crypto_sign_SEEDBYTES)
+                throw std::runtime_error("the server identity's seed must be 32 bytes");
 
             publicKey.resize(crypto_sign_PUBLICKEYBYTES);
-            secretKey.resize(crypto_sign_SECRETKEYBYTES);
-            crypto_sign_seed_keypair(
-                reinterpret_cast<unsigned char*>(publicKey.data()),
-                reinterpret_cast<unsigned char*>(secretKey.data()),
-                seed
-            );
-            sodium_memzero(seed, sizeof(seed));
-            if (!seedEnv.empty()) sodium_memzero(seedEnv.data(), seedEnv.size());
-        }
-
-        ~ServerIdentity() {
-            if (!secretKey.isEmpty())
-                sodium_memzero(secretKey.data(), secretKey.size());
+            crypto_sign_seed_keypair(reinterpret_cast<unsigned char*>(publicKey.data()), secretKey.data(), seed.data());
+            secretKey.setSize(crypto_sign_SECRETKEYBYTES);
         }
 
         ServerIdentity(const ServerIdentity&) = delete;
         ServerIdentity& operator=(const ServerIdentity&) = delete;
 
+        /**
+         * @brief Zeroes the secret key for good: Second Apoptosis.
+         *
+         * From then on sign() signs nothing, so no handshake can prove the
+         * server is who devices know it as.
+         */
+        void wipe() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            secretKey.clear();
+        }
+
         /** @return this server's long-term Ed25519 public key, 32 bytes. */
         QByteArray publicKeyBytes() const { return publicKey; }
 
-        /** Signs `message` with the server's long-term identity key. @return 64-byte detached signature. */
+        /**
+         * @brief Signs `message` with the server's long-term identity key.
+         * @return The 64-byte detached signature; empty once wipe() ran.
+         */
         QByteArray sign(const QByteArray& message) const {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (secretKey.size() != crypto_sign_SECRETKEYBYTES) return {};
+
             QByteArray sig(crypto_sign_BYTES, 0);
-            unsigned long long sigLen;
+            unsigned long long sigLen = 0;
             crypto_sign_detached(
                 reinterpret_cast<unsigned char*>(sig.data()), &sigLen,
                 reinterpret_cast<const unsigned char*>(message.constData()), message.size(),
-                reinterpret_cast<const unsigned char*>(secretKey.constData())
+                secretKey.data()
             );
             sig.resize(static_cast<int>(sigLen));
             return sig;
@@ -86,7 +83,8 @@ namespace synapsys::network {
 
     private:
         QByteArray publicKey;
-        QByteArray secretKey;
+        utils::SecretBuffer secretKey;
+        mutable std::mutex mutex_;
     };
 
 }

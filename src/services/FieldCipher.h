@@ -60,6 +60,16 @@ namespace synapsys::services {
         static void forgetDataKey();
 
         /**
+         * @brief A key of its own made from the kept data key, for something sealed outside the databases.
+         *
+         * @param context Eight characters naming what it is for (crypto_kdf's context).
+         * @param subkey Its number within that context.
+         * @param out Where the key goes, kKeyBytes of it.
+         * @return false when no data key is kept (before installDataKey(), after forgetDataKey()).
+         */
+        static bool deriveFromDataKey(const char* context, uint64_t subkey, unsigned char* out);
+
+        /**
          * @brief Zeroes the keys of every cipher there is, for good, while others may still be using them.
          *
          * For Second Apoptosis: from then on seal(), usernameIndex() and tag()

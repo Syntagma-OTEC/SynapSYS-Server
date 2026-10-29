@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 
 #include <QByteArray>
 #include <QJsonObject>
@@ -34,7 +35,11 @@ namespace synapsys::services {
      * self-signed one for a LiveKit reached by IP address.
      *
      * The server API calls block for at most kTimeoutMs on their own event
-     * loop: make them from worker threads only, never from the reactor.
+     * loop: make them from worker threads only, never from the reactor. Each
+     * thread keeps its own network manager, so a connection to LiveKit is reused
+     * rather than made (and its TLS handshake done) for every call. After two
+     * calls in a row got no answer, none is made for kBreakerMs: they fail at
+     * once, so a LiveKit that is down does not hold a worker for each request.
      */
     class LiveKit {
     public:
@@ -53,6 +58,9 @@ namespace synapsys::services {
 
         /** @brief The longest any server API call may take, in milliseconds. */
         static constexpr int kTimeoutMs = 3000;
+
+        /** @brief How long the server API is not asked at all after it failed twice running, in milliseconds. */
+        static constexpr qint64 kBreakerMs = 5000;
 
         /** @brief The largest server API answer read, in bytes. */
         static constexpr qint64 kMaxAnswerBytes = 64 * 1024;
@@ -141,6 +149,9 @@ namespace synapsys::services {
 
         /** @return Whether @p certificate is one of the pinned ones. */
         bool pinned(const QSslCertificate& certificate) const;
+
+        mutable std::atomic<int> failedInARow_{0};     ///< Calls in a row that got no answer.
+        mutable std::atomic<qint64> downUntilMs_{0};   ///< While the clock is before this, calls fail at once.
 
         bool enabled_ = false;
         QString whyOff_;

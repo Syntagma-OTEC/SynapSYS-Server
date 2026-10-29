@@ -88,8 +88,9 @@ namespace synapsys::services {
          * @brief Stores a message under an id the caller has already chosen.
          * @param message The message to store.
          * @param msgId The id to store it under.
+         * @param inThread Whether the channel is a thread, whose count goes up; false saves a write for any other channel.
          */
-        void insertMessageWithId(const Message& message, uint64_t msgId);
+        void insertMessageWithId(const Message& message, uint64_t msgId, bool inThread = true);
 
         /**
          * @brief Edits a message's content.
@@ -109,12 +110,14 @@ namespace synapsys::services {
          * @param messageId Snowflake ID of the message.
          * @param authorUserId ID of the message author.
          * @param hardDelete If true, removes document. If false, sets deleted=true, wipes content.
+         * @param inThread Whether the channel is a thread, whose count goes down; false saves a write for any other channel.
          * @return true on success.
          */
         bool deleteMessage(
             const QString& messageId,
             uint64_t authorUserId,
-            bool hardDelete
+            bool hardDelete,
+            bool inThread = true
         );
 
         /**
@@ -691,6 +694,9 @@ namespace synapsys::services {
 
         /** @brief Forgets one: it was taken back, or is no longer to be. */
         void removeReflexWait(uint64_t id);
+
+        /** @brief Forgets every one of a member's, for an account erased; @return them, to stop their timers. */
+        std::vector<ReflexWait> removeReflexWaitsOf(uint64_t userId);
 
         /**
          * @brief One row of what reflexes keep beside themselves: a run in their history, a version, a run

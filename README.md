@@ -40,28 +40,21 @@ cmake --preset linux-release && cmake --build --preset linux-release
 
 ## First run
 
-1. **Generate the server's keys.** `idKeygen` ships next to the binary:
-   ```bash
-   ./idKeygen
-   ```
-   It prints `SERVER_IDENTITY_SEED_B64` for `.env`, which is secret: it
-   proves your server's identity to clients. Losing it means every client
-   sees an identity-changed warning and has to re-trust you.
-
-2. **Configure `.env`** — copy `env.example` and fill it in, and make it
+1. **Configure `.env`** — copy `env.example` and fill it in, and make it
    readable by the server's user only (`chmod 600 .env`). The server refuses
    to start from a `.env` that other users can read; where access is
    controlled some other way, such as a container's secret mount, set
    `SYNAPSYS_ALLOW_SHARED_ENV=1` in the environment to start anyway.
 
-3. **Start the server.** On its first start it asks you to choose a server
+2. **Start the server.** On its first start it asks you to choose a server
    passphrase (twice, at least 12 characters), makes a random data key and
-   keeps it in `server.key`, wrapped under that passphrase. From then on it
+   keeps it in `server.key`, wrapped under that passphrase, and makes the
+   server's identity key, which clients pin, sealed under it in `server.identity`. From then on it
    asks for the passphrase at every start, before anything else happens. The
    schema is created and migrated automatically. The startup log prints your
    identity fingerprint — publish it so users can verify it on first connect.
 
-4. **Log in as the owner.** On a first start with no accounts, the server
+3. **Log in as the owner.** On a first start with no accounts, the server
    creates the account `admin`, gives it the Owner role and prints a one-time
    password to the console — to the screen only, never to `LOG_FILE`. Run
    without a terminal (as a service), it writes the password to
@@ -71,12 +64,14 @@ cmake --preset linux-release && cmake --build --preset linux-release
    password. Generate backup codes right after, from Settings → Profile &
    Settings → Security. The username can be changed like any other.
 
-5. **Create invites.** Registration is invite-only. In the console:
+4. **Create invites.** Registration is invite-only. In the console:
    ```
    /invite [hours]
    ```
    or from the client, Administration → Create Invite, for anyone whose roles
-   include Create Invites.
+   include Create Invites. Each member has at most 50 unused codes at a time
+   (200 on the server in all), and may withdraw their own codes, or those of
+   someone they outrank; the owner and Administrators may withdraw any.
 
 ## Configuration
 
@@ -114,8 +109,8 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MAX_ATTACHMENT_STORAGE_MB` | `2048` | Most attachment bytes one account may have stored at once, sent files and parked DM files together. Past it, uploads are refused with `STORAGE_QUOTA` until something of theirs is deleted. |
 | `MAX_EMOJI` / `MAX_ANIMATED_EMOJI` / `MAX_STICKERS` | `50` / `50` / `30` | How many still emoji, animated emoji and stickers the server may keep, `0` to `500` each. Defaults only, like the pin limit: changed in the app under Server Settings → Limits. Emoji are up to 128 × 128 and 256 KB, stickers up to 320 × 320 and 512 KB. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
-| `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
 | `SERVER_KEY_FILE` | `server.key` | The data key, wrapped under the server passphrase. Made on the first start; needed, with the passphrase, to read the database or any backup of it. |
+| `SERVER_IDENTITY_FILE` | `server.identity` beside `SERVER_KEY_FILE` | The server's identity key, which clients pin, sealed under the data key. Made on the first start; a `SERVER_IDENTITY_SEED_B64` from an older `.env` is moved into it then and its line taken out of the `.env`. Back it up with the key file: without it, every device sees an identity-changed warning. |
 | `SYNAPSYS_APOPTOSIS` | `off` | `on` arms the Apoptosis Codes. Read once at start: changing it takes a restart. Clients are told before anyone registers. |
 | `SECOND_APOPTOSIS_FILE` | `second-apoptosis` beside `SERVER_KEY_FILE` | The Argon2id hash of the console's Second Apoptosis code, set with `/second-apoptosis`. Mode 600, like the key file. |
 | `SECOND_APOPTOSIS_DROP` | `off` | `on` makes Second Apoptosis also drop both databases (every MySQL table, the MongoDB database as a whole) once the key is destroyed, instead of leaving them sealed. Removes the readable leftovers (ids, times, names) along with the sealed data, at the cost of never being able to read them again, even with `server.key` restored from a backup. An invalid value refuses to start, like `SYNAPSYS_APOPTOSIS`. See SECURITY.md. |
@@ -216,6 +211,9 @@ LIVEKIT_TLS_PIN=<AB:CD:… fingerprint>
 
 Restart the server; its startup line says `Calls are on (LiveKit at wss://…)`,
 or why they are off.
+When LiveKit stops answering, this server stops waiting on it: after two
+requests in a row go unanswered, calls are refused at once for five seconds,
+then tried again.
 
 **4. Ports.** Open, and forward on a router: TCP 7443 (signalling over TLS),
 TCP 7881 and UDP 7882 (media), UDP 3478 (TURN). Port 7880 stays closed: only
@@ -503,7 +501,6 @@ src/
                  RateLimiter, InviteCodeService
   model/         Shared data types (also mirrored in the client repo)
   utils/         Helpers, image normalisation, dotenv
-tools/           idKeygen
 tests/           Qt Test suite, run via ctest
 ```
 

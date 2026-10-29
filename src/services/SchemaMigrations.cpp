@@ -545,6 +545,20 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                32,
+                "voice rooms closed when their roles are gone",
+                {
+                    // A room kept to roles that were all deleted stays shut to
+                    // everyone but managers; the cascade on voice_room_roles
+                    // leaves no trace of it, so the room says so itself.
+                    R"SQL(
+                        ALTER TABLE voice_rooms
+                            ADD COLUMN IF NOT EXISTS roles_gone TINYINT(1) NOT NULL DEFAULT 0
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

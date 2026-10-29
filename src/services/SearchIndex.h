@@ -117,6 +117,8 @@ namespace synapsys::services {
         static constexpr size_t kMaxMentionsPerMessage = 20;
         /** @brief The most distinct words and mentions in the dictionary; past it new ones are not indexed. */
         static constexpr size_t kMaxDictionary = 2'000'000;
+        /** @brief The most words one author adds to the dictionary in a day; past it theirs are not indexed. */
+        static constexpr int kNewWordsPerAuthorPerDay = 5000;
         /** @brief The most words one typed word's start is expanded to, and the most entries of their lists. */
         static constexpr size_t kMaxPrefixWords = 50'000;
         static constexpr size_t kMaxPrefixPostings = 5'000'000;
@@ -231,6 +233,14 @@ namespace synapsys::services {
         std::unordered_map<uint64_t, std::vector<uint64_t>> stampedRoles_;
         int64_t retired_ = 0;
         bool dictionaryFullLogged_ = false;
+
+        /** @brief What an author has added to the dictionary on one day. */
+        struct NewWords {
+            int64_t day = 0;
+            int count = 0;
+        };
+        std::unordered_map<uint64_t, NewWords> newWordsBy_;
+        std::unordered_set<uint64_t> quotaLogged_;   ///< Authors the limit was reported for, once each.
 
         bool building_ = false;
         std::vector<Op> journal_;

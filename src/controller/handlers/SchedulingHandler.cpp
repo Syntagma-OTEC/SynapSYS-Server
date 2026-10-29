@@ -122,12 +122,20 @@ void SchedulingHandler::handleGet(const std::string& message, SocketType clientS
     QJsonArray countsJson;
     for (int c : std::as_const(counts)) countsJson.append(c);
 
-    // Who may answer and has not; the first so many by name.
+    // Who may answer and has not; the first so many by name. Everyone who may answer is worked
+    // out once until the roles, the channels or the accounts change, not for every opening.
+    const uint64_t membersAt = ctx.userDatabase.membersGeneration();
+    const auto writers = ctx.messageController.writersOf(channel, membersAt, [this] {
+        std::vector<uint64_t> active;
+        for (const User& u : ctx.userDatabase.getUsers())
+            if (u.isActive()) active.push_back(static_cast<uint64_t>(u.userId()));
+        return active;
+    });
+
     int notYetCount = 0;
     QJsonArray notYet;
-    for (const User& u : ctx.userDatabase.getUsers()) {
-        const uint64_t id = static_cast<uint64_t>(u.userId());
-        if (!u.isActive() || answered.contains(id) || !ctx.messageController.canSendIn(id, channel)) continue;
+    for (const uint64_t id : *writers) {
+        if (answered.contains(id)) continue;
         ++notYetCount;
         if (notYet.size() < sc::kMaxNotYetNamed) notYet.append(QString::number(id));
     }

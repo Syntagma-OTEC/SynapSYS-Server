@@ -63,6 +63,9 @@ namespace synapsys::services::serverkey {
     /** @brief Where the key file is: SERVER_KEY_FILE in the .env, or server.key beside it. */
     std::string path();
 
+    /** @brief Where the server identity's sealed file is: SERVER_IDENTITY_FILE in the .env, or server.identity beside the key file. */
+    std::string identityFilePath();
+
     /**
      * @brief Opens the key file.
      * @param file The key file's path.
@@ -102,5 +105,19 @@ namespace synapsys::services::serverkey {
      *         bytes could not be overwritten or the name not removed.
      */
     Result erase(const std::string& file);
+
+    /**
+     * @brief Reads a small secret file of exactly @p length bytes, as the key file is read.
+     *
+     * Not through a symbolic link, and only a regular file of that size.
+     * @return Ok, Missing, Unreadable, or Damaged for another size.
+     */
+    Result readPrivateFile(const std::string& file, unsigned char* out, std::size_t length);
+
+    /**
+     * @brief Writes a small secret file all or nothing, mode 600, as the key file is written.
+     * @param replace Rename over an existing file; otherwise Exists when there is one.
+     */
+    Result writePrivateFile(const std::string& file, const unsigned char* data, std::size_t length, bool replace);
 
 }

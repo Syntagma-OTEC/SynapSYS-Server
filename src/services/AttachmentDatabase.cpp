@@ -123,10 +123,13 @@ bool AttachmentDatabase::putChunk(const QString& id, int index, const QByteArray
 }
 
 void AttachmentDatabase::discard(const QString& id) {
-    auto entry = pool_->acquire();
-    auto db = (*entry)[dbName_];
-
+    // The pool is inside the try: acquire() throws when MongoDB is out of
+    // reach, and this runs from a destructor and from runnables that would
+    // take the server down with it.
     try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+
         db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
     } catch (const std::exception& e) {
         // They expire on their own; nothing fetches them meanwhile, having no record.

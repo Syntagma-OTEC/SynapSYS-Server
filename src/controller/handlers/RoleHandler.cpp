@@ -355,10 +355,22 @@ void RoleHandler::handleInviteRevoke(const std::string& message, SocketType clie
     static const QRegularExpression shape(QStringLiteral("\\A[A-Z0-9]{4}-[A-Z0-9]{5}\\z"));
     if (!shape.match(code).hasMatch()) { fail("INVALID_FORMAT"); return; }
 
+    // Whoever made a code withdraws it; so does someone above them, and the owner and administrators any.
+    // A code of the console's, made by nobody, is for those last alone.
+    const auto creator = ctx.services.invites.creatorOf(code);
+    if (!creator) { fail("INVITE_INVALID"); return; }
+
+    const uint64_t creatorId = creator->toULongLong();
+    const bool sees = ctx.roles.isOwner(actorId) || hasServerPermission(ctx, actorId, Administrator);
+    if (!sees && creatorId != actorId && (creatorId == 0 || !mayModerateAuthor(ctx, actorId, creatorId))) { fail("FORBIDDEN"); return; }
+
     if (!ctx.services.invites.revoke(code)) { fail("INVITE_INVALID"); return; }
 
     // Never the code itself: whoever reads the log could not use it now, but it says nothing they need.
-    recordAudit(ctx, actorId, audit::InviteRevoke, AuditTarget::Invite, 0, {});
+    // Whose it was is on the record, unless it was nobody's.
+    QJsonObject detail;
+    if (creatorId != 0) detail["member"] = QJsonObject{ {"id", QString::number(creatorId)} };
+    recordAudit(ctx, actorId, audit::InviteRevoke, AuditTarget::Invite, 0, detail);
     secureLayer->sendSecure(clientSocket, MAGIC_INVITE_REVOKE_RESPONSE, 0, {{"status", "success"}, {"code", code}});
     broadcastInvites(ctx);
 }

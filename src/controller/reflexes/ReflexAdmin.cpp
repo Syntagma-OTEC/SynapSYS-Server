@@ -12,6 +12,7 @@
 #include "../../model/AuditEntry.h"
 #include "../../model/ServerContext.h"
 #include "../../utils/CoreUtils.h"
+#include "../../utils/SecretBuffer.h"
 
 #include <QJsonDocument>
 #include <QTimeZone>
@@ -63,45 +64,67 @@ namespace synapsys::controller {
         // Kept sealed among the server's settings, made once: the same account has the same tag after a restart.
         // A key that is there but does not open (the data key changed) is never replaced, as every tag made with it
         // would be lost for good: the engine runs without tags until it opens again.
-        const auto opened = [this](const QString& kept) {
-            const auto plain = ctx_.userDatabase.openField(kept, kTagKeyColumn, 0);
-            const QByteArray key = plain ? QByteArray::fromBase64(plain->toLatin1()) : QByteArray();
-            return key.size() == crypto_generichash_KEYBYTES ? key : QByteArray();
+        // The key lives in locked memory and every copy of its base64 is zeroed once used.
+        constexpr size_t kBase64Bytes = sodium_base64_ENCODED_LEN(crypto_generichash_KEYBYTES, sodium_base64_VARIANT_ORIGINAL);
+        const auto opened = [this](const QString& kept, utils::SecretBuffer& into) {
+            auto plain = ctx_.userDatabase.openField(kept, kTagKeyColumn, 0);
+            if (!plain) return false;
+            QByteArray text = plain->toLatin1();
+            plain->fill(QChar(0));
+
+            size_t length = 0;
+            const bool ok = sodium_base642bin(into.data(), into.capacity(), text.constData(), static_cast<size_t>(text.size()), nullptr, &length,
+                                              nullptr, sodium_base64_VARIANT_ORIGINAL) == 0 && length == crypto_generichash_KEYBYTES;
+            sodium_memzero(text.data(), static_cast<size_t>(text.size()));
+            if (!ok || !into.setSize(length)) {
+                into.clear();
+                return false;
+            }
+            return true;
         };
+
+        std::unique_lock keys(keysMutex_);
         QString kept = ctx_.userDatabase.serverSettings().value(kTagKeySetting);
         if (kept.isEmpty()) {
             // None read: made, and added only where there is none, so a read that failed never replaces a key.
             // Used only once it is kept, or the tags made with it would not outlive a restart.
-            QByteArray key(crypto_generichash_KEYBYTES, '\0');
-            randombytes_buf(key.data(), static_cast<size_t>(key.size()));
-            if (ctx_.userDatabase.addServerSetting(kTagKeySetting,
-                                                   ctx_.userDatabase.sealField(QString::fromLatin1(key.toBase64()), kTagKeyColumn, 0)))
-                tagKey_ = key;
+            utils::SecretBuffer key(crypto_generichash_KEYBYTES);
+            randombytes_buf(key.data(), key.capacity());
+            key.setSize(key.capacity());
+
+            char text[kBase64Bytes];
+            sodium_bin2base64(text, sizeof(text), key.data(), key.size(), sodium_base64_VARIANT_ORIGINAL);
+            QString plain = QString::fromLatin1(text);
+            sodium_memzero(text, sizeof(text));
+            const bool added = ctx_.userDatabase.addServerSetting(kTagKeySetting, ctx_.userDatabase.sealField(plain, kTagKeyColumn, 0));
+            plain.fill(QChar(0));
+
+            if (added)
+                tagKey_.assign(key);
             else
                 kept = ctx_.userDatabase.serverSettings().value(kTagKeySetting);   // there after all, or not writable
         }
-        if (tagKey_.isEmpty()) {
-            if (!kept.isEmpty()) tagKey_ = opened(kept);
-            if (tagKey_.isEmpty())
+        if (tagKey_.empty()) {
+            if (!kept.isEmpty()) opened(kept, tagKey_);
+            if (tagKey_.empty())
                 qWarning() << "The reflexes' tag key does not open or could not be kept: rows naming accounts are not tagged until it does.";
         }
 
         // Definitions posts are made with are told apart by the same key; without it, by one for this run only, so
         // posts still work and the same definition is at worst kept twice.
-        defKey_ = tagKey_;
-        if (defKey_.isEmpty()) {
-            defKey_ = QByteArray(crypto_generichash_KEYBYTES, '\0');
-            randombytes_buf(defKey_.data(), static_cast<size_t>(defKey_.size()));
+        if (!defKey_.assign(tagKey_) || defKey_.empty()) {
+            randombytes_buf(defKey_.data(), defKey_.capacity());
+            defKey_.setSize(defKey_.capacity());
         }
     }
 
     QString ReflexEngine::tagOf(uint64_t account) const {
+        std::shared_lock keys(keysMutex_);
         if (account == 0 || tagKey_.size() != crypto_generichash_KEYBYTES) return {};
         const QByteArray input = QByteArrayLiteral("person|") + QByteArray::number(static_cast<qulonglong>(account));
         unsigned char out[12];
         if (crypto_generichash(out, sizeof(out), reinterpret_cast<const unsigned char*>(input.constData()),
-                               static_cast<unsigned long long>(input.size()),
-                               reinterpret_cast<const unsigned char*>(tagKey_.constData()), static_cast<size_t>(tagKey_.size())) != 0)
+                               static_cast<unsigned long long>(input.size()), tagKey_.data(), tagKey_.size()) != 0)
             return {};
         return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(out), sizeof(out)).toHex());
     }
@@ -128,7 +151,7 @@ namespace synapsys::controller {
     void ReflexEngine::migrateRows() {
         // Each kind a batch at a time; a row that fails to be written again is not tried twice. Without the tag key
         // nothing is moved, and a row that does not open is left as it is: under the right data key it opens again.
-        if (tagKey_.isEmpty()) return;
+        if (tagOf(1).isEmpty()) return;
         auto& store = ctx_.messageController.reflexStore();
         constexpr int kBatch = 500;
         QSet<uint64_t> done;

@@ -146,6 +146,11 @@ bool fire() {
     struct stat st{};
     const bool gone = ::lstat(key.c_str(), &st) != 0 && errno == ENOENT;
 
+    // The identity was sealed under that key: unopenable now, and in the way
+    // of a new server started here. Its secret key in memory is wiped by the
+    // caller.
+    serverkey::erase(serverkey::identityFilePath());
+
     // The code is no use without the key, and says nothing anyone needs.
     const std::string file = path();
     ::unlink(file.c_str());

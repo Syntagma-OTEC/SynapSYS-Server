@@ -206,6 +206,17 @@ namespace synapsys::services {
         User getUser(uint64_t userId);
 
         /**
+         * @brief Loads one active account by id, without its avatar image.
+         *
+         * Everything getUser() reads but the picture, which can be megabytes:
+         * the record names it by its hash alone, as the roster does.
+         *
+         * @param userId The account to load.
+         * @return The user, or a default-constructed one if there is none.
+         */
+        User getUserWithoutAvatar(uint64_t userId);
+
+        /**
          * @brief Loads what a password check needs of one active account, and no more.
          *
          * Id, account id, name, password hash, state and salt: no avatar, bio
@@ -358,17 +369,28 @@ namespace synapsys::services {
          */
         static QString backupCodeDigest(const QString& verifierHex);
 
+        /** @brief How resetWithBackupCode() ended. */
+        enum class BackupReset { Done, InvalidCode, Failed };
+
         /**
-         * @brief Checks a backup code's verifier and spends the code.
+         * @brief Checks a backup code's verifier and, if it matches, resets the credential.
          *
-         * Every stored code is compared, in constant time, whether or not one
-         * matched, and an account that does not exist answers like a wrong code.
+         * Check and reset are one transaction: a failure after the check (a
+         * busy pool, a deadlock) leaves the code unspent. Every stored code is
+         * compared, in constant time, whether or not one matched, and an
+         * account that does not exist answers like a wrong code. A reset
+         * clears every backup code, so the matched one is spent with it; see
+         * resetCredential() for what else it voids.
          *
          * @param accountId The account being recovered.
          * @param verifierHex The verifier the client derived from the code.
-         * @return true if it matched an unspent code, which is now spent.
+         * @param newHash Argon2 over the new credential.
+         * @param saltHex The salt the credential was derived with.
+         * @param userId Set to the account's id on Done.
+         * @return Done, InvalidCode (no such account or no such unspent code) or Failed.
          */
-        bool verifyAndConsumeBackupCode(const QString& accountId, const QString& verifierHex);
+        BackupReset resetWithBackupCode(const QString& accountId, const QString& verifierHex, const QString& newHash,
+                                        const QString& saltHex, uint64_t& userId);
 
         /**
          * @brief Replaces every backup code for @p userId with the codes behind @p verifiers.
@@ -486,6 +508,7 @@ namespace synapsys::services {
             QString extraHash;    ///< The used code's hash, kept as an extra sign-in.
             bool    own = false;  ///< Whether its holder had chosen that code.
             qint64  usedMs = 0;   ///< When it was used.
+            QString keepChain;    ///< The resume chain of the sign-in doing the erasing, which outlives it; empty for none.
         };
 
         /**
@@ -493,7 +516,7 @@ namespace synapsys::services {
          *
          * Its profile goes back to a new account's, its DM keys, prekeys,
          * mailboxes and conversations go, and so do its blocks of others and
-         * its resume chains. Its name leaves the audit log. The username,
+         * its resume chains, bar the one named in the profile. Its name leaves the audit log. The username,
          * password, recovery key, backup codes and roles stay. The code that
          * was used moves to the extra sign-in, last: a failure part-way leaves
          * it armed, so the next sign-in with it erases again.
@@ -1075,24 +1098,43 @@ namespace synapsys::services {
 
     private:
         /**
-         * @brief Spends one stored backup-code entry, if the account still has it.
-         * @param accountId The account.
-         * @param entry The stored form of the code, compared in constant time.
-         * @return true if it was there and is now gone.
+         * @brief What getUser() and getUserWithoutAvatar() read.
+         * @param userId The account, or 0 to look up @p username.
+         * @param username A username, matched through the username index.
+         * @param withAvatar Whether to read the avatar image, or only its hash.
+         * @return The user, or a default-constructed one if there is none.
          */
-        bool consumeBackupEntry(const QString& accountId, const QString& entry);
+        User readUser(qint64 userId, const std::string& username, bool withAvatar);
 
         /**
          * @brief Takes an account out of every audit entry, as actor and as target.
          *
          * Its entries as actor keep one random alias in place of the id, so
          * they still read as one actor without leading back to the account.
+         * Only what the indexes find: what the details name is for
+         * forgetNamedInAuditDetails().
          *
          * @param db A connection inside a transaction.
          * @param userId The account.
          * @return false on error.
          */
         bool forgetInAuditLog(QSqlDatabase& db, uint64_t userId);
+
+        /**
+         * @brief Takes an account's id out of the audit log's details, in chunks of its own.
+         *
+         * The details are an unindexed text column, so finding the entries
+         * that name the account reads the whole log. Done on a connection of
+         * its own, a few thousand entries at a time by id, each chunk in
+         * READ COMMITTED and committed alone: nothing that records an audit
+         * entry waits on it for more than a chunk. Run before the
+         * transaction that erases or deletes the account, never inside it;
+         * done again by a retry if that fails.
+         *
+         * @param userId The account.
+         * @return false on error, with the log scrubbed as far as it got.
+         */
+        bool forgetNamedInAuditDetails(uint64_t userId);
 
         /**
          * @brief The keyed index of a username's skeleton.

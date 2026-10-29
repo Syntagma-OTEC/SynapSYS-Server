@@ -393,6 +393,13 @@ void ListsHandler::handleDelete(const std::string& message, SocketType clientSoc
     const bool othersComments = ctx.messageController.othersWroteIn(comments, userId);
     if (!moderator && (!maker || othersComments)) { fail("FORBIDDEN"); return; }
 
+    // The comments go with it: only if the deleter outranks every author in
+    // them. Whoever only opened the thread and wrote nothing has nothing in it.
+    if (!comments.empty()) {
+        for (const uint64_t writer : ctx.messageController.authorsIn(threadId))
+            if (!mayModerateAuthor(ctx, userId, writer)) { fail("FORBIDDEN"); return; }
+    }
+
     const ListResult result = ctx.messageController.deleteListItem(itemId);
     if (result != ListResult::Done) { fail(errorFor(result)); return; }
 

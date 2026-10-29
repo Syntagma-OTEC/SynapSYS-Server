@@ -69,7 +69,8 @@ namespace synapsys::services {
             uint64_t channelId = 0;
             QString name;
             int limit = 0;                   ///< 0: no limit.
-            QVector<quint64> roles;          ///< Empty: everyone who may connect.
+            QVector<quint64> roles;          ///< Empty: everyone who may connect, unless rolesGone.
+            bool rolesGone = false;          ///< Every role it was kept to was deleted: only managers may enter, until it is saved again.
             bool pushToTalkOnly = false;
             bool temporary = false;
             uint64_t createdBy = 0;
