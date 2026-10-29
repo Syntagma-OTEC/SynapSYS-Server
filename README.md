@@ -136,6 +136,97 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `LOG_MAX_MB` | `16` | Size at which the log file is rotated |
 | `LOG_KEEP` | `5` | Rotated files kept, as `<LOG_FILE>.1` onwards |
 
+## Voice and streaming calls
+
+Calls run through [LiveKit](https://livekit.io), a media server beside this
+one; this server only decides who may join and send. The steps below set up
+LiveKit with Docker on the same machine, behind a small TLS front (Caddy) with
+a self-signed certificate that this server pins, so no host name or
+certificate authority is needed. Run them as a user who may use Docker.
+
+**1. LiveKit.** Make a key pair and a config:
+
+```bash
+mkdir -p ~/livekit && cd ~/livekit
+docker run --rm livekit/livekit-server:v1.13.10 generate-keys
+```
+
+Write `~/livekit/livekit.yaml`, with the generated key and secret:
+
+```yaml
+port: 7880                # signalling, reached only through the TLS front
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: 7881          # media over TCP
+  udp_port: 7882          # media over UDP
+  use_external_ip: true   # behind a router: false, and node_ip: <public IP>
+turn:
+  enabled: true
+  udp_port: 3478
+keys:
+  <API key>: <API secret>
+room:
+  empty_timeout: 300
+  max_participants: 100
+logging:
+  level: info
+```
+
+```bash
+docker run -d --name livekit --restart unless-stopped --network host \
+  -v ~/livekit/livekit.yaml:/etc/livekit.yaml:ro livekit/livekit-server:v1.13.10 --config /etc/livekit.yaml
+```
+
+**2. The TLS front.** A certificate, a Caddyfile, and Caddy:
+
+```bash
+mkdir -p ~/livekit-tls/certs && cd ~/livekit-tls
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout certs/key.pem -out certs/cert.pem -days 825 -subj "/CN=livekit"
+cat > Caddyfile <<'EOF'
+{
+	auto_https off
+}
+
+:7443 {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy 127.0.0.1:7880
+}
+EOF
+docker run -d --name livekit-tls --restart unless-stopped --network host \
+  -v ~/livekit-tls/Caddyfile:/etc/caddy/Caddyfile:ro -v ~/livekit-tls/certs:/certs:ro caddy:2
+openssl x509 -in certs/cert.pem -noout -fingerprint -sha256
+```
+
+**3. This server's `.env`**, with the fingerprint the last command printed:
+
+```
+LIVEKIT_URL=wss://<public IP or host name>:7443
+LIVEKIT_API_URL=http://127.0.0.1:7880
+LIVEKIT_API_KEY=<API key>
+LIVEKIT_API_SECRET=<API secret>
+LIVEKIT_TLS_PIN=<AB:CD:… fingerprint>
+```
+
+Restart the server; its startup line says `Calls are on (LiveKit at wss://…)`,
+or why they are off.
+
+**4. Ports.** Open, and forward on a router: TCP 7443 (signalling over TLS),
+TCP 7881 and UDP 7882 (media), UDP 3478 (TURN). Port 7880 stays closed: only
+Caddy and this server reach it, on 127.0.0.1. With ufw:
+
+```bash
+sudo ufw allow 7443/tcp && sudo ufw allow 7881/tcp && sudo ufw allow 7882/udp && sudo ufw allow 3478/udp
+```
+
+**A new certificate** (the one above lasts 825 days): add its fingerprint
+first (`LIVEKIT_TLS_PIN=<old>,<new>`) and restart this server, then replace
+`cert.pem` and `key.pem` and restart Caddy (`docker restart livekit-tls`),
+then drop the old fingerprint. **With a host name** for LiveKit and ports
+80 and 443 free, Caddy can get a trusted certificate instead: use
+`livekit.example.org { reverse_proxy 127.0.0.1:7880 }` as the whole
+Caddyfile, `LIVEKIT_URL=wss://livekit.example.org` and no `LIVEKIT_TLS_PIN`.
+
 ## Console
 
 | Command | Effect |
