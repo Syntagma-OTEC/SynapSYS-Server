@@ -270,7 +270,12 @@ void SearchIndex::applyEdit(uint64_t id, const QString& content) {
         const auto it = numberOf_.find(id);
         if (it == numberOf_.end()) return;   // deleted meanwhile, or never a channel message
         const Doc& d = docs_[it->second];
-        e = Entry{ d.id, d.channelId, d.authorId, d.timestampMs, d.pinned, content };
+        e.id = d.id;
+        e.channelId = d.channelId;
+        e.authorId = d.authorId;
+        e.timestampMs = d.timestampMs;
+        e.pinned = d.pinned;
+        e.content = content;
 
         // What it was let ping when sent holds for the edit's words too.
         e.mayPingAny = d.mayPingAny;

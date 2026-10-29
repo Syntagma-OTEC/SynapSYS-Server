@@ -990,8 +990,8 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
                                   message.timestamp().toMSecsSinceEpoch(), false, message.content(),
                                   model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost
                                       || message.kind() == model::forum::kForum
-                                      || message.kind() == model::media::kMedia };
-        entry.mayPingAny = message.mentionEveryone();
+                                      || message.kind() == model::media::kMedia,
+                                  message.mentionEveryone(), {} };
         for (quint64 role : message.mentionRoles()) entry.mentionRoles.push_back(role);
         search_->add(entry);
     }
