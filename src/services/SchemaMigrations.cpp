@@ -478,6 +478,59 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                30,
+                "voice rooms",
+                {
+                    // A voice channel's settings, where they differ from the
+                    // defaults. Channels live in MongoDB, so a deleted
+                    // channel's row is removed by CallService's sweep.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_settings (
+                            channel_id     BIGINT UNSIGNED NOT NULL,
+                            bitrate_kbps   INT             NOT NULL DEFAULT 96,
+                            temp_rooms     TINYINT(1)      NOT NULL DEFAULT 1,
+                            max_rooms      INT             NOT NULL DEFAULT 25,
+                            default_limit  INT             NOT NULL DEFAULT 0,
+                            PRIMARY KEY (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // A voice channel's permanent rooms; temporary ones are
+                    // never stored. Removed with the channel, as above.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_rooms (
+                            room_id        BIGINT UNSIGNED NOT NULL,
+                            channel_id     BIGINT UNSIGNED NOT NULL,
+                            name           VARCHAR(200)    NOT NULL,
+                            people_limit   INT             NOT NULL DEFAULT 0,
+                            ptt_only       TINYINT(1)      NOT NULL DEFAULT 0,
+                            position       INT             NOT NULL DEFAULT 0,
+                            created_by     BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (room_id),
+                            KEY idx_voice_rooms_channel (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The roles a room is kept to. Goes with the room and with the role.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_room_roles (
+                            room_id  BIGINT UNSIGNED NOT NULL,
+                            role_id  BIGINT UNSIGNED NOT NULL,
+                            PRIMARY KEY (room_id, role_id),
+                            CONSTRAINT fk_voice_room_roles_room
+                                FOREIGN KEY (room_id) REFERENCES voice_rooms(room_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_voice_room_roles_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

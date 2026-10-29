@@ -3,7 +3,8 @@
  * @brief Calls in memory and the tickets for them: one call each, a new key on every leave, tickets used once.
  *
  * Also LiveKit's side as far as it needs no LiveKit: the configuration it
- * refuses, and the tickets it signs.
+ * refuses, and the tickets it signs; and voice channels' rooms: who hears
+ * whom in them, moves, and what a room and a channel's settings may be.
  */
 
 #include <QtTest>
@@ -14,9 +15,11 @@
 
 #include "src/services/CallRegistry.h"
 #include "src/services/LiveKit.h"
+#include "src/services/VoiceRooms.h"
 
 using synapsys::services::CallRegistry;
 using synapsys::services::LiveKit;
+using synapsys::services::VoiceRooms;
 
 namespace {
     CallRegistry::Member member(uint64_t id, int socket = 10) {
@@ -27,6 +30,25 @@ namespace {
     }
 
     const QString kSecret = QStringLiteral("0123456789abcdef0123456789abcdef");
+
+    using Ids = std::vector<uint64_t>;
+
+    /** @return The route each member was sent last, after @p channel's routes are worked out again. */
+    QHash<uint64_t, CallRegistry::Route> routesOf(CallRegistry& calls, uint64_t channel) {
+        calls.reroute(channel);
+        QHash<uint64_t, CallRegistry::Route> out;
+        for (const CallRegistry::Member& m : calls.members(channel)) out.insert(m.userId, m.route);
+        return out;
+    }
+
+    /** @brief Puts @p ids into @p channel's call, all in the lobby. */
+    void fill(CallRegistry& calls, uint64_t channel, const Ids& ids) {
+        for (uint64_t id : ids) {
+            CallRegistry::Key key;
+            CallRegistry::Departure left;
+            calls.join(channel, member(id), key, left);
+        }
+    }
 
     QJsonObject payloadOf(const QString& token) {
         const QStringList parts = token.split(QLatin1Char('.'));
@@ -50,6 +72,17 @@ private slots:
     void moderationIsKeptApart();
     void configurationIsChecked();
     void theTicketSaysWhatItAllows();
+    void roomsSplitWhoHearsWhom();
+    void aWhisperReachesOnlyItsTargets();
+    void aBroadcastReachesTheWholeCall();
+    void aPrioritySpeakerIsToldToTheirRoom();
+    void onlyChangedRoutesAreSent();
+    void aFullRoomTakesNobodyByThemselves();
+    void anEmptiedRoomSendsItsPeopleToTheLobby();
+    void comingBackKeepsTheRoom();
+    void roomsAndSettingsAreChecked();
+    void roomsComeInOrder();
+    void anEmptyTemporaryRoomExpires();
     void theSignatureIsHs256();
 };
 
@@ -258,6 +291,243 @@ void TestCallRegistry::theSignatureIsHs256() {
     const QByteArray mac = QMessageAuthenticationCode::hash((parts[0] + QLatin1Char('.') + parts[1]).toLatin1(),
                                                             kSecret.toLatin1(), QCryptographicHash::Sha256);
     QCOMPARE(parts[2].toLatin1(), mac.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+}
+
+void TestCallRegistry::roomsSplitWhoHearsWhom() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3, 4 });
+    QCOMPARE(calls.move(3, 7, 50, 0), CallRegistry::Move::Moved);
+    QCOMPARE(calls.move(4, 7, 50, 0), CallRegistry::Move::Moved);
+
+    const auto routes = routesOf(calls, 7);
+    QCOMPARE(routes[1].audience, Ids({ 2 }));
+    QCOMPARE(routes[1].sources, Ids({ 2 }));
+    QCOMPARE(routes[3].audience, Ids({ 4 }));
+    QCOMPARE(routes[4].sources, Ids({ 3 }));
+    QVERIFY(routes[1].whisperers.empty());
+    QCOMPARE(calls.roomSize(7, 50), 2);
+    QCOMPARE(calls.roomSize(7, 0), 2);
+}
+
+void TestCallRegistry::aWhisperReachesOnlyItsTargets() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3, 4 });
+    calls.move(3, 7, 50, 0);
+    calls.move(4, 7, 50, 0);
+
+    // To one person: only they hear it, and only they are told; the rest of
+    // the whisperer's room hears them no more while it lasts.
+    QCOMPARE(calls.setTalk(1, CallRegistry::Talk::Whisper, { 3 }, {}), uint64_t(7));
+    auto routes = routesOf(calls, 7);
+    QCOMPARE(routes[1].audience, Ids({ 3 }));
+    QCOMPARE(routes[3].sources, Ids({ 1, 4 }));
+    QCOMPARE(routes[3].whisperers, Ids({ 1 }));
+    QCOMPARE(routes[4].sources, Ids({ 3 }));
+    QVERIFY(routes[4].whisperers.empty());
+    QVERIFY(routes[2].sources.empty());
+    QCOMPARE(routes[1].sources, Ids({ 2 }));  // They still hear their own room.
+
+    // To a room: everyone in it.
+    calls.setTalk(1, CallRegistry::Talk::Whisper, {}, { 50 });
+    routes = routesOf(calls, 7);
+    QCOMPARE(routes[1].audience, Ids({ 3, 4 }));
+    QCOMPARE(routes[4].whisperers, Ids({ 1 }));
+
+    // Letting go: back to their room, and the targets are forgotten.
+    calls.setTalk(1, CallRegistry::Talk::Normal, { 3 }, { 50 });
+    routes = routesOf(calls, 7);
+    QCOMPARE(routes[1].audience, Ids({ 2 }));
+    QVERIFY(calls.member(1)->whisperUsers.empty());
+    QVERIFY(routes[3].whisperers.empty());
+
+    QCOMPARE(calls.setTalk(99, CallRegistry::Talk::Whisper, { 1 }, {}), uint64_t(0));
+}
+
+void TestCallRegistry::aBroadcastReachesTheWholeCall() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3 });
+    calls.move(3, 7, 50, 0);
+
+    calls.setTalk(1, CallRegistry::Talk::Broadcast, { 3 }, { 50 });
+    const auto routes = routesOf(calls, 7);
+    QCOMPARE(routes[1].audience, Ids({ 2, 3 }));
+    QCOMPARE(routes[3].sources, Ids({ 1 }));
+    QVERIFY(routes[3].whisperers.empty());
+    QVERIFY(calls.member(1)->whisperUsers.empty());
+}
+
+void TestCallRegistry::aPrioritySpeakerIsToldToTheirRoom() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3 });
+    calls.move(3, 7, 50, 0);
+
+    calls.setTalk(1, CallRegistry::Talk::Priority, {}, {});
+    const auto routes = routesOf(calls, 7);
+    QCOMPARE(routes[1].audience, Ids({ 2 }));
+    QCOMPARE(routes[2].priority, Ids({ 1 }));
+    QVERIFY(routes[3].priority.empty());
+    QVERIFY(routes[1].priority.empty());
+}
+
+void TestCallRegistry::onlyChangedRoutesAreSent() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3 });
+    QCOMPARE(calls.reroute(7).size(), std::size_t(3));  // Never sent yet.
+    QVERIFY(calls.reroute(7).empty());
+
+    calls.move(3, 7, 50, 0);
+    QCOMPARE(calls.reroute(7).size(), std::size_t(3));  // 3 hears nobody now, 1 and 2 no longer hear 3.
+
+    calls.setTalk(3, CallRegistry::Talk::Priority, {}, {});
+    QVERIFY(calls.reroute(7).empty());  // Alone in their room: nobody to turn down.
+
+    QVERIFY(calls.reroute(8).empty());
+}
+
+void TestCallRegistry::aFullRoomTakesNobodyByThemselves() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3 });
+    QCOMPARE(calls.move(1, 7, 50, 2), CallRegistry::Move::Moved);
+    QCOMPARE(calls.move(2, 7, 50, 2), CallRegistry::Move::Moved);
+    QCOMPARE(calls.move(3, 7, 50, 2), CallRegistry::Move::Full);
+    QCOMPARE(calls.move(3, 7, 50, 0), CallRegistry::Move::Moved);   // A moderator's move ignores the limit.
+    QCOMPARE(calls.move(3, 7, 50, 2), CallRegistry::Move::AlreadyThere);
+    QCOMPARE(calls.move(3, 8, 0, 0), CallRegistry::Move::NotInCall);
+    QCOMPARE(calls.move(9, 7, 0, 0), CallRegistry::Move::NotInCall);
+}
+
+void TestCallRegistry::anEmptiedRoomSendsItsPeopleToTheLobby() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3 });
+    calls.move(1, 7, 50, 0);
+    calls.move(2, 7, 50, 0);
+    calls.move(3, 7, 60, 0);
+
+    Ids moved = calls.emptyRoom(7, 50);
+    std::sort(moved.begin(), moved.end());
+    QCOMPARE(moved, Ids({ 1, 2 }));
+    QCOMPARE(calls.member(1)->roomId, uint64_t(0));
+    QCOMPARE(calls.member(3)->roomId, uint64_t(60));
+    QVERIFY(calls.emptyRoom(7, 0).empty());  // The lobby is never emptied.
+}
+
+void TestCallRegistry::comingBackKeepsTheRoom() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2 });
+    calls.move(1, 7, 50, 0);
+    calls.setTalk(1, CallRegistry::Talk::Broadcast, {}, {});
+    calls.reroute(7);
+
+    // A second connection takes over: same room, talking normally, sent a route again.
+    CallRegistry::Key key;
+    CallRegistry::Departure left;
+    QVERIFY(calls.join(7, member(1, 11), key, left));
+    QCOMPARE(calls.member(1)->roomId, uint64_t(50));
+    QCOMPARE(calls.member(1)->talk, CallRegistry::Talk::Normal);
+    QCOMPARE(calls.member(1)->socket, 11);
+
+    const auto changed = calls.reroute(7);
+    QVERIFY(std::any_of(changed.cbegin(), changed.cend(), [](const auto& c) { return c.first == 1; }));
+}
+
+void TestCallRegistry::roomsAndSettingsAreChecked() {
+    VoiceRooms::Room room;
+    room.name = QStringLiteral("Raid team");
+    QVERIFY(VoiceRooms::checkRoom(room).isEmpty());
+
+    room.name.clear();
+    QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_NAME"));
+    room.name = QString(VoiceRooms::kMaxNameLength + 1, QLatin1Char('a'));
+    QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_NAME"));
+    room.name = QStringLiteral("ok");
+    room.limit = VoiceRooms::kMaxLimit + 1;
+    QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_LIMIT"));
+    room.limit = 5;
+    room.roles = QVector<quint64>(VoiceRooms::kMaxRoles + 1, 3);
+    QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("TOO_MANY_ROLES"));
+
+    VoiceRooms::Settings s;
+    QVERIFY(VoiceRooms::validSettings(s));
+    for (int kbps : { 64, 96, 128, 256 }) QVERIFY(VoiceRooms::validBitrate(kbps));
+    for (int kbps : { 0, 32, 100, 512 }) QVERIFY(!VoiceRooms::validBitrate(kbps));
+    s.maxRooms = 0;
+    QVERIFY(!VoiceRooms::validSettings(s));
+    s.maxRooms = VoiceRooms::kMaxRooms + 1;
+    QVERIFY(!VoiceRooms::validSettings(s));
+    s.maxRooms = 3;
+    s.defaultLimit = -1;
+    QVERIFY(!VoiceRooms::validSettings(s));
+
+    VoiceRooms rooms;
+    QCOMPARE(rooms.settings(7).bitrateKbps, VoiceRooms::kDefaultBitrate);
+    s.defaultLimit = 4;
+    rooms.setSettings(7, s);
+    QCOMPARE(rooms.settings(7).defaultLimit, 4);
+}
+
+void TestCallRegistry::roomsComeInOrder() {
+    VoiceRooms rooms;
+    auto make = [](uint64_t id, int position, bool temporary) {
+        VoiceRooms::Room r;
+        r.id = id;
+        r.channelId = 7;
+        r.name = QString::number(id);
+        r.position = position;
+        r.temporary = temporary;
+        return r;
+    };
+    rooms.put(make(30, 0, true));
+    rooms.put(make(20, 1, false));
+    rooms.put(make(10, 0, false));
+    rooms.put(make(25, 0, true));
+
+    Ids order;
+    for (const VoiceRooms::Room& r : rooms.rooms(7)) order.push_back(r.id);
+    QCOMPARE(order, Ids({ 10, 20, 25, 30 }));
+    QCOMPARE(rooms.nextPosition(7), 2);
+    QCOMPARE(rooms.count(7), 4);
+
+    VoiceRooms::Room renamed = make(20, 1, false);
+    renamed.name = QStringLiteral("Quiet corner");
+    rooms.put(renamed);
+    QCOMPARE(rooms.room(7, 20)->name, QStringLiteral("Quiet corner"));
+    QCOMPARE(rooms.count(7), 4);
+
+    QVERIFY(rooms.remove(7, 20));
+    QVERIFY(!rooms.remove(7, 20));
+    QVERIFY(!rooms.room(7, 20));
+    QVERIFY(!rooms.room(8, 10));
+
+    rooms.dropChannel(7);
+    QCOMPARE(rooms.count(7), 0);
+    QVERIFY(rooms.channels().empty());
+}
+
+void TestCallRegistry::anEmptyTemporaryRoomExpires() {
+    VoiceRooms rooms;
+    VoiceRooms::Room temp;
+    temp.id = 40;
+    temp.channelId = 7;
+    temp.name = QStringLiteral("pip's room");
+    temp.temporary = true;
+    rooms.put(temp, 1000);
+
+    VoiceRooms::Room kept = temp;
+    kept.id = 41;
+    kept.temporary = false;
+    rooms.put(kept, 1000);
+
+    const qint64 grace = VoiceRooms::kTemporaryGraceMs;
+    QVERIFY(rooms.expired(1000 + grace - 1).empty());
+    QCOMPARE(rooms.expired(1000 + grace).size(), std::size_t(1));
+
+    // Someone came in: the clock stops, and starts again once they left.
+    rooms.noteOccupied(7, { 40 }, 2000);
+    QVERIFY(rooms.expired(1000 + 10 * grace).empty());
+    rooms.noteOccupied(7, {}, 5000);
+    rooms.noteOccupied(7, {}, 9000);  // Still empty: the time it went empty holds.
+    QVERIFY(rooms.expired(5000 + grace - 1).empty());
+    QCOMPARE(rooms.expired(5000 + grace).front().id, uint64_t(40));
 }
 
 QTEST_GUILESS_MAIN(TestCallRegistry)

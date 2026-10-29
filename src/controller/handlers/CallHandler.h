@@ -11,7 +11,8 @@ namespace synapsys::controller {
 
     /**
      * @class CallHandler
-     * @brief Calls in voice and streaming channels: tickets, joining, leaving, muting, moderating, listing.
+     * @brief Calls in voice and streaming channels: tickets, joining, leaving, muting, moderating, listing,
+     *        and voice channels' rooms and talk modes.
      *
      * Per connection and stateless; what calls share is CallService's. Each
      * request that reaches LiveKit blocks its worker for up to
@@ -28,6 +29,12 @@ namespace synapsys::controller {
         void handleSelf(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleModerate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRooms(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRoomSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleRoomDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleTalk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleVoiceSettings(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
     private:
         ServerContext& ctx;

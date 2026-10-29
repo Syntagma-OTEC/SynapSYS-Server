@@ -43,6 +43,28 @@ namespace synapsys::services {
         /** @brief The length of a call key, in bytes. */
         static constexpr int kKeyBytes = 32;
 
+        /** @brief Most whisper targets of each kind at once: one per whisper key. */
+        static constexpr int kMaxWhisperTargets = 5;
+
+        /** @brief How someone talks now: to their room, or as a held key says. */
+        enum class Talk : quint8 { Normal, Priority, Whisper, Broadcast };
+
+        /**
+         * @brief Whom a member's microphone reaches and whom they hear; what CALL_ROUTE tells them.
+         *
+         * Each list is sorted and never holds the member themselves.
+         */
+        struct Route {
+            std::vector<uint64_t> audience;    ///< May hear them.
+            std::vector<uint64_t> sources;     ///< They may hear.
+            std::vector<uint64_t> whisperers;  ///< Of the sources, those whispering to them.
+            std::vector<uint64_t> priority;    ///< Priority speakers of their room, holding the key.
+
+            bool operator==(const Route& o) const {
+                return audience == o.audience && sources == o.sources && whisperers == o.whisperers && priority == o.priority;
+            }
+        };
+
         /** @brief One person in a call. */
         struct Member {
             uint64_t userId = 0;
@@ -51,7 +73,16 @@ namespace synapsys::services {
             bool deafened = false;          ///< By themselves.
             quint8 sources = 0;             ///< What LiveKit was last told they may send (LiveKit::Source bits).
             bool canSubscribe = true;       ///< What LiveKit was last told about hearing the rest.
+            uint64_t roomId = 0;            ///< 0: the lobby.
+            Talk talk = Talk::Normal;
+            std::vector<uint64_t> whisperUsers;  ///< While whispering: to these people,
+            std::vector<uint64_t> whisperRooms;  ///< and to everyone in these rooms.
+            Route route;                    ///< As last sent to them.
+            bool routed = false;            ///< Whether a route was sent to them at all.
         };
+
+        /** @brief How a move went. */
+        enum class Move { Moved, AlreadyThere, NotInCall, Full };
 
         /** @brief A call's key. */
         struct Key {
@@ -117,6 +148,30 @@ namespace synapsys::services {
 
         /** @brief Records what LiveKit now lets @p userId send and receive. */
         void setGrants(uint64_t userId, quint8 sources, bool canSubscribe);
+
+        /**
+         * @brief Moves @p userId into room @p roomId of their call, @p channelId.
+         * @param limit The room's people limit; 0 for none. Someone moved by a moderator passes 0.
+         */
+        Move move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit);
+
+        /** @return How many are in room @p roomId of @p channelId's call. */
+        int roomSize(uint64_t channelId, uint64_t roomId) const;
+
+        /** @brief Moves everyone in room @p roomId of @p channelId's call to the lobby; returns who moved. */
+        std::vector<uint64_t> emptyRoom(uint64_t channelId, uint64_t roomId);
+
+        /**
+         * @brief Sets how @p userId talks; whisper targets are kept only with Talk::Whisper.
+         * @return The channel of their call, or 0 when they are in none.
+         */
+        uint64_t setTalk(uint64_t userId, Talk talk, const std::vector<uint64_t>& users, const std::vector<uint64_t>& rooms);
+
+        /**
+         * @brief Works out every route in @p channelId's call again (see Route).
+         * @return The members whose route changed, or was never sent, with the new one; it counts as sent.
+         */
+        std::vector<std::pair<uint64_t, Route>> reroute(uint64_t channelId);
 
         /** @return Everyone in @p channelId's call, oldest first. */
         std::vector<Member> members(uint64_t channelId) const;

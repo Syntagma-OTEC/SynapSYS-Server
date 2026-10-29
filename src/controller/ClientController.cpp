@@ -283,6 +283,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_CALL_SELF:               return MAGIC_CALL_SELF_RESPONSE;
         case MAGIC_CALL_MODERATE:           return MAGIC_CALL_MODERATE_RESPONSE;
         case MAGIC_CALL_LIST:               return MAGIC_CALL_LIST_RESPONSE;
+        case MAGIC_CALL_ROOMS:              return MAGIC_CALL_ROOMS_RESPONSE;
+        case MAGIC_CALL_ROOM_SAVE:          return MAGIC_CALL_ROOM_SAVE_RESPONSE;
+        case MAGIC_CALL_ROOM_DELETE:        return MAGIC_CALL_ROOM_DELETE_RESPONSE;
+        case MAGIC_CALL_MOVE:               return MAGIC_CALL_MOVE_RESPONSE;
+        case MAGIC_CALL_TALK:               return MAGIC_CALL_TALK_RESPONSE;
+        case MAGIC_CALL_VOICE_SETTINGS:     return MAGIC_CALL_VOICE_SETTINGS_RESPONSE;
         case MAGIC_EVENT_LIST:              return MAGIC_EVENT_LIST_RESPONSE;
         case MAGIC_EVENT_GET:               return MAGIC_EVENT_GET_RESPONSE;
         case MAGIC_EVENT_CREATE:            return MAGIC_EVENT_CREATE_RESPONSE;
@@ -501,7 +507,16 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_CALL_SELF:
         case MAGIC_CALL_MODERATE:
         case MAGIC_CALL_LIST:
+        case MAGIC_CALL_ROOMS:
+        case MAGIC_CALL_ROOM_DELETE:
+        case MAGIC_CALL_MOVE:
+        case MAGIC_CALL_VOICE_SETTINGS:
             return 1 * KiB;
+
+        // A room's name and roles; whisper targets, five of each kind.
+        case MAGIC_CALL_ROOM_SAVE:
+        case MAGIC_CALL_TALK:
+            return 4 * KiB;
 
         // A calendar and a stretch of time; an event and an occurrence; a page.
         case MAGIC_EVENT_LIST:
@@ -944,6 +959,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CALL_SELF:              calls_.handleSelf(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_CALL_MODERATE:          calls_.handleModerate(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_CALL_LIST:              calls_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_ROOMS:             calls_.handleRooms(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_CALL_ROOM_SAVE:         calls_.handleRoomSave(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_CALL_ROOM_DELETE:       calls_.handleRoomDelete(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_CALL_MOVE:              calls_.handleMove(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_TALK:              calls_.handleTalk(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_VOICE_SETTINGS:    calls_.handleVoiceSettings(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;

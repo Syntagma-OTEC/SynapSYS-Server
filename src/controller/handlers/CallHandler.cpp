@@ -6,17 +6,22 @@
 #include "../../model/ChannelType.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
+#include "../../utils/CoreUtils.h"
 
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <algorithm>
+#include <optional>
+
 namespace synapsys::controller {
 
 using namespace synapsys::model;
 using services::CallRegistry;
 using services::LiveKit;
+using services::VoiceRooms;
 
 namespace {
     /** @return A positive id given as text, or 0. */
@@ -35,6 +40,44 @@ namespace {
     /** @return Whether calls are on: LiveKit configured. */
     bool callsOn(ServerContext& ctx) {
         return ctx.calls && ctx.calls->liveKit().enabled();
+    }
+
+    /** @return Whether @p channel is a voice channel, the kind that has rooms. */
+    bool isVoiceChannel(ServerContext& ctx, uint64_t channel) {
+        return isCallChannel(ctx, channel) && ctx.messageController.channelType(channel) == ChannelType::Voice;
+    }
+
+    /** @return An id given as text, 0 included; nothing for anything else. */
+    std::optional<uint64_t> idOrZero(const QJsonValue& v) {
+        if (v.toString() == QLatin1String("0")) return 0;
+        const uint64_t id = idFrom(v);
+        return id == 0 ? std::nullopt : std::optional<uint64_t>(id);
+    }
+
+    /** @return A whole number given as one, within [@p low, @p high]; nothing otherwise. */
+    std::optional<int> intIn(const QJsonValue& v, int low, int high) {
+        if (!v.isDouble()) return std::nullopt;
+        const double d = v.toDouble();
+        if (d != static_cast<double>(static_cast<int>(d)) || d < low || d > high) return std::nullopt;
+        return static_cast<int>(d);
+    }
+
+    /** @return Distinct ids from an array of at most @p most texts; nothing when it is not that. */
+    std::optional<std::vector<uint64_t>> idList(const QJsonValue& v, int most, bool zeroAllowed) {
+        if (!v.isArray() || v.toArray().size() > most) return std::nullopt;
+        std::vector<uint64_t> out;
+        for (const QJsonValue& item : v.toArray()) {
+            const std::optional<uint64_t> id = zeroAllowed ? idOrZero(item) : std::optional<uint64_t>(idFrom(item));
+            if (!id || (!zeroAllowed && *id == 0)) return std::nullopt;
+            if (std::find(out.begin(), out.end(), *id) == out.end()) out.push_back(*id);
+        }
+        return out;
+    }
+
+    /** @return The audit details naming a room in its channel. */
+    QJsonObject roomDetails(ServerContext& ctx, uint64_t channel, const QString& room) {
+        return { {"inChannel", QJsonObject{ {"id", QString::number(channel)}, {"name", ctx.messageController.itemName(channel, false)} }},
+                 {"room", room} };
     }
 }
 
@@ -335,6 +378,394 @@ void CallHandler::handleList(const std::string& message, SocketType clientSocket
     }
 
     secureLayer->sendSecure(clientSocket, MAGIC_CALL_LIST_RESPONSE, 0, {{"status", "success"}, {"calls", out}});
+}
+
+void CallHandler::handleRooms(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_ROOMS_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_ROOMS_RESPONSE)) return;
+
+    // Rooms are readable without calls on: they are the channel's, not a call's.
+    if (!ctx.calls || !isVoiceChannel(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_ROOMS_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", "CHANNEL_NOT_FOUND"}});
+        return;
+    }
+
+    QJsonObject body = ctx.calls->roomsJson(channel);
+    body["status"] = "success";
+    body["channelId"] = QString::number(channel);
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_ROOMS_RESPONSE, 0, body);
+}
+
+void CallHandler::handleRoomSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_ROOM_SAVE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_ROOM_SAVE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+
+    const std::optional<uint64_t> roomId = idOrZero(obj["roomId"]);
+    const std::optional<int> limit = intIn(obj["limit"], 0, VoiceRooms::kMaxLimit);
+    const std::optional<std::vector<uint64_t>> roles = idList(obj["roles"], VoiceRooms::kMaxRoles, false);
+    if (channel == 0 || !roomId || !obj["name"].isString() || !limit || !roles
+        || !obj["pttOnly"].isBool() || (obj.contains("temporary") && !obj["temporary"].isBool())) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_ROOM_SAVE_RESPONSE)) return;
+
+    const quint64 perms = ctx.calls && isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) {
+        fail(QStringLiteral("CHANNEL_NOT_FOUND"));
+        return;
+    }
+
+    CallService& calls = *ctx.calls;
+    const VoiceRooms::Settings settings = calls.rooms().settings(channel);
+    const bool isNew = *roomId == 0;
+    const bool manages = hasPermission(perms, ManageChannels);
+
+    // A new room is permanent with Manage Channels, else temporary with
+    // Create rooms; a room keeps the kind it was made as.
+    VoiceRooms::Room room;
+    if (isNew) {
+        room.temporary = obj["temporary"].toBool(!manages);
+        if (room.temporary) {
+            if (!callsOn(ctx)) {
+                fail(QStringLiteral("VOICE_UNAVAILABLE"));
+                return;
+            }
+            if (!hasPermission(perms, CreateRooms) || !hasPermission(perms, Connect)) {
+                fail(QStringLiteral("FORBIDDEN"));
+                return;
+            }
+            if (!settings.temporaryRooms) {
+                fail(QStringLiteral("TEMPORARY_ROOMS_OFF"));
+                return;
+            }
+        } else if (!manages) {
+            fail(QStringLiteral("FORBIDDEN"));
+            return;
+        }
+
+        // One temporary room each at a time, so nobody fills a channel with them.
+        const std::vector<VoiceRooms::Room> existing = calls.rooms().rooms(channel);
+        const bool ownTemporary = std::any_of(existing.cbegin(), existing.cend(),
+                                              [actorId](const VoiceRooms::Room& r) { return r.temporary && r.createdBy == actorId; });
+        if (static_cast<int>(existing.size()) >= std::min(settings.maxRooms, VoiceRooms::kMaxRooms) || (room.temporary && ownTemporary)) {
+            fail(QStringLiteral("TOO_MANY_ROOMS"));
+            return;
+        }
+
+        room.id = generateSnowflake();
+        room.channelId = channel;
+        room.createdBy = actorId;
+        room.position = room.temporary ? 0 : calls.rooms().nextPosition(channel);
+    } else {
+        const std::optional<VoiceRooms::Room> found = calls.rooms().room(channel, *roomId);
+        if (!found) {
+            fail(QStringLiteral("ROOM_NOT_FOUND"));
+            return;
+        }
+        room = *found;
+        if (!manages && !(room.temporary && room.createdBy == actorId)) {
+            fail(QStringLiteral("FORBIDDEN"));
+            return;
+        }
+    }
+
+    room.name = cleanName(obj["name"].toString());
+    room.limit = *limit;
+    room.pushToTalkOnly = obj["pttOnly"].toBool();
+    room.roles.clear();
+    for (uint64_t role : *roles) {
+        const std::optional<model::RoleDef> def = ctx.roles.role(role);
+        if (!def || def->divider || def->isEveryone()) {
+            fail(QStringLiteral("ROLE_NOT_FOUND"));
+            return;
+        }
+        room.roles.append(role);
+    }
+    if (const QString invalid = VoiceRooms::checkRoom(room); !invalid.isEmpty()) {
+        fail(invalid);
+        return;
+    }
+
+    if (const QString error = calls.saveRoom(room, isNew); !error.isEmpty()) {
+        fail(error);
+        return;
+    }
+
+    // The one who made a temporary room goes into it, if they are in the call;
+    // whoever the room's roles no longer take goes to the lobby.
+    if (isNew && room.temporary) calls.registry().move(actorId, channel, room.id, 0);
+    for (const CallRegistry::Member& m : calls.registry().members(channel)) {
+        if (m.roomId == room.id && !calls.mayEnter(m.userId, room, channelPermissions(ctx, m.userId, QString::number(channel))))
+            calls.registry().move(m.userId, channel, 0, 0);
+    }
+    calls.announceRooms(channel);
+    calls.announce(channel);
+
+    if (!room.temporary)
+        recordAudit(ctx, actorId, isNew ? audit::ChannelRoomCreate : audit::ChannelRoomUpdate, AuditTarget::Channel, channel,
+                    roomDetails(ctx, channel, room.name));
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_ROOM_SAVE_RESPONSE, 0, {
+        {"status", "success"}, {"channelId", QString::number(channel)}, {"roomId", QString::number(room.id)}
+    });
+}
+
+void CallHandler::handleRoomDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_ROOM_DELETE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    const uint64_t roomId = idFrom(obj["roomId"]);
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_ROOM_DELETE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+    if (channel == 0 || roomId == 0) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_ROOM_DELETE_RESPONSE)) return;
+
+    const quint64 perms = ctx.calls && isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) {
+        fail(QStringLiteral("CHANNEL_NOT_FOUND"));
+        return;
+    }
+
+    CallService& calls = *ctx.calls;
+    const std::optional<VoiceRooms::Room> room = calls.rooms().room(channel, roomId);
+    if (!room) {
+        fail(QStringLiteral("ROOM_NOT_FOUND"));
+        return;
+    }
+    if (!hasPermission(perms, ManageChannels) && !(room->temporary && room->createdBy == actorId)) {
+        fail(QStringLiteral("FORBIDDEN"));
+        return;
+    }
+
+    if (const QString error = calls.deleteRoom(channel, roomId); !error.isEmpty()) {
+        fail(error);
+        return;
+    }
+    if (!room->temporary) recordAudit(ctx, actorId, audit::ChannelRoomDelete, AuditTarget::Channel, channel, roomDetails(ctx, channel, room->name));
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_ROOM_DELETE_RESPONSE, 0, {
+        {"status", "success"}, {"channelId", QString::number(channel)}, {"roomId", QString::number(roomId)}
+    });
+}
+
+void CallHandler::handleMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_MOVE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    const std::optional<uint64_t> roomId = idOrZero(obj["roomId"]);
+    const std::optional<uint64_t> named = obj.contains("userId") ? idOrZero(obj["userId"]) : std::optional<uint64_t>(0);
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_MOVE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+    if (channel == 0 || !roomId || !named) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+    if (!callsOn(ctx)) {
+        fail(QStringLiteral("VOICE_UNAVAILABLE"));
+        return;
+    }
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_MOVE_RESPONSE)) return;
+
+    const quint64 perms = isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) {
+        fail(QStringLiteral("CHANNEL_NOT_FOUND"));
+        return;
+    }
+
+    CallService& calls = *ctx.calls;
+    VoiceRooms::Room room;  // The lobby, unless a room is named.
+    room.channelId = channel;
+    if (*roomId != 0) {
+        const std::optional<VoiceRooms::Room> found = calls.rooms().room(channel, *roomId);
+        if (!found) {
+            fail(QStringLiteral("ROOM_NOT_FOUND"));
+            return;
+        }
+        room = *found;
+    }
+
+    // Anyone moves themselves where they may go and there is room; a
+    // moderator moves someone else past the limit, never past the roles.
+    const uint64_t target = *named == 0 ? actorId : *named;
+    const bool self = target == actorId;
+    if (!self) {
+        if (!hasPermission(perms, MoveMembers)) {
+            fail(QStringLiteral("FORBIDDEN"));
+            return;
+        }
+        if (!mayModerateAuthor(ctx, actorId, target)) {
+            fail(QStringLiteral("INSUFFICIENT_RANK"));
+            return;
+        }
+    }
+    const quint64 targetPerms = self ? perms : channelPermissions(ctx, target, QString::number(channel));
+    if (!calls.mayEnter(target, room, targetPerms)) {
+        fail(QStringLiteral("FORBIDDEN"));
+        return;
+    }
+
+    switch (calls.registry().move(target, channel, room.id, self ? room.limit : 0)) {
+        case CallRegistry::Move::NotInCall: fail(QStringLiteral("NOT_IN_CALL")); return;
+        case CallRegistry::Move::Full:      fail(QStringLiteral("ROOM_FULL")); return;
+        case CallRegistry::Move::AlreadyThere: break;
+        case CallRegistry::Move::Moved:
+            calls.announce(channel);
+            if (!self)
+                recordAudit(ctx, actorId, audit::MemberCallMove, AuditTarget::User, target,
+                            roomDetails(ctx, channel, room.id == 0 ? QStringLiteral("lobby") : room.name));
+            break;
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_MOVE_RESPONSE, 0, {
+        {"status", "success"}, {"channelId", QString::number(channel)}, {"roomId", QString::number(room.id)}, {"userId", QString::number(target)}
+    });
+}
+
+void CallHandler::handleTalk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_TALK_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QString mode = obj["mode"].toString();
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_TALK_RESPONSE, 1, {{"mode", mode.left(16)}, {"error", error}});
+    };
+
+    struct Kind { const char* name; CallRegistry::Talk talk; std::optional<Permission> needs; };
+    static const Kind kinds[] = {
+        { "normal",    CallRegistry::Talk::Normal,    std::nullopt },
+        { "priority",  CallRegistry::Talk::Priority,  PrioritySpeaker },
+        { "whisper",   CallRegistry::Talk::Whisper,   Whisper },
+        { "broadcast", CallRegistry::Talk::Broadcast, Broadcast },
+    };
+    const Kind* kind = nullptr;
+    for (const Kind& k : kinds)
+        if (mode == QLatin1String(k.name)) kind = &k;
+
+    const bool whisper = kind && kind->talk == CallRegistry::Talk::Whisper;
+    const auto users = whisper ? idList(obj["users"], CallRegistry::kMaxWhisperTargets, false) : std::optional<std::vector<uint64_t>>{};
+    const auto rooms = whisper ? idList(obj["rooms"], CallRegistry::kMaxWhisperTargets, true) : std::optional<std::vector<uint64_t>>{};
+    if (!kind || (whisper && (!users || !rooms || (users->empty() && rooms->empty())))) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+    if (!callsOn(ctx)) {
+        fail(QStringLiteral("VOICE_UNAVAILABLE"));
+        return;
+    }
+
+    // Keys go up and down often: a budget of their own, not the chat's.
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    CallService& calls = *ctx.calls;
+    if (!requestBudget(calls.talkBudget(), QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_TALK_RESPONSE)) return;
+
+    const uint64_t channel = calls.registry().callOf(userId);
+    if (channel == 0) {
+        fail(QStringLiteral("NOT_IN_CALL"));
+        return;
+    }
+    if (kind->needs) {
+        const quint64 perms = isVoiceChannel(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+        if (!hasPermission(perms, *kind->needs)) {
+            fail(QStringLiteral("FORBIDDEN"));
+            return;
+        }
+    }
+
+    // Whispers stay in the call: other people's rooms and accounts elsewhere reach nobody.
+    std::vector<uint64_t> toUsers, toRooms;
+    if (whisper) {
+        for (uint64_t id : *users)
+            if (id != userId && calls.registry().callOf(id) == channel) toUsers.push_back(id);
+        for (uint64_t id : *rooms)
+            if (id == 0 || calls.rooms().room(channel, id)) toRooms.push_back(id);
+    }
+
+    // Only a broadcast or a priority speaker shows to the channel; a whisper
+    // and its end reach only the routes.
+    const std::optional<CallRegistry::Member> before = calls.registry().member(userId);
+    calls.registry().setTalk(userId, kind->talk, toUsers, toRooms);
+    auto shown = [](CallRegistry::Talk t) { return t == CallRegistry::Talk::Broadcast || t == CallRegistry::Talk::Priority; };
+    if (before && (shown(before->talk) || shown(kind->talk)) && before->talk != kind->talk) calls.announce(channel);
+    else calls.sendRoutes(channel);
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_TALK_RESPONSE, 0, {{"status", "success"}, {"mode", mode}});
+}
+
+void CallHandler::handleVoiceSettings(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_VOICE_SETTINGS_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_VOICE_SETTINGS_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+
+    const std::optional<int> bitrate = intIn(obj["bitrate"], 1, 1000);
+    const std::optional<int> maxRooms = intIn(obj["maxRooms"], 0, 1000);
+    const std::optional<int> defaultLimit = intIn(obj["defaultLimit"], 0, 1000);
+    if (channel == 0 || !bitrate || !maxRooms || !defaultLimit || !obj["tempRooms"].isBool()) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_VOICE_SETTINGS_RESPONSE)) return;
+
+    const quint64 perms = ctx.calls && isVoiceChannel(ctx, channel) ? channelPermissions(ctx, actorId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) {
+        fail(QStringLiteral("CHANNEL_NOT_FOUND"));
+        return;
+    }
+    if (!hasPermission(perms, ManageChannels)) {
+        fail(QStringLiteral("FORBIDDEN"));
+        return;
+    }
+
+    const VoiceRooms::Settings settings{ *bitrate, obj["tempRooms"].toBool(), *maxRooms, *defaultLimit };
+    if (!VoiceRooms::validSettings(settings)) {
+        fail(QStringLiteral("INVALID_SETTINGS"));
+        return;
+    }
+
+    // Saving what already holds changes nothing, and records nothing.
+    CallService& calls = *ctx.calls;
+    if (!(calls.rooms().settings(channel) == settings)) {
+        if (const QString error = calls.saveSettings(channel, settings); !error.isEmpty()) {
+            fail(error);
+            return;
+        }
+        calls.announceRooms(channel);
+        recordAudit(ctx, actorId, audit::ChannelVoiceSettings, AuditTarget::Channel, channel, {
+            {"name", ctx.messageController.itemName(channel, false)},
+            {"bitrate", settings.bitrateKbps}, {"tempRooms", settings.temporaryRooms},
+            {"maxRooms", settings.maxRooms}, {"defaultLimit", settings.defaultLimit}
+        });
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_VOICE_SETTINGS_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
 }
 
 }

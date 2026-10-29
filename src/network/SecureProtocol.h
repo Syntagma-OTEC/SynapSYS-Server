@@ -498,6 +498,17 @@
 // Errors: VOICE_UNAVAILABLE (no LiveKit, or it did not answer),
 // CHANNEL_NOT_FOUND, FORBIDDEN, TIMED_OUT, CALL_FULL, NO_TICKET (none, used, or
 // too old), NOT_IN_CALL (LiveKit has not seen them join), CANNOT_TARGET_SELF.
+//
+// Protocol 26: rooms and talk modes. A voice channel has a lobby (room "0")
+// and up to 25 rooms; a member also carries {room, broadcasting, priority}.
+// A room is {id, name, limit, roles, pttOnly, temporary, createdBy}; settings
+// are {bitrate (64|96|128|256 kbps), tempRooms, maxRooms, defaultLimit}.
+// Each member is told in CALL_ROUTE whom their microphone may reach
+// (audience) and whom they may hear (sources): a client allows its microphone
+// only to its audience and plays only its sources. Errors besides the above:
+// ROOM_NOT_FOUND, ROOM_FULL, TOO_MANY_ROOMS, TEMPORARY_ROOMS_OFF,
+// INVALID_NAME, INVALID_LIMIT, INVALID_SETTINGS, TOO_MANY_ROLES, ROLE_NOT_FOUND,
+// INSUFFICIENT_RANK.
 #define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId}
 #define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt} or {channelId, error}
 #define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
@@ -510,9 +521,23 @@
 #define MAGIC_CALL_MODERATE_RESPONSE     0x10190005  // server -> client, {status, channelId, userId, action} or {error, channelId, userId, action}
 #define MAGIC_CALL_LIST                  0x00190006  // client -> server, {}
 #define MAGIC_CALL_LIST_RESPONSE         0x10190006  // server -> client, {status, calls: [{channelId, members}]}: the calls of channels they see
+#define MAGIC_CALL_ROOMS                 0x00190007  // client -> server, {channelId}: its rooms and voice settings
+#define MAGIC_CALL_ROOMS_RESPONSE        0x10190007  // server -> client, {status, channelId, settings, rooms} or {channelId, error}
+#define MAGIC_CALL_ROOM_SAVE             0x00190008  // client -> server, {channelId, roomId ("0" new), name, limit, roles, pttOnly, temporary}
+#define MAGIC_CALL_ROOM_SAVE_RESPONSE    0x10190008  // server -> client, {status, channelId, roomId} or {channelId, error}
+#define MAGIC_CALL_ROOM_DELETE           0x00190009  // client -> server, {channelId, roomId}: its people go to the lobby
+#define MAGIC_CALL_ROOM_DELETE_RESPONSE  0x10190009  // server -> client, {status, channelId, roomId} or {channelId, error}
+#define MAGIC_CALL_MOVE                  0x0019000A  // client -> server, {channelId, roomId, userId ("0" themselves)}
+#define MAGIC_CALL_MOVE_RESPONSE         0x1019000A  // server -> client, {status, channelId, roomId, userId} or {channelId, error}
+#define MAGIC_CALL_TALK                  0x0019000B  // client -> server, {mode: normal|priority|whisper|broadcast, users, rooms}: while a key is held
+#define MAGIC_CALL_TALK_RESPONSE         0x1019000B  // server -> client, {status, mode} or {mode, error}
+#define MAGIC_CALL_VOICE_SETTINGS        0x0019000C  // client -> server, {channelId, bitrate, tempRooms, maxRooms, defaultLimit}: Manage Channels
+#define MAGIC_CALL_VOICE_SETTINGS_RESPONSE 0x1019000C  // server -> client, {status, channelId} or {channelId, error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
 #define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
 #define MAGIC_CALL_ENDED                 0x20190003  // server -> whom it took out, {channelId, reason: disconnected|permissions|channel}
+#define MAGIC_CALL_ROOMS_UPDATE          0x20190004  // server -> the channel's viewers, {channelId, settings, rooms}
+#define MAGIC_CALL_ROUTE                 0x20190005  // server -> a call's member, {channelId, audience, sources, whisperers, priority}
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
@@ -621,7 +646,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 25;
+    constexpr quint8 kProtocolVersion = 26;
 
     /**
      * @brief Largest body a frame may declare.

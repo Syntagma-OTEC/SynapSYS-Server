@@ -46,11 +46,16 @@ bool CallRegistry::join(uint64_t channelId, const Member& member, Key& key, Depa
     std::lock_guard<std::mutex> lock(mutex_);
     left = {};
 
-    // Already there: a second connection of theirs takes the place over, as at LiveKit.
+    // Already there: a second connection of theirs takes the place over, as at
+    // LiveKit, in the room they were in. The new one has had no route yet.
     if (callOf_.value(member.userId, 0) == channelId) {
         Call& call = calls_[channelId];
-        for (Member& m : call.members)
-            if (m.userId == member.userId) m = member;
+        for (Member& m : call.members) {
+            if (m.userId != member.userId) continue;
+            const uint64_t roomId = m.roomId;
+            m = member;
+            m.roomId = roomId;
+        }
         key = call.key;
         return true;
     }
@@ -129,6 +134,108 @@ void CallRegistry::setGrants(uint64_t userId, quint8 sources, bool canSubscribe)
             m.sources = sources;
             m.canSubscribe = canSubscribe;
         }
+}
+
+CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (callOf_.value(userId, 0) != channelId) return Move::NotInCall;
+
+    Call& call = calls_[channelId];
+    Member* who = nullptr;
+    int there = 0;
+    for (Member& m : call.members) {
+        if (m.userId == userId) who = &m;
+        else if (m.roomId == roomId) ++there;
+    }
+    if (!who) return Move::NotInCall;
+    if (who->roomId == roomId) return Move::AlreadyThere;
+    if (limit > 0 && there >= limit) return Move::Full;
+
+    who->roomId = roomId;
+    return Move::Moved;
+}
+
+int CallRegistry::roomSize(uint64_t channelId, uint64_t roomId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = calls_.constFind(channelId);
+    if (it == calls_.cend()) return 0;
+    return static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(),
+                                          [roomId](const Member& m) { return m.roomId == roomId; }));
+}
+
+std::vector<uint64_t> CallRegistry::emptyRoom(uint64_t channelId, uint64_t roomId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<uint64_t> moved;
+    const auto it = calls_.find(channelId);
+    if (it == calls_.end() || roomId == 0) return moved;
+
+    for (Member& m : it->members) {
+        if (m.roomId != roomId) continue;
+        m.roomId = 0;
+        moved.push_back(m.userId);
+    }
+    return moved;
+}
+
+uint64_t CallRegistry::setTalk(uint64_t userId, Talk talk, const std::vector<uint64_t>& users, const std::vector<uint64_t>& rooms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t channelId = callOf_.value(userId, 0);
+    if (channelId == 0) return 0;
+
+    for (Member& m : calls_[channelId].members) {
+        if (m.userId != userId) continue;
+        m.talk = talk;
+        m.whisperUsers = talk == Talk::Whisper ? users : std::vector<uint64_t>{};
+        m.whisperRooms = talk == Talk::Whisper ? rooms : std::vector<uint64_t>{};
+    }
+    return channelId;
+}
+
+std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint64_t channelId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::pair<uint64_t, Route>> changed;
+    const auto it = calls_.find(channelId);
+    if (it == calls_.end()) return changed;
+
+    auto has = [](const std::vector<uint64_t>& list, uint64_t id) { return std::find(list.cbegin(), list.cend(), id) != list.cend(); };
+
+    // Who hears whom: a broadcast reaches the whole call, a whisper its
+    // targets alone, anything else the speaker's own room.
+    std::vector<Member>& members = it->members;
+    QHash<uint64_t, Route> routes;
+    for (const Member& speaker : members) {
+        Route& own = routes[speaker.userId];
+        for (const Member& listener : members) {
+            if (listener.userId == speaker.userId) continue;
+
+            bool hears = false;
+            switch (speaker.talk) {
+                case Talk::Broadcast: hears = true; break;
+                case Talk::Whisper:   hears = has(speaker.whisperUsers, listener.userId) || has(speaker.whisperRooms, listener.roomId); break;
+                default:              hears = listener.roomId == speaker.roomId; break;
+            }
+
+            Route& theirs = routes[listener.userId];
+            if (hears) {
+                own.audience.push_back(listener.userId);
+                theirs.sources.push_back(speaker.userId);
+                if (speaker.talk == Talk::Whisper) theirs.whisperers.push_back(speaker.userId);
+            }
+            if (speaker.talk == Talk::Priority && listener.roomId == speaker.roomId) theirs.priority.push_back(speaker.userId);
+        }
+    }
+
+    for (Member& m : members) {
+        Route route = routes.value(m.userId);
+        for (std::vector<uint64_t>* list : { &route.audience, &route.sources, &route.whisperers, &route.priority })
+            std::sort(list->begin(), list->end());
+
+        if (m.routed && route == m.route) continue;
+        m.route = route;
+        m.routed = true;
+        changed.emplace_back(m.userId, route);
+    }
+    return changed;
 }
 
 std::vector<CallRegistry::Member> CallRegistry::members(uint64_t channelId) const {

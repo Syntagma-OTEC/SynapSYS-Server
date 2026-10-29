@@ -3,6 +3,8 @@
 #include "../model/ServerContext.h"
 #include "../services/CallRegistry.h"
 #include "../services/LiveKit.h"
+#include "../services/RateLimiter.h"
+#include "../services/VoiceRooms.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -20,11 +22,13 @@ namespace synapsys::controller {
      * what outlives a request. Every method that talks to LiveKit blocks for
      * up to LiveKit::kTimeoutMs: call them from worker threads only.
      *
-     * A sweep keeps calls in step with permissions. Every kSweepMs it looks at
-     * whether roles, overwrites or time-outs changed (RoleService::generation())
-     * and, if they did or kFullSweepMs passed, checks every member again: who
-     * may no longer be there is taken out, and LiveKit is told what the rest
-     * may now send.
+     * A sweep keeps calls in step with permissions. Every kSweepMs it removes
+     * the temporary rooms empty long enough, then looks at whether roles,
+     * overwrites or time-outs changed (RoleService::generation()) and, if they
+     * did or kFullSweepMs passed, checks every member again: who may no longer
+     * be there is taken out, who may no longer be in their room goes to the
+     * lobby, a talk mode no longer allowed ends, and LiveKit is told what the
+     * rest may now send.
      */
     class CallService {
     public:
@@ -47,6 +51,10 @@ namespace synapsys::controller {
 
         services::LiveKit& liveKit() { return *liveKit_; }
         services::CallRegistry& registry() { return *registry_; }
+        services::VoiceRooms& rooms() { return *rooms_; }
+
+        /** @brief What a held talk key may spend: a press and a release each ask once. */
+        services::RateLimiter& talkBudget() { return talkBudget_; }
 
         /** @brief Starts the sweep; once, at startup. */
         void start();
@@ -64,8 +72,40 @@ namespace synapsys::controller {
         /** @return @p channelId's members, as the protocol shows them. */
         QJsonArray membersJson(uint64_t channelId) const;
 
-        /** @brief Tells the channel's viewers who is in its call now. */
+        /** @brief Tells the channel's viewers who is in its call now, and its members whom they reach and hear. */
         void announce(uint64_t channelId);
+
+        /** @brief Sends each member of @p channelId's call whose route changed the new one. */
+        void sendRoutes(uint64_t channelId);
+
+        /** @return @p channelId's voice settings and rooms, as the protocol shows them: {settings, rooms}. */
+        QJsonObject roomsJson(uint64_t channelId) const;
+
+        /** @brief Tells the channel's viewers its rooms and settings now. */
+        void announceRooms(uint64_t channelId);
+
+        /**
+         * @return Whether @p userId may go into @p room by themselves, by its roles; Manage Channels
+         *         passes. The lobby, room 0, takes everyone.
+         * @param perms Their permissions in the channel.
+         */
+        bool mayEnter(uint64_t userId, const services::VoiceRooms::Room& room, quint64 perms) const;
+
+        /**
+         * @brief Keeps @p room: a permanent one in voice_rooms first, a temporary one in memory only.
+         * @param isNew Whether it is added rather than changed.
+         * @return Empty, or SERVER_ERROR.
+         */
+        QString saveRoom(const services::VoiceRooms::Room& room, bool isNew);
+
+        /**
+         * @brief Removes room @p roomId of @p channelId; its people go to the lobby.
+         * @return Empty, or ROOM_NOT_FOUND, SERVER_ERROR.
+         */
+        QString deleteRoom(uint64_t channelId, uint64_t roomId);
+
+        /** @return Empty, or SERVER_ERROR; kept in voice_settings, then in memory. */
+        QString saveSettings(uint64_t channelId, const services::VoiceRooms::Settings& s);
 
         /** @brief Sends a call's key to everyone in it. */
         void sendKey(uint64_t channelId, const services::CallRegistry::Key& key, const std::vector<uint64_t>& to);
@@ -94,6 +134,12 @@ namespace synapsys::controller {
         void connectionClosed(uint64_t userId, model::SocketType socket);
 
     private:
+        /** @brief Removes the temporary rooms empty long enough. */
+        void expireRooms();
+
+        /** @brief Forgets the rooms and settings of channels that are gone, or hold no calls; roles that are gone leave rooms. */
+        void pruneRooms();
+
         /** @brief Schedules the next sweep. */
         void scheduleSweep();
 
@@ -105,6 +151,9 @@ namespace synapsys::controller {
         std::mutex moderationWrites_;    ///< One moderation write at a time, so memory follows the database's order.
         std::unique_ptr<services::LiveKit> liveKit_;
         std::unique_ptr<services::CallRegistry> registry_;
+        std::unique_ptr<services::VoiceRooms> rooms_;
+        services::RateLimiter talkBudget_ = services::RateLimiter::refilling(40, 10);
+        std::mutex roomWrites_;          ///< One room or settings write at a time, so memory follows the database's order.
         std::atomic<bool> stopping_{false};
         std::atomic<bool> sweeping_{false};
         std::atomic<int> leaving_{0};      ///< Leaves of closed connections still on a worker.
