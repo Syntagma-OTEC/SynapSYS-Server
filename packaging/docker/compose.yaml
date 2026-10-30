@@ -18,7 +18,8 @@ services:
     build:
       context: ../..
       dockerfile: packaging/docker/Dockerfile
-    image: synapsys-server:local
+      target: image
+    image: synapsys-server:latest
     container_name: synapsys
     restart: unless-stopped
     network_mode: host

@@ -10,7 +10,8 @@
 # Run with:  ctest --test-dir <builddir> --output-on-failure
 # ---------------------------------------------------------------------------
 
-find_package(Qt6 REQUIRED COMPONENTS Test)
+# Qt Gui only here, as a second decoder to check what the server's own image code writes.
+find_package(Qt6 REQUIRED COMPONENTS Test Gui)
 
 # Qt's test macros pass nothing to a variadic parameter, which Clang's
 # -Wpedantic reports as a C++20 extension at every QTEST_MAIN and QVERIFY.
@@ -56,6 +57,8 @@ synapsys_add_test(tst_searchindex ${CMAKE_SOURCE_DIR}/src/services/SearchIndex.c
 synapsys_add_test(tst_logincredential)  # header-only
 synapsys_add_test(tst_gifsanitizer)     # header-only; Qt Gui only to check that what it keeps decodes
 target_link_libraries(tst_gifsanitizer PRIVATE Qt6::Gui)
+synapsys_add_test(tst_imageutils ${CMAKE_SOURCE_DIR}/src/utils/ImageUtils.cpp)
+target_link_libraries(tst_imageutils PRIVATE Qt6::Gui PNG::PNG)
 synapsys_add_test(tst_scheduler ${CMAKE_SOURCE_DIR}/src/services/Scheduler.cpp)
 synapsys_add_test(tst_outboundqueue ${CMAKE_SOURCE_DIR}/src/network/OutboundQueue.cpp)
 synapsys_add_test(tst_reflex ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexMatcher.cpp ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexValues.cpp)

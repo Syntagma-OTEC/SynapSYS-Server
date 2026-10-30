@@ -53,7 +53,12 @@ endif()
 # Dependencies
 # ---------------------------------------------------------------------------
 # 6.8 is the oldest Qt this is built and tested against.
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql Gui)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql)
+
+# Uploaded pictures are read and written again with libpng's simplified API
+# (1.6.24 and later write to memory), not Qt Gui, which brings graphics
+# libraries a server never uses.
+find_package(PNG 1.6.24 REQUIRED)
 
 # The wide-character ncurses: the console prints the server name, the MOTD
 # and log lines as UTF-8, which the narrow library shows as M- escapes.
@@ -85,7 +90,7 @@ target_link_libraries(SynapSYS-Server PRIVATE
         Qt6::Core
         Qt6::Network
         Qt6::Sql
-        Qt6::Gui
+        PNG::PNG
         Sodium::sodium
         MongoCxx::mongocxx
         ${CURSES_LIBRARIES}

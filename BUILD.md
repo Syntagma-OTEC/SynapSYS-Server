@@ -16,8 +16,9 @@ List them any time with `cmake --list-presets`.
 
 - CMake 3.21 or newer, and Ninja
 - A C++17 compiler: GCC or Clang
-- Qt 6.8 or newer: Core, Gui, Network, Sql, and at runtime its MySQL/MariaDB
-  driver plugin (QMYSQL)
+- Qt 6.8 or newer: Core, Network, Sql, and at runtime its MySQL/MariaDB
+  driver plugin (QMYSQL); Gui only for the tests
+- libpng 1.6.24 or newer
 - libsodium
 - ncurses, the wide-character build (`ncursesw`)
 - The MongoDB C++ driver, mongocxx/bsoncxx 4.x (tested with 4.3.1)
@@ -33,8 +34,11 @@ ship Qt 6.4, which is too old.
 
 ```bash
 sudo pacman -S --needed cmake ninja pkgconf qt6-base mariadb-libs \
-                         libsodium ncurses mongo-cxx-driver
+                         libpng libsodium ncurses mongo-c-driver
 ```
+
+Arch's own repositories carry the MongoDB C driver; the C++ driver comes from
+the AUR (`mongo-cxx-driver`) or from source, as below.
 
 `qt6-base` contains the QMYSQL plugin; `mariadb-libs` is what it loads.
 
@@ -42,27 +46,27 @@ sudo pacman -S --needed cmake ninja pkgconf qt6-base mariadb-libs \
 
 ```bash
 sudo apt install cmake ninja-build pkg-config qt6-base-dev libqt6sql6-mysql \
-                  libsodium-dev libncurses-dev
+                  libpng-dev libsodium-dev libncurses-dev
 ```
 
 **Fedora (dnf)**
 
 ```bash
 sudo dnf install cmake ninja-build pkgconf qt6-qtbase-devel qt6-qtbase-mysql \
-                  libsodium-devel ncurses-devel
+                  libpng-devel libsodium-devel ncurses-devel
 ```
 
 **Alpine 3.22 and later (apk)**
 
 ```bash
 sudo apk add build-base cmake samurai pkgconf qt6-qtbase-dev qt6-qtbase-mysql \
-             libsodium-dev ncurses-dev openssl-dev zlib-dev
+             libpng-dev libsodium-dev ncurses-dev openssl-dev zlib-dev
 ```
 
 **Chimera Linux (apk, as root)**
 
 ```bash
-apk add clang cmake ninja pkgconf qt6-qtbase-devel libsodium-devel ncurses-devel \
+apk add clang cmake ninja pkgconf qt6-qtbase-devel libpng-devel libsodium-devel ncurses-devel \
         openssl3-devel zlib-ng-compat-devel libarchive-progs
 ```
 
@@ -77,9 +81,10 @@ compiler, and the default.
 
 ### The MongoDB C++ driver
 
-Arch packages a current one. Debian, Ubuntu and Fedora either do not package
-it or package an older major version; Alpine and Chimera do not package it at
-all. Building it from source is the same everywhere. Version 4.3.1 needs
+Arch has a current one in the AUR, not in its own repositories. Debian, Ubuntu
+and Fedora either do not package it or package an older major version; Alpine
+and Chimera do not package it at all. Building it from source is the same
+everywhere (on Arch, the C driver from `pacman` will do). Version 4.3.1 needs
 version 2.3 or newer of the C driver, so build that first. The C++ driver must
 use the standard library's `string_view` and `optional` (C++17), as the
 server does, or the server does not compile against it:

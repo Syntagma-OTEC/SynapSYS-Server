@@ -5,12 +5,28 @@ machine: MariaDB, MongoDB, LiveKit for voice and streaming calls, and a TLS
 front (Caddy) before LiveKit with a self-signed certificate the clients pin.
 No database, certificate or LiveKit setup by hand.
 
-You need Docker with the Compose plugin (`docker compose version`), OpenSSL,
-and this source tree: the image is built from it.
+You need Docker with the Compose plugin (`docker compose version`) and
+OpenSSL. The server's image is Alpine Linux with the release's musl tarball
+in it, about 60 MB.
+
+## Getting the image
+
+**From a release**: download `synapsys-server-VERSION-docker-x86_64.tar.gz`
+and check it against `SHA256SUMS`, then
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS
+tar xzf synapsys-server-*-docker-x86_64.tar.gz
+cd synapsys-server-*-docker-x86_64
+docker load -i synapsys-server.image.tar
+```
+
+and leave out `--build` below. **From the source**: work in this folder of
+the source tree; `--build` below builds the image from it.
 
 ## First start
 
-From this folder, as the user who will own the server's files (not root):
+In that folder, as the user who will own the server's files (not root):
 
 ```bash
 ./setup.sh
@@ -22,7 +38,7 @@ and LiveKit keys, the certificate in `data/livekit-tls`, and the folder
 `data/server`. Then:
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build     # from a release: docker compose up -d
 docker attach synapsys
 ```
 
@@ -67,11 +83,18 @@ Comments go on lines of their own: a `#` after a value becomes part of it.
 
 ## Updating
 
+From a release: `docker load -i` the new archive's image, then, in the
+folder the server was set up in, `docker compose up -d` and `docker attach
+synapsys`; it picks up the new image by its name. From the source:
+
 ```bash
 git pull
 docker compose up -d --build
 docker attach synapsys
 ```
+
+Keep `.env` and `data/` from before; a new archive's own `setup.sh` is only
+for a new server.
 
 ## How it is put together
 

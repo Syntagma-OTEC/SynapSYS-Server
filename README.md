@@ -13,7 +13,8 @@ cannot read any direct message.** Both statements matter; see
 
 | Component | Purpose |
 |---|---|
-| Qt 6 (Core, Gui, Network, Sql) | Framework |
+| Qt 6 (Core, Network, Sql) | Framework |
+| libpng | Reading and rewriting uploaded pictures |
 | libsodium | Cryptography |
 | MariaDB / MySQL | Accounts, roles and permissions, keys, DM mailboxes |
 | MongoDB | Messages, channels, categories, attachments |
@@ -28,12 +29,17 @@ That last one is a **runtime** dependency and is deliberately not bundled — se
 
 The quickest start: [packaging/docker](packaging/docker/README.md) runs the
 server with its databases, LiveKit and LiveKit's TLS front through Docker
-Compose. One script writes every setting, password and certificate; you
+Compose, from a release's image or from this source. One script writes every setting, password and certificate; you
 choose the passphrase at the first start.
 
 ## Building
 
-See [BUILD.md](BUILD.md).
+See [BUILD.md](BUILD.md). `packaging/release.sh` builds what a release
+carries, with only Docker: two Linux `.tar.gz` archives, one for glibc
+systems (Debian 13 and newer, Fedora, Arch and the like) and one for musl
+systems (Alpine, Chimera), which carries its own Qt and libraries; and the
+Docker image, which is the musl one on Alpine. On every push to master,
+`.gitea/workflows/nightly.yml` puts them on the "nightly" pre-release.
 
 ```bash
 cmake --preset linux-release && cmake --build --preset linux-release
@@ -46,6 +52,14 @@ cmake --preset linux-release && cmake --build --preset linux-release
 ```
 
 ## First run
+
+**From a release tarball**, unpack it anywhere and run the server from that
+folder. What it needs from the system besides MariaDB and MongoDB:
+
+| Archive | Needs |
+|---|---|
+| `…-linux-x86_64` (glibc) | Qt 6.8 or newer (Core, Network, Sql) and its MySQL driver plugin, libpng, ncursesw, time zone data (`tzdata`) |
+| `…-linux-musl-x86_64` | musl and time zone data (`tzdata`); Qt and every other library are in it (`BUNDLED.txt`) |
 
 1. **Configure `.env`** — copy `env.example` and fill it in, and make it
    readable by the server's user only (`chmod 600 .env`). The server refuses
