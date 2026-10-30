@@ -80,7 +80,9 @@ compiler, and the default.
 Arch packages a current one. Debian, Ubuntu and Fedora either do not package
 it or package an older major version; Alpine and Chimera do not package it at
 all. Building it from source is the same everywhere. Version 4.3.1 needs
-version 2.3 or newer of the C driver, so build that first:
+version 2.3 or newer of the C driver, so build that first. The C++ driver must
+use the standard library's `string_view` and `optional` (C++17), as the
+server does, or the server does not compile against it:
 
 ```bash
 wget https://github.com/mongodb/mongo-c-driver/releases/download/2.3.0/mongo-c-driver-2.3.0.tar.gz
@@ -95,7 +97,8 @@ cd ..
 wget https://github.com/mongodb/mongo-cxx-driver/releases/download/r4.3.1/mongo-cxx-driver-r4.3.1.tar.gz
 tar xzf mongo-cxx-driver-r4.3.1.tar.gz && cd mongo-cxx-driver-r4.3.1
 cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DBUILD_VERSION=4.3.1 -DENABLE_TESTS=OFF -DBUILD_TESTING=OFF
+      -DBUILD_VERSION=4.3.1 -DENABLE_TESTS=OFF -DBUILD_TESTING=OFF \
+      -DCMAKE_CXX_STANDARD=17 -DBSONCXX_POLY_USE_STD=ON
 cmake --build _build && sudo cmake --install _build
 ```
 

@@ -24,6 +24,13 @@ cannot read any direct message.** Both statements matter; see
 That last one is a **runtime** dependency and is deliberately not bundled — see
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for why.
 
+## Docker
+
+The quickest start: [packaging/docker](packaging/docker/README.md) runs the
+server with its databases, LiveKit and LiveKit's TLS front through Docker
+Compose. One script writes every setting, password and certificate; you
+choose the passphrase at the first start.
+
 ## Building
 
 See [BUILD.md](BUILD.md).
