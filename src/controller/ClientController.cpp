@@ -327,6 +327,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_VERSION:               return MAGIC_REFLEX_VERSION_RESPONSE;
         case MAGIC_REFLEX_RESTORE:               return MAGIC_REFLEX_RESTORE_RESPONSE;
         case MAGIC_REFLEX_VALUES:                return MAGIC_REFLEX_VALUES_RESPONSE;
+        case MAGIC_REFLEX_EVENTS:                return MAGIC_REFLEX_EVENTS_RESPONSE;
         case MAGIC_REFLEX_VALUE_ENTRIES:         return MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE;
         case MAGIC_REFLEX_VALUE_SAVE:            return MAGIC_REFLEX_VALUE_SAVE_RESPONSE;
         case MAGIC_REFLEX_VALUE_DELETE:          return MAGIC_REFLEX_VALUE_DELETE_RESPONSE;
@@ -587,6 +588,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_REFLEX_VERSION:
         case MAGIC_REFLEX_RESTORE:
         case MAGIC_REFLEX_VALUES:
+        case MAGIC_REFLEX_EVENTS:
         case MAGIC_REFLEX_VALUE_ENTRIES:
         case MAGIC_REFLEX_VALUE_SAVE:
         case MAGIC_REFLEX_VALUE_DELETE:
@@ -1009,6 +1011,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REFLEX_VERSION:              reflexes_.handleVersion(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_REFLEX_RESTORE:              reflexes_.handleRestore(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_REFLEX_VALUES:               reflexes_.handleValues(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_REFLEX_EVENTS:               reflexes_.handleEvents(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_REFLEX_VALUE_ENTRIES:        reflexes_.handleValueEntries(messageStr, socket, client, secureLayer.get());    break;
         case MAGIC_REFLEX_VALUE_SAVE:           reflexes_.handleValueSave(messageStr, socket, client, secureLayer.get());       break;
         case MAGIC_REFLEX_VALUE_DELETE:         reflexes_.handleValueDelete(messageStr, socket, client, secureLayer.get());     break;

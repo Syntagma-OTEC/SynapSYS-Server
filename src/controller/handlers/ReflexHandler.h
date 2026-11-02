@@ -75,6 +75,9 @@ namespace synapsys::controller {
         void handleValueDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleValueSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief MAGIC_REFLEX_EVENTS: a calendar's events to pick from, or the names of those already picked. */
+        void handleEvents(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief MAGIC_REFLEX_BUTTON: a press of a button under a reflex's post, by anyone it allows. */
         void handleButton(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 

@@ -680,7 +680,8 @@ namespace synapsys::controller {
         // --- Calendars (model/Events.h) ---
 
         /** @brief See MessageDatabase::eventsBetween(). */
-        std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs);
+        std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs,
+                                                            int limit = model::events::kMaxEvents);
 
         /** @brief See MessageDatabase::event(). */
         std::optional<services::MessageDatabase::EventRecord> event(uint64_t id);

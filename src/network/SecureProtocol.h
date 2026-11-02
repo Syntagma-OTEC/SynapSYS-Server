@@ -475,6 +475,13 @@
 // Protocol 15: a dropdown of roles under a reflex post (card.menu {placeholder, multiple, roles, who}).
 #define MAGIC_REFLEX_PICK                0x0018001B  // client -> server, {messageId, roles: [ids]}: what they want of its roles now
 #define MAGIC_REFLEX_PICK_RESPONSE       0x1018001B  // server -> client, {status, messageId} or {error, messageId, retryAfterSeconds?}
+// Protocol 30: a calendar's events to pick from. "A calendar event is about to start" may name events (trigger.events,
+// up to 25 ids, empty for every event of the calendars it watches). EVENTS lists the events of a calendar that are
+// not over (a repeating one until its end), the earliest first, at most 200; with ids it names those instead, the
+// ones gone or from another calendar in missing. Titles are sealed with the calendar's key. Needs Manage Reflexes
+// and View Channel of the calendar. Errors: FORBIDDEN, CHANNEL_NOT_FOUND, INVALID_FORMAT, RATE_LIMITED.
+#define MAGIC_REFLEX_EVENTS              0x0018001C  // client -> server, {channelId, ids?: [eventId]}
+#define MAGIC_REFLEX_EVENTS_RESPONSE     0x1018001C  // server -> client, {status, channelId, events: [{id, title, start, end, allDay, repeat, until, zone}], more?, missing?: [eventId]} or {channelId, error}
 // Protocol 16: a menu action's icon (trigger.icon, a name from a fixed list; ACTIONS items carry it).
 
 // --- Media (0x14) ------------------------------------------------------------
@@ -675,7 +682,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 29;
+    constexpr quint8 kProtocolVersion = 30;
 
     /**
      * @brief Largest body a frame may declare.

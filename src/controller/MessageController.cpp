@@ -2482,8 +2482,8 @@ std::vector<uint64_t> MessageController::listChannels() {
     return out;
 }
 
-std::vector<model::events::EventInfo> MessageController::eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs) {
-    return msgDb.eventsBetween(channelId, fromMs, toMs, model::events::kMaxEvents);
+std::vector<model::events::EventInfo> MessageController::eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs, int limit) {
+    return msgDb.eventsBetween(channelId, fromMs, toMs, limit);
 }
 
 std::optional<services::MessageDatabase::EventRecord> MessageController::event(uint64_t id) {

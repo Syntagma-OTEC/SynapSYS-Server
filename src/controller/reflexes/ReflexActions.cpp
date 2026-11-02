@@ -1581,7 +1581,9 @@ namespace synapsys::controller {
                 if (read == looked.end())
                     read = looked.insert(calendar, ctx_.messageController.reflexStore().eventTimesBetween(
                                                        calendar, now, now + widest + 2LL * 24 * 3600 * 1000, events::kMaxEvents));
-                for (const events::EventInfo& info : read.value())
+                for (const events::EventInfo& info : read.value()) {
+                    // Only the events it names, when it names any.
+                    if (!def.eventIds.isEmpty() && !def.eventIds.contains(info.id)) continue;
                     for (qint64 start : startsBetween(info, now, now + lead + 2LL * 24 * 3600 * 1000, kOccurrencesLooked)) {
                         // Made or moved inside its lead time: due now, if not already run for it.
                         const qint64 due = std::max(start - lead, now);
@@ -1596,6 +1598,7 @@ namespace synapsys::controller {
                         }
                         next = std::min(next, at);
                     }
+                }
             }
         }
 
@@ -1638,7 +1641,9 @@ namespace synapsys::controller {
                 if (read == looked.end())
                     read = looked.insert(calendar, ctx_.messageController.reflexStore().eventTimesBetween(
                                                        calendar, now, now + widest + 60000, events::kMaxEvents));
-                for (const events::EventInfo& info : read.value())
+                for (const events::EventInfo& info : read.value()) {
+                    // Only the events it names, when it names any.
+                    if (!def.eventIds.isEmpty() && !def.eventIds.contains(info.id)) continue;
                     for (qint64 start : startsBetween(info, now, now + lead + 60000, kOccurrencesLooked)) {
                         if (start - lead > now + 1000) continue;
                         const QString key = QStringLiteral("%1:%2:%3").arg(id).arg(info.id).arg(start);
@@ -1694,6 +1699,7 @@ namespace synapsys::controller {
                         firedOccurrences_.insert(key);
                         eventRetryAt_.remove(key);
                     }
+                }
             }
         }
         armEvents();

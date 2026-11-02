@@ -1643,6 +1643,9 @@ namespace synapsys::controller {
         recordAudit(ctx_, actorId, restoredFrom > 0 ? audit::ReflexRestore : created ? audit::ReflexCreate : audit::ReflexUpdate,
                     AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, def->name)}, {"enabled", enabled} });
         armSchedule(id);
+
+        // A reminder before events starts at once for those already within its lead: the calendars are looked at again.
+        eventsChanged();
         rebuildMessageIndex();
         broadcastChanged();
         result.id = id;
@@ -1766,6 +1769,9 @@ namespace synapsys::controller {
         recordAudit(ctx_, actorId, enabled ? audit::ReflexEnable : audit::ReflexDisable, AuditTarget::None, 0,
                     QJsonObject{ {"reflex", reflexDetail(id, name)} });
         armSchedule(id);
+
+        // A reminder before events starts at once for those already within its lead: the calendars are looked at again.
+        eventsChanged();
         rebuildMessageIndex();
         broadcastChanged();
         return result;

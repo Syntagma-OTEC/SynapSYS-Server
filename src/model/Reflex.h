@@ -89,6 +89,10 @@ namespace synapsys::model::reflex {
     /** @brief Roles and channels one trigger or condition may name. */
     inline constexpr int kMaxListed = 25;
 
+    /** @brief Calendar events one trigger may name, and how many an event picker lists at most. */
+    inline constexpr int kMaxPickedEvents = 25;
+    inline constexpr int kMaxEventChoices = 200;
+
     /** @brief Conditions one reflex may have, and the longest text one compares with. */
     inline constexpr int kMaxConditions = 10;
     inline constexpr int kMaxOperand = 200;
@@ -408,6 +412,7 @@ namespace synapsys::model::reflex {
         int windowSeconds = 0;          ///< Flood, join wave: within how long. New links: an account younger than this.
         bool wholeServer = false;       ///< Flood: across every channel, rather than in one.
         int leadMinutes = 0;            ///< Calendar event: how long before it starts.
+        QVector<quint64> eventIds;      ///< Calendar event: only these events; empty for every event of the calendars.
 
         QString notes;                  ///< For other admins: what it is for, what to keep in mind.
 
@@ -1977,10 +1982,16 @@ namespace synapsys::model::reflex {
 
             case Trigger::EventSoon: {
                 // Before an event in a calendar starts: no cooldown, each occurrence once.
-                if (!onlyKeys(t, { "kind", "channels", "minutes" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
+                if (!onlyKeys(t, { "kind", "channels", "minutes", "events" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
                 const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
+
+                // Events by id, each once; whether they exist is for the calendar to say when one is due.
+                const auto picked = t.contains("events") ? idsOf(t["events"], kMaxPickedEvents) : QVector<quint64>();
+                if (!picked) { r.refuse("INVALID_EVENT", QStringLiteral("trigger.events")); return fail(); }
+                d.eventIds = *picked;
+
                 const auto minutes = intIn(t["minutes"], kMinEventLead, kMaxEventLead);
                 if (!minutes) { r.refuse("INVALID_DURATION", QStringLiteral("trigger.minutes")); return fail(); }
                 d.leadMinutes = static_cast<int>(*minutes);
@@ -2343,7 +2354,10 @@ namespace synapsys::model::reflex {
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::NewLinks || d.trigger == Trigger::JoinWave)
             trigger["seconds"] = d.windowSeconds;
         if (d.trigger == Trigger::Flood) trigger["scope"] = d.wholeServer ? QStringLiteral("all") : QStringLiteral("channel");
-        if (d.trigger == Trigger::EventSoon) trigger["minutes"] = d.leadMinutes;
+        if (d.trigger == Trigger::EventSoon) {
+            trigger["minutes"] = d.leadMinutes;
+            trigger["events"] = ids(d.eventIds);
+        }
         if (isUsed(d.trigger)) trigger["roles"] = ids(d.roles);
         if (d.cooldown != Cooldown::None)
             trigger["cooldown"] = QJsonObject{ {"per", cooldownKey(d.cooldown)}, {"seconds", d.cooldownSeconds} };
