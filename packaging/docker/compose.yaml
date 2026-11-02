@@ -1,0 +1,147 @@
+# SynapSYS-Server with everything it needs on one machine: MariaDB, MongoDB,
+# LiveKit for calls, and a TLS front before LiveKit. Run ./setup.sh once, then
+#
+#   docker compose up -d --build
+#   docker attach synapsys        # type the passphrase; Ctrl-P Ctrl-Q leaves it running
+#
+# Every setting is in .env beside this file; README.md has the details.
+#
+# The server, LiveKit and the TLS front use the host's network, as a plain
+# install does: clients' real addresses reach the server's limits, and
+# LiveKit's media and relay ports need no mapping. The databases sit on a
+# network of their own and answer only on 127.0.0.1.
+
+name: synapsys
+
+services:
+  server:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+      target: image
+    image: synapsys-server:latest
+    container_name: synapsys
+    restart: unless-stopped
+    network_mode: host
+    # Waits at its console for the passphrase after every start.
+    tty: true
+    stdin_open: true
+    init: true
+    user: "${SYNAPSYS_UID:?run ./setup.sh first}:${SYNAPSYS_GID:?run ./setup.sh first}"
+    environment:
+      HOME: /data
+    volumes:
+      - ./data/server:/data
+      - ./.env:/config/synapsys.env:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+
+  mariadb:
+    image: mariadb:11.8
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: synapsys
+      MARIADB_USER: synapsys
+      MARIADB_PASSWORD: ${DB_PASSWORD:?run ./setup.sh first}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?run ./setup.sh first}
+    ports:
+      - "127.0.0.1:${MARIADB_PORT:-13306}:3306"
+    volumes:
+      - mariadb:/var/lib/mysql
+    networks: [databases]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  mongodb:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?run ./setup.sh first}
+      MONGO_PASSWORD: ${MONGO_PASSWORD:?run ./setup.sh first}
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27018}:27017"
+    volumes:
+      - mongodb:/data/db
+    configs:
+      - source: mongo-init
+        target: /docker-entrypoint-initdb.d/synapsys.js
+    networks: [databases]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  livekit:
+    image: livekit/livekit-server:v1.13.10
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LIVEKIT_CONFIG: |
+        port: ${LIVEKIT_PORT:-7880}
+        bind_addresses: ["127.0.0.1"]
+        rtc:
+          tcp_port: ${LIVEKIT_RTC_TCP_PORT:-7881}
+          udp_port: ${LIVEKIT_RTC_UDP_PORT:-7882}
+          use_external_ip: ${LIVEKIT_USE_EXTERNAL_IP:-true}
+        turn:
+          enabled: true
+          udp_port: ${LIVEKIT_TURN_UDP_PORT:-3478}
+        room:
+          empty_timeout: 300
+          max_participants: 100
+        logging:
+          level: info
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?run ./setup.sh first}: ${LIVEKIT_API_SECRET:?run ./setup.sh first}"
+      NODE_IP: ${LIVEKIT_NODE_IP:-}
+
+  livekit-tls:
+    image: caddy:2.10.2
+    restart: unless-stopped
+    network_mode: host
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - ./data/livekit-tls:/certs:ro
+    depends_on: [livekit]
+
+configs:
+  mongo-init:
+    content: |
+      db.getSiblingDB("synapsys").createUser({
+        user: "synapsys",
+        pwd: process.env.MONGO_PASSWORD,
+        roles: [{ role: "readWrite", db: "synapsys" }, { role: "dbAdmin", db: "synapsys" }]
+      });
+  caddyfile:
+    content: |
+      {
+        auto_https off
+        admin off
+      }
+
+      :${LIVEKIT_TLS_PORT:-7443} {
+        tls /certs/cert.pem /certs/key.pem
+        reverse_proxy 127.0.0.1:${LIVEKIT_PORT:-7880}
+      }
+
+networks:
+  databases:
+
+volumes:
+  mariadb:
+  mongodb:

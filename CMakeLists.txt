@@ -23,7 +23,6 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 option(ENABLE_LTO "Enable interprocedural/link-time optimization in Release builds" ON)
 option(ENABLE_PACKAGING "Include CPack packaging rules" ON)
-option(BUILD_TOOLS "Build the tools/ helper executables (e.g. idKeygen)" ON)
 
 # ---------------------------------------------------------------------------
 # Compiler warnings & hardening
@@ -54,7 +53,12 @@ endif()
 # Dependencies
 # ---------------------------------------------------------------------------
 # 6.8 is the oldest Qt this is built and tested against.
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql Gui)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql)
+
+# Uploaded pictures are read and written again with libpng's simplified API
+# (1.6.24 and later write to memory), not Qt Gui, which brings graphics
+# libraries a server never uses.
+find_package(PNG 1.6.24 REQUIRED)
 
 # The wide-character ncurses: the console prints the server name, the MOTD
 # and log lines as UTF-8, which the narrow library shows as M- escapes.
@@ -86,7 +90,7 @@ target_link_libraries(SynapSYS-Server PRIVATE
         Qt6::Core
         Qt6::Network
         Qt6::Sql
-        Qt6::Gui
+        PNG::PNG
         Sodium::sodium
         MongoCxx::mongocxx
         ${CURSES_LIBRARIES}
@@ -100,28 +104,6 @@ target_link_libraries(SynapSYS-Server PRIVATE
 # and it's up to whoever deploys the tarball to make sure it's present.
 
 # ---------------------------------------------------------------------------
-# Optional dev tools (tools/idKeygen.cpp) - not part of the default build
-# ---------------------------------------------------------------------------
-if(BUILD_TOOLS)
-    add_executable(idKeygen tools/idKeygen.cpp)
-    target_link_libraries(idKeygen PRIVATE Sodium::sodium)
-endif()
-
-# ---------------------------------------------------------------------------
-# idKeygen install
-#
-# idKeygen isn't optional in practice: SERVER_IDENTITY_SEED_B64 has to come
-# from somewhere before the server will start, and this is that somewhere.
-# It ships flat alongside SynapSYS-Server (see the main Install section
-# below) rather than being left as a build-only artifact - the packaged
-# tarball needs to be runnable on its own, not dependent on someone
-# separately building tools/ themselves.
-# ---------------------------------------------------------------------------
-if(BUILD_TOOLS)
-    install(TARGETS idKeygen RUNTIME DESTINATION .)
-endif()
-
-# ---------------------------------------------------------------------------
 # Bundled read-only assets (default server icon, default user avatar)
 #
 # These ship as package data relative to the install prefix (see the
@@ -130,12 +112,12 @@ endif()
 # SERVER_ICON_PATH at the installed copy. For local (non-packaged) builds
 # we still copy them next to the binary so `cmake --build` +
 # `./SynapSYS-Server` keeps working out of the box.
+# No COMMENTs on these: Ninja folds a POST_BUILD comment into the link step's one status line.
 # ---------------------------------------------------------------------------
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_SOURCE_DIR}/assets
         $<TARGET_FILE_DIR:SynapSYS-Server>/assets
-        COMMENT "Copying assets"
 )
 
 add_custom_command(TARGET SynapSYS-Server POST_BUILD
@@ -143,7 +125,6 @@ add_custom_command(TARGET SynapSYS-Server POST_BUILD
         -DSRC=${CMAKE_SOURCE_DIR}/packaging/linux/env.example
         -DDST=$<TARGET_FILE_DIR:SynapSYS-Server>/.env
         -P ${CMAKE_SOURCE_DIR}/cmake/SeedEnv.cmake
-        COMMENT "Seeding a starter .env if there is not one already"
 )
 
 add_custom_command(TARGET SynapSYS-Server POST_BUILD

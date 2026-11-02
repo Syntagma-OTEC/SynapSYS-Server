@@ -1,4 +1,5 @@
 #include "HandlerSupport.h"
+#include "../CallService.h"
 #include "../PresenceController.h"
 #include "../reflexes/ReflexEngine.h"
 
@@ -12,6 +13,7 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <QHash>
 #include <QRunnable>
 #include <QThreadPool>
 
@@ -235,6 +237,7 @@ namespace synapsys::controller {
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));
         ctx.services.blocks.forgetUser(userId);
+        if (ctx.calls) ctx.calls->registry().forget(userId);
 
         // Nor any time-out, lock or invite pause they set as a moderator.
         if (options.removeMetadata) {
@@ -422,6 +425,29 @@ namespace synapsys::controller {
         return ctx.roles.canTarget(actorId, authorId);
     }
 
+    std::vector<model::Thread> othersThreadsOf(ServerContext& ctx, const QString& messageId, uint64_t channel, uint64_t author) {
+        std::vector<model::Thread> threads = ctx.messageController.threadsGoingWith(messageId.toULongLong(), channel);
+        if (!ctx.messageController.othersWroteIn(threads, author)) threads.clear();
+        return threads;
+    }
+
+    std::vector<model::Thread> threadsTakenBy(ServerContext& ctx, uint64_t actor, const QString& messageId, uint64_t channel,
+                                              uint64_t author, bool& allowed) {
+        std::vector<model::Thread> threads = actor == author
+            ? othersThreadsOf(ctx, messageId, channel, author)
+            : ctx.messageController.threadsGoingWith(messageId.toULongLong(), channel);
+
+        // What is protected is what others wrote: whoever only opened a thread
+        // and wrote nothing in it has nothing in it to lose.
+        allowed = true;
+        for (const model::Thread& t : threads) {
+            for (const uint64_t writer : ctx.messageController.authorsIn(t.id))
+                if (!mayModerateAuthor(ctx, actor, writer)) { allowed = false; break; }
+            if (!allowed) break;
+        }
+        return threads;
+    }
+
     uint64_t auditPlaceOf(ServerContext& ctx, uint64_t channelId) {
         const uint64_t parent = ctx.messageController.parentOf(channelId);
         return parent != 0 ? parent : channelId;
@@ -471,6 +497,31 @@ namespace synapsys::controller {
         int sent = 0;
         for (const auto& channel : targets)
             if (channel->layer && channel->layer->sendSecure(channel->socket(), magic, 0, body)) ++sent;
+        return sent;
+    }
+
+    int sendToUsers(ServerContext& ctx, quint32 magic, const std::vector<std::pair<uint64_t, QJsonObject>>& bodies) {
+        if (bodies.empty()) return 0;
+
+        QHash<uint64_t, qsizetype> wanted;
+        wanted.reserve(static_cast<qsizetype>(bodies.size()));
+        for (qsizetype i = 0; i < static_cast<qsizetype>(bodies.size()); ++i) wanted.insert(bodies[static_cast<size_t>(i)].first, i);
+
+        std::vector<std::pair<qsizetype, std::shared_ptr<model::ClientChannel>>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& client : ctx.state.clients) {
+                const auto want = wanted.constFind(static_cast<uint64_t>(client.user.userId()));
+                if (want == wanted.cend()) continue;
+
+                auto it = ctx.state.channels.find(client.socket);
+                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.emplace_back(*want, it->second);
+            }
+        }
+
+        int sent = 0;
+        for (const auto& [index, channel] : targets)
+            if (channel->layer && channel->layer->sendSecure(channel->socket(), magic, 0, bodies[static_cast<size_t>(index)].second)) ++sent;
         return sent;
     }
 

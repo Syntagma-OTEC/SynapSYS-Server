@@ -5,7 +5,9 @@
 # compiles out every Q_ASSERT, and enables LTO, which slows the test build
 # down for no benefit.
 #
-# Usage: ./runtest.sh [preset]      e.g. ./runtest.sh linux-release
+# The release presets build no tests (SYNAPSYS_BUILD_TESTS=OFF).
+#
+# Usage: ./runtest.sh [preset]      e.g. ./runtest.sh linux-clang-debug
 set -eu
 cd "$(dirname "$0")"
 

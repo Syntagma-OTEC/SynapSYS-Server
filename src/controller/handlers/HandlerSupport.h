@@ -24,6 +24,7 @@
 #include <QString>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 using synapsys::model::ServerContext;
@@ -455,6 +456,27 @@ namespace synapsys::controller {
     bool mayModerateAuthor(ServerContext& ctx, uint64_t actorId, uint64_t authorId);
 
     /**
+     * @brief The threads of a forum post or media item that somebody other than its author wrote in.
+     *
+     * Deleting the item takes these along, so this is what an author needs
+     * the channel's Manage permission for; empty when every word is theirs.
+     * One rule for the single and the bulk delete.
+     */
+    std::vector<model::Thread> othersThreadsOf(ServerContext& ctx, const QString& messageId, uint64_t channel, uint64_t author);
+
+    /**
+     * @brief The threads that go with an item for whoever deletes it, as far as that person may take them.
+     *
+     * The item's author takes it alone only while all of those are theirs
+     * too, so for them this is othersThreadsOf(); a moderator takes
+     * them all. Either way every word in them goes, so the actor has to
+     * outrank each starter and each author, the rule deleting the
+     * thread itself follows. Sets @p allowed to false when one outranks them.
+     */
+    std::vector<model::Thread> threadsTakenBy(ServerContext& ctx, uint64_t actor, const QString& messageId, uint64_t channel,
+                                              uint64_t author, bool& allowed);
+
+    /**
      * @return The channel a thread belongs to, or @p channelId itself for a channel.
      *
      * What the audit log records: a thread's id would outlive the thread, and
@@ -496,6 +518,15 @@ namespace synapsys::controller {
      * @return How many sessions it went to; 0 when the account is not connected.
      */
     int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body);
+
+    /**
+     * @brief Sends each account in @p bodies its own frame, to every session it has.
+     *
+     * One pass over the connections under the global lock for the whole set; the frames go after it is let go.
+     * An account named twice gets the last body.
+     * @return How many sessions it went to.
+     */
+    int sendToUsers(ServerContext& ctx, quint32 magic, const std::vector<std::pair<uint64_t, QJsonObject>>& bodies);
 
     /** @brief Tells the clients a time-out began, changed or ended: the account's tree, and everyone's roster. */
     void announceTimeoutChange(ServerContext& ctx, uint64_t userId);

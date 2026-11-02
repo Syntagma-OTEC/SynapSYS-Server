@@ -70,6 +70,11 @@ void FieldCipher::installDataKey(const unsigned char* key) {
     sodium_mprotect_readonly(g_dataKey);
 }
 
+bool FieldCipher::deriveFromDataKey(const char* context, uint64_t subkey, unsigned char* out) {
+    if (!g_dataKey) return false;
+    return crypto_kdf_derive_from_key(out, kKeyBytes, subkey, context, g_dataKey) == 0;
+}
+
 void FieldCipher::forgetDataKey() {
     if (!g_dataKey) return;
     // sodium_free zeroes the page before it lets it go.

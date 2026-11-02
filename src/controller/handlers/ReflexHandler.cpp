@@ -2,14 +2,18 @@
 
 #include "HandlerSupport.h"
 #include "../reflexes/ReflexEngine.h"
+#include "../../model/ChannelType.h"
+#include "../../model/Events.h"
 #include "../../model/Reflex.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <cmath>
+#include <limits>
 
 namespace synapsys::controller {
 
@@ -488,6 +492,61 @@ void ReflexHandler::handleValueSave(const std::string& message, SocketType clien
     }
     secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_VALUE_SAVE_RESPONSE, 0,
                             withRef({{"status", "success"}, {"id", QString::number(saved.id)}}, obj));
+}
+
+void ReflexHandler::handleEvents(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!allowed(clientSocket, client, secureLayer, MAGIC_REFLEX_EVENTS_RESPONSE, false)) return;
+
+    const QJsonObject obj = parsed(message);
+    const uint64_t channelId = idFrom(obj.value("channelId"));
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_EVENTS_RESPONSE, 1,
+                                {{"error", error}, {"channelId", QString::number(channelId)}});
+    };
+
+    // A calendar they see: another channel, or one hidden from them, is as good as none.
+    if (channelId == 0 || !ctx.messageController.channelExists(channelId) || ctx.messageController.parentOf(channelId) != 0
+        || ctx.messageController.channelType(channelId) != ChannelType::Calendar
+        || !hasChannelPermission(ctx, userId, QString::number(channelId), ViewChannel)) {
+        fail("CHANNEL_NOT_FOUND");
+        return;
+    }
+
+    // Only what the picker needs: no form, no place, no maker.
+    const auto brief = [](const events::EventInfo& e) {
+        return QJsonObject{ {"id", QString::number(e.id)}, {"title", e.title}, {"start", e.startMs}, {"end", e.endMs},
+                            {"allDay", e.allDay}, {"repeat", events::repeatKey(e.repeat)}, {"until", e.untilMs}, {"zone", e.zone} };
+    };
+
+    QJsonArray listed, missing;
+    QJsonObject answer{ {"status", "success"}, {"channelId", QString::number(channelId)} };
+    const QJsonValue ids = obj.value("ids");
+    if (ids.isUndefined()) {
+        // Those not over, the earliest first; one more than shown says there are more.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const auto found = ctx.messageController.eventsBetween(channelId, now, std::numeric_limits<qint64>::max() / 2,
+                                                               reflex::kMaxEventChoices + 1);
+        for (size_t i = 0; i < found.size() && i < static_cast<size_t>(reflex::kMaxEventChoices); ++i) listed.append(brief(found[i]));
+        answer["more"] = found.size() > static_cast<size_t>(reflex::kMaxEventChoices);
+    } else {
+        const auto wanted = reflex::detail::idsOf(ids, reflex::kMaxPickedEvents);
+        if (!wanted) {
+            fail("INVALID_FORMAT");
+            return;
+        }
+
+        // Each is read once; one from another calendar is told no more than one that is gone.
+        for (const quint64 id : *wanted) {
+            const auto record = ctx.messageController.event(id);
+            if (record && record->info.channelId == channelId) listed.append(brief(record->info));
+            else missing.append(QString::number(id));
+        }
+        answer["missing"] = missing;
+    }
+
+    answer["events"] = listed;
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_EVENTS_RESPONSE, 0, answer);
 }
 
 void ReflexHandler::handleValueDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

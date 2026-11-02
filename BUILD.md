@@ -16,8 +16,9 @@ List them any time with `cmake --list-presets`.
 
 - CMake 3.21 or newer, and Ninja
 - A C++17 compiler: GCC or Clang
-- Qt 6.8 or newer: Core, Gui, Network, Sql, and at runtime its MySQL/MariaDB
-  driver plugin (QMYSQL)
+- Qt 6.8 or newer: Core, Network, Sql, and at runtime its MySQL/MariaDB
+  driver plugin (QMYSQL); Gui only for the tests
+- libpng 1.6.24 or newer
 - libsodium
 - ncurses, the wide-character build (`ncursesw`)
 - The MongoDB C++ driver, mongocxx/bsoncxx 4.x (tested with 4.3.1)
@@ -33,8 +34,11 @@ ship Qt 6.4, which is too old.
 
 ```bash
 sudo pacman -S --needed cmake ninja pkgconf qt6-base mariadb-libs \
-                         libsodium ncurses mongo-cxx-driver
+                         libpng libsodium ncurses mongo-c-driver
 ```
+
+Arch's own repositories carry the MongoDB C driver; the C++ driver comes from
+the AUR (`mongo-cxx-driver`) or from source, as below.
 
 `qt6-base` contains the QMYSQL plugin; `mariadb-libs` is what it loads.
 
@@ -42,27 +46,27 @@ sudo pacman -S --needed cmake ninja pkgconf qt6-base mariadb-libs \
 
 ```bash
 sudo apt install cmake ninja-build pkg-config qt6-base-dev libqt6sql6-mysql \
-                  libsodium-dev libncurses-dev
+                  libpng-dev libsodium-dev libncurses-dev
 ```
 
 **Fedora (dnf)**
 
 ```bash
 sudo dnf install cmake ninja-build pkgconf qt6-qtbase-devel qt6-qtbase-mysql \
-                  libsodium-devel ncurses-devel
+                  libpng-devel libsodium-devel ncurses-devel
 ```
 
 **Alpine 3.22 and later (apk)**
 
 ```bash
 sudo apk add build-base cmake samurai pkgconf qt6-qtbase-dev qt6-qtbase-mysql \
-             libsodium-dev ncurses-dev openssl-dev zlib-dev
+             libpng-dev libsodium-dev ncurses-dev openssl-dev zlib-dev
 ```
 
 **Chimera Linux (apk, as root)**
 
 ```bash
-apk add clang cmake ninja pkgconf qt6-qtbase-devel libsodium-devel ncurses-devel \
+apk add clang cmake ninja pkgconf qt6-qtbase-devel libpng-devel libsodium-devel ncurses-devel \
         openssl3-devel zlib-ng-compat-devel libarchive-progs
 ```
 
@@ -77,10 +81,13 @@ compiler, and the default.
 
 ### The MongoDB C++ driver
 
-Arch packages a current one. Debian, Ubuntu and Fedora either do not package
-it or package an older major version; Alpine and Chimera do not package it at
-all. Building it from source is the same everywhere. Version 4.3.1 needs
-version 2.3 or newer of the C driver, so build that first:
+Arch has a current one in the AUR, not in its own repositories. Debian, Ubuntu
+and Fedora either do not package it or package an older major version; Alpine
+and Chimera do not package it at all. Building it from source is the same
+everywhere (on Arch, the C driver from `pacman` will do). Version 4.3.1 needs
+version 2.3 or newer of the C driver, so build that first. The C++ driver must
+use the standard library's `string_view` and `optional` (C++17), as the
+server does, or the server does not compile against it:
 
 ```bash
 wget https://github.com/mongodb/mongo-c-driver/releases/download/2.3.0/mongo-c-driver-2.3.0.tar.gz
@@ -95,7 +102,8 @@ cd ..
 wget https://github.com/mongodb/mongo-cxx-driver/releases/download/r4.3.1/mongo-cxx-driver-r4.3.1.tar.gz
 tar xzf mongo-cxx-driver-r4.3.1.tar.gz && cd mongo-cxx-driver-r4.3.1
 cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DBUILD_VERSION=4.3.1 -DENABLE_TESTS=OFF -DBUILD_TESTING=OFF
+      -DBUILD_VERSION=4.3.1 -DENABLE_TESTS=OFF -DBUILD_TESTING=OFF \
+      -DCMAKE_CXX_STANDARD=17 -DBSONCXX_POLY_USE_STD=ON
 cmake --build _build && sudo cmake --install _build
 ```
 
@@ -131,8 +139,8 @@ This copies `assets/` and, if there is none yet, a starter `.env` (from
 `env.example`) next to the binary. Edit `build/linux-release/.env` before
 running. An existing `.env` is never overwritten.
 
-Run the unit tests with `./runtest.sh` (debug preset) or
-`./runtest.sh linux-release`.
+Run the unit tests with `./runtest.sh` (debug preset), or
+`./runtest.sh linux-clang-debug`. The release presets build no tests.
 
 ### With Clang
 
@@ -209,7 +217,6 @@ That gives you a single flat directory:
 ```
 synapsys-server-1.0.0-linux-x86_64/
 ├── SynapSYS-Server
-├── idKeygen
 ├── env.example
 ├── assets/
 │   ├── icon.png
@@ -228,24 +235,12 @@ chmod 600 .env
 $EDITOR .env
 ```
 
-`SERVER_IDENTITY_SEED_B64` needs a real value before the server will start.
-`idKeygen` ships in the package for exactly this. Run it once, paste the
-printed line into `.env`, then delete the binary (or leave it, it's harmless
-idle):
-
-```bash
-./idKeygen   # paste the printed line into .env
-rm idKeygen  # optional, it has no further use after this
-```
-
-The data key is not made here: the server makes it on its first start and
-keeps it in `server.key`, wrapped under the passphrase you choose then. Keep
-`server.key` wherever the database backups are kept, and the passphrase
-somewhere safe; the backups cannot be read without both.
-
-If you're building from source directly rather than from the packaged
-tarball, `idKeygen` is included by default (`BUILD_TOOLS` defaults to `ON`).
-Build with `-DBUILD_TOOLS=OFF` if you specifically don't want it.
+No key is made here: on its first start the server makes the data key and
+keeps it in `server.key`, wrapped under the passphrase you choose then, and
+makes its identity key (the one clients pin) and keeps it in
+`server.identity`, sealed under the data key. Keep both files wherever the
+database backups are kept, and the passphrase somewhere safe; the backups
+cannot be read without them.
 
 ### Running it
 

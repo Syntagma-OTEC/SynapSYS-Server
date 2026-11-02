@@ -112,6 +112,23 @@ namespace synapsys::model {
          * sends valid ones in a loop; this does.
          */
         RateLimiter& passwordOpLimiter;
+
+        /**
+         * @brief New connections per source address, a budget that refills.
+         *
+         * Held by the server's accept loop; here so the console can list and
+         * clear an address that tripped it.
+         */
+        RateLimiter& acceptLimiter;
+
+        /**
+         * @brief Wrong passwords per name, over every address.
+         *
+         * Never a lockout (loginLimiter locks out per name and address, so a
+         * stranger cannot lock a holder out): past its limit, each further
+         * try for that name waits a moment before it is checked.
+         */
+        RateLimiter& loginNameLimiter;
     };
 }
 

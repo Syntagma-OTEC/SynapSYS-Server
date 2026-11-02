@@ -16,6 +16,7 @@
 #include <QVariant>
 #include <sodium.h>
 
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <limits>
@@ -496,18 +497,33 @@ bool UserDatabase::insertUser(const User &user) {
 User UserDatabase::getUser(
     const qint64 &userId,
     const std::string &username) {
+    return readUser(userId, username, true);
+}
+
+User UserDatabase::getUserWithoutAvatar(uint64_t userId) {
+    return readUser(static_cast<qint64>(userId), {}, false);
+}
+
+User UserDatabase::readUser(
+    qint64 userId,
+    const std::string &username,
+    bool withAvatar) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
+    // The image itself, or only the hash that names it: a megabyte and more
+    // for an animated picture, which most readers have no use for.
+    const QString avatarColumn = withAvatar ? QStringLiteral("profile_picture") : QStringLiteral("profile_picture_hash");
+
     // Built per lookup rather than OR across three indexed columns.
     if (userId != 0) {
-        query.prepare(R"SQL(
+        query.prepare(QStringLiteral(R"SQL(
             SELECT
                 user_id,
                 account_id,
                 username,
                 backup_codes,
-                profile_picture,
+                %1,
                 hashed_password,
                 created_at,
                 is_active,
@@ -522,20 +538,20 @@ User UserDatabase::getUser(
             WHERE user_id = :user_id
               AND is_active = 1
             LIMIT 1
-        )SQL");
+        )SQL").arg(avatarColumn));
 
         query.bindValue(":user_id", userId);
     } else {
         const QString lookup = QString::fromStdString(username);
 
         // By name, through its index; see below.
-        query.prepare(R"SQL(
+        query.prepare(QStringLiteral(R"SQL(
             SELECT
                 user_id,
                 account_id,
                 username,
                 backup_codes,
-                profile_picture,
+                %1,
                 hashed_password,
                 created_at,
                 is_active,
@@ -550,7 +566,7 @@ User UserDatabase::getUser(
             WHERE username_index = :idx
               AND is_active = 1
             LIMIT 1
-        )SQL");
+        )SQL").arg(avatarColumn));
 
         // By name only: an account id is looked up by getUserByAccountId().
         // Matching either here gave a guesser a second name, and a column
@@ -584,7 +600,7 @@ User UserDatabase::getUser(
         query.value("user_id").toLongLong(),
         openColumn(query, "username"),
         query.value("account_id").toString(),
-        query.value("profile_picture").toString(),
+        withAvatar ? query.value("profile_picture").toString() : QString(),
         query.value("hashed_password").toString(),
         QString(),
         QDateTime::fromString(
@@ -597,6 +613,7 @@ User UserDatabase::getUser(
     );
     user.setMustChangePassword(query.value("must_change_password").toBool());
     user.setLoginSalt(query.value("login_salt").toString());
+    if (!withAvatar) user.setProfilePictureHash(query.value("profile_picture_hash").toString());
 
     user.setBio(openColumn(query, "bio"));
     user.setCustomStatus(openColumn(query, "custom_status"));
@@ -1060,12 +1077,18 @@ bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
     // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, static_cast<uint64_t>(userId) };
 
+    // What the log's details say of it goes first, on a connection of its
+    // own and in chunks (see forgetNamedInAuditDetails()): a failure leaves
+    // the account in place, to be deleted again.
+    if (forgetInAudit && !forgetNamedInAuditDetails(static_cast<uint64_t>(userId))) return false;
+
     auto guard = acquire();
     QSqlDatabase& db = guard.db();
     if (!beginTransaction(db, "deleteUser")) return false;
 
     // In the same transaction as the row: an account gone but still named
-    // in the log would be the one outcome its holder asked not to have.
+    // as an actor or a target in the log would be the one outcome its holder
+    // asked not to have.
     if (forgetInAudit && !forgetInAuditLog(db, static_cast<uint64_t>(userId))) {
         db.rollback();
         return false;
@@ -1199,10 +1222,12 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         return UpdateResult::Failed;
 
     // Same connection and transaction as the UPDATE below, so the row stays
-    // locked in between.
+    // locked in between. The pictures are compared by their hashes and never
+    // read: they are megabytes, and this holds the row.
     QSqlQuery select(db);
     select.prepare(R"SQL(
-        SELECT user_id, username, profile_picture, hashed_password, bio, custom_status, display_name, banner
+        SELECT user_id, username, profile_picture_hash, hashed_password, bio, custom_status, display_name, banner_hash,
+               (banner IS NOT NULL AND banner <> '') AS has_banner
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
@@ -1221,8 +1246,8 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     const quint64 rowId = static_cast<quint64>(userId);
     const QString existingUsername = openColumn(select, "username");
 
-    const QString existingProfile =
-            select.value("profile_picture").toString();
+    const QString existingAvatarHash =
+            select.value("profile_picture_hash").toString();
 
     const QString existingPassword =
             select.value("hashed_password").toString();
@@ -1267,15 +1292,15 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         fields << "must_change_password = 0";
     }
 
-    if (!qNewProfilePic.isEmpty() &&
-        qNewProfilePic != existingProfile) {
+    // Written here, not by a trigger, so the one function both sides of
+    // the wire agree on is the only thing producing this value.
+    const QString newAvatarHash = User::avatarHashOf(qNewProfilePic);
+    if (!qNewProfilePic.isEmpty() && newAvatarHash != existingAvatarHash) {
         fields << "profile_picture = ?";
         values << qNewProfilePic;
 
-        // Written here, not by a trigger, so the one function both sides of
-        // the wire agree on is the only thing producing this value.
         fields << "profile_picture_hash = ?";
-        values << User::avatarHashOf(qNewProfilePic);
+        values << newAvatarHash;
     }
 
     if (extras.bio && *extras.bio != openColumn(select, "bio")) {
@@ -1306,15 +1331,18 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     }
 
     if (extras.clearBanner) {
-        if (!select.value("banner").toString().isEmpty()) {
+        if (select.value("has_banner").toBool()) {
             fields << "banner = NULL";
             fields << "banner_hash = NULL";
         }
-    } else if (!extras.banner.isEmpty() && extras.banner != select.value("banner").toString()) {
-        fields << "banner = ?";
-        values << extras.banner;
-        fields << "banner_hash = ?";
-        values << User::avatarHashOf(extras.banner);
+    } else if (!extras.banner.isEmpty()) {
+        const QString newBannerHash = User::avatarHashOf(extras.banner);
+        if (newBannerHash != select.value("banner_hash").toString()) {
+            fields << "banner = ?";
+            values << extras.banner;
+            fields << "banner_hash = ?";
+            values << newBannerHash;
+        }
     }
 
     if (fields.isEmpty()) {
@@ -1416,6 +1444,35 @@ namespace {
         return QString::fromUtf8(QJsonDocument(codes).toJson(QJsonDocument::Compact));
     }
 
+    /** @brief The credential reset itself, on a connection the caller holds (inside its transaction or not). */
+    bool resetCredentialRow(QSqlDatabase& db, quint64 userId, const QString& newHash, const QString& saltHex) {
+        QSqlQuery update(db);
+        update.prepare(R"SQL(
+            UPDATE users
+            SET hashed_password = :new_hash,
+                login_salt = :salt,
+                must_change_password = 0,
+                recovery_public_key = NULL,
+                recovery_salt = NULL,
+                backup_codes = :no_codes,
+                apoptosis = NULL
+            WHERE user_id = :user_id
+              AND is_active = 1
+        )SQL");
+
+        update.bindValue(":new_hash", newHash);
+        update.bindValue(":salt", saltHex.toLower());
+        update.bindValue(":no_codes", codesJson({}));
+        update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+        if (!update.exec()) {
+            qWarning() << "resetCredential failed:" << update.lastError().text();
+            return false;
+        }
+
+        return update.numRowsAffected() == 1;
+    }
+
     /** @brief The stored form of each verifier, or nothing if one is malformed or repeated. */
     std::optional<QStringList> digestsOf(const QStringList& verifiers) {
         if (verifiers.size() != synapsys::auth::kBackupCodeCount) return std::nullopt;
@@ -1435,14 +1492,17 @@ namespace {
     }
 }
 
-bool UserDatabase::consumeBackupEntry(const QString& accountId, const QString& entry) {
-    if (entry.isEmpty()) return false;
+UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
+    const QString& accountId, const QString& verifierHex, const QString& newHash, const QString& saltHex, uint64_t& userId) {
+    const QString entry = backupCodeDigest(verifierHex);
+    if (entry.isEmpty()) return BackupReset::InvalidCode;
+    if (!synapsys::auth::isLoginSalt(saltHex) || newHash.isEmpty()) return BackupReset::Failed;
 
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
-    if (!beginTransaction(db, "consumeBackupEntry"))
-        return false;
+    if (!beginTransaction(db, "resetWithBackupCode"))
+        return BackupReset::Failed;
 
     QSqlQuery query(db);
     query.prepare(R"SQL(
@@ -1454,54 +1514,47 @@ bool UserDatabase::consumeBackupEntry(const QString& accountId, const QString& e
     )SQL");
     query.bindValue(":account_id", accountId);
 
-    if (!query.exec() || !query.next()) {
+    if (!query.exec()) {
         db.rollback();
-        return false;
+        return BackupReset::Failed;
     }
 
-    const qint64 userId = query.value("user_id").toLongLong();
+    // An unknown account answers like a wrong code.
+    if (!query.next()) {
+        db.rollback();
+        return BackupReset::InvalidCode;
+    }
+
+    const quint64 id = query.value("user_id").toULongLong();
     const QJsonDocument codesDoc = QJsonDocument::fromJson(query.value("backup_codes").toString().toUtf8());
     if (!codesDoc.isArray()) {
         db.rollback();
-        return false;
+        return BackupReset::InvalidCode;
     }
 
     // Every entry compared, the match or not: the time taken says nothing
     // of where in the set, or whether, the code was.
-    QStringList remaining;
     bool found = false;
-    for (const QJsonValue &value : codesDoc.array()) {
-        const QString stored = value.toString();
-        const bool same = sameEntry(stored, entry);
-        if (same && !found) found = true;
-        else remaining << stored;
-    }
+    for (const QJsonValue &value : codesDoc.array())
+        if (sameEntry(value.toString(), entry)) found = true;
 
     if (!found) {
         db.rollback();
-        return false;
+        return BackupReset::InvalidCode;
     }
 
-    QSqlQuery update(db);
-    update.prepare(R"SQL(
-        UPDATE users
-        SET backup_codes = :codes
-        WHERE user_id = :user_id
-    )SQL");
-    update.bindValue(":codes", codesJson(remaining));
-    update.bindValue(":user_id", userId);
-
-    if (!update.exec() || update.numRowsAffected() != 1) {
-        qWarning() << "consumeBackupEntry: update failed:" << update.lastError().text();
+    // The code is spent by the reset (it clears every code), in this very
+    // transaction: if anything fails, the code is still there to try again.
+    if (!resetCredentialRow(db, id, newHash, saltHex)) {
         db.rollback();
-        return false;
+        return BackupReset::Failed;
     }
 
-    return commitTransaction(db, "consumeBackupEntry");
-}
+    if (!commitTransaction(db, "resetWithBackupCode"))
+        return BackupReset::Failed;
 
-bool UserDatabase::verifyAndConsumeBackupCode(const QString &accountId, const QString &verifierHex) {
-    return consumeBackupEntry(accountId, backupCodeDigest(verifierHex));
+    userId = id;
+    return BackupReset::Done;
 }
 
 bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifiers) {
@@ -1570,31 +1623,7 @@ bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, cons
     if (!synapsys::auth::isLoginSalt(saltHex) || newHash.isEmpty()) return false;
 
     auto guard = acquire();
-    QSqlQuery update(guard.db());
-    update.prepare(R"SQL(
-        UPDATE users
-        SET hashed_password = :new_hash,
-            login_salt = :salt,
-            must_change_password = 0,
-            recovery_public_key = NULL,
-            recovery_salt = NULL,
-            backup_codes = :no_codes,
-            apoptosis = NULL
-        WHERE user_id = :user_id
-          AND is_active = 1
-    )SQL");
-
-    update.bindValue(":new_hash", newHash);
-    update.bindValue(":salt", saltHex.toLower());
-    update.bindValue(":no_codes", codesJson({}));
-    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-
-    if (!update.exec()) {
-        qWarning() << "resetCredential failed:" << update.lastError().text();
-        return false;
-    }
-
-    return update.numRowsAffected() == 1;
+    return resetCredentialRow(guard.db(), userId, newHash, saltHex);
 }
 
 bool UserDatabase::storeRecoveryKey(
@@ -1807,15 +1836,21 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     // Whatever happens below, the account is read again when next wanted.
     const MemberWrite touched{ *this, userId };
 
+    // What the log's details say of it, before the transaction and apart from
+    // it; see forgetNamedInAuditDetails(). Done again by a retry if the
+    // rest fails.
+    if (!forgetNamedInAuditDetails(userId)) return false;
+
     auto guard = acquire();
     QSqlDatabase& db = guard.db();
     if (!beginTransaction(db, "eraseAccountData")) return false;
 
     const QVariant id = QVariant::fromValue<quint64>(userId);
-    const auto run = [&db, &id](const char* sql) {
+    const auto run = [&db, &id, &profile](const char* sql) {
         QSqlQuery query(db);
         query.prepare(QString::fromLatin1(sql));
         query.bindValue(":user_id", id);
+        if (std::strstr(sql, ":keep")) query.bindValue(":keep", profile.keepChain);
         if (query.exec()) return true;
         qWarning() << "eraseAccountData:" << query.lastError().text();
         return false;
@@ -1845,7 +1880,7 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         && run("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
         && run("DELETE FROM dm_sessions WHERE user_lo = :user_id OR user_hi = :user_id")
         && run("DELETE FROM user_blocks WHERE blocker_id = :user_id")
-        && run("DELETE FROM resume_chains WHERE user_id = :user_id");
+        && run("DELETE FROM resume_chains WHERE user_id = :user_id AND chain_id <> :keep");
     if (!cleared || !forgetInAuditLog(db, userId)) {
         db.rollback();
         return false;
@@ -3560,35 +3595,92 @@ bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
     target.bindValue(":kind", static_cast<int>(synapsys::model::AuditTarget::User));
     target.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    // What a category or channel said about them as a member names them in its details.
-    QSqlQuery member(db);
-    member.prepare(R"SQL(
-        UPDATE audit_log SET details = JSON_REPLACE(details, '$.member', JSON_OBJECT('forgotten', true))
-        WHERE action LIKE 'overwrite.%' AND JSON_VALUE(details, '$.member.id') = :user_id
-    )SQL");
-    member.bindValue(":user_id", QString::number(userId));
-
-    // Entries of any kind that name them by id alone: a member as plain text
-    // (a reflex's saved value, as older entries wrote it), or a value among
-    // a step's arguments (a reflex paused over what it did to them).
-    QSqlQuery memberId(db);
-    memberId.prepare(R"SQL(
-        UPDATE audit_log SET details = JSON_REPLACE(details, '$.member', JSON_OBJECT('forgotten', true))
-        WHERE JSON_VALUE(details, '$.member') = :user_id
-    )SQL");
-    memberId.bindValue(":user_id", QString::number(userId));
-
-    QSqlQuery args(db);
-    args.prepare(R"SQL(
-        UPDATE audit_log SET details = JSON_REPLACE(details, '$.args', JSON_OBJECT('forgotten', true))
-        WHERE JSON_SEARCH(details, 'one', :user_id, NULL, '$.args') IS NOT NULL
-    )SQL");
-    args.bindValue(":user_id", QString::number(userId));
-
-    if (!actor.exec() || !target.exec() || !member.exec() || !memberId.exec() || !args.exec()) {
-        qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text() << member.lastError().text()
-                   << memberId.lastError().text() << args.lastError().text();
+    if (!actor.exec() || !target.exec()) {
+        qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text();
         return false;
     }
     return true;
+}
+
+bool UserDatabase::forgetNamedInAuditDetails(uint64_t userId) {
+    if (userId == 0) return true;
+
+    // Their own connection and transactions, not the caller's: the details
+    // are an unindexed text column, so these read every entry. Taken in
+    // chunks of entries by id, each in READ COMMITTED and committed alone,
+    // they lock only the rows they pass and only for a moment, and nobody
+    // writing an audit entry waits on a scan of the whole log.
+    constexpr int kChunk = 2000;
+    const QString id = QString::number(userId);
+    // An entry that names the account holds its id as text: the rest are
+    // passed over without being parsed.
+    const QString pattern = QStringLiteral("%") + id + QStringLiteral("%");
+
+    auto guard = acquire();
+    QSqlDatabase& db = guard.db();
+
+    quint64 last = 0;
+    for (;;) {
+        // The last entry of the next chunk, by the key.
+        QSqlQuery edge(db);
+        edge.prepare(QStringLiteral("SELECT MAX(entry_id) FROM (SELECT entry_id FROM audit_log WHERE entry_id > :last "
+                                    "ORDER BY entry_id LIMIT %1) AS chunk").arg(kChunk));
+        edge.bindValue(":last", QVariant::fromValue<quint64>(last));
+        if (!edge.exec()) {
+            qWarning() << "forgetNamedInAuditDetails failed:" << edge.lastError().text();
+            return false;
+        }
+        if (!edge.next() || edge.value(0).isNull()) return true;
+        const quint64 upper = edge.value(0).toULongLong();
+        edge.finish();
+
+        // For the next transaction only, so the pooled connection keeps its level.
+        QSqlQuery level(db);
+        if (!level.exec(QStringLiteral("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")) || !beginTransaction(db, "forgetNamedInAuditDetails")) {
+            qWarning() << "forgetNamedInAuditDetails: no transaction:" << level.lastError().text();
+            return false;
+        }
+
+        // What a category or channel said about them as a member names them in its details.
+        QSqlQuery member(db);
+        member.prepare(R"SQL(
+            UPDATE audit_log SET details = JSON_REPLACE(details, '$.member', JSON_OBJECT('forgotten', true))
+            WHERE entry_id > :last AND entry_id <= :upper AND details LIKE :pattern
+              AND action LIKE 'overwrite.%' AND JSON_VALUE(details, '$.member.id') = :user_id
+        )SQL");
+
+        // Entries of any kind that name them by id alone: a member as plain text
+        // (a reflex's saved value, as older entries wrote it), or a value among
+        // a step's arguments (a reflex paused over what it did to them).
+        QSqlQuery memberId(db);
+        memberId.prepare(R"SQL(
+            UPDATE audit_log SET details = JSON_REPLACE(details, '$.member', JSON_OBJECT('forgotten', true))
+            WHERE entry_id > :last AND entry_id <= :upper AND details LIKE :pattern
+              AND JSON_VALUE(details, '$.member') = :user_id
+        )SQL");
+
+        QSqlQuery args(db);
+        args.prepare(R"SQL(
+            UPDATE audit_log SET details = JSON_REPLACE(details, '$.args', JSON_OBJECT('forgotten', true))
+            WHERE entry_id > :last AND entry_id <= :upper AND details LIKE :pattern
+              AND JSON_SEARCH(details, 'one', :user_id, NULL, '$.args') IS NOT NULL
+        )SQL");
+
+        for (QSqlQuery* q : { &member, &memberId, &args }) {
+            q->bindValue(":last", QVariant::fromValue<quint64>(last));
+            q->bindValue(":upper", QVariant::fromValue<quint64>(upper));
+            q->bindValue(":pattern", pattern);
+            q->bindValue(":user_id", id);
+        }
+
+        if (!member.exec() || !memberId.exec() || !args.exec()) {
+            qWarning() << "forgetNamedInAuditDetails failed:" << member.lastError().text() << memberId.lastError().text()
+                       << args.lastError().text();
+            db.rollback();
+            return false;
+        }
+        if (!commitTransaction(db, "forgetNamedInAuditDetails")) return false;
+
+        last = upper;
+    }
 }

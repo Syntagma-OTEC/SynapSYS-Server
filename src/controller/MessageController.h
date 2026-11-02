@@ -20,6 +20,7 @@
 #include <QSet>
 #include <functional>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <condition_variable>
@@ -312,6 +313,19 @@ namespace synapsys::controller {
         bool canSendIn(uint64_t userId, uint64_t channelId);
 
         /**
+         * @brief Everyone who sees @p channelId and may write in it, by id, lowest first.
+         *
+         * One answer per channel, shared by everyone asking until the roles, the channels, any
+         * account's held roles or the accounts change; see canSendIn() for what each is asked.
+         *
+         * @param channelId The channel.
+         * @param membersAt UserDatabase::membersGeneration(), read before @p members is.
+         * @param members The accounts to ask about; only called when the answer is not kept.
+         */
+        std::shared_ptr<const std::vector<uint64_t>> writersOf(uint64_t channelId, uint64_t membersAt,
+                                                               const std::function<std::vector<uint64_t>()>& members);
+
+        /**
          * @brief Sends a payload to every logged-in client that may view a channel.
          * @param payload Body to send.
          * @param magic Protocol identifier.
@@ -435,11 +449,13 @@ namespace synapsys::controller {
 
         /**
          * @brief Tells whoever sees its channel how a thread now stands.
-         * @param op "created" or "updated", with the followers; or "activity" for a change of its count, name or
-         *           last message, without them: every reader gets this one for every message, and the followers
-         *           list grows with the thread, so it is sent when it changes and the client keeps the one it has.
+         * @param op "created", with its one follower; "updated" (a follow or unfollow) or "renamed"; or "activity"
+         *           for a change of its count, name or last message. Only "created" carries the followers, and
+         *           "updated" to @p actor: the list grows with the thread and every poster is in it, so everyone
+         *           else gets "activity" and the client keeps the list it has.
+         * @param actor Who followed or stopped, for "updated": told the followers as they now stand.
          */
-        void broadcastThread(const model::Thread& thread, const QString& op);
+        void broadcastThread(const model::Thread& thread, const QString& op, uint64_t actor = 0);
 
         /** @brief Tells whoever saw its channel that a thread is gone. */
         void broadcastThreadDeleted(uint64_t id, uint64_t channelId);
@@ -664,7 +680,8 @@ namespace synapsys::controller {
         // --- Calendars (model/Events.h) ---
 
         /** @brief See MessageDatabase::eventsBetween(). */
-        std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs);
+        std::vector<model::events::EventInfo> eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs,
+                                                            int limit = model::events::kMaxEvents);
 
         /** @brief See MessageDatabase::event(). */
         std::optional<services::MessageDatabase::EventRecord> event(uint64_t id);
@@ -863,11 +880,13 @@ namespace synapsys::controller {
          * @param messageId The message to remove.
          * @param authorUserId Who is removing it, for the audit trail.
          * @param hardDelete true to remove the record, false to only flag it.
+         * @param knownChannel The channel it stands in, when the caller has just read it; looked up when empty.
          * @return false if the message does not exist or the write failed.
          */
         bool deleteMessage(const QString& messageId,
                            uint64_t authorUserId,
-                           bool hardDelete);
+                           bool hardDelete,
+                           const QString& knownChannel = QString());
 
         /**
          * @brief Deals with the messages and files of a deleted account.
@@ -1079,6 +1098,17 @@ namespace synapsys::controller {
         };
         QHash<uint64_t, ViewerAnswer> viewerAnswers_;
         std::mutex viewerAnswersMutex_;
+
+        /** @brief See writersOf(): an answer and the generations it was worked out at. */
+        struct WriterAnswer {
+            uint64_t rolesAt = 0;
+            uint64_t channelsAt = 0;
+            uint64_t membersAt = 0;
+            uint64_t holdersAt = 0;
+            std::shared_ptr<const std::vector<uint64_t>> ids;
+        };
+        QHash<uint64_t, WriterAnswer> writerAnswers_;
+        std::mutex writerAnswersMutex_;
 
         /** @brief The JSON for an answer: {all: true}, {viewers: [...]} or {hidden: [...]}. */
         static QJsonObject viewersJson(const ViewerAnswer& answer);

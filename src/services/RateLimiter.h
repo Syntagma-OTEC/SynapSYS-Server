@@ -193,6 +193,21 @@ namespace synapsys::services {
         }
 
         /**
+         * @brief Clears every key @p matches says yes to, as recordSuccess would each.
+         *
+         * For keys made of parts, such as the login lockout's address and
+         * name, cleared by one part.
+         */
+        template <typename Match>
+        void recordSuccessWhere(Match matches) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            QStringList gone;
+            for (auto it = entries_.cbegin(); it != entries_.cend(); ++it)
+                if (matches(it.key())) gone << it.key();
+            for (const QString& key : std::as_const(gone)) eraseLocked(entries_.find(key));
+        }
+
+        /**
          * @brief How many keys are tracked right now.
          * @return The count.
          */

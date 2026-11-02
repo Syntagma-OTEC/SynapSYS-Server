@@ -1,0 +1,59 @@
+# The glibc .tar.gz a release carries (not an image), built on Debian 13 so it
+# runs on that and anything newer: Qt 6.8 is the oldest it needs, and the MongoDB drivers,
+# which few systems package, travel with it in lib/, as does libsodium, whose
+# library name differs from one system to the next. Writes the archive into
+# dist/ rather than making an image:
+#
+#   docker build -f packaging/linux/Dockerfile.tarball --output type=local,dest=dist .
+#
+# SYNAPSYS_PACKAGE_VERSION names the archive (the project's version if empty).
+
+ARG DEBIAN_IMAGE=debian:13-slim
+
+FROM ${DEBIAN_IMAGE} AS build
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        ca-certificates curl build-essential cmake ninja-build pkg-config patchelf \
+        qt6-base-dev libqt6sql6-mysql libpng-dev libsodium-dev libncurses-dev libssl-dev zlib1g-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# Before the source, so a change to it does not build the drivers again.
+COPY --chmod=755 packaging/docker/mongo-drivers.sh /usr/local/bin/
+RUN mongo-drivers.sh
+
+COPY . /src/server
+
+# The binary looks for the drivers in lib/ beside it; each driver looks for
+# the next one beside itself. It reaches Qt's data through the GOT, as a Qt
+# built for that (Arch's) requires and every other Qt allows.
+RUN cmake -S /src/server -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DSYNAPSYS_BUILD_TESTS=OFF -DENABLE_PACKAGING=ON \
+        -DCMAKE_CXX_FLAGS=-mno-direct-extern-access \
+        -DCMAKE_INSTALL_RPATH='$ORIGIN/lib' -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
+ && cmake --build /src/build \
+ && cd /src/build \
+ && cpack -G TGZ
+
+ARG SYNAPSYS_PACKAGE_VERSION=
+
+RUN cd /src/build \
+ && built=$(basename "$(ls synapsys-server-*.tar.gz)" .tar.gz) \
+ && version=${SYNAPSYS_PACKAGE_VERSION:-$(echo "$built" | cut -d- -f3)} \
+ && name=synapsys-server-$version-linux-$(uname -m) \
+ && mkdir -p unpacked /out \
+ && tar -C unpacked -xzf "$built.tar.gz" \
+ && { [ "$built" = "$name" ] || mv "unpacked/$built" "unpacked/$name"; } \
+ && mkdir "unpacked/$name/lib" \
+ && cp -P /usr/local/lib/libbson2.so* /usr/local/lib/libbsoncxx.so* \
+          /usr/local/lib/libmongoc2.so* /usr/local/lib/libmongocxx.so* \
+          /usr/lib/*-linux-gnu/libsodium.so.23* "unpacked/$name/lib/" \
+ && for lib in "unpacked/$name"/lib/*; do \
+        [ -L "$lib" ] || { patchelf --set-rpath '$ORIGIN' "$lib" && strip --strip-unneeded "$lib"; }; \
+    done \
+ && ! LD_LIBRARY_PATH= ldd "unpacked/$name/SynapSYS-Server" | grep 'not found' \
+ && tar -C unpacked --owner=0 --group=0 -czf "/out/$name.tar.gz" "$name"
+
+
+FROM scratch
+COPY --from=build /out/ /

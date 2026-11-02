@@ -88,6 +88,13 @@ namespace synapsys::model {
         inline const QString MemberRecover    = QStringLiteral("member.recover");
         inline const QString MemberTimeout    = QStringLiteral("member.timeout");
         inline const QString MemberTimeoutEnd = QStringLiteral("member.timeout_end");
+        inline const QString MemberCallMute = QStringLiteral("member.call_mute");
+        inline const QString MemberCallUnmute = QStringLiteral("member.call_unmute");
+        inline const QString MemberCallDeafen = QStringLiteral("member.call_deafen");
+        inline const QString MemberCallUndeafen = QStringLiteral("member.call_undeafen");
+        inline const QString MemberCallDisconnect = QStringLiteral("member.call_disconnect");
+        inline const QString MemberCallStopStream = QStringLiteral("member.call_stop_stream");
+        inline const QString MemberCallMove = QStringLiteral("member.call_move");
         // Roles
         inline const QString RoleCreate  = QStringLiteral("role.create");
         inline const QString RoleUpdate  = QStringLiteral("role.update");
@@ -108,6 +115,10 @@ namespace synapsys::model {
         inline const QString ChannelForum    = QStringLiteral("channel.forum");
         inline const QString ChannelList     = QStringLiteral("channel.list");
         inline const QString ChannelSlowMode = QStringLiteral("channel.slowmode");
+        inline const QString ChannelVoiceSettings = QStringLiteral("channel.voice_settings");
+        inline const QString ChannelRoomCreate = QStringLiteral("channel.room_create");
+        inline const QString ChannelRoomUpdate = QStringLiteral("channel.room_update");
+        inline const QString ChannelRoomDelete = QStringLiteral("channel.room_delete");
         inline const QString ChannelLock     = QStringLiteral("channel.lock");
         inline const QString ChannelUnlock   = QStringLiteral("channel.unlock");
         inline const QString ThreadRename    = QStringLiteral("thread.rename");
@@ -175,10 +186,12 @@ namespace synapsys::model {
             MemberRegister, MemberKick, MemberBan, MemberUnban, MemberDelete, MemberSelfDelete,
             MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword, MemberRecover,
             MemberTimeout, MemberTimeoutEnd,
+            MemberCallMute, MemberCallUnmute, MemberCallDeafen, MemberCallUndeafen, MemberCallDisconnect, MemberCallStopStream, MemberCallMove,
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
             ChannelRules, ChannelForum, ChannelList, ChannelSlowMode, ChannelLock, ChannelUnlock, ThreadRename, ThreadDelete,
+            ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,

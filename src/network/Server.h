@@ -148,6 +148,7 @@ private:
     std::unique_ptr<InviteCodeService> inviteCodeService_;
 
     std::unique_ptr<RateLimiter> loginLimiter_;
+    std::unique_ptr<RateLimiter> loginNameLimiter_;
     std::unique_ptr<RateLimiter> inviteLimiter_;
     std::unique_ptr<RateLimiter> prekeyLimiter_;
     std::unique_ptr<RateLimiter> loginIpLimiter_;
@@ -168,6 +169,7 @@ private:
     std::unique_ptr<synapsys::services::SlowModeTracker> slowMode_;
     std::unique_ptr<synapsys::services::BlockList> blocks_;
     std::unique_ptr<synapsys::controller::ReflexEngine> reflexes_;
+    std::unique_ptr<synapsys::controller::CallService> calls_;
 
     std::unique_ptr<ServerIcon> serverIcon_;
 

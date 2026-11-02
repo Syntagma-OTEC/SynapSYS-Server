@@ -446,6 +446,119 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                29,
+                "calls",
+                {
+                    // @everyone gains what Role.h's kEveryoneDefault now
+                    // starts with: Connect, Speak and Use voice activity
+                    // (bits 35 to 37). OR-ing them in is safe to repeat.
+                    R"SQL(
+                        UPDATE roles
+                        SET permissions = permissions | 240518168576
+                        WHERE role_id = 1
+                    )SQL",
+                    // Who is muted or deafened in every call by a moderator,
+                    // and by whom. Goes with the account; a row with neither
+                    // is removed rather than kept.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS call_moderation (
+                            user_id     BIGINT UNSIGNED NOT NULL,
+                            muted       TINYINT(1)      NOT NULL DEFAULT 0,
+                            deafened    TINYINT(1)      NOT NULL DEFAULT 0,
+                            set_by      BIGINT UNSIGNED NOT NULL,
+                            set_ms      BIGINT          NOT NULL,
+                            PRIMARY KEY (user_id),
+                            CONSTRAINT fk_call_moderation_user
+                                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
+            {
+                30,
+                "voice rooms",
+                {
+                    // A voice channel's settings, where they differ from the
+                    // defaults. Channels live in MongoDB, so a deleted
+                    // channel's row is removed by CallService's sweep.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_settings (
+                            channel_id     BIGINT UNSIGNED NOT NULL,
+                            bitrate_kbps   INT             NOT NULL DEFAULT 96,
+                            temp_rooms     TINYINT(1)      NOT NULL DEFAULT 1,
+                            max_rooms      INT             NOT NULL DEFAULT 25,
+                            default_limit  INT             NOT NULL DEFAULT 0,
+                            PRIMARY KEY (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // A voice channel's permanent rooms; temporary ones are
+                    // never stored. Removed with the channel, as above.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_rooms (
+                            room_id        BIGINT UNSIGNED NOT NULL,
+                            channel_id     BIGINT UNSIGNED NOT NULL,
+                            name           VARCHAR(200)    NOT NULL,
+                            people_limit   INT             NOT NULL DEFAULT 0,
+                            ptt_only       TINYINT(1)      NOT NULL DEFAULT 0,
+                            position       INT             NOT NULL DEFAULT 0,
+                            created_by     BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            PRIMARY KEY (room_id),
+                            KEY idx_voice_rooms_channel (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The roles a room is kept to. Goes with the room and with the role.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_room_roles (
+                            room_id  BIGINT UNSIGNED NOT NULL,
+                            role_id  BIGINT UNSIGNED NOT NULL,
+                            PRIMARY KEY (room_id, role_id),
+                            CONSTRAINT fk_voice_room_roles_room
+                                FOREIGN KEY (room_id) REFERENCES voice_rooms(room_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_voice_room_roles_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
+            {
+                31,
+                "streaming settings",
+                {
+                    // A streaming channel's highest picture (0: 720p30,
+                    // 1: 1080p30, 2: 1080p60) and most people live at once.
+                    R"SQL(
+                        ALTER TABLE voice_settings
+                            ADD COLUMN IF NOT EXISTS video_cap   INT NOT NULL DEFAULT 2,
+                            ADD COLUMN IF NOT EXISTS max_streams INT NOT NULL DEFAULT 16
+                    )SQL",
+                }
+            },
+
+            {
+                32,
+                "voice rooms closed when their roles are gone",
+                {
+                    // A room kept to roles that were all deleted stays shut to
+                    // everyone but managers; the cascade on voice_room_roles
+                    // leaves no trace of it, so the room says so itself.
+                    R"SQL(
+                        ALTER TABLE voice_rooms
+                            ADD COLUMN IF NOT EXISTS roles_gone TINYINT(1) NOT NULL DEFAULT 0
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

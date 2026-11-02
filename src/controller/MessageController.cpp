@@ -265,7 +265,7 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
         return false;
     }
 
-    msgDb.insertMessageWithId(msg, msgId);
+    msgDb.insertMessageWithId(msg, msgId, parentOf(channel) != 0);
 
     // A message in a thread brings it back to the channel list, its author
     // following it: said first, so a thread gone quiet is known again, with
@@ -286,6 +286,16 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
     std::vector<model::AuditEntry> local;
     std::vector<model::AuditEntry>& done = applied ? *applied : local;
     BatchPlaces placed;
+
+    // Whatever the batch got through before it ended is in the database, so the
+    // cache and the tree are read again on every way out, a refusal part-way too.
+    struct Refresh {
+        MessageController& self;
+        ~Refresh() {
+            try { self.refreshChannelCache(); }
+            catch (const std::exception& e) { qWarning() << "Channel cache refresh failed:" << e.what(); }
+        }
+    } refresh{ *this };
 
     // Deletes go last, whatever order they came in. A delete takes the
     // category's channels with it as the database has them at that moment,
@@ -356,11 +366,9 @@ bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, 
             }
         }
 
-        refreshChannelCache();
         return true;
     }
     catch (const std::exception& e) {
-        refreshChannelCache();
         // The driver's words stay in the log; they can name the database host.
         qWarning() << "Channel batch failed:" << e.what();
         outError = QStringLiteral("SERVER_ERROR");
@@ -1062,6 +1070,52 @@ QJsonObject MessageController::channelViewers(uint64_t channelId, uint64_t membe
     return answer.answer;
 }
 
+std::shared_ptr<const std::vector<uint64_t>> MessageController::writersOf(uint64_t channelId, uint64_t membersAt,
+                                                                          const std::function<std::vector<uint64_t>()>& members) {
+    if (!roles_) return std::make_shared<const std::vector<uint64_t>>();
+
+    // Read first, as channelViewers() does: an answer worked out across a change is not kept.
+    const uint64_t rolesAt = roles_->rolesGeneration();
+    const uint64_t channelsAt = channelsGeneration_.load(std::memory_order_acquire);
+    uint64_t holdersAt = 0;
+    {
+        std::lock_guard<std::mutex> lock(visibleMutex_);
+        holdersAt = holdersAt_;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(writerAnswersMutex_);
+        const auto it = writerAnswers_.constFind(channelId);
+        if (it != writerAnswers_.constEnd() && it->rolesAt == rolesAt && it->channelsAt == channelsAt
+            && it->membersAt == membersAt && it->holdersAt == holdersAt)
+            return it->ids;
+    }
+
+    // Who sees it in one step, then who of them may write; a member's roles change
+    // starts it over, which is rare next to how often a poll is opened.
+    const std::vector<uint64_t> everyone = members();
+    const QSet<uint64_t> seeing = viewersAmong(everyone, channelId);
+    auto writers = std::make_shared<std::vector<uint64_t>>();
+    writers->reserve(static_cast<size_t>(seeing.size()));
+    for (uint64_t id : seeing)
+        if (canSendIn(id, channelId)) writers->push_back(id);
+    std::sort(writers->begin(), writers->end());
+
+    // Kept only if nothing moved meanwhile, and starts over past a bound.
+    static constexpr qsizetype kMaxKept = 1024;
+    std::lock_guard<std::mutex> lock(writerAnswersMutex_);
+    uint64_t holdersNow = 0;
+    {
+        std::lock_guard<std::mutex> held(visibleMutex_);
+        holdersNow = holdersAt_;
+    }
+    if (roles_->rolesGeneration() == rolesAt && channelsGeneration_.load(std::memory_order_acquire) == channelsAt && holdersNow == holdersAt) {
+        if (writerAnswers_.size() >= kMaxKept) writerAnswers_.clear();
+        writerAnswers_.insert(channelId, WriterAnswer{ rolesAt, channelsAt, membersAt, holdersAt, writers });
+    }
+    return writers;
+}
+
 QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId) {
     QSet<uint64_t> yes;
     if (!roles_) return yes;
@@ -1297,9 +1351,9 @@ bool MessageController::editMessage(const QString& messageId, const QString& new
     return msgDb.editMessage(messageId, newContent, authorUserId);
 }
 
-bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
-    const QString channelId = msgDb.getChannelIdForMessage(messageId);
-    if (!msgDb.deleteMessage(messageId, authorUserId, hardDelete)) return false;
+bool MessageController::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete, const QString& knownChannel) {
+    const QString channelId = knownChannel.isEmpty() ? msgDb.getChannelIdForMessage(messageId) : knownChannel;
+    if (!msgDb.deleteMessage(messageId, authorUserId, hardDelete, parentOf(channelId.toULongLong()) != 0)) return false;
 
     // A soft delete keeps the tombstone, not what it showed: no files, no card.
     attachmentDb.removeForMessages({ messageId.toULongLong() });
@@ -1351,10 +1405,36 @@ std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
     return gone;
 }
 
-void MessageController::broadcastThread(const model::Thread& thread, const QString& op) {
-    QJsonObject json = thread.toJson();
-    if (op == QLatin1String("activity")) json.remove(QStringLiteral("followers"));
-    broadcastToChannel(QJsonObject{ {"op", op}, {"thread", json} }, MAGIC_THREAD_UPDATE, thread.channelId);
+void MessageController::broadcastThread(const model::Thread& thread, const QString& op, uint64_t actor) {
+    // A new thread has one follower, its maker: that list is nothing to fear.
+    if (op == QLatin1String("created")) {
+        broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE, thread.channelId);
+        return;
+    }
+
+    // Anything else goes without the followers, which every poster and every
+    // follower is in: one person toggling would seal the whole list for the
+    // whole channel. The client keeps the list it has for "activity", and
+    // that op carries the name and the count as well.
+    QJsonObject slim = thread.toJson();
+    slim.remove(QStringLiteral("followers"));
+    const QJsonObject news{ {"op", QStringLiteral("activity")}, {"thread", slim} };
+
+    // Whoever followed or stopped is told the list as it stands, on every device of theirs.
+    if (op == QLatin1String("updated") && actor != 0) {
+        broadcastWhere(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE,
+                       [actor](uint64_t user) { return user == actor; });
+
+        const uint64_t channel = thread.channelId;
+        broadcastToSome(news, MAGIC_THREAD_UPDATE, [this, channel, actor](const std::vector<uint64_t>& users) {
+            QSet<uint64_t> to = viewersAmong(users, channel);
+            to.remove(actor);
+            return to;
+        });
+        return;
+    }
+
+    broadcastToChannel(news, MAGIC_THREAD_UPDATE, thread.channelId);
 }
 
 void MessageController::broadcastThreadDeleted(uint64_t id, uint64_t channelId) {
@@ -1577,7 +1657,10 @@ bool MessageController::mustAgreeToRules(uint64_t userId) {
 }
 
 quint64 MessageController::gatedByRules(uint64_t userId, quint64 permissions) {
-    constexpr quint64 writes = model::SendMessages | model::AttachFiles | model::MentionEveryone | model::kContentPermissions;
+    // Talking and showing count as writing; listening does not, nor does moderating a call.
+    constexpr quint64 writes = model::SendMessages | model::AttachFiles | model::MentionEveryone | model::kContentPermissions
+                             | (model::kCallPermissions & ~(model::Connect | model::MoveMembers | model::MuteMembers
+                                                            | model::DeafenMembers));
     if (!(permissions & writes) || !mustAgreeToRules(userId)) return permissions;
     return permissions & ~(writes | model::Administrator);
 }
@@ -2399,8 +2482,8 @@ std::vector<uint64_t> MessageController::listChannels() {
     return out;
 }
 
-std::vector<model::events::EventInfo> MessageController::eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs) {
-    return msgDb.eventsBetween(channelId, fromMs, toMs, model::events::kMaxEvents);
+std::vector<model::events::EventInfo> MessageController::eventsBetween(uint64_t channelId, qint64 fromMs, qint64 toMs, int limit) {
+    return msgDb.eventsBetween(channelId, fromMs, toMs, limit);
 }
 
 std::optional<services::MessageDatabase::EventRecord> MessageController::event(uint64_t id) {

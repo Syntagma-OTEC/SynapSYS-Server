@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "../utils/SecretBuffer.h"
+
 namespace synapsys::services::serverkey {
 
     /**
@@ -41,5 +43,30 @@ namespace synapsys::services::serverkey {
      * SECOND_APOPTOSIS_DROP is on.
      */
     bool firedAtStart();
+
+    /**
+     * @brief The server's Ed25519 identity seed, from its file sealed under the server key.
+     *
+     * The file (SERVER_IDENTITY_FILE, or server.identity beside the key file)
+     * is made on the first start that needs it: from SERVER_IDENTITY_SEED_B64
+     * when the .env still sets it, otherwise from a new random seed. Without
+     * the passphrase the seed cannot be read, as nothing else the server keeps.
+     * Call while the data key is installed (between unlockAtStart() and
+     * FieldCipher::forgetDataKey()).
+     *
+     * @param seed Receives the 32 bytes; capacity at least that.
+     * @return false after saying why, when the server must not start.
+     */
+    bool identitySeedAtStart(utils::SecretBuffer& seed);
+
+
+    /**
+     * @brief Once the server is up: takes SERVER_IDENTITY_SEED_B64 out of the .env, if its seed was sealed.
+     *
+     * Not before, so a start that fails on the way (discardIfCreatedThisStart())
+     * still has the seed in the .env.
+     * @return false after saying why, when the server must not run on.
+     */
+    bool finishIdentityMove();
 
 }

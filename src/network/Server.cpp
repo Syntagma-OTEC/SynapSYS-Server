@@ -11,6 +11,7 @@
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
 #include "src/controller/reflexes/ReflexEngine.h"
+#include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"
 #include "src/services/ContentCipher.h"
 #include "src/services/FieldCipher.h"
@@ -127,7 +128,9 @@ int Server::run(QCoreApplication& app) {
 
     // Before the owner is bootstrapped: its credential is bound to this key.
     try {
-        serverIdentity_ = std::make_unique<ServerIdentity>();
+        synapsys::utils::SecretBuffer seed(crypto_sign_SEEDBYTES);
+        if (!synapsys::services::serverkey::identitySeedAtStart(seed)) return -1;
+        serverIdentity_ = std::make_unique<ServerIdentity>(seed);
     } catch (const std::exception& e) {
         std::cerr << "Failed to load server identity: " << e.what() << "\n";
         return -1;
@@ -164,10 +167,15 @@ int Server::run(QCoreApplication& app) {
     // Guessing is counted in failures and locked out: a password, an invite
     // code, a recovery. Everything else is a budget that refills, which slows
     // a busy member down to its rate instead of shutting them out for a while.
+    // Keyed by address and name (AuthHandler): a stranger guessing at a name
+    // locks out only themselves, never the name's holder.
     loginLimiter_ = std::make_unique<RateLimiter>(5, 300, 60); // 5 fails / 5 min → 60s lockout
-    // Doubling each time up to an hour: a name kept under guessing yields a
-    // few guesses an hour instead of a guess a minute for ever.
+    // Doubling each time up to an hour: an address kept guessing at a name
+    // yields a few guesses an hour instead of a guess a minute for ever.
     loginLimiter_->escalateUpTo(60 * 60);
+    // The same name from every address: past 10 wrong passwords in 5 minutes,
+    // each further try waits a moment, for 5 minutes; never a lockout.
+    loginNameLimiter_ = std::make_unique<RateLimiter>(10, 300, 300);
     inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
 
     // Per address, alongside the per-username one: on its own, a limiter keyed
@@ -273,7 +281,9 @@ int Server::run(QCoreApplication& app) {
         *invitePause_,
         *slowMode_,
         *blocks_,
-        *passwordOpLimiter_
+        *passwordOpLimiter_,
+        *acceptLimiter_,
+        *loginNameLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();
@@ -296,6 +306,10 @@ int Server::run(QCoreApplication& app) {
         std::cerr << "Failed to initialize message database: " << e.what() << "\n";
         return -1;
     }
+
+    // Every database opened under this key: a seed moved from the .env is
+    // kept for good now, and its line goes.
+    if (!synapsys::services::serverkey::finishIdentityMove()) return -1;
 
     // Checked once, here: a slow or unreachable database would otherwise
     // hang whatever asked for this later. SYNAPSYS_APOPTOSIS and
@@ -335,6 +349,20 @@ int Server::run(QCoreApplication& app) {
     reflexes_ = std::make_unique<synapsys::controller::ReflexEngine>(*serverContext_);
     reflexes_->load();
     serverContext_->reflexes = reflexes_.get();
+
+    // Calls: LiveKit beside this server, if the .env names one.
+    try {
+        calls_ = std::make_unique<synapsys::controller::CallService>(*serverContext_, userDatabase_);
+    } catch (const std::exception& e) {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return -1;
+    }
+    serverContext_->calls = calls_.get();
+    if (calls_->liveKit().enabled())
+        std::cout << "[INFO] Calls are on (LiveKit at " << calls_->liveKit().clientUrl().toStdString() << ").\n";
+    else
+        std::cout << "[INFO] Calls are off: " << calls_->liveKit().whyOff().toStdString() << ".\n";
+    calls_->start();
 
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
@@ -416,6 +444,7 @@ int Server::run(QCoreApplication& app) {
     workers_.waitForDone();
     // Nothing reports events any more; runs under way finish before what they use goes.
     if (reflexes_) reflexes_->stop();
+    if (calls_) calls_->stop();
     // Its jobs reach the message controller and the roster; nothing schedules any more.
     if (scheduler_) scheduler_->stop();
     // The retention sweep it handed off reaches the databases: done before they go.

@@ -1188,6 +1188,10 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
     // a worker stuck in a query could hold that off for as long as it likes.
     synapsys::services::content::forget();
     synapsys::services::FieldCipher::wipeAll();
+    if (ctx_.reflexes) ctx_.reflexes->wipeKeys();
+
+    // And the identity: no handshake from here on proves this server is the one devices know.
+    ctx_.services.identity.wipe();
 
     // Only the key is destroyed here. Dropping the databases too soon would
     // race the worker threads, the reactor, reflex runs and the scheduler,
@@ -1864,6 +1868,9 @@ namespace {
             { "search",    &s.searchLimiter },
             { "transfer",  &s.transferLimiter },
             { "password",  &s.passwordOpLimiter },
+            { "login-attempt", &s.loginAttemptLimiter },
+            { "accept",    &s.acceptLimiter },
+            { "login-name", &s.loginNameLimiter },
         };
     }
 }
@@ -1903,6 +1910,11 @@ void ConsoleController::unlockKey(const QStringList& args) {
     // did it, and clearing a key a limiter never held is a no-op.
     for (const auto& [name, limiter] : everyLimiter(ctx_.services))
         for (const QString& k : std::as_const(keys)) limiter->recordSuccess(k);
+
+    // The login lockout is keyed "<address>|<name>": cleared by either part.
+    const QString prefix = key + QLatin1Char('|');
+    const QString suffix = QLatin1Char('|') + key.toLower();
+    ctx_.services.loginLimiter.recordSuccessWhere([&](const QString& k) { return k.startsWith(prefix) || k.endsWith(suffix); });
 
     logSensitive("[INFO] Cleared " + key.toStdString() + " from every rate limiter");
 }

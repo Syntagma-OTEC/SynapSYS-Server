@@ -118,6 +118,31 @@ private slots:
         QCOMPARE(ids(index, everywhere(QStringLiteral("hello"))), std::vector<uint64_t>{ 1 });
     }
 
+    void oneAuthorCannotFillTheDictionaryInADay() {
+        // Distinct words by one author on one day, past what the share lets in.
+        const int share = SearchIndex::kNewWordsPerAuthorPerDay;
+        std::vector<SearchIndex::Entry> entries;
+        QString junk;
+        uint64_t id = 1;
+        for (int i = 0; i < share + 50; ++i) {
+            junk += QStringLiteral("junk%1x ").arg(i);
+            if ((i + 1) % 100 == 0) { entries.push_back(entry(id++, kGeneral, kBob, junk, 1000)); junk.clear(); }
+        }
+        entries.push_back(entry(id++, kGeneral, kBob, QStringLiteral("junk%1x").arg(share + 49), 1000));
+
+        // Another author's new words are theirs to add, the same day.
+        entries.push_back(entry(id++, kGeneral, kAlice, QStringLiteral("zebra"), 2000));
+        // And the same author on another day.
+        const int64_t nextDay = 2 * 24 * 60 * 60 * 1000LL;
+        entries.push_back(entry(id++, kGeneral, kBob, QStringLiteral("quokka"), nextDay));
+
+        auto index = built(entries);
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("\"junk0x\""))).size(), size_t(1));
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("\"junk%1x\"").arg(share + 49))).size(), size_t(0));
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("\"zebra\""))).size(), size_t(1));
+        QCOMPARE(ids(*index, everywhere(QStringLiteral("\"quokka\""))).size(), size_t(1));
+    }
+
     void findsByWordsPrefixesAndAll() {
         auto index = built({
             entry(1, kGeneral, kAlice, QStringLiteral("The deployment went fine")),

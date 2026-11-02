@@ -32,14 +32,24 @@ namespace {
     }
 
     /**
-     * @brief Ends the per-name login lockout on an account, under each name a login may give for it.
+     * @brief Ends the login lockouts on a name, from every address, and its slow-down.
      *
-     * Keyed as AuthHandler counts password guesses: the name typed, trimmed
-     * and lower-cased; a login may also name the account by its id.
+     * Keyed as AuthHandler counts password guesses: "<address>|<name>", the
+     * name trimmed and lower-cased.
      */
+    void clearLoginLockoutsOf(ServerContext& ctx, const QString& name) {
+        const QString key = name.trimmed().toLower();
+        if (key.isEmpty()) return;
+
+        const QString suffix = QLatin1Char('|') + key;
+        ctx.services.loginLimiter.recordSuccessWhere([&suffix](const QString& k) { return k.endsWith(suffix); });
+        ctx.services.loginNameLimiter.recordSuccess(key);
+    }
+
+    /** @brief The same, under each name a login may give for the account: its name and its id. */
     void clearLoginLockouts(ServerContext& ctx, const User& user) {
-        ctx.services.loginLimiter.recordSuccess(user.username().trimmed().toLower());
-        ctx.services.loginLimiter.recordSuccess(user.accountId().trimmed().toLower());
+        clearLoginLockoutsOf(ctx, user.username());
+        clearLoginLockoutsOf(ctx, user.accountId());
     }
 
     QString randomChallengeHex() {
@@ -230,30 +240,36 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         return;
     }
 
-    // Same answer for an unknown account and a wrong code.
-    if (!ctx.userDatabase.verifyAndConsumeBackupCode(accountId, verifier)) {
+    // The check and the reset are one transaction: whatever fails on the way,
+    // the code is not spent. Same answer for an unknown account and a wrong code.
+    uint64_t userId = 0;
+    switch (ctx.userDatabase.resetWithBackupCode(accountId, verifier, QString::fromStdString(argon2Hash), newSalt, userId)) {
+    case UserDatabase::BackupReset::Done:
+        break;
+    case UserDatabase::BackupReset::InvalidCode:
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "INVALID_CODE"}});
         return;
-    }
-
-    User user = ctx.userDatabase.getUserByAccountId(accountId);
-    if (user.userId() == 0) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "ACCOUNT_NOT_FOUND"}});
-        return;
-    }
-
-    if (!ctx.userDatabase.resetCredential(static_cast<uint64_t>(user.userId()), QString::fromStdString(argon2Hash), newSalt)) {
+    case UserDatabase::BackupReset::Failed:
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "UPDATE_FAILED"}});
         return;
     }
 
-    disconnectUserSessions(ctx, static_cast<uint64_t>(user.userId()), QStringLiteral("PASSWORD_CHANGED"));
-    clearLoginLockouts(ctx, user);
+    // The password is changed by now: nothing below may keep the old sessions
+    // alive, or leave the reply unsent, if a read fails.
+    disconnectUserSessions(ctx, userId, QStringLiteral("PASSWORD_CHANGED"));
+
+    try {
+        const User user = ctx.userDatabase.getUserByAccountId(accountId);
+        if (user.userId() != 0) clearLoginLockouts(ctx, user);
+    } catch (const std::exception&) {
+        // The account id's own lockout, at least; the name's expires by itself.
+        clearLoginLockoutsOf(ctx, accountId);
+    }
 
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
 
-    recordAudit(ctx, static_cast<uint64_t>(user.userId()), synapsys::model::audit::MemberRecover,
-                synapsys::model::AuditTarget::User, static_cast<uint64_t>(user.userId()), { {"by", "backupCode"} });
+    recordAudit(ctx, userId, synapsys::model::audit::MemberRecover,
+                synapsys::model::AuditTarget::User, userId, { {"by", "backupCode"} });
 }
 
 } // namespace synapsys::controller

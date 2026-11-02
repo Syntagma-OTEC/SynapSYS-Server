@@ -10,8 +10,8 @@ are in the `licenses/` directory installed alongside the application.
 
 Copyright (C) The Qt Company Ltd. and other contributors.
 
-This application uses the Qt framework (modules: Core, Gui, Network, Widgets,
-Svg, Concurrent) under the LGPL version 3.
+This application uses the Qt framework (modules: Core, Network, Sql) under
+the LGPL version 3.
 
 Qt is used **unmodified** and is **dynamically linked**. You may replace the
 Qt libraries distributed with this application with your own build, and you
@@ -44,6 +44,14 @@ Copyright (c) MongoDB, Inc.
 Used unmodified for MongoDB access (mongocxx, bsoncxx).
 
 - License text: `licenses/mongo-cxx-driver-LICENSE.txt`
+
+## libpng — PNG Reference Library License, version 2
+
+Reads every picture a user uploads and writes it again. Dynamically linked,
+from the system.
+
+- Homepage: http://www.libpng.org/pub/png/libpng.html
+- License text: `licenses/libpng-LICENSE.txt`
 
 ## ncurses — X11-style License
 

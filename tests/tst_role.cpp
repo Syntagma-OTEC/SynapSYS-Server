@@ -255,7 +255,7 @@ private slots:
 
         // Bits outside the known set are dropped on the way in.
         QJsonObject junk = r.toJson();
-        junk["permissions"] = QString::number(quint64(1) << 40 | KickMembers);
+        junk["permissions"] = QString::number(quint64(1) << 50 | KickMembers);
         QCOMPARE(RoleDef::fromJson(junk).permissions, quint64(KickMembers));
 
         Overwrite w{ 12, ViewChannel | KickMembers, SendMessages };

@@ -162,6 +162,94 @@ Likewise the rules channel and the place of an event are named only to those
 who can see that channel, and a role that a lock lets through is given only by
 someone who could lift that lock themselves.
 
+### Calls go through LiveKit, which sees who talks with whom, not what is said
+
+Sound, screens and cameras go through LiveKit, a media server the
+operator runs beside this server. This server never carries them: it decides
+who may join and send, in a ticket valid for 60 seconds and one join, and hands
+out the call's key.
+
+**The operator can listen to channel calls**, as they can read channel text.
+The server makes a key for each call and gives it to members over the
+encrypted connection, only once LiveKit confirms they joined. Every frame is
+encrypted with it (AES-GCM) inside WebRTC's own encryption, so LiveKit forwards
+frames it cannot decode. Every leave brings a new key: someone who left stops
+hearing.
+
+**DM calls are end to end; the operator cannot listen.** The caller's device
+makes the call's key and sends it inside the conversation, sealed by its
+Double Ratchet together with the ring, as a message is; the answer, a refusal
+and the end go the same way. This server only gives each of the two a ticket
+for their room, and only for a conversation both accepted with no block
+either way; it never has the key, and keeps nothing of the call. A ticket it
+makes for itself, or for anyone else, joins the room and hears nothing: the
+frames do not decrypt. Each call leaves one line in the conversation, kept or
+not with its history.
+
+**What LiveKit sees and keeps.** Each participant's IP address and port; who is
+in which call and when they join and leave, as account and channel numbers
+(`u12`, `c34`) and never a name; who sends and who listens, and when a
+microphone is muted; the size and timing of every packet. Nothing is recorded.
+Its log, at the default level, holds joins and leaves with those numbers and
+addresses. Someone who runs both LiveKit and this server can put names to the
+numbers.
+
+**Packet sizes do not show when someone speaks.** Voice goes out at a constant
+bitrate: every voice packet has the same size whether someone speaks or
+pauses, and packets keep their pace while the microphone is open (between
+words, and while push to talk is let go, it sends silence). The client checks
+that LiveKit agreed to the constant bitrate and keeps the microphone off
+otherwise. What still shows is whether a microphone is open at all (muting
+stops its packets; mute is shown to the channel anyway) and how much traffic a
+call makes. A modified client can send at a variable bitrate; that exposes
+only its own user.
+
+**Streams are encrypted as voice is.** A shared screen, window or camera, and
+a stream's sound, are encrypted on the sending device under the call's key;
+each viewer receives only the pictures it shows (none it paused) and a
+stream's sound only while it has not muted it.
+A shared window brings only its own program's sound; a whole screen brings
+what the device plays except this app's own, so the call's voices never go
+back into the call. The client reads that sound only while it is being sent.
+LiveKit sees that a stream exists, its sizes and its traffic, not the picture.
+
+**Signalling is encrypted, and pinned when asked.** The client reaches LiveKit
+over `wss://`; plain `ws://` is used only on the same machine or the local
+network, and both sides refuse it otherwise. With `LIVEKIT_TLS_PIN` this
+server names the certificate's SHA-256 fingerprint over its own trusted
+connection, and the client accepts that certificate and no other, whoever
+signed it; that is how a self-signed certificate works for a LiveKit reached
+by IP address. Nothing, not even the ticket, is sent before the check.
+Without a pin, the system's certificate authorities decide.
+
+**Media goes straight between each device and LiveKit**, over UDP or TCP. On
+the way, anyone sees the addresses and the traffic described above, not the
+sound.
+
+**Networks that let only port 443 through** are reached by TURN over TLS,
+when the operator sets it up (the server's README): the media then goes
+inside a TLS connection to LiveKit on port 443, under a certificate from a
+certificate authority that the call engine checks. It changes what is seen on
+the way, not what is protected: inside it, the media is encrypted as always,
+end to end.
+
+**Moderation in calls follows rank and blocks.** A whisper never reaches
+someone who blocked its sender or whom the sender blocked, whether it names
+them or their room. Lifting a server mute or deafen needs rank over whoever
+set it (the owner and Administrators excepted), and someone ranked lower
+adding to it does not take it over. A room kept to roles stays closed to all
+but those who manage rooms once every one of its roles is deleted, also after a
+restart, until a manager saves it again.
+
+**The device guards a call's keys and pictures.** The keys of a call are
+wiped from memory when it ends; a DM call's key is only ever the caller's,
+and a key the server sends during a DM call is ignored. The pinned tunnel to
+LiveKit listens on this device's loopback only and serves only connections
+that carry the current call's random token. A picture larger than 4K
+(3840 × 2160) is dropped unseen, and one that keeps coming that large is no
+longer received. While the app is locked, an incoming DM call neither rings
+nor shows: it becomes a missed call.
+
 ### What is stored on your own device
 
 Under your user data directory, sealed at rest with XSalsa20-Poly1305 under a
@@ -248,7 +336,14 @@ a fresh vault, a new DM identity and an empty list of verified contacts, and
 any key the server then handed out for a peer would look like a first contact.
 Only removing the server from the list, or clearing its trust, forgets what was
 remembered for it. Whenever a vault does not open and is set aside, and a new
-DM identity is made, the app says so, rather than leaving it to the log.
+DM identity is made, the app says so, rather than leaving it to the log. Saved
+messages, member notes, favourites and notification settings are set aside
+with it, as everything sealed under the same key. A pinned-contacts file
+that no longer opens is set aside too, and said so: those contacts then look
+like first contacts until they are verified again. Messages waiting in the
+mailbox are only acknowledged once this device could open them; until then
+they stay on the server. A DM identity the server hands out is only taken for
+a request you accepted.
 
 **The app lock** covers what is on this device: at a start it keeps the
 local vault (direct messages, the remembered login's wrap) closed until the
@@ -475,7 +570,7 @@ Templates never carry them.
 **The operator sees reflexes as they see channels.** Definitions, their
 versions, what set each run off and the answers given to a reflex's forms are
 sealed in the database with the server's data key, like usernames, so a
-database copy without the `.env` does not show them; the running server opens
+database copy without the key file and its passphrase does not show them; the running server opens
 them to run them. Rows that name members carry keyed tags of their accounts,
 under a key kept sealed among the server's settings, so that the rows naming
 someone can be found without opening every row. Every change to a reflex, switching it on or off, pressing a
@@ -493,6 +588,14 @@ this version, from their fields as they stood then; a file `reflex-control-v1`
 beside the key file records that it is done. Keep it with the key file, as
 `sealed-text-v2`. A pause, the members a run names and whether a post was
 answered are not sealed this way.
+
+**Protection keeps working under load.** Flood, mention and new-link guards
+are never paused by the reflexes' run limit: runs past it are dropped
+instead. A reflex kept to channels also watches their threads, and its
+commands work there. The key the tagged rows are made with is held in
+locked memory and wiped when the server stops. When an account is erased,
+the text it gave reflex commands goes from the replies, and its pending
+timed steps go too.
 
 ## What the server keeps
 
@@ -605,10 +708,13 @@ it is written to disk or to the log.
 
 - **Your IP address.** It is used to cap connections per address, how fast
   one address may open them and how many password logins it may make, and to
-  slow down guessing at passwords, invite codes and recovery. Attempts are
-  counted per address and per username; each lockout of a username is twice
-  as long as the one before, up to an hour, and the count is forgotten a day
-  after the last. A lockout lasts until it runs out, a recovery of the account
+  slow down guessing at passwords, invite codes and recovery. Wrong passwords
+  lock a username out only for the address they came from, so a stranger can
+  never keep the name's holder out; each such lockout is twice as long as the
+  one before, up to an hour, and the count is forgotten a day after the last.
+  A username guessed at from many addresses is never locked: past ten wrong
+  passwords in five minutes, each further try waits a second before it is
+  checked. A lockout lasts until it runs out, a recovery of the account
   succeeds or the server restarts; a crowd of other names never pushes one out.
 - **Presence and typing.** Who is online, idle or not to be disturbed is shown
   to every account, and who is typing to everyone who has that channel open and
@@ -793,7 +899,11 @@ Server Settings → Security.
 Then you are signed in to the now-empty account, as after any sign-in. Someone
 watching the screen sees an ordinary sign-in. The server does the same
 password-hashing work for every sign-in, whichever of the two matched or
-neither, and its answer has the same shape either way. After that, the code
+neither, and its answer has the same shape either way. It answers before it
+erases, so the erase does not show in how long the sign-in takes either;
+other members' apps reload the channels you wrote in at a random moment a
+few seconds later. Should the erase fail, the sign-in is withdrawn and the
+code stays armed for the next one. After that, the code
 is only a second password for the empty account, and it erases nothing more:
 get a new code under Privacy if you want one again. Your account id, backup
 codes and recovery phrase stay, so you can still recover the account. An
@@ -834,8 +944,10 @@ kept, in a file beside the key file. While codes are armed:
   shutdown, after the passphrase, the code, an optional message to members and
   the server's name typed to confirm.
 
-Firing it overwrites the key file with random bytes and removes it, wipes
-the keys made from it from the server's memory at once, then disconnects
+Firing it overwrites the key file and the identity file (`server.identity`)
+with random bytes and removes them, wipes the keys made from them from the
+server's memory at once (the identity's signing key and the reflexes' tag key
+among them), then disconnects
 everyone and stops. Without a drop to wait for, the server ends within 10
 seconds whatever it was still doing. At the start prompt the code is answered
 as a wrong passphrase is, and the tries left are asked for as before (with
@@ -909,7 +1021,24 @@ client sends nothing but the question for them until it has checked them.
 Every login credential is bound to that key. **A server whose identity key is
 replaced cannot check any password made under the old one**: its users get
 back in with a backup code or their recovery phrase, which set a new password
-under the new key. Keep the key backed up with the database.
+under the new key.
+
+**The identity key is sealed like the data.** It is kept in `server.identity`
+beside the key file, sealed under a key made from the data key, so without the
+passphrase it cannot be read, and in locked memory while the server runs. A
+server set up before this kept it in the `.env` as `SERVER_IDENTITY_SEED_B64`:
+on its first start it moves into `server.identity`, the line is taken out of the
+`.env`, and copies of the old `.env` (backups) should be deleted. Keep
+`server.identity` backed up with the key file and the database; Second
+Apoptosis destroys it with the key file.
+
+**A new identity is a new server to every device.** There is no rotation:
+with `server.identity` lost or moved away, the server makes a new identity at
+its next start, every device warns that the server changed, and every
+password stops working until its holder recovers with a backup code or the
+recovery phrase. An operator who has to do this should tell their users some
+other way than SynapSYS first, with the new fingerprint (`/fingerprint` at
+the console), so they know the warning is expected.
 
 Trust is **trust-on-first-use**: the first time you connect, the client shows
 the server's fingerprint and asks you to confirm it. It is pinned from then on,
@@ -993,9 +1122,9 @@ which files an older version of a page used without reading it, so they stay,
 counted against their uploader, until the page is deleted.
 
 **Search sees a bounded part of each message.** The server indexes at most 200
-different words and 20 mentions of a message, and stops adding new words once
-it knows two million; a search with no words looks through the newest 400,000
-messages. Past those, older or longer content is not found by search, though
+different words and 20 mentions of a message, takes at most 5,000 words it has
+never seen from one author a day, and stops adding new words once it knows two
+million; a search with no words looks through the newest 400,000 messages. Past those, older or longer content is not found by search, though
 it is still there.
 
 **Metadata is not protected.** Encryption hides what is said, not who says it

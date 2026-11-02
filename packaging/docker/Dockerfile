@@ -1,0 +1,113 @@
+# SynapSYS-Server for musl, built on Alpine from this source tree, in two forms:
+#
+#   docker build -f packaging/docker/Dockerfile --target tarball --output type=local,dest=dist .
+#   docker build -f packaging/docker/Dockerfile -t synapsys-server .
+#
+# The first writes the musl .tar.gz a release carries, for musl systems such
+# as Alpine or Chimera Linux. Everything the server loads travels with it
+# except musl itself: Qt (Core, Network, Sql) and its MariaDB and TLS plugins,
+# the MariaDB connector, the MongoDB drivers, libstdc++ and the rest, so a
+# system whose C++ library is another one (Chimera's libc++), or whose Qt has
+# no MariaDB driver (Chimera's), runs it all the same. The second is the
+# Docker image: that same tarball on Alpine, built from the same compile.
+# compose.yaml beside this file runs the image; README.md there walks through
+# the first start.
+#
+# SYNAPSYS_PACKAGE_VERSION names the archive (the project's version if empty).
+
+ARG ALPINE_IMAGE=alpine:3.22
+
+FROM ${ALPINE_IMAGE} AS build
+
+RUN apk add --no-cache \
+        build-base cmake samurai pkgconf curl patchelf tar spdx-licenses-text \
+        qt6-qtbase-dev qt6-qtbase-mysql libpng-dev libsodium-dev ncurses-dev openssl-dev zlib-dev
+
+# Before the source, so a change to it does not build the drivers again.
+COPY --chmod=755 packaging/docker/mongo-drivers.sh /usr/local/bin/
+RUN mongo-drivers.sh
+
+COPY . /src/server
+
+RUN cmake -S /src/server -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DSYNAPSYS_BUILD_TESTS=OFF -DENABLE_PACKAGING=ON \
+        -DCMAKE_INSTALL_RPATH='$ORIGIN/lib' -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
+ && cmake --build /src/build \
+ && cd /src/build \
+ && cpack -G TGZ
+
+ARG SYNAPSYS_PACKAGE_VERSION=
+
+# lib/ holds every library the binary and the plugins load, found by ldd;
+# each finds the next beside itself, the plugins two folders up. qt.conf tells
+# Qt its plugins are beside the binary. BUNDLED.txt says which package each
+# file came from and under which licence; licenses/bundled/ has the text of
+# every licence it names.
+RUN cd /src/build \
+ && built=$(basename "$(ls synapsys-server-*.tar.gz)" .tar.gz) \
+ && version=${SYNAPSYS_PACKAGE_VERSION:-$(echo "$built" | cut -d- -f3)} \
+ && name=synapsys-server-$version-linux-musl-$(uname -m) \
+ && mkdir -p unpacked /out \
+ && tar -C unpacked -xzf "$built.tar.gz" \
+ && { [ "$built" = "$name" ] || mv "unpacked/$built" "unpacked/$name"; } \
+ && dir="unpacked/$name" \
+ && mkdir -p "$dir/lib" "$dir/plugins/sqldrivers" "$dir/plugins/tls" "$dir/licenses/bundled" \
+ && cp /usr/lib/qt6/plugins/sqldrivers/libqsqlmysql.so "$dir/plugins/sqldrivers/" \
+ && cp /usr/lib/qt6/plugins/tls/libqopensslbackend.so "$dir/plugins/tls/" \
+ && printf '[Paths]\nPlugins = plugins\n' > "$dir/qt.conf" \
+ && for object in "$dir/SynapSYS-Server" "$dir"/plugins/*/*.so; do \
+        ldd "$object" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }'; \
+    done | sort -u | grep -v 'ld-musl\|libc.musl' > /tmp/libs \
+ && echo "Libraries bundled in lib/, and the Alpine $(cat /etc/alpine-release) packages they came from:" > "$dir/BUNDLED.txt" \
+ && while read -r path; do \
+        cp -L "$path" "$dir/lib/$(basename "$path")"; \
+        owner=$(apk info --who-owns "$path" 2>/dev/null | sed -n 's/.* is owned by //p'); \
+        if [ -z "$owner" ]; then \
+            echo "  $(basename "$path")  built here; licenses/ has its licence" >> "$dir/BUNDLED.txt"; \
+            continue; \
+        fi; \
+        entry=$(apk list -I "${owner%-*-r*}" 2>/dev/null | head -n 1); \
+        licence=$(echo "$entry" | sed -n 's/.*} (\(.*\)) .*/\1/p'); \
+        echo "  $(basename "$path")  $owner  ($licence)" >> "$dir/BUNDLED.txt"; \
+        echo "$licence" >> /tmp/licences; \
+    done < /tmp/libs \
+ && { cat /tmp/licences; echo "GPL-3.0-or-later GCC-exception-3.1"; } \
+        | tr ' ()' '\n\n\n' | grep -vE '^(AND|OR|WITH|)$' | sort -u \
+        | while read -r id; do cp "/usr/share/spdx/text/$id.txt" "$dir/licenses/bundled/"; done \
+ && echo "libstdc++, libgcc_s and libgomp are under GCC's runtime library exception (GCC-exception-3.1)." >> "$dir/BUNDLED.txt" \
+ && patchelf --set-rpath '$ORIGIN/lib' "$dir/SynapSYS-Server" \
+ && for lib in "$dir"/lib/*; do patchelf --set-rpath '$ORIGIN' "$lib" && strip --strip-unneeded "$lib"; done \
+ && for plugin in "$dir"/plugins/*/*.so; do patchelf --set-rpath '$ORIGIN/../../lib' "$plugin"; done \
+ && echo "Qt is Alpine's own build of it, $(apk info -e -v qt6-qtbase), dynamically linked and replaceable; its source is Qt's (download.qt.io) with Alpine's patches (aports, community/qt6-qtbase)." >> "$dir/BUNDLED.txt" \
+ && tar -C unpacked --owner=0 --group=0 -czf "/out/$name.tar.gz" "$name" \
+ && mv "$dir" /opt/synapsys
+
+
+# The tarball alone: docker build --target tarball --output type=local,dest=dist .
+FROM scratch AS tarball
+COPY --from=build /out/ /
+
+
+# The image: Alpine, and what the tarball holds, the very folder it was packed
+# from. Nothing else of Alpine's runs the server; it brings certificates for
+# the server's own HTTPS requests, time zones, and the terminal descriptions
+# its console needs.
+FROM ${ALPINE_IMAGE} AS image
+
+RUN apk add --no-cache ca-certificates tzdata ncurses-terminfo-base
+
+COPY --from=build /opt/synapsys/ /opt/synapsys/
+RUN ! ldd /opt/synapsys/SynapSYS-Server 2>&1 | grep -E 'not found|Error' \
+ && mkdir -m 700 /data && chown 10001:10001 /data
+
+COPY --chmod=755 packaging/docker/entrypoint.sh /usr/local/bin/synapsys-entrypoint
+
+# A user of its own; compose.yaml runs it as the operator's user instead, so
+# the files in data/server stay theirs.
+USER 10001:10001
+WORKDIR /data
+VOLUME /data
+
+EXPOSE 1644/tcp
+
+ENTRYPOINT ["/usr/local/bin/synapsys-entrypoint"]

@@ -101,7 +101,7 @@ private slots:
         QVERIFY(!tmpl::Plan::fromJson(with(goodPlan(), "roles", 0, "permissions", QString::number(1ull << 63))));
 
         QJsonObject o = goodPlan();
-        o["everyone"] = QString::number(1ull << 40);
+        o["everyone"] = QString::number(1ull << 50);
         QVERIFY(!tmpl::Plan::fromJson(o));
     }
 

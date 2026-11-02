@@ -108,8 +108,13 @@ AttachmentHandler::AttachmentHandler(ServerContext& context)
     : ctx(context) {}
 
 AttachmentHandler::~AttachmentHandler() {
-    const QStringList unfinished = uploads_.keys();
-    for (const QString& id : unfinished) abandon(id);
+    // Nothing may escape a destructor: a database out of reach at this
+    // moment would end the process. The chunks expire on their own.
+    try {
+        const QStringList unfinished = uploads_.keys();
+        for (const QString& id : unfinished) abandon(id);
+    } catch (const std::exception&) {
+    }
 }
 
 qint64 AttachmentHandler::adjustAnnounced(uint64_t owner, qint64 delta) {

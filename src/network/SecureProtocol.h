@@ -36,6 +36,8 @@
 //   0x09 attachments      0x0A GIF search        0x0B roles and invites
 //   0x0C server settings  0x0D server emoji and stickers
 //   0x0E threads          0x0F polls and forms     0x10 rules and announcements
+//   0x11 forums  0x12 docs  0x13 lists  0x14 media  0x15 calendars  0x16 scheduling
+//   0x17 server templates  0x18 reflexes  0x19 calls
 // ============================================================================
 
 // --- Connection (0x00) --------------------------------------------------------
@@ -473,6 +475,13 @@
 // Protocol 15: a dropdown of roles under a reflex post (card.menu {placeholder, multiple, roles, who}).
 #define MAGIC_REFLEX_PICK                0x0018001B  // client -> server, {messageId, roles: [ids]}: what they want of its roles now
 #define MAGIC_REFLEX_PICK_RESPONSE       0x1018001B  // server -> client, {status, messageId} or {error, messageId, retryAfterSeconds?}
+// Protocol 30: a calendar's events to pick from. "A calendar event is about to start" may name events (trigger.events,
+// up to 25 ids, empty for every event of the calendars it watches). EVENTS lists the events of a calendar that are
+// not over (a repeating one until its end), the earliest first, at most 200; with ids it names those instead, the
+// ones gone or from another calendar in missing. Titles are sealed with the calendar's key. Needs Manage Reflexes
+// and View Channel of the calendar. Errors: FORBIDDEN, CHANNEL_NOT_FOUND, INVALID_FORMAT, RATE_LIMITED.
+#define MAGIC_REFLEX_EVENTS              0x0018001C  // client -> server, {channelId, ids?: [eventId]}
+#define MAGIC_REFLEX_EVENTS_RESPONSE     0x1018001C  // server -> client, {status, channelId, events: [{id, title, start, end, allDay, repeat, until, zone}], more?, missing?: [eventId]} or {channelId, error}
 // Protocol 16: a menu action's icon (trigger.icon, a name from a fixed list; ACTIONS items carry it).
 
 // --- Media (0x14) ------------------------------------------------------------
@@ -484,6 +493,87 @@
 // message does; an item's comments are a thread started from it.
 #define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|link, before?}
 #define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more} or {channelId, error}
+
+// --- Calls (0x19) -------------------------------------------------------------
+// Protocol 25: voice and streaming channels' calls. Sound and pictures go
+// through LiveKit beside this server, never through it: the server only says
+// who may join and send, in a short-lived ticket LiveKit checks, and hands out
+// the key every frame is encrypted with once LiveKit confirms the join.
+// LiveKit knows people as "u<account id>" and calls as "c<channel id>".
+// A member is {id, muted, deafened, serverMuted, serverDeafened}; muted and
+// deafened are their own, the server ones a moderator's, for every call.
+// Errors: VOICE_UNAVAILABLE (no LiveKit, or it did not answer),
+// CHANNEL_NOT_FOUND, FORBIDDEN, TIMED_OUT, CALL_FULL, NO_TICKET (none, used, or
+// too old), NOT_IN_CALL (LiveKit has not seen them join), CANNOT_TARGET_SELF.
+//
+// Protocol 26: rooms and talk modes. A voice channel has a lobby (room "0")
+// and up to 25 rooms; a member also carries {room, broadcasting, priority}.
+// A room is {id, name, limit, roles, pttOnly, temporary, createdBy}; settings
+// are {bitrate (64|96|128|256 kbps), tempRooms, maxRooms, defaultLimit}.
+// Each member is told in CALL_ROUTE whom their microphone may reach
+// (audience) and whom they may hear (sources): a client allows its microphone
+// only to its audience and plays only its sources. Errors besides the above:
+// ROOM_NOT_FOUND, ROOM_FULL, TOO_MANY_ROOMS, TEMPORARY_ROOMS_OFF,
+// INVALID_NAME, INVALID_LIMIT, INVALID_SETTINGS, TOO_MANY_ROLES, ROLE_NOT_FOUND,
+// INSUFFICIENT_RANK.
+//
+// Protocol 27: the ticket may carry tlsPins, SHA-256 fingerprints (64 hex
+// digits) of the certificate LiveKit's wss:// address presents. With them the
+// client accepts that certificate and no other, whoever signed it; without
+// them a wss:// address needs a certificate the system trusts. A ws:// address
+// is used only on this machine or the local network.
+//
+// Protocol 28: streaming. A ticket may ask only to watch (voice false: no
+// microphone); CALL_VOICE joins the talk later. Showing a screen or a camera is
+// granted by CALL_STREAM, never by the ticket: it needs Share screen or Camera,
+// no moderator's mute, and a free place under the channel's maxStreams. A
+// member also carries {voice, screen, camera, title, liveSince}; settings gain
+// {videoCap (0: 720p30, 1: 1080p30, 2: 1080p60), maxStreams (1-16)}.
+// CALL_MODERATE gains stopstream (Mute members). Errors besides the above:
+// STREAMS_FULL.
+//
+// Protocol 29: DM calls. CALL_DM_TICKET gives a ticket for the call room of
+// the conversation with peerId, shared by the two of them only, with the
+// microphone, camera and screen allowed. It needs a conversation both have
+// accepted and no block either way. The server keeps no state of the call: the
+// ring, the answer and the call's key go inside the conversation, sealed end to
+// end, and the server never has the key. Errors besides the above:
+// NO_DM_SESSION, BLOCKED, BLOCKED_BY_YOU.
+#define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId, voice?}: voice false only watches (streaming)
+#define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt, tlsPins?} or {channelId, error}
+#define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
+#define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members} or {channelId, error}; key is 32 bytes, base64
+#define MAGIC_CALL_LEAVE                 0x00190003  // client -> server, {}: out of whatever call they are in
+#define MAGIC_CALL_LEAVE_RESPONSE        0x10190003  // server -> client, {status} or {error}
+#define MAGIC_CALL_SELF                  0x00190004  // client -> server, {muted, deafened}: their own, shown to the others
+#define MAGIC_CALL_SELF_RESPONSE         0x10190004  // server -> client, {status} or {error}
+#define MAGIC_CALL_MODERATE              0x00190005  // client -> server, {channelId, userId, action: mute|unmute|deafen|undeafen|disconnect}
+#define MAGIC_CALL_MODERATE_RESPONSE     0x10190005  // server -> client, {status, channelId, userId, action} or {error, channelId, userId, action}
+#define MAGIC_CALL_LIST                  0x00190006  // client -> server, {}
+#define MAGIC_CALL_LIST_RESPONSE         0x10190006  // server -> client, {status, calls: [{channelId, members}]}: the calls of channels they see
+#define MAGIC_CALL_ROOMS                 0x00190007  // client -> server, {channelId}: its rooms and voice settings
+#define MAGIC_CALL_ROOMS_RESPONSE        0x10190007  // server -> client, {status, channelId, settings, rooms} or {channelId, error}
+#define MAGIC_CALL_ROOM_SAVE             0x00190008  // client -> server, {channelId, roomId ("0" new), name, limit, roles, pttOnly, temporary}
+#define MAGIC_CALL_ROOM_SAVE_RESPONSE    0x10190008  // server -> client, {status, channelId, roomId} or {channelId, error}
+#define MAGIC_CALL_ROOM_DELETE           0x00190009  // client -> server, {channelId, roomId}: its people go to the lobby
+#define MAGIC_CALL_ROOM_DELETE_RESPONSE  0x10190009  // server -> client, {status, channelId, roomId} or {channelId, error}
+#define MAGIC_CALL_MOVE                  0x0019000A  // client -> server, {channelId, roomId, userId ("0" themselves)}
+#define MAGIC_CALL_MOVE_RESPONSE         0x1019000A  // server -> client, {status, channelId, roomId, userId} or {channelId, error}
+#define MAGIC_CALL_TALK                  0x0019000B  // client -> server, {mode: normal|priority|whisper|broadcast, users, rooms}: while a key is held
+#define MAGIC_CALL_TALK_RESPONSE         0x1019000B  // server -> client, {status, mode} or {mode, error}
+#define MAGIC_CALL_VOICE_SETTINGS        0x0019000C  // client -> server, {channelId, bitrate, tempRooms, maxRooms, defaultLimit}: Manage Channels
+#define MAGIC_CALL_VOICE_SETTINGS_RESPONSE 0x1019000C  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_CALL_VOICE                 0x0019000D  // client -> server, {on}: join voice in a streaming channel's call, or only watch
+#define MAGIC_CALL_VOICE_RESPONSE        0x1019000D  // server -> client, {status, on} or {error}
+#define MAGIC_CALL_STREAM                0x0019000E  // client -> server, {screen, camera, title?}: what one shows; both false ends it
+#define MAGIC_CALL_STREAM_RESPONSE       0x1019000E  // server -> client, {status, screen, camera, title} or {error}
+#define MAGIC_CALL_DM_TICKET             0x0019000F  // client -> server, {peerId}: a ticket for the call room of a DM conversation
+#define MAGIC_CALL_DM_TICKET_RESPONSE    0x1019000F  // server -> client, {status, peerId, url, token, expiresAt, tlsPins?} or {peerId, error}
+#define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
+#define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
+#define MAGIC_CALL_ENDED                 0x20190003  // server -> whom it took out, {channelId, reason: disconnected|permissions|channel}
+#define MAGIC_CALL_ROOMS_UPDATE          0x20190004  // server -> the channel's viewers, {channelId, settings, rooms}
+#define MAGIC_CALL_ROUTE                 0x20190005  // server -> a call's member, {channelId, audience, sources, whisperers, priority}
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
@@ -592,7 +682,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 24;
+    constexpr quint8 kProtocolVersion = 30;
 
     /**
      * @brief Largest body a frame may declare.

@@ -10,6 +10,7 @@
 
 #include <sodium.h>
 
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -34,6 +35,23 @@ namespace {
     /** @brief The key file this start wrote, for discardIfCreatedThisStart(); empty when it opened one. */
     std::string g_createdThisStart;
 
+    // The identity file: magic, nonce, and the 32-byte Ed25519 seed sealed with
+    // XChaCha20-Poly1305 under a key made from the data key, the magic bound in.
+    constexpr const char* kSeedKey = "SERVER_IDENTITY_SEED_B64";
+    constexpr std::array<unsigned char, 8> kIdentityMagic = { 'S', 'Y', 'N', 'I', 'D', 'T', 0x00, 0x01 };
+    constexpr char kIdentityContext[crypto_kdf_CONTEXTBYTES + 1] = "SynIdent";
+    constexpr std::uint64_t kIdentitySubkey = 1;
+    constexpr std::size_t kSeedBytes = crypto_sign_SEEDBYTES;
+    constexpr std::size_t kIdentityNonceBytes = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
+    constexpr std::size_t kIdentitySealedBytes = kSeedBytes + crypto_aead_xchacha20poly1305_ietf_ABYTES;
+    constexpr std::size_t kIdentityFileBytes = kIdentityMagic.size() + kIdentityNonceBytes + kIdentitySealedBytes;
+
+    /** @brief The identity file this start wrote, for discardIfCreatedThisStart(); empty when it opened one. */
+    std::string g_identityCreatedThisStart;
+
+    /** @brief The .env still sets the seed this start sealed (or found sealed): finishIdentityMove() takes it out. */
+    bool g_identityMovedFromEnv = false;
+
     /** @brief Whether the last unlockAtStart() ended because Second Apoptosis fired; see firedAtStart(). */
     bool g_firedAtStart = false;
 
@@ -42,8 +60,8 @@ namespace {
     const char* green() { return input::interactive() ? "\033[32m" : ""; }
     const char* plain() { return input::interactive() ? "\033[0m" : ""; }
 
-    /** @brief The key file is this user's own and nobody else's, as the .env must be. */
-    bool keyFileIsPrivate(const std::string& file) {
+    /** @brief A secret file is this user's own and nobody else's, as the .env must be; @p holds says what it holds. */
+    bool fileIsPrivate(const std::string& file, const char* holds) {
         struct stat st{};
         if (::lstat(file.c_str(), &st) != 0) return true;
 
@@ -53,7 +71,7 @@ namespace {
                                                                : nullptr;
         if (!why) return true;
 
-        std::cerr << "FATAL: " << file << " " << why << ". It holds the server key, wrapped under the passphrase.\n"
+        std::cerr << "FATAL: " << file << " " << why << ". It holds " << holds << ".\n"
                      "       Keep it as this user's own, mode 600: chmod 600 " << file << "\n";
         return false;
     }
@@ -75,8 +93,13 @@ namespace {
         s.clear();
     }
 
-    /** @brief Takes DATA_KEY_B64's line out of the .env, all or nothing. */
-    bool removeLegacyKeyLine() {
+    /** @brief The key file is this user's own and nobody else's. */
+    bool keyFileIsPrivate(const std::string& file) {
+        return fileIsPrivate(file, "the server key, wrapped under the passphrase");
+    }
+
+    /** @brief Takes the line setting @p key out of the .env, all or nothing. */
+    bool removeEnvLine(const char* key) {
         // Read straight into one buffer of the right size, wiped afterwards: a
         // stream would leave copies of the key in memory it frees unwiped.
         std::string text;
@@ -105,7 +128,7 @@ namespace {
             const bool last = end == std::string::npos;
             if (last) end = text.size();
             std::string line = text.substr(start, end - start);
-            if (!setsKey(line, kLegacyKey)) {
+            if (!setsKey(line, key)) {
                 kept += line;
                 if (!last) kept += '\n';
             }
@@ -337,7 +360,7 @@ bool unlockAtStart() {
     // The old line goes once the wrapped copy is safely on disk, and the
     // server does not start while it is still there.
     if (moved) {
-        if (!removeLegacyKeyLine()) {
+        if (!removeEnvLine(kLegacyKey)) {
             std::cerr << "FATAL: the data key is in " << file << " now, but " << kLegacyKey << " could not be taken\n"
                          "       out of the .env. Remove that line by hand, then start again.\n";
             return false;
@@ -353,11 +376,130 @@ bool unlockAtStart() {
 }
 
 void discardIfCreatedThisStart() {
+    // An identity sealed this start under a key that turns out to be the wrong
+    // one: its seed is still in the .env, or was a new one nobody has seen.
+    if (!g_identityCreatedThisStart.empty()) {
+        ::unlink(g_identityCreatedThisStart.c_str());
+        g_identityCreatedThisStart.clear();
+    }
+
     if (g_createdThisStart.empty()) return;
 
     // It wraps a key nothing was sealed with: removing it loses nothing.
     ::unlink(g_createdThisStart.c_str());
     g_createdThisStart.clear();
+}
+
+bool identitySeedAtStart(SecretBuffer& seed) {
+    seed.clear();
+    if (seed.capacity() < kSeedBytes) return false;
+
+    const std::string file = identityFilePath();
+    if (!fileIsPrivate(file, "the server's identity key, sealed under the server key")) return false;
+
+    // A seed the .env still sets: from before the identity was sealed.
+    SecretBuffer fromEnv(kSeedBytes);
+    {
+        std::string text = dotenv::config.get<std::string>(kSeedKey, "");
+        if (!text.empty()) {
+            std::size_t length = 0;
+            const bool decoded = sodium_base642bin(fromEnv.data(), kSeedBytes, text.data(), text.size(), nullptr,
+                                                   &length, nullptr, sodium_base64_VARIANT_ORIGINAL) == 0
+                              && length == kSeedBytes;
+            wipe(text);
+            if (!decoded) {
+                std::cerr << "FATAL: " << kSeedKey << " in the .env is malformed." << std::endl;
+                return false;
+            }
+            fromEnv.setSize(kSeedBytes);
+        }
+    }
+
+    SecretBuffer wrapKey(kKeyBytes);
+    if (!FieldCipher::deriveFromDataKey(kIdentityContext, kIdentitySubkey, wrapKey.data())) {
+        std::cerr << "FATAL: the server identity was needed before the server key was open." << std::endl;
+        return false;
+    }
+    wrapKey.setSize(kKeyBytes);
+
+    std::array<unsigned char, kIdentityFileBytes> bytes{};
+    const unsigned char* nonce = bytes.data() + kIdentityMagic.size();
+    const unsigned char* body = nonce + kIdentityNonceBytes;
+
+    const Result read = readPrivateFile(file, bytes.data(), bytes.size());
+    if (read == Result::Ok) {
+        unsigned long long length = 0;
+        const bool opened = sodium_memcmp(bytes.data(), kIdentityMagic.data(), kIdentityMagic.size()) == 0
+                         && crypto_aead_xchacha20poly1305_ietf_decrypt(seed.data(), &length, nullptr, body, kIdentitySealedBytes,
+                                                                        bytes.data(), kIdentityMagic.size(), nonce, wrapKey.data()) == 0
+                         && length == kSeedBytes;
+        if (!opened) {
+            seed.clear();
+            std::cerr << "FATAL: " << file << " does not open with this server's key. It was sealed under another\n"
+                         "       key file, or is damaged. Put back the key file it belongs with; or, to give this server\n"
+                         "       a new identity, move it away and start again: every device will be warned that the\n"
+                         "       server's identity changed." << std::endl;
+            return false;
+        }
+        seed.setSize(kSeedBytes);
+
+        // A move that did not finish: the .env's line goes once the server is up.
+        if (fromEnv.size() == kSeedBytes) {
+            if (sodium_memcmp(fromEnv.data(), seed.data(), kSeedBytes) != 0) {
+                seed.clear();
+                std::cerr << "FATAL: " << kSeedKey << " in the .env is another identity than the one sealed in\n"
+                             "       " << file << ". Remove the line from the .env to keep the sealed one." << std::endl;
+                return false;
+            }
+            g_identityMovedFromEnv = true;
+        }
+        return true;
+    }
+    if (read != Result::Missing) {
+        std::cerr << "FATAL: " << file << ": " << describe(read) << "." << std::endl;
+        return false;
+    }
+
+    // None yet: the .env's moved in, or a new one.
+    if (fromEnv.size() == kSeedBytes) std::memcpy(seed.data(), fromEnv.data(), kSeedBytes);
+    else randombytes_buf(seed.data(), kSeedBytes);
+    seed.setSize(kSeedBytes);
+
+    std::memcpy(bytes.data(), kIdentityMagic.data(), kIdentityMagic.size());
+    randombytes_buf(bytes.data() + kIdentityMagic.size(), kIdentityNonceBytes);
+    unsigned long long sealedLength = 0;
+    crypto_aead_xchacha20poly1305_ietf_encrypt(bytes.data() + kIdentityMagic.size() + kIdentityNonceBytes, &sealedLength,
+                                               seed.data(), kSeedBytes, bytes.data(), kIdentityMagic.size(), nullptr,
+                                               nonce, wrapKey.data());
+
+    if (const Result written = writePrivateFile(file, bytes.data(), bytes.size(), false);
+        sealedLength != kIdentitySealedBytes || written != Result::Ok) {
+        seed.clear();
+        std::cerr << "FATAL: the server identity could not be written to " << file << ": " << describe(written) << "." << std::endl;
+        return false;
+    }
+
+    g_identityCreatedThisStart = file;
+    g_identityMovedFromEnv = fromEnv.size() == kSeedBytes;
+    std::cout << "[INFO] Server identity " << (g_identityMovedFromEnv ? "moved from the .env into " : "made and sealed in ")
+              << file << std::endl;
+    return true;
+}
+
+bool finishIdentityMove() {
+    // Kept from here on: a later failure no longer discards it.
+    g_identityCreatedThisStart.clear();
+    if (!g_identityMovedFromEnv) return true;
+
+    if (!removeEnvLine(kSeedKey)) {
+        std::cerr << "FATAL: the server identity is sealed in " << identityFilePath() << " now, but " << kSeedKey << "\n"
+                     "       could not be taken out of the .env. Remove that line by hand, then start again." << std::endl;
+        return false;
+    }
+    g_identityMovedFromEnv = false;
+    std::cout << "[INFO] " << kSeedKey << " taken out of the .env. Copies of the old .env, in backups\n"
+                 "       or elsewhere, still hold it: delete them." << std::endl;
+    return true;
 }
 
 bool firedAtStart() {

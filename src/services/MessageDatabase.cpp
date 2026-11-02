@@ -679,6 +679,27 @@ SYNAPSYS_MONGO_OPTIONS_END
         }
     }
 
+    // Who made, edited, was given or voted for what, beyond messages: found, not scanned for, when an account is erased.
+    // Sparse, as most documents of some of them leave the field out.
+    struct Who { const char* collection; const char* field; };
+    for (const Who& who : { Who{ "doc_pages", "createdBy" }, Who{ "doc_pages", "editedBy" }, Who{ "doc_versions", "editedBy" },
+                            Who{ "list_items", "assignee" }, Who{ "list_items", "createdBy" }, Who{ "list_items", "activity.by" },
+                            Who{ "list_items", "voters" }, Who{ "forum_posts", "authorId" }, Who{ "forum_posts", "solvedBy" },
+                            Who{ "threads", "createdBy" } }) {
+        try {
+            withCollection(*pool_, dbName(), who.collection, [&](auto coll) {
+                mongocxx::options::index opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+                opts.name(std::string("by_") + who.field);
+                opts.sparse(true);
+SYNAPSYS_MONGO_OPTIONS_END
+                coll.create_index(make_document(kvp(std::string(who.field), 1)).view(), opts);
+            });
+        } catch (const std::exception& e) {
+            qWarning() << "Could not create the index of" << who.collection << "by" << who.field << ":" << e.what();
+        }
+    }
+
     // A channel's posts, a few among its messages: only they are in this index, so the archive of an
     // announcements channel counts them without reading the rest.
     try {
@@ -931,7 +952,7 @@ void MessageDatabase::insertMessage(const Message& message) {
     insertMessageWithId(message, generateSnowflake());
 }
 
-void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId) {
+void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId, bool inThread) {
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         bsoncxx::builder::basic::document doc{};
 
@@ -981,7 +1002,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
     if (!message.channelId().isEmpty()) noteNewest(message.channelId(), static_cast<int64_t>(msgId));
 
     // One more in its thread, if the channel is one.
-    if (!message.isNotice() && !message.channelId().isEmpty())
+    if (inThread && !message.isNotice() && !message.channelId().isEmpty())
         adjustThreadCounts({ { message.channelId().toStdString(), 1 } });
 
     // A channel message people wrote is searched, a card by its words; a notice or a conversation's is not.
@@ -990,8 +1011,8 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
                                   message.timestamp().toMSecsSinceEpoch(), false, message.content(),
                                   model::cards::isCardKind(message.kind()) || message.kind() == model::posts::kPost
                                       || message.kind() == model::forum::kForum
-                                      || message.kind() == model::media::kMedia };
-        entry.mayPingAny = message.mentionEveryone();
+                                      || message.kind() == model::media::kMedia,
+                                  message.mentionEveryone(), {} };
         for (quint64 role : message.mentionRoles()) entry.mentionRoles.push_back(role);
         search_->add(entry);
     }
@@ -1062,7 +1083,7 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
     });
 }
 
-bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete) {
+bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUserId, bool hardDelete, bool inThread) {
     int64_t msgId = 0;
     if (!parseId(messageId, msgId)) return false;
 
@@ -1114,7 +1135,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         // A reflex's post takes what its buttons would run with it.
         if (reflexPost) removeReflexRow(ReflexRows::Posts, static_cast<uint64_t>(msgId));
         search_->remove(static_cast<uint64_t>(msgId));
-        if (counted && !channel.empty()) adjustThreadCounts({ { channel, -1 } });
+        if (inThread && counted && !channel.empty()) adjustThreadCounts({ { channel, -1 } });
         // A withdrawn message stays, and so does the channel's newest.
         if (hardDelete && !channel.empty()) forgetNewest(QString::fromStdString(channel));
     }
@@ -1157,6 +1178,11 @@ SYNAPSYS_MONGO_OPTIONS_END
             purge.channels.insert(getStr(doc, "channelId"));
             if (getStr(doc, "kind") != QLatin1String("pin")) leaving[getStr(doc, "channelId").toStdString()] -= 1;
         }
+
+        // A reflex's reply to a command of theirs says whom it answered and with what: with their messages gone, no more.
+        if (removeMessages)
+            coll.update_many(make_document(kvp("invocation.user", asB64(userId))).view(),
+                             make_document(kvp("$unset", make_document(kvp("invocation", "")))).view());
 
         if (removeMessages && (hardDelete || removeMetadata)) {
             coll.delete_many(byAuthor.view());
@@ -3244,8 +3270,10 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
         db[collName()].update_many(pinned.first.view(), pinned.second.view());
 
         // Who used the command a reflex answered.
-        const auto invoked = renamed("invocation.user");
-        db[collName()].update_many(invoked.first.view(), invoked.second.view());
+        // The words they typed into it go too: option values can name anyone.
+        db[collName()].update_many(make_document(kvp("invocation.user", asB64(userId))).view(),
+                                   make_document(kvp("$set", make_document(kvp("invocation.user", asB64(anonymousId)),
+                                                                           kvp("invocation.args", std::string())))).view());
 
         const auto started = renamed("createdBy");
         db["threads"].update_many(started.first.view(), started.second.view());
@@ -4204,6 +4232,17 @@ void MessageDatabase::addReflexWait(const ReflexWait& w) {
 void MessageDatabase::removeReflexWait(uint64_t id) {
     withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
         coll.delete_one(idFilter(id).view());
+    });
+}
+
+std::vector<MessageDatabase::ReflexWait> MessageDatabase::removeReflexWaitsOf(uint64_t userId) {
+    return withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
+        std::vector<ReflexWait> gone;
+        const auto theirs = make_document(kvp("user", asB64(userId)));
+        for (const auto& v : coll.find(theirs.view()))
+            gone.push_back({ getU64(v, "_id"), getU64(v, "reflex"), getU64(v, "user"), getU64(v, "role"), getI64(v, "due") });
+        coll.delete_many(theirs.view());
+        return gone;
     });
 }
 

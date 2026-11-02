@@ -167,6 +167,13 @@ namespace synapsys::controller {
         stopping_ = true;
         pool_.clear();
         pool_.waitForDone();
+        wipeKeys();
+    }
+
+    void ReflexEngine::wipeKeys() {
+        std::unique_lock lock(keysMutex_);
+        tagKey_.clear();
+        defKey_.clear();
     }
 
     void ReflexEngine::load() {
@@ -324,13 +331,15 @@ namespace synapsys::controller {
 
         // Only if one listens here; its words are read and matched on an engine thread. Messages queue only
         // below what is kept for people using reflexes: a busy chat never keeps a command or a press out.
+        // A thread listens as the channel it belongs to: a reflex scoped there must not be bypassed by posting in a thread.
+        const uint64_t scope = ctx_.messageController.permissionsFrom(channelId);
         bool here = false;
         for (auto it = index->channels.constBegin(); it != index->channels.constEnd() && !here; ++it)
-            here = it->isEmpty() || it->contains(channelId);
+            here = it->isEmpty() || it->contains(scope);
         if (!here || queued_.load() >= kMaxQueued - kKeptForUses) return;
 
         ++queued_;
-        startGuarded(pool_, "message", [this, index, authorId, channelId, messageId, sealedContent] {
+        startGuarded(pool_, "message", [this, index, authorId, channelId, scope, messageId, sealedContent] {
             --queued_;
             if (stopping_) return;
             const User author = memberOf(authorId);
@@ -363,7 +372,7 @@ namespace synapsys::controller {
 
             for (uint64_t id : found) {
                 const QVector<quint64> where = index->channels.value(id);
-                if (!where.isEmpty() && !where.contains(channelId)) continue;
+                if (!where.isEmpty() && !where.contains(scope)) continue;
                 if (!saverSees(id, channelId) || !admit(id, authorId).error.isEmpty()) continue;
                 run(id, e);
             }
@@ -376,12 +385,14 @@ namespace synapsys::controller {
     void ReflexEngine::reactionAdded(uint64_t userId, uint64_t channelId, uint64_t messageId, const QString& key) {
         if (stopping_ || pausedAll_) return;
 
+        // A thread counts as the channel it belongs to.
+        const uint64_t scope = ctx_.messageController.permissionsFrom(channelId);
         QVector<uint64_t> listening;
         {
             std::shared_lock lock(mutex_);
             for (const Entry& e : entries_) {
                 if (e.rec.deleted || !e.rec.enabled || !e.def || e.def->trigger != rx::Trigger::Reaction) continue;
-                if (!e.def->channels.isEmpty() && !e.def->channels.contains(channelId)) continue;
+                if (!e.def->channels.isEmpty() && !e.def->channels.contains(scope)) continue;
                 if (!e.def->emoji.isEmpty() && !e.def->emoji.contains(key)) continue;
                 listening.append(e.rec.id);
             }
@@ -536,6 +547,12 @@ namespace synapsys::controller {
             }
 
             if (!used && static_cast<int>(runs.size()) >= rx::kRunsPerMinute) {
+                // Protection is needed most in a raid, so it never pauses itself: what is over the limit is dropped.
+                if (trigger == rx::Trigger::Flood || trigger == rx::Trigger::Mentions || trigger == rx::Trigger::NewLinks) {
+                    result.error = QStringLiteral("BUSY");
+                    result.retryAfterSeconds = static_cast<int>((60 * 1000 - (now - runs.front()) + 999) / 1000);
+                    return result;
+                }
                 tooOften = true;
             } else {
                 runs.push_back(now);
@@ -656,11 +673,13 @@ namespace synapsys::controller {
         const quint64 perms = channelPermissions(ctx_, userId, QString::number(channelId));
         if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) return {};
 
+        // In a thread, as in the channel it belongs to.
+        const uint64_t scope = ctx_.messageController.permissionsFrom(channelId);
         QJsonArray out;
         std::shared_lock lock(mutex_);
         for (const Entry& e : entries_) {
             if (e.rec.deleted || !e.rec.enabled || !e.def || e.def->trigger != rx::Trigger::Command) continue;
-            if (!e.def->channels.isEmpty() && !e.def->channels.contains(channelId)) continue;
+            if (!e.def->channels.isEmpty() && !e.def->channels.contains(scope)) continue;
             if (!mayUse(*e.def, userId)) continue;
 
             QJsonArray options;
@@ -709,7 +728,7 @@ namespace synapsys::controller {
             }
         }
         if (id == 0 || !mayUse(*def, userId)) return refuse("NOT_FOUND");
-        if (!def->channels.isEmpty() && !def->channels.contains(channelId)) return refuse("NOT_FOUND");
+        if (!def->channels.isEmpty() && !def->channels.contains(ctx_.messageController.permissionsFrom(channelId))) return refuse("NOT_FOUND");
 
         const QString channel = QString::number(channelId);
         if (!ctx_.messageController.channelExists(channelId) || !takesChat(ctx_.messageController.channelType(channelId)))
@@ -945,7 +964,7 @@ namespace synapsys::controller {
         // Taken back on an engine thread: the Scheduler's own thread only hands it on, so many falling due at once
         // never hold up a time-out or a lock that ends. Keyed by member and role, as the record is: giving it
         // again replaces the job of the first time, so the time starts over and the old job never takes it back.
-        const QString key = QStringLiteral("reflex-wait:%1:%2").arg(wait.userId).arg(wait.roleId);
+        const QString key = reflexWaitKey(wait.userId, wait.roleId);
         ctx_.services.scheduler.at(wait.dueMs, key, [this, wait] {
             if (stopping_) return;
             startGuarded(pool_, "role back", [this, wait] {
@@ -1550,6 +1569,7 @@ namespace synapsys::controller {
         const qint64 now = nowMs();
         const QJsonObject kept = rx::toJson(*def);
         bool created = false;
+        std::optional<Entry> previous;
         MessageDatabase::ReflexRecord rec;
         {
             std::unique_lock lock(mutex_);
@@ -1570,6 +1590,7 @@ namespace synapsys::controller {
             if (it == entries_.end() || it->rec.deleted) return letGo(QStringLiteral("NOT_FOUND"));
 
             Entry& e = it.value();
+            if (!created) previous = e;
             e.def = def;
             e.personaName = def->persona;
             if (picture) {
@@ -1591,7 +1612,22 @@ namespace synapsys::controller {
             e.recentRuns.clear();
             rec = e.rec;
         }
-        persist(id, true);
+
+        // A save the database refused is undone in memory: what failed to save must not be live, nor hold its id.
+        try {
+            persist(id, true);
+        } catch (const std::exception&) {
+            {
+                std::unique_lock lock(mutex_);
+                if (previous) entries_[id] = std::move(*previous);
+                else entries_.remove(id);
+            }
+            try {
+                holdMedia(target);
+            } catch (const std::exception&) {
+            }
+            return refuse(QStringLiteral("SERVER_ERROR"));
+        }
 
         // A version of each save, saying what changed; a restore says from which.
         const auto last = ctx_.messageController.reflexStore().reflexRows(Rows::Versions, id, 1);
@@ -1607,6 +1643,9 @@ namespace synapsys::controller {
         recordAudit(ctx_, actorId, restoredFrom > 0 ? audit::ReflexRestore : created ? audit::ReflexCreate : audit::ReflexUpdate,
                     AuditTarget::None, 0, QJsonObject{ {"reflex", reflexDetail(id, def->name)}, {"enabled", enabled} });
         armSchedule(id);
+
+        // A reminder before events starts at once for those already within its lead: the calendars are looked at again.
+        eventsChanged();
         rebuildMessageIndex();
         broadcastChanged();
         result.id = id;
@@ -1618,10 +1657,13 @@ namespace synapsys::controller {
         std::lock_guard managing(manageMutex_);
         QString name;
         QVector<uint64_t> stopped;
+        QHash<uint64_t, Waiting> dropped;
+        std::optional<Entry> previous;
         {
             std::unique_lock lock(mutex_);
             const auto it = entries_.find(id);
             if (it == entries_.end() || it->rec.deleted) return QStringLiteral("NOT_FOUND");
+            previous = it.value();
 
             // Its name and picture stay, for the posts it made; what it did, and the runs it had waiting, do not.
             name = it->def ? it->def->name : QString();
@@ -1632,13 +1674,23 @@ namespace synapsys::controller {
             for (auto w = waiting_.begin(); w != waiting_.end();) {
                 if (w->reflex == id) {
                     stopped.append(w.key());
+                    dropped.insert(w.key(), w.value());
                     w = waiting_.erase(w);
                 } else {
                     ++w;
                 }
             }
         }
-        persist(id, true);
+
+        // Not deleted in the database: it stays as it was, with the runs it had waiting (their timers are still set).
+        try {
+            persist(id, true);
+        } catch (const std::exception&) {
+            std::unique_lock lock(mutex_);
+            entries_[id] = std::move(*previous);
+            for (auto w = dropped.constBegin(); w != dropped.constEnd(); ++w) waiting_.insert(w.key(), w.value());
+            return QStringLiteral("SERVER_ERROR");
+        }
 
         auto& store = ctx_.messageController.reflexStore();
         for (uint64_t runId : stopped) {
@@ -1683,11 +1735,13 @@ namespace synapsys::controller {
         QString name;
         QJsonObject kept;
         bool switched = false;
+        std::optional<Entry> previous;
         {
             std::unique_lock lock(mutex_);
             const auto it = entries_.find(id);
             if (it == entries_.end() || it->rec.deleted || !it->def || (checked && it->def != checked))
                 return SaveResult{ id, QStringLiteral("NOT_FOUND"), {} };
+            previous = it.value();
             name = it->def->name;
             kept = rx::toJson(*it->def);
             switched = it->rec.enabled != enabled;
@@ -1702,11 +1756,22 @@ namespace synapsys::controller {
                 it->recentRuns.clear();
             }
         }
-        persist(id);
+
+        // Not kept: back to how it was, so what the manager is told is what runs.
+        try {
+            persist(id);
+        } catch (const std::exception&) {
+            std::unique_lock lock(mutex_);
+            entries_[id] = std::move(*previous);
+            return SaveResult{ id, QStringLiteral("SERVER_ERROR"), {} };
+        }
         if (switched) addVersion(id, actorId, kept, enabled, QJsonArray{ enabled ? QStringLiteral("enabled") : QStringLiteral("disabled") });
         recordAudit(ctx_, actorId, enabled ? audit::ReflexEnable : audit::ReflexDisable, AuditTarget::None, 0,
                     QJsonObject{ {"reflex", reflexDetail(id, name)} });
         armSchedule(id);
+
+        // A reminder before events starts at once for those already within its lead: the calendars are looked at again.
+        eventsChanged();
         rebuildMessageIndex();
         broadcastChanged();
         return result;

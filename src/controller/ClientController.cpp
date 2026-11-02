@@ -1,4 +1,5 @@
 #include "ClientController.h"
+#include "CallService.h"
 #include "../network/SecureProtocol.h"
 
 #include "../utils/AuthUtils.h"
@@ -80,6 +81,7 @@ ClientController::ClientController(
     docs_(context),
     lists_(context),
     media_(context),
+    calls_(context),
     events_(context),
     scheduling_(context),
     templates_(context),
@@ -179,7 +181,9 @@ bool ClientController::consumeHandshake() {
         {"identityKey", QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64())},
         {"signature",   QString::fromLatin1(signature.toBase64())},
         {"serverName",  context.services.identity.serverName()},
-        {"icon",        context.services.icon.hasIcon() ? context.services.icon.iconBase64() : QString()},
+        // Filled in when the answer is sent: the icon is up to a third of a
+        // megabyte, and most connections never ask for it.
+        {"icon",        QString()},
         // Shown before anyone registers, so members know what the owner can do.
         {"apoptosis",   QJsonObject{ {"armed", synapsys::services::apoptosis::armed()} }},
     };
@@ -275,6 +279,21 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
         case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
         case MAGIC_MEDIA_LIST:              return MAGIC_MEDIA_LIST_RESPONSE;
+        case MAGIC_CALL_TICKET:             return MAGIC_CALL_TICKET_RESPONSE;
+        case MAGIC_CALL_JOINED:             return MAGIC_CALL_JOINED_RESPONSE;
+        case MAGIC_CALL_LEAVE:              return MAGIC_CALL_LEAVE_RESPONSE;
+        case MAGIC_CALL_SELF:               return MAGIC_CALL_SELF_RESPONSE;
+        case MAGIC_CALL_MODERATE:           return MAGIC_CALL_MODERATE_RESPONSE;
+        case MAGIC_CALL_LIST:               return MAGIC_CALL_LIST_RESPONSE;
+        case MAGIC_CALL_ROOMS:              return MAGIC_CALL_ROOMS_RESPONSE;
+        case MAGIC_CALL_ROOM_SAVE:          return MAGIC_CALL_ROOM_SAVE_RESPONSE;
+        case MAGIC_CALL_ROOM_DELETE:        return MAGIC_CALL_ROOM_DELETE_RESPONSE;
+        case MAGIC_CALL_MOVE:               return MAGIC_CALL_MOVE_RESPONSE;
+        case MAGIC_CALL_TALK:               return MAGIC_CALL_TALK_RESPONSE;
+        case MAGIC_CALL_VOICE_SETTINGS:     return MAGIC_CALL_VOICE_SETTINGS_RESPONSE;
+        case MAGIC_CALL_VOICE:              return MAGIC_CALL_VOICE_RESPONSE;
+        case MAGIC_CALL_STREAM:             return MAGIC_CALL_STREAM_RESPONSE;
+        case MAGIC_CALL_DM_TICKET:          return MAGIC_CALL_DM_TICKET_RESPONSE;
         case MAGIC_EVENT_LIST:              return MAGIC_EVENT_LIST_RESPONSE;
         case MAGIC_EVENT_GET:               return MAGIC_EVENT_GET_RESPONSE;
         case MAGIC_EVENT_CREATE:            return MAGIC_EVENT_CREATE_RESPONSE;
@@ -308,6 +327,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_VERSION:               return MAGIC_REFLEX_VERSION_RESPONSE;
         case MAGIC_REFLEX_RESTORE:               return MAGIC_REFLEX_RESTORE_RESPONSE;
         case MAGIC_REFLEX_VALUES:                return MAGIC_REFLEX_VALUES_RESPONSE;
+        case MAGIC_REFLEX_EVENTS:                return MAGIC_REFLEX_EVENTS_RESPONSE;
         case MAGIC_REFLEX_VALUE_ENTRIES:         return MAGIC_REFLEX_VALUE_ENTRIES_RESPONSE;
         case MAGIC_REFLEX_VALUE_SAVE:            return MAGIC_REFLEX_VALUE_SAVE_RESPONSE;
         case MAGIC_REFLEX_VALUE_DELETE:          return MAGIC_REFLEX_VALUE_DELETE_RESPONSE;
@@ -486,6 +506,27 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_MEDIA_LIST:
             return 4 * KiB;
 
+        // A channel, an account, an action and two flags at most.
+        case MAGIC_CALL_TICKET:
+        case MAGIC_CALL_JOINED:
+        case MAGIC_CALL_LEAVE:
+        case MAGIC_CALL_SELF:
+        case MAGIC_CALL_MODERATE:
+        case MAGIC_CALL_LIST:
+        case MAGIC_CALL_ROOMS:
+        case MAGIC_CALL_ROOM_DELETE:
+        case MAGIC_CALL_MOVE:
+        case MAGIC_CALL_VOICE_SETTINGS:
+        case MAGIC_CALL_VOICE:
+        case MAGIC_CALL_STREAM:
+        case MAGIC_CALL_DM_TICKET:
+            return 1 * KiB;
+
+        // A room's name and roles; whisper targets, five of each kind.
+        case MAGIC_CALL_ROOM_SAVE:
+        case MAGIC_CALL_TALK:
+            return 4 * KiB;
+
         // A calendar and a stretch of time; an event and an occurrence; a page.
         case MAGIC_EVENT_LIST:
         case MAGIC_EVENT_GET:
@@ -547,6 +588,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_REFLEX_VERSION:
         case MAGIC_REFLEX_RESTORE:
         case MAGIC_REFLEX_VALUES:
+        case MAGIC_REFLEX_EVENTS:
         case MAGIC_REFLEX_VALUE_ENTRIES:
         case MAGIC_REFLEX_VALUE_SAVE:
         case MAGIC_REFLEX_VALUE_DELETE:
@@ -787,13 +829,13 @@ void ClientController::answerServerInfo() {
     // answers with the rest, so a few bytes cannot be turned into megabytes.
     if (!serverInfoSent_) {
         serverInfoSent_ = true;
-        secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);
+        QJsonObject full = serverInfo_;
+        full["icon"] = context.services.icon.iconBase64();
+        secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, full);
         return;
     }
 
-    QJsonObject small = serverInfo_;
-    small["icon"] = QString();
-    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, small);
+    secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);
 }
 
 bool ClientController::aheadOfPeer() {
@@ -921,6 +963,21 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_MEDIA_LIST:             media_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_TICKET:            calls_.handleTicket(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_CALL_JOINED:            calls_.handleJoined(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_CALL_LEAVE:             calls_.handleLeave(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_CALL_SELF:              calls_.handleSelf(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_MODERATE:          calls_.handleModerate(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_CALL_LIST:              calls_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_ROOMS:             calls_.handleRooms(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_CALL_ROOM_SAVE:         calls_.handleRoomSave(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_CALL_ROOM_DELETE:       calls_.handleRoomDelete(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_CALL_MOVE:              calls_.handleMove(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_TALK:              calls_.handleTalk(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_VOICE_SETTINGS:    calls_.handleVoiceSettings(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_CALL_VOICE:             calls_.handleVoice(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_CALL_STREAM:            calls_.handleStream(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_CALL_DM_TICKET:         calls_.handleDmTicket(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;
@@ -954,6 +1011,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REFLEX_VERSION:              reflexes_.handleVersion(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_REFLEX_RESTORE:              reflexes_.handleRestore(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_REFLEX_VALUES:               reflexes_.handleValues(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_REFLEX_EVENTS:               reflexes_.handleEvents(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_REFLEX_VALUE_ENTRIES:        reflexes_.handleValueEntries(messageStr, socket, client, secureLayer.get());    break;
         case MAGIC_REFLEX_VALUE_SAVE:           reflexes_.handleValueSave(messageStr, socket, client, secureLayer.get());       break;
         case MAGIC_REFLEX_VALUE_DELETE:         reflexes_.handleValueDelete(messageStr, socket, client, secureLayer.get());     break;
@@ -1188,6 +1246,10 @@ void ClientController::finish() {
         ServerContext& ctx = context;
         QThreadPool::globalInstance()->start([&ctx, unlocked] { ctx.messageController.announceDocUnlocks(unlocked); });
     }
+
+    // Their call ends with the connection they joined it from, on a worker: it talks to LiveKit.
+    if (context.calls && client.user.userId() > 0)
+        context.calls->connectionClosed(static_cast<uint64_t>(client.user.userId()), socket);
 
     // Everyone else learns of it from the roster, built on its own thread:
     // this only asks for one, which finish(), on the reactor's thread, may do.

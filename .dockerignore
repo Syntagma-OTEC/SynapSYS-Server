@@ -1,0 +1,20 @@
+# What the images in packaging/ are built from: the source, without builds,
+# local settings or release output.
+.git
+.gitea
+.idea
+build
+b
+b2
+cmake-build-*
+graphify-out
+dist
+.env
+.env.*
+*.patch
+*.rej
+*.orig
+# Only the scripts the images run, so editing the rest rebuilds nothing.
+packaging/docker
+!packaging/docker/entrypoint.sh
+!packaging/docker/mongo-drivers.sh

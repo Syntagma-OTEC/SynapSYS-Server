@@ -61,6 +61,11 @@ void Scheduler::cancel(const QString& key) {
     jobs_.remove(key);
 }
 
+bool Scheduler::has(const QString& key) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return jobs_.contains(key);
+}
+
 int Scheduler::pending() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return static_cast<int>(jobs_.size());

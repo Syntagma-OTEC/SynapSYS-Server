@@ -32,6 +32,7 @@ private slots:
     void aBudgetRefillsStepByStepWithoutLockout();
     void aBudgetBackToFullIsForgotten();
     void aBudgetSpendsAnAmountOrNothing();
+    void keysAreClearedByAPart();
 };
 
 void TestRateLimiter::unseenKeyIsAllowed() {
@@ -257,6 +258,19 @@ void TestRateLimiter::aBudgetSpendsAnAmountOrNothing() {
     // Not for a failure counter.
     RateLimiter counter(3, 60, 60);
     QVERIFY(!counter.trySpend(QStringLiteral("x"), 1));
+}
+
+void TestRateLimiter::keysAreClearedByAPart() {
+    RateLimiter limiter(1, 300, 60);
+    for (const char* key : { "10.0.0.1|alice", "10.0.0.2|alice", "10.0.0.1|bob" })
+        limiter.recordFailure(QString::fromLatin1(key));
+    QVERIFY(!limiter.isAllowed(QStringLiteral("10.0.0.2|alice")));
+
+    // Every address's lockout of one name, and nothing else.
+    limiter.recordSuccessWhere([](const QString& k) { return k.endsWith(QStringLiteral("|alice")); });
+    QVERIFY(limiter.isAllowed(QStringLiteral("10.0.0.1|alice")));
+    QVERIFY(limiter.isAllowed(QStringLiteral("10.0.0.2|alice")));
+    QVERIFY(!limiter.isAllowed(QStringLiteral("10.0.0.1|bob")));
 }
 
 QTEST_APPLESS_MAIN(TestRateLimiter)

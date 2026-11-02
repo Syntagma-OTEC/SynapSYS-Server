@@ -278,7 +278,7 @@ namespace synapsys::controller {
             }
 
             case rx::ConditionKind::InChannel:
-                return r.event.channelId != 0 && c.channels.contains(r.event.channelId);
+                return r.event.channelId != 0 && c.channels.contains(ctx_.messageController.permissionsFrom(r.event.channelId));
 
             case rx::ConditionKind::Compare: {
                 fillSaved(c.value, r);
@@ -326,7 +326,7 @@ namespace synapsys::controller {
         // Saved again since this was set off: only what it listens to now, where it listens now.
         if (r.def.trigger != event.trigger
             || (event.channelId != 0 && !r.def.channels.isEmpty() && rx::hasPlace(r.def.trigger) && r.def.trigger != rx::Trigger::Command
-                && !r.def.channels.contains(event.channelId)))
+                && !r.def.channels.contains(ctx_.messageController.permissionsFrom(event.channelId))))
             return;
 
         QJsonObject args;
@@ -630,6 +630,7 @@ namespace synapsys::controller {
                 // Checked and changed as the roles stood at the check: a role that gained permissions in between is
                 // checked again, a few times at most, rather than handed out on the old check.
                 QString result = QStringLiteral("ROLE_CHANGED");
+                bool heldBefore = false;
                 for (int attempt = 0; attempt < 5 && result == QLatin1String("ROLE_CHANGED"); ++attempt) {
                     const uint64_t checkedAt = ctx_.roles.generation();
                     uint64_t lockedIn = 0;
@@ -650,9 +651,16 @@ namespace synapsys::controller {
                         note(giving ? "give_role" : "take_role", args);
                         return Flow::Go;
                     }
+                    // Held before this step: a timed give must not take back what was theirs already (by hand, or
+                    // longer). Held only for a while, from an earlier timed give, it is given again: the time starts over.
+                    heldBefore = giving && ctx_.roles.rolesOf(whom).contains(step.role)
+                              && !ctx_.services.scheduler.has(reflexWaitKey(whom, step.role));
                     result = giving ? ctx_.roles.assign(whom, step.role, checkedAt) : ctx_.roles.unassign(whom, step.role, checkedAt);
                 }
                 if (!result.isEmpty()) return fail(result, args);
+
+                // Nothing was given, so there is nothing to time, tell or take back.
+                if (heldBefore && step.seconds > 0) return Flow::Go;
 
                 const auto role = ctx_.roles.role(step.role);
                 recordAudit(ctx_, r.saver, giving ? audit::MemberRoleAdd : audit::MemberRoleRemove, AuditTarget::User, whom,
@@ -796,7 +804,9 @@ namespace synapsys::controller {
                     return Flow::Go;
                 }
 
+                // A longer one that stands is kept, as the lock step keeps its own: this one would only cut it short.
                 const qint64 until = nowMs() + static_cast<qint64>(step.seconds) * 1000;
+                if (ctx_.roles.timedOutUntil(whom) > until) return Flow::Go;
                 if (const QString result = ctx_.roles.setTimeout(whom, until, r.saver); !result.isEmpty()) return fail(result, args);
                 scheduleTimeoutEnd(ctx_, whom, until);
                 recordAudit(ctx_, r.saver, audit::MemberTimeout, AuditTarget::User, whom,

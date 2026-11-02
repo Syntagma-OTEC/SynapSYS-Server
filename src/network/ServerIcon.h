@@ -40,6 +40,9 @@ namespace synapsys::network {
                            << "bytes; the most sent is" << kMaxIconBytes << "- no icon will be shown";
                 rawBytes_.clear();
             }
+
+            // Encoded once, here: every connection's answer is made from this one copy.
+            base64_ = QString::fromLatin1(rawBytes_.toBase64());
         }
 
         /** @brief Largest icon file sent to clients. */
@@ -53,9 +56,10 @@ namespace synapsys::network {
 
         /**
          * @brief The icon as it goes on the wire.
-         * @return Base64 of the image, empty if there is no icon.
+         * @return Base64 of the image, empty if there is no icon. A shared
+         *         copy of the one made at startup: cheap to take, not to change.
          */
-        QString iconBase64() const { return QString::fromLatin1(rawBytes_.toBase64()); }
+        QString iconBase64() const { return base64_; }
 
         /**
          * @brief Hash of the icon, bound into the handshake signature.
@@ -76,5 +80,8 @@ namespace synapsys::network {
     private:
         /** @brief The image as read from disk, empty if there is none. */
         QByteArray rawBytes_;
+
+        /** @brief The image as it goes on the wire, encoded once. */
+        QString base64_;
     };
 }

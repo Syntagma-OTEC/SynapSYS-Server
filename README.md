@@ -13,7 +13,8 @@ cannot read any direct message.** Both statements matter; see
 
 | Component | Purpose |
 |---|---|
-| Qt 6 (Core, Gui, Network, Sql) | Framework |
+| Qt 6 (Core, Network, Sql) | Framework |
+| libpng | Reading and rewriting uploaded pictures |
 | libsodium | Cryptography |
 | MariaDB / MySQL | Accounts, roles and permissions, keys, DM mailboxes |
 | MongoDB | Messages, channels, categories, attachments |
@@ -24,9 +25,21 @@ cannot read any direct message.** Both statements matter; see
 That last one is a **runtime** dependency and is deliberately not bundled — see
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for why.
 
+## Docker
+
+The quickest start: [packaging/docker](packaging/docker/README.md) runs the
+server with its databases, LiveKit and LiveKit's TLS front through Docker
+Compose, from a release's image or from this source. One script writes every setting, password and certificate; you
+choose the passphrase at the first start.
+
 ## Building
 
-See [BUILD.md](BUILD.md).
+See [BUILD.md](BUILD.md). `packaging/release.sh` builds what a release
+carries, with only Docker: two Linux `.tar.gz` archives, one for glibc
+systems (Debian 13 and newer, Fedora, Arch and the like) and one for musl
+systems (Alpine, Chimera), which carries its own Qt and libraries; and the
+Docker image, which is the musl one on Alpine. On every push to master,
+`.gitea/workflows/nightly.yml` puts them on the "nightly" pre-release.
 
 ```bash
 cmake --preset linux-release && cmake --build --preset linux-release
@@ -40,28 +53,29 @@ cmake --preset linux-release && cmake --build --preset linux-release
 
 ## First run
 
-1. **Generate the server's keys.** `idKeygen` ships next to the binary:
-   ```bash
-   ./idKeygen
-   ```
-   It prints `SERVER_IDENTITY_SEED_B64` for `.env`, which is secret: it
-   proves your server's identity to clients. Losing it means every client
-   sees an identity-changed warning and has to re-trust you.
+**From a release tarball**, unpack it anywhere and run the server from that
+folder. What it needs from the system besides MariaDB and MongoDB:
 
-2. **Configure `.env`** — copy `env.example` and fill it in, and make it
+| Archive | Needs |
+|---|---|
+| `…-linux-x86_64` (glibc) | Qt 6.8 or newer (Core, Network, Sql) and its MySQL driver plugin, libpng, ncursesw, time zone data (`tzdata`) |
+| `…-linux-musl-x86_64` | musl and time zone data (`tzdata`); Qt and every other library are in it (`BUNDLED.txt`) |
+
+1. **Configure `.env`** — copy `env.example` and fill it in, and make it
    readable by the server's user only (`chmod 600 .env`). The server refuses
    to start from a `.env` that other users can read; where access is
    controlled some other way, such as a container's secret mount, set
    `SYNAPSYS_ALLOW_SHARED_ENV=1` in the environment to start anyway.
 
-3. **Start the server.** On its first start it asks you to choose a server
+2. **Start the server.** On its first start it asks you to choose a server
    passphrase (twice, at least 12 characters), makes a random data key and
-   keeps it in `server.key`, wrapped under that passphrase. From then on it
+   keeps it in `server.key`, wrapped under that passphrase, and makes the
+   server's identity key, which clients pin, sealed under it in `server.identity`. From then on it
    asks for the passphrase at every start, before anything else happens. The
    schema is created and migrated automatically. The startup log prints your
    identity fingerprint — publish it so users can verify it on first connect.
 
-4. **Log in as the owner.** On a first start with no accounts, the server
+3. **Log in as the owner.** On a first start with no accounts, the server
    creates the account `admin`, gives it the Owner role and prints a one-time
    password to the console — to the screen only, never to `LOG_FILE`. Run
    without a terminal (as a service), it writes the password to
@@ -71,12 +85,14 @@ cmake --preset linux-release && cmake --build --preset linux-release
    password. Generate backup codes right after, from Settings → Profile &
    Settings → Security. The username can be changed like any other.
 
-5. **Create invites.** Registration is invite-only. In the console:
+4. **Create invites.** Registration is invite-only. In the console:
    ```
    /invite [hours]
    ```
    or from the client, Administration → Create Invite, for anyone whose roles
-   include Create Invites.
+   include Create Invites. Each member has at most 50 unused codes at a time
+   (200 on the server in all), and may withdraw their own codes, or those of
+   someone they outrank; the owner and Administrators may withdraw any.
 
 ## Configuration
 
@@ -114,8 +130,8 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `MAX_ATTACHMENT_STORAGE_MB` | `2048` | Most attachment bytes one account may have stored at once, sent files and parked DM files together. Past it, uploads are refused with `STORAGE_QUOTA` until something of theirs is deleted. |
 | `MAX_EMOJI` / `MAX_ANIMATED_EMOJI` / `MAX_STICKERS` | `50` / `50` / `30` | How many still emoji, animated emoji and stickers the server may keep, `0` to `500` each. Defaults only, like the pin limit: changed in the app under Server Settings → Limits. Emoji are up to 128 × 128 and 256 KB, stickers up to 320 × 320 and 512 KB. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
-| `SERVER_IDENTITY_SEED_B64` | — | **Required.** From `idKeygen`. Secret. |
 | `SERVER_KEY_FILE` | `server.key` | The data key, wrapped under the server passphrase. Made on the first start; needed, with the passphrase, to read the database or any backup of it. |
+| `SERVER_IDENTITY_FILE` | `server.identity` beside `SERVER_KEY_FILE` | The server's identity key, which clients pin, sealed under the data key. Made on the first start; a `SERVER_IDENTITY_SEED_B64` from an older `.env` is moved into it then and its line taken out of the `.env`. Back it up with the key file: without it, every device sees an identity-changed warning. |
 | `SYNAPSYS_APOPTOSIS` | `off` | `on` arms the Apoptosis Codes. Read once at start: changing it takes a restart. Clients are told before anyone registers. |
 | `SECOND_APOPTOSIS_FILE` | `second-apoptosis` beside `SERVER_KEY_FILE` | The Argon2id hash of the console's Second Apoptosis code, set with `/second-apoptosis`. Mode 600, like the key file. |
 | `SECOND_APOPTOSIS_DROP` | `off` | `on` makes Second Apoptosis also drop both databases (every MySQL table, the MongoDB database as a whole) once the key is destroyed, instead of leaving them sealed. Removes the readable leftovers (ids, times, names) along with the sealed data, at the cost of never being able to read them again, even with `server.key` restored from a backup. An invalid value refuses to start, like `SYNAPSYS_APOPTOSIS`. See SECURITY.md. |
@@ -127,9 +143,198 @@ cmake --preset linux-release && cmake --build --preset linux-release
 | `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
 | `KLIPY_LOCALE` | empty | Regional results, e.g. `de_DE`; empty for KLIPY's default |
 | `KLIPY_API_BASE` | `https://api.klipy.com/api/v1` | Where the KLIPY API is. Only for a stand-in during testing; anything not `https://` is refused unless it is on the loopback |
+| `LIVEKIT_URL` | empty | Where clients reach LiveKit for calls, `wss://` with a host and port (e.g. `wss://203.0.113.7:7443`); `ws://` only on this machine or the local network. Empty turns voice and streaming off |
+| `LIVEKIT_TLS_PIN` | empty | SHA-256 fingerprints of the certificate at `LIVEKIT_URL`, as `openssl x509 -noout -fingerprint -sha256 -in cert.pem` prints them, commas between them (up to 4, e.g. the next one before a change). Clients, and this server's own calls to that address, then accept that certificate and no other, so a self-signed one works. Needs `wss://` |
+| `LIVEKIT_API_URL` | `LIVEKIT_URL` over `http`/`https` | Where this server reaches LiveKit's server API. Plain `http://` only on this machine or the local network, e.g. `http://127.0.0.1:7880` when LiveKit runs here |
+| `LIVEKIT_API_KEY` | empty | The key from LiveKit's `keys:` setting |
+| `LIVEKIT_API_SECRET` | empty | Its secret, at least 32 characters; never shared with clients |
 | `LOG_FILE` | empty | Also log to this file; empty keeps logging to the console only |
 | `LOG_MAX_MB` | `16` | Size at which the log file is rotated |
 | `LOG_KEEP` | `5` | Rotated files kept, as `<LOG_FILE>.1` onwards |
+
+## Voice and streaming calls
+
+Calls run through [LiveKit](https://livekit.io), a media server beside this
+one; this server only decides who may join and send. The steps below set up
+LiveKit with Docker on the same machine, behind a small TLS front (Caddy) with
+a self-signed certificate that this server pins, so no host name or
+certificate authority is needed. Run them as a user who may use Docker.
+
+**Any free ports will do.** The ports below (7880 to 7882, 3478, 7443) are only
+examples. Pick whichever suit the machine; just use the same numbers
+everywhere: `port`, `rtc.tcp_port`, `rtc.udp_port` and `turn.udp_port` in
+`livekit.yaml`, the `:<port>` and `reverse_proxy` lines of the Caddyfile, the
+ports in `LIVEKIT_URL` and `LIVEKIT_API_URL`, and the firewall and router.
+
+**1. LiveKit.** Make a key pair and a config:
+
+```bash
+mkdir -p ~/livekit && cd ~/livekit
+docker run --rm livekit/livekit-server:v1.13.10 generate-keys
+```
+
+Write `~/livekit/livekit.yaml`, with the generated key and secret:
+
+```yaml
+port: 7880                # signalling, reached only through the TLS front
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: 7881          # media over TCP
+  udp_port: 7882          # media over UDP
+  use_external_ip: true   # behind a router: false, and node_ip: <public IP>
+turn:
+  enabled: true
+  udp_port: 3478
+keys:
+  <API key>: <API secret>
+room:
+  empty_timeout: 300
+  max_participants: 100
+logging:
+  level: info
+```
+
+```bash
+docker run -d --name livekit --restart unless-stopped --network host \
+  -v ~/livekit/livekit.yaml:/etc/livekit.yaml:ro livekit/livekit-server:v1.13.10 --config /etc/livekit.yaml
+```
+
+**2. The TLS front.** A certificate, a Caddyfile, and Caddy:
+
+```bash
+mkdir -p ~/livekit-tls/certs && cd ~/livekit-tls
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout certs/key.pem -out certs/cert.pem -days 825 -subj "/CN=livekit"
+cat > Caddyfile <<'EOF'
+{
+	auto_https off
+}
+
+:7443 {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy 127.0.0.1:7880
+}
+EOF
+docker run -d --name livekit-tls --restart unless-stopped --network host \
+  -v ~/livekit-tls/Caddyfile:/etc/caddy/Caddyfile:ro -v ~/livekit-tls/certs:/certs:ro caddy:2
+openssl x509 -in certs/cert.pem -noout -fingerprint -sha256
+```
+
+**3. This server's `.env`**, with the fingerprint the last command printed:
+
+```
+LIVEKIT_URL=wss://<public IP or host name>:7443
+LIVEKIT_API_URL=http://127.0.0.1:7880
+LIVEKIT_API_KEY=<API key>
+LIVEKIT_API_SECRET=<API secret>
+LIVEKIT_TLS_PIN=<AB:CD:… fingerprint>
+```
+
+Restart the server; its startup line says `Calls are on (LiveKit at wss://…)`,
+or why they are off.
+When LiveKit stops answering, this server stops waiting on it: after two
+requests in a row go unanswered, calls are refused at once for five seconds,
+then tried again.
+
+**4. Ports.** Open, and forward on a router: TCP 7443 (signalling over TLS),
+TCP 7881 and UDP 7882 (media), UDP 3478 (TURN). Port 7880 stays closed: only
+Caddy and this server reach it, on 127.0.0.1. With ufw:
+
+```bash
+sudo ufw allow 7443/tcp && sudo ufw allow 7881/tcp && sudo ufw allow 7882/udp && sudo ufw allow 3478/udp
+```
+
+**A new certificate** (the one above lasts 825 days): add its fingerprint
+first (`LIVEKIT_TLS_PIN=<old>,<new>`) and restart this server, then replace
+`cert.pem` and `key.pem` and restart Caddy (`docker restart livekit-tls`),
+then drop the old fingerprint. **With a host name** for LiveKit and ports
+80 and 443 free, Caddy can get a trusted certificate instead: use
+`livekit.example.org { reverse_proxy 127.0.0.1:7880 }` as the whole
+Caddyfile, `LIVEKIT_URL=wss://livekit.example.org` and no `LIVEKIT_TLS_PIN`.
+
+### Networks that let only port 443 through
+
+Some networks (offices, schools, hotels, some mobile carriers) block
+everything but web traffic, so calls cannot reach the ports above. LiveKit can
+then carry the media as TURN over TLS on port 443, which looks like any other
+secure web connection. Its clients are told about it when they join; nothing
+changes in SynapSYS.
+
+This needs **two host names** pointing at the machine (say
+`livekit.example.org` and `turn.example.org`), **ports 80 and 443 free**, and
+**certificates from a certificate authority**: the call engine checks the TURN
+certificate against its own list of authorities, so a pinned self-signed one
+does not work there. Caddy gets both certificates by itself. LiveKit always
+names port 443 for TURN over TLS, so signalling and TURN share it, told apart
+by host name; that takes Caddy's layer4 module, which LiveKit's own build of
+Caddy has.
+
+**1.** In `livekit.yaml`, give TURN the host name and a plain local port that
+Caddy hands the TLS connections to:
+
+```yaml
+turn:
+  enabled: true
+  udp_port: 3478
+  domain: turn.example.org
+  tls_port: 5349          # plain TCP from Caddy; keep it closed
+  external_tls: true      # Caddy does the TLS
+```
+
+Restart LiveKit (`docker restart livekit`).
+
+**2.** Replace the TLS front with `~/livekit-tls/caddy.yaml`:
+
+```yaml
+storage:
+  module: file_system
+  root: /data
+apps:
+  tls:
+    certificates:
+      automate:
+        - livekit.example.org
+        - turn.example.org
+  layer4:
+    servers:
+      main:
+        listen: [":443"]
+        routes:
+          - match:
+              - tls:
+                  sni: ["turn.example.org"]
+            handle:
+              - handler: tls
+              - handler: proxy
+                upstreams:
+                  - dial: ["127.0.0.1:5349"]
+          - match:
+              - tls:
+                  sni: ["livekit.example.org"]
+            handle:
+              - handler: tls
+                connection_policies:
+                  - alpn: ["http/1.1"]
+              - handler: proxy
+                upstreams:
+                  - dial: ["127.0.0.1:7880"]
+```
+
+```bash
+docker rm -f livekit-tls
+mkdir -p ~/livekit-tls/data
+docker run -d --name livekit-tls --restart unless-stopped --network host \
+  -v ~/livekit-tls/caddy.yaml:/etc/caddy.yaml:ro -v ~/livekit-tls/data:/data \
+  livekit/caddyl4:v2.11.3 run --config /etc/caddy.yaml --adapter yaml
+```
+
+**3.** In this server's `.env`: `LIVEKIT_URL=wss://livekit.example.org` and no
+`LIVEKIT_TLS_PIN`; restart the server.
+
+**4. Ports:** TCP 443, TCP 80 (for Caddy to get and renew the
+certificates), and TCP 7881, UDP 7882 and UDP 3478 as before; 7443 is no longer
+used, and 5349 and 7880 stay closed. Devices on open networks still use UDP;
+TURN over TLS is only the way out for the others, and slower.
 
 ## Console
 
@@ -317,7 +522,6 @@ src/
                  RateLimiter, InviteCodeService
   model/         Shared data types (also mirrored in the client repo)
   utils/         Helpers, image normalisation, dotenv
-tools/           idKeygen
 tests/           Qt Test suite, run via ctest
 ```
 
