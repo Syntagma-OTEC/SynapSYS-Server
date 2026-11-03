@@ -12,6 +12,7 @@
 #include "../services/InviteCodeService.h"
 #include "../services/RateLimiter.h"
 #include "../services/RoleService.h"
+#include "../services/RoleMenus.h"
 #include "../controller/MessageController.h"
 #include "../controller/ConsoleController.h"
 #include "../controller/PresenceController.h"
@@ -140,6 +141,7 @@ private:
     ServerState context_;
     UserDatabase userDatabase_;
     std::unique_ptr<synapsys::services::RoleService> roles_;
+    std::unique_ptr<synapsys::services::RoleMenus> roleMenus_;
     MessageController* messageController_;
     PresenceController* presenceController_;
 

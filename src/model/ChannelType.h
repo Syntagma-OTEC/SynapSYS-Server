@@ -38,6 +38,7 @@ namespace synapsys::model {
         Rules,         ///< The server's rules.
         Voice,         ///< Talking; later.
         Streaming,     ///< Screens and cameras, with voice and a chat beside them.
+        Roles,         ///< Roles members pick for themselves, in groups; no messages.
     };
 
     /** @return Every kind, in the order they are offered. */
@@ -45,7 +46,7 @@ namespace synapsys::model {
         static const QVector<ChannelType> all = {
             ChannelType::Text, ChannelType::Announcements, ChannelType::Forum, ChannelType::List,
             ChannelType::Docs, ChannelType::Media, ChannelType::Calendar, ChannelType::Scheduling,
-            ChannelType::Rules, ChannelType::Voice, ChannelType::Streaming,
+            ChannelType::Rules, ChannelType::Roles, ChannelType::Voice, ChannelType::Streaming,
         };
         return all;
     }
@@ -64,6 +65,7 @@ namespace synapsys::model {
             case ChannelType::Rules:         return QStringLiteral("rules");
             case ChannelType::Voice:         return QStringLiteral("voice");
             case ChannelType::Streaming:     return QStringLiteral("streaming");
+            case ChannelType::Roles:         return QStringLiteral("roles");
         }
         return QStringLiteral("text");
     }
@@ -88,7 +90,7 @@ namespace synapsys::model {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
             || t == ChannelType::List || t == ChannelType::Docs || t == ChannelType::Media || t == ChannelType::Calendar
             || t == ChannelType::Scheduling
-            || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
+            || t == ChannelType::Rules || t == ChannelType::Roles || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 
     /**

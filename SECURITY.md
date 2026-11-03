@@ -634,6 +634,33 @@ locked memory and wiped when the server stops. When an account is erased,
 the text it gave reflex commands goes from the replies, and its pending
 timed steps go too.
 
+## Roles channels
+
+A Roles channel is a page of groups of roles members pick for themselves. Each
+pick changes the member's own roles, so the server treats it as a role change
+and checks every one; a modified client can take no role it was not offered.
+
+- *Only everyday roles.* A role can be flagged "Members can pick this role" by
+  someone with Manage Roles who outranks it, and only while it allows
+  everyday things alone (view, send, attach, connect, speak, share), on itself
+  and in every channel overwrite that names it. Administrator never. When the
+  role is later given anything more, on itself or in an overwrite, the flag is
+  dropped in the same change, and members keep the role they already picked.
+- *No rank.* A picked role counts for nothing in the hierarchy: holding one
+  never puts a member out of a moderator's reach, however high it sits.
+- *Checked at every pick.* The role is on this page and still qualifies, the
+  member can see the channel, has agreed to the current rules and is not
+  timed out, the group's limit holds (pick one replaces the old pick; up to N
+  refuses the next one), and no active channel lock is open to the role, so a
+  pick can never get anyone past a lock.
+- *Who edits.* A page is saved by someone with Manage Channels in the channel
+  and Manage Roles, and a role new to the page must be one they could give by
+  hand. Up to 20 groups and 100 roles a page; a role in one group of a page.
+  Imported roles are never flagged.
+- *Bounded and logged.* Thirty picks a minute per member. Picks and drops are in
+  the audit log under their own filter, left out of the whole log so they do
+  not bury the rest; saving a page is logged with the channels.
+
 ## What the server keeps
 
 Encryption covers what is said, not the facts around it: to deliver a message
@@ -653,6 +680,7 @@ is what the software does, not a promise about any particular server.
 | Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
+| A Roles channel's page: its description, its groups and each group's rule, the roles in them and the line under each; and which roles members may pick | Until changed, or the channel is deleted. A deleted role goes from every page | Showing the page and checking picks. Visible to everyone who can see the channel; whether a role may be picked, to every account |
 | Server settings changed from the app, such as how many pins a channel may hold | Until changed again | Limits that outlast a restart. Every account is told the values |
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |

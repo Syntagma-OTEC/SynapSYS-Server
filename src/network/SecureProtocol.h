@@ -586,6 +586,17 @@
 #define MAGIC_CALL_ROOMS_UPDATE          0x20190004  // server -> the channel's viewers, {channelId, settings, rooms}
 #define MAGIC_CALL_ROUTE                 0x20190005  // server -> a call's member, {channelId, audience, sources, whisperers, priority}
 
+// --- Roles channels (0x1A, protocol 32) ----------------------------------------
+// A Roles channel holds no messages: a page of groups of self-assignable roles. RoleDef carries selfAssignable;
+// role manage update takes {selfAssignable} (Manage Roles, everyday permissions only: NOT_EVERYDAY).
+#define MAGIC_ROLEMENU_GET               0x001A0001  // client -> server, View Channel: {channelId}
+#define MAGIC_ROLEMENU_GET_RESPONSE      0x101A0001  // server -> client, {status, channelId, title?, description, groups: [{name, mode: one|many|upto, max?, roles: [{id, about?}]}], counts: {roleId: n}, mayPick, canEdit} or {channelId, error}
+#define MAGIC_ROLEMENU_SAVE              0x001A0002  // client -> server, Manage Channels there and Manage Roles: {channelId, title?, description, groups}
+#define MAGIC_ROLEMENU_SAVE_RESPONSE     0x101A0002  // server -> client, {status, channelId} or {channelId, error, roleId?}
+#define MAGIC_ROLEMENU_PICK              0x001A0003  // client -> server, {channelId, roleId, on}: a member picks or drops a role for themselves
+#define MAGIC_ROLEMENU_PICK_RESPONSE     0x101A0003  // server -> client, {status, channelId, roleId, on, dropped: [roleId]} or {channelId, roleId, error}
+#define MAGIC_ROLEMENU_UPDATE            0x201A0001  // server -> the channel's viewers, {channelId, counts?}: counts after a pick, none after a save (ask again)
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
 #define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
@@ -693,7 +704,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 31;
+    constexpr quint8 kProtocolVersion = 32;
 
     /**
      * @brief Largest body a frame may declare.

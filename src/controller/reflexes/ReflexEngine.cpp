@@ -321,6 +321,32 @@ namespace synapsys::controller {
         dispatch(e);
     }
 
+    void ReflexEngine::rolePicked(uint64_t userId, quint64 roleId, uint64_t channelId, bool picked) {
+        const rx::Trigger trigger = picked ? rx::Trigger::RolePicked : rx::Trigger::RoleDropped;
+        bool listening = false;
+        {
+            std::shared_lock lock(mutex_);
+            for (const Entry& e : entries_)
+                listening = listening || (!e.rec.deleted && e.rec.enabled && e.def && e.def->trigger == trigger
+                                          && (e.def->triggerRole == 0 || e.def->triggerRole == roleId)
+                                          && (e.def->channels.isEmpty() || e.def->channels.contains(channelId)));
+        }
+        if (!listening || stopping_ || pausedAll_) return;
+        const User user = memberOf(userId);
+        if (user.userId() == 0) return;
+
+        Event e;
+        e.trigger = trigger;
+        e.memberId = userId;
+        e.memberUsername = user.username();
+        e.memberDisplay = user.displayName();
+        e.roleId = roleId;
+        e.channelId = channelId;
+        if (const auto role = ctx_.roles.role(roleId))
+            e.extra.insert(QStringLiteral("role.name"), rx::Value{ rx::escapeValue(role->name), {}, {}, {}, {} });
+        dispatch(e);
+    }
+
     void ReflexEngine::messagePosted(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent) {
         if (stopping_ || pausedAll_) return;
         std::shared_ptr<const MessageIndex> index;
@@ -450,6 +476,10 @@ namespace synapsys::controller {
                 if (e.rec.deleted || !e.rec.enabled || !e.def || e.def->trigger != event.trigger) continue;
                 if ((event.trigger == rx::Trigger::RoleGiven || event.trigger == rx::Trigger::RoleTaken)
                     && e.def->triggerRole != event.roleId)
+                    continue;
+                if ((event.trigger == rx::Trigger::RolePicked || event.trigger == rx::Trigger::RoleDropped)
+                    && ((e.def->triggerRole != 0 && e.def->triggerRole != event.roleId)
+                        || (!e.def->channels.isEmpty() && !e.def->channels.contains(event.channelId))))
                     continue;
                 waiting.append(e.rec.id);
             }
@@ -1477,12 +1507,14 @@ namespace synapsys::controller {
                 return QStringLiteral("ROLE_NOT_FOUND");
             }
 
-        // A calendar for what is about to start; a chat channel for everything else.
+        // A calendar for what is about to start, a Roles channel for a pick; a chat channel for everything else.
         const auto listensIn = [&](quint64 channel) {
             if (!ctx_.messageController.channelExists(channel)) return false;
             const ChannelType type = ctx_.messageController.channelType(channel);
-            return d.trigger == rx::Trigger::EventSoon ? type == ChannelType::Calendar && ctx_.messageController.parentOf(channel) == 0
-                                                       : takesChat(type);
+            if (d.trigger == rx::Trigger::EventSoon) return type == ChannelType::Calendar && ctx_.messageController.parentOf(channel) == 0;
+            if (d.trigger == rx::Trigger::RolePicked || d.trigger == rx::Trigger::RoleDropped)
+                return type == ChannelType::Roles && ctx_.messageController.parentOf(channel) == 0;
+            return takesChat(type);
         };
         for (quint64 channel : d.channels)
             if (!listensIn(channel) || !hasPermission(channelPermissions(ctx_, saver, QString::number(channel)), ViewChannel)) {

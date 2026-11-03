@@ -139,6 +139,14 @@ namespace synapsys::controller {
         /** @brief A person gave a member a role, or took one; never a reflex. */
         void roleChanged(uint64_t userId, quint64 roleId, bool given);
 
+        /**
+         * @brief A member picked a role for themselves in a Roles channel, or dropped one.
+         *
+         * Besides roleChanged(), which every role change is: this is for
+         * reflexes that listen to the page itself.
+         */
+        void rolePicked(uint64_t userId, quint64 roleId, uint64_t channelId, bool picked);
+
         /** @brief A member wrote a message in a channel: its words are read off the handler's thread, and only if a reflex listens there. */
         void messagePosted(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
 

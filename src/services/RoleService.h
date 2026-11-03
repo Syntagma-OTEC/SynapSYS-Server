@@ -80,6 +80,24 @@ namespace synapsys::services {
          */
         QVector<quint64> rolesOf(uint64_t userId) const;
 
+        /**
+         * @brief Whether members may pick a role for themselves now.
+         *
+         * Flagged self-assignable, and still allowing only everyday things,
+         * on itself and in every overwrite. Asked at each pick: the flag is
+         * dropped when a role gains more, and this holds even if it was not.
+         *
+         * @param roleId The role.
+         */
+        bool pickable(quint64 roleId) const;
+
+        /**
+         * @brief How many accounts hold each of some roles.
+         * @param roleIds The roles.
+         * @return Each role's count; a role nobody holds, 0.
+         */
+        QHash<quint64, int> holderCounts(const QVector<quint64>& roleIds) const;
+
         /** @return The owner's user id, or 0 while there is none. */
         uint64_t ownerId() const;
 
@@ -275,7 +293,12 @@ namespace synapsys::services {
          * @param expected The role as the caller read it and checked the
          *        change against; refused when its permissions or position
          *        have moved on since. Nothing for no check.
-         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, BUILTIN, SERVER_ERROR.
+         * A role made self-assignable must allow only everyday things, on
+         * itself and in every overwrite; one that was and now allows more
+         * stops being so.
+         *
+         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, NOT_EVERYDAY,
+         *         BUILTIN, SERVER_ERROR.
          */
         QString updateRole(const model::RoleDef& def, const model::RoleDef* expected = nullptr);
 
@@ -347,10 +370,12 @@ namespace synapsys::services {
          * @param category true for a category.
          * @param overwrite The role or member and its allow and deny bits; both empty clears it.
          * @param memberExists Whether the account a member overwrite names is there; the caller looked it up.
+         * @param pickDropped Set when the role it names was self-assignable and this allows it more than everyday
+         *        things: members may pick it no more, in the same transaction.
          * @return Empty, or ROLE_NOT_FOUND, DIVIDER, USER_NOT_FOUND, TOO_MANY_OVERWRITES, SERVER_ERROR.
          */
         QString setOverwrite(uint64_t targetId, uint64_t categoryId, bool category, const model::Overwrite& overwrite,
-                             bool memberExists = false);
+                             bool memberExists = false, bool* pickDropped = nullptr);
 
         /**
          * @brief Removes what a target says about one role or member.
@@ -564,6 +589,9 @@ namespace synapsys::services {
 
         /** @brief Indexes the member overwrites again, after any change to them. Caller holds mutex_ exclusively. */
         void recountMembersLocked();
+
+        /** @brief Whether every overwrite that names a role allows it only everyday things. Caller holds a lock. */
+        bool overwritesEverydayLocked(quint64 roleId) const;
 
         /** @brief Every role sorted highest first: kept, not sorted per call. Caller holds a lock. */
         const QVector<model::RoleDef>& sortedLocked() const { return sorted_; }

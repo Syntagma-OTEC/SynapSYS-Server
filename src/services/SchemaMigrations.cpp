@@ -559,6 +559,76 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                33,
+                "roles channels",
+                {
+                    // Members may pick the role in a Roles channel. Only ever
+                    // set for a role that allows everyday things alone.
+                    R"SQL(
+                        ALTER TABLE roles
+                            ADD COLUMN IF NOT EXISTS self_assignable TINYINT(1) NOT NULL DEFAULT 0
+                    )SQL",
+                    // A Roles channel's page: what it says above its groups.
+                    // Removed with the channel; its groups and roles with it.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS role_menus (
+                            channel_id   BIGINT UNSIGNED NOT NULL,
+                            description  VARCHAR(300)    NOT NULL DEFAULT '',
+                            PRIMARY KEY (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // Its groups, in order: mode 0 pick one, 1 pick many, 2 up to max_picks.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS role_menu_groups (
+                            channel_id  BIGINT UNSIGNED NOT NULL,
+                            position    INT             NOT NULL,
+                            name        VARCHAR(64)     NOT NULL,
+                            mode        TINYINT         NOT NULL DEFAULT 1,
+                            max_picks   INT             NOT NULL DEFAULT 0,
+                            PRIMARY KEY (channel_id, position),
+                            CONSTRAINT fk_role_menu_groups_menu
+                                FOREIGN KEY (channel_id) REFERENCES role_menus(channel_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The roles in each group. A role sits in one group of a
+                    // channel at most, and goes from every page when deleted.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS role_menu_roles (
+                            channel_id  BIGINT UNSIGNED NOT NULL,
+                            role_id     BIGINT UNSIGNED NOT NULL,
+                            group_pos   INT             NOT NULL,
+                            position    INT             NOT NULL,
+                            about       VARCHAR(100)    NOT NULL DEFAULT '',
+                            PRIMARY KEY (channel_id, role_id),
+                            CONSTRAINT fk_role_menu_roles_group
+                                FOREIGN KEY (channel_id, group_pos) REFERENCES role_menu_groups(channel_id, position) ON DELETE CASCADE,
+                            CONSTRAINT fk_role_menu_roles_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
+            {
+                34,
+                "roles channel titles",
+                {
+                    // A Roles channel's heading, for a server with more than
+                    // one; empty for the app's own.
+                    R"SQL(
+                        ALTER TABLE role_menus
+                            ADD COLUMN IF NOT EXISTS title VARCHAR(64) NOT NULL DEFAULT ''
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

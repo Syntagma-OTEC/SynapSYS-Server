@@ -77,6 +77,7 @@ ClientController::ClientController(
     threads_(context),
     cards_(context),
     rules_(context),
+    roleMenus_(context),
     forum_(context),
     docs_(context),
     lists_(context),
@@ -335,6 +336,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_BUTTON:                return MAGIC_REFLEX_BUTTON_RESPONSE;
         case MAGIC_REFLEX_PICK:                  return MAGIC_REFLEX_PICK_RESPONSE;
         case MAGIC_REFLEX_CHANNEL_TAKEOVER:      return MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE;
+        case MAGIC_ROLEMENU_GET:                 return MAGIC_ROLEMENU_GET_RESPONSE;
+        case MAGIC_ROLEMENU_SAVE:                return MAGIC_ROLEMENU_SAVE_RESPONSE;
+        case MAGIC_ROLEMENU_PICK:                return MAGIC_ROLEMENU_PICK_RESPONSE;
         case MAGIC_REFLEX_FORM_ANSWER:           return MAGIC_REFLEX_FORM_ANSWER_RESPONSE;
         case MAGIC_REFLEX_FORM_CANCEL:           return MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
@@ -484,6 +488,15 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // The rules' sealed words, every rule at its longest.
         case MAGIC_RULES_SAVE:
             return 512 * KiB;
+
+        // A Roles channel's page: twenty groups, a hundred roles with a line each, escaped at their longest.
+        case MAGIC_ROLEMENU_SAVE:
+            return 128 * KiB;
+
+        // A channel id, or that and a role.
+        case MAGIC_ROLEMENU_GET:
+        case MAGIC_ROLEMENU_PICK:
+            return 4 * KiB;
 
         // Nothing, a version, or a channel id.
         case MAGIC_RULES_GET:
@@ -1021,6 +1034,9 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REFLEX_BUTTON:               reflexes_.handleButton(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_REFLEX_PICK:                 reflexes_.handlePick(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_REFLEX_CHANNEL_TAKEOVER:     reflexes_.handleTakeOver(messageStr, socket, client, secureLayer.get());        break;
+        case MAGIC_ROLEMENU_GET:                roleMenus_.handleGet(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_ROLEMENU_SAVE:               roleMenus_.handleSave(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_ROLEMENU_PICK:               roleMenus_.handlePick(messageStr, socket, client, secureLayer.get());           break;
         case MAGIC_REFLEX_FORM_ANSWER:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), true);      break;
         case MAGIC_REFLEX_FORM_CANCEL:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), false);     break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;

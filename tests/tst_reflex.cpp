@@ -85,6 +85,28 @@ private slots:
         QCOMPARE(toJson(*round), toJson(*d));
     }
 
+    void aPickListensForOneRoleOrAnyInSomeRolesChannels() {
+        QJsonObject o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_picked"} };
+        QString error, where;
+        auto d = parse(o, error, where);
+        QVERIFY2(d, qPrintable(error + QLatin1Char(' ') + where));
+        QCOMPARE(d->trigger, Trigger::RolePicked);
+        QCOMPARE(d->triggerRole, quint64(0));
+        QVERIFY(d->channels.isEmpty());
+        QVERIFY(valueKeysFor(*d).contains(QStringLiteral("role.name")));
+        QVERIFY(valueKeysFor(*d).contains(QStringLiteral("member.mention")));
+
+        o["trigger"] = QJsonObject{ {"kind", "role_dropped"}, {"role", "12"}, {"channels", QJsonArray{ "40", "41" }} };
+        d = parse(o, error, where);
+        QVERIFY2(d, qPrintable(error));
+        QCOMPARE(d->triggerRole, quint64(12));
+        QCOMPARE(d->channels, (QVector<quint64>{ 40, 41 }));
+        const auto round = parse(toJson(*d), error, where);
+        QVERIFY(round);
+        QCOMPARE(toJson(*round), toJson(*d));
+    }
+
     void refusesWhatIsNotExactlyAsExpected_data() {
         QTest::addColumn<QJsonObject>("reflex");
         QTest::addColumn<QString>("error");
@@ -104,6 +126,18 @@ private slots:
         o = welcome();
         o["trigger"] = QJsonObject{ {"kind", "member_join"}, {"role", "5"} };
         QTest::newRow("role on a join") << o << "UNKNOWN_FIELD";
+
+        o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_picked"}, {"role", "0"} };
+        QTest::newRow("pick of no role") << o << "INVALID_ROLE";
+
+        o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_dropped"}, {"channels", "7"} };
+        QTest::newRow("picks in a channel not listed") << o << "INVALID_CHANNEL";
+
+        o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_picked"}, {"words", QJsonArray{ "x" }} };
+        QTest::newRow("words on a pick") << o << "UNKNOWN_FIELD";
 
         o = welcome();
         o["trigger"] = QJsonObject{ {"kind", "member_join"}, {"cooldown", QJsonObject{ {"per", "member"}, {"seconds", kMinCooldownSeconds - 1} }} };

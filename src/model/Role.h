@@ -34,6 +34,10 @@
  *  - A divider is a row among the roles that only names the ones below it,
  *    down to the next divider, on member cards. It holds no permissions,
  *    no colour and no place in the member list, and nobody holds it.
+ *  - A self-assignable role is one members pick for themselves in a Roles
+ *    channel. It allows only everyday things (kEverydayPermissions), on
+ *    itself and in every overwrite, and gives no rank: who holds it is
+ *    neither above nor below anyone for having picked it.
  *
  * Kept byte-identical between the server and the client.
  */
@@ -220,6 +224,20 @@ namespace synapsys::model {
         return perms;
     }
 
+    /**
+     * @brief What a self-assignable role may allow, on itself and in any overwrite: seeing, writing, talking, showing.
+     *
+     * Nothing that acts on others, pings many or hands out items: a role
+     * anyone may take must not let anyone do more than an ordinary member.
+     */
+    inline constexpr quint64 kEverydayPermissions = ViewChannel | SendMessages | AttachFiles | Connect | Speak
+                                                  | UseVoiceActivity | ShareScreen | Camera;
+
+    /** @brief Whether a set of permissions is all everyday: what a self-assignable role may hold. */
+    inline bool everydayOnly(quint64 permissions) {
+        return (permissions & ~kEverydayPermissions) == 0;
+    }
+
     /** @brief Id of the @everyone role, fixed so both sides know it without a lookup. */
     inline constexpr quint64 kEveryoneRoleId = 1;
 
@@ -251,6 +269,7 @@ namespace synapsys::model {
         bool    hoist = false;      ///< Whether its holders get a section of their own in the member list.
         bool    mentionable = false;///< Reserved: whether anyone may ping the role.
         bool    divider = false;    ///< A heading for the roles below it, never held; see the file comment.
+        bool    selfAssignable = false; ///< Members may pick it in a Roles channel; see the file comment.
 
         /** @return Whether this is the @everyone role. */
         bool isEveryone() const { return id == kEveryoneRoleId; }
@@ -275,6 +294,7 @@ namespace synapsys::model {
             o["hoist"]       = hoist;
             o["mentionable"] = mentionable;
             if (divider) o["divider"] = true;
+            if (selfAssignable) o["selfAssignable"] = true;
             return o;
         }
 
@@ -293,6 +313,7 @@ namespace synapsys::model {
             r.hoist       = o["hoist"].toBool();
             r.mentionable = o["mentionable"].toBool();
             r.divider     = o["divider"].toBool();
+            r.selfAssignable = o["selfAssignable"].toBool() && !r.divider;
             if (r.divider) r.permissions = 0;
             return r;
         }
@@ -450,12 +471,15 @@ namespace synapsys::model {
      * @param held Ids of the roles the user holds.
      * @param owner Whether the user is the owner.
      * @return kOwnerPosition for the owner, otherwise the highest held position, kEveryonePosition if none.
+     *
+     * A self-assignable role counts for nothing here: anyone may pick it, so
+     * holding it must not put anyone beyond the reach of a moderator.
      */
     inline int topPosition(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
         if (owner) return kOwnerPosition;
         int top = kEveryonePosition;
         for (const RoleDef& r : roles)
-            if (!r.divider && held.contains(r.id) && r.position > top) top = r.position;
+            if (!r.divider && !r.selfAssignable && held.contains(r.id) && r.position > top) top = r.position;
         return top;
     }
 

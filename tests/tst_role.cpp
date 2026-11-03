@@ -10,6 +10,8 @@
 
 #include <QtTest>
 #include "src/model/Role.h"
+#include "src/model/RoleMenu.h"
+#include "src/model/ChannelType.h"
 
 using namespace synapsys::model;
 
@@ -362,6 +364,100 @@ private slots:
         QVERIFY(actionNeedsRank(UserAction::Timeout));
         QVERIFY(actionNeedsRank(UserAction::EndTimeout));
         QVERIFY(isSelfLockoutAction(UserAction::Timeout));
+    }
+
+    void pickedRolesAllowEverydayThingsAndGiveNoRank() {
+        // Seeing, writing, talking and showing; nothing that acts on others or pings many.
+        QVERIFY(everydayOnly(ViewChannel | SendMessages | AttachFiles | Connect | Speak | ShareScreen | Camera));
+        for (quint64 bit : { quint64(Administrator), quint64(ManageRoles), quint64(ManageMessages), quint64(MentionEveryone),
+                             quint64(TimeoutMembers), quint64(MuteMembers), quint64(CreateForumPosts), quint64(ManageChannels) })
+            QVERIFY(!everydayOnly(ViewChannel | bit));
+        QCOMPARE(kEverydayPermissions & kNeverOnEveryone, quint64(0));
+
+        // A pickable role high in the list puts nobody out of a moderator's reach.
+        QVector<RoleDef> roles = roster();
+        RoleDef gaming = make(13, "Gaming", 25, 0);
+        gaming.selfAssignable = true;
+        roles.append(gaming);
+        QCOMPARE(topPosition(roles, { 13 }, false), kEveryonePosition);
+        QCOMPARE(topPosition(roles, { 12, 13 }, false), 10);
+        QVERIFY(canTarget(topPosition(roles, { 11 }, false), false, topPosition(roles, { 13 }, false), false));
+        QCOMPARE(topRole(roles, { 13 }, false).id, quint64(13));   // shown as held, colour and all
+
+        // Carried both ways; never on a divider.
+        QVERIFY(RoleDef::fromJson(gaming.toJson()).selfAssignable);
+        QJsonObject divider = gaming.toJson();
+        divider["divider"] = true;
+        QVERIFY(!RoleDef::fromJson(divider).selfAssignable);
+    }
+
+    void aRolesChannelHoldsNoMessages() {
+        QCOMPARE(channelTypeKey(ChannelType::Roles), QStringLiteral("roles"));
+        QCOMPARE(channelTypeFromKey(QStringLiteral("roles")), std::optional<ChannelType>(ChannelType::Roles));
+        QVERIFY(canCreateChannelType(ChannelType::Roles));
+        QVERIFY(!holdsMessages(ChannelType::Roles));
+        QVERIFY(!takesChat(ChannelType::Roles));
+        QCOMPARE(createPermission(ChannelType::Roles), quint64(0));
+        QCOMPARE(permissionsIn(ChannelType::Roles, kAllPermissions) & (SendMessages | AttachFiles | MentionEveryone | Administrator), quint64(0));
+
+        // Offered right after the rules channel.
+        const QVector<ChannelType>& all = allChannelTypes();
+        QCOMPARE(all.indexOf(ChannelType::Roles), all.indexOf(ChannelType::Rules) + 1);
+    }
+
+    void aRolesPageIsReadOnlyInItsShape() {
+        const auto clean = [](const QString& t) { return t.simplified(); };
+        const auto read = [&](const QJsonObject& o) {
+            QString error;
+            const RoleMenu m = RoleMenu::fromJson(o, error, clean);
+            return std::make_pair(m, error);
+        };
+        const auto group = [](const QString& name, const QString& mode, const QJsonArray& roles, int max = -1) {
+            QJsonObject g{ {"name", name}, {"mode", mode}, {"roles", roles} };
+            if (max >= 0) g["max"] = max;
+            return g;
+        };
+        const auto role = [](quint64 id) { return QJsonObject{ {"id", QString::number(id)} }; };
+
+        auto [menu, error] = read({ {"description", "Pick"}, {"groups", QJsonArray{ group("Pronouns", "one", { role(5), role(6) }),
+                                                                                   group("Interests", "upto", { role(7), role(8), role(9) }, 2) }} });
+        QVERIFY(error.isEmpty());
+        QCOMPARE(menu.groups.size(), 2);
+        QCOMPARE(menu.limitOf(0), 1);
+        QCOMPARE(menu.limitOf(1), 2);
+        QCOMPARE(menu.groupOf(8), 1);
+        QCOMPARE(menu.groupOf(99), -1);
+
+        // A role in two groups, a bad mode, a limit where none belongs, a group with no name: all refused.
+        QCOMPARE(read({ {"description", ""}, {"groups", QJsonArray{ group("A", "many", { role(5) }), group("B", "many", { role(5) }) }} }).second,
+                 QStringLiteral("ROLE_TWICE"));
+        QCOMPARE(read({ {"description", ""}, {"groups", QJsonArray{ group("A", "some", { role(5) }) }} }).second, QStringLiteral("INVALID_MODE"));
+        QCOMPARE(read({ {"description", ""}, {"groups", QJsonArray{ group("A", "many", { role(5) }, 3) }} }).second, QStringLiteral("INVALID_MODE"));
+        QCOMPARE(read({ {"description", ""}, {"groups", QJsonArray{ group("A", "upto", { role(5) }, 1) }} }).second, QStringLiteral("INVALID_MODE"));
+        QCOMPARE(read({ {"description", ""}, {"groups", QJsonArray{ group("  ", "many", { role(5) }) }} }).second, QStringLiteral("INVALID_GROUP_NAME"));
+        QCOMPARE(read({ {"description", QString(301, QLatin1Char('x'))}, {"groups", QJsonArray()} }).second, QStringLiteral("DESCRIPTION_TOO_LONG"));
+
+        // A hundred roles on a page, twenty groups; one more of either is refused.
+        QJsonArray many;
+        for (int i = 0; i < 101; ++i) many.append(role(100 + i));
+        QCOMPARE(read({ {"description", ""}, {"groups", QJsonArray{ group("A", "many", many) }} }).second, QStringLiteral("TOO_MANY_PAGE_ROLES"));
+        many.removeLast();
+        QVERIFY(read({ {"description", ""}, {"groups", QJsonArray{ group("A", "many", many) }} }).second.isEmpty());
+        QJsonArray groups;
+        for (int i = 0; i < 21; ++i) groups.append(group(QStringLiteral("G%1").arg(i), "many", {}));
+        QCOMPARE(read({ {"description", ""}, {"groups", groups} }).second, QStringLiteral("TOO_MANY_GROUPS"));
+
+        // A title of its own, or none for the app's; one too long is refused.
+        QJsonObject titled = menu.toJson();
+        titled["title"] = "Choose your colours";
+        QCOMPARE(read(titled).first.title, QStringLiteral("Choose your colours"));
+        titled["title"] = QString(65, QLatin1Char('x'));
+        QCOMPARE(read(titled).second, QStringLiteral("TITLE_TOO_LONG"));
+        QVERIFY(!menu.toJson().contains("title"));
+
+        // What it wrote, it reads back the same.
+        const RoleMenu again = read(menu.toJson()).first;
+        QCOMPARE(again.toJson(), menu.toJson());
     }
 
     void slowModeTakesOnlyTheOfferedLengths() {

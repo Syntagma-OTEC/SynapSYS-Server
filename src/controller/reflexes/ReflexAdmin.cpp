@@ -261,6 +261,12 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("trigger.count"), rx::Value{ QString::number(count), {}, {}, count, {} });
         }
         if (def->trigger == rx::Trigger::JoinWave) event.extra.insert(QStringLiteral("trigger.joined"), tester);
+        if (def->trigger == rx::Trigger::RolePicked || def->trigger == rx::Trigger::RoleDropped) {
+            // The role it listens for, or any: a test of one listening to every role names none.
+            const auto role = ctx_.roles.role(def->triggerRole);
+            event.extra.insert(QStringLiteral("role.name"), rx::Value{ role ? rx::escapeValue(role->name) : QStringLiteral("…"), {}, {}, {}, {} });
+            if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
+        }
         if (def->trigger == rx::Trigger::EventSoon) {
             const QString title = pretend.value("text").toString().simplified().left(150);
             event.extra.insert(QStringLiteral("event.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : title, {}, {}, {}, {} });

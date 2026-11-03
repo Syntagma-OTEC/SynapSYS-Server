@@ -100,6 +100,10 @@ namespace synapsys::model {
         inline const QString RoleUpdate  = QStringLiteral("role.update");
         inline const QString RoleDelete  = QStringLiteral("role.delete");
         inline const QString RoleReorder = QStringLiteral("role.reorder");
+        // Roles members picked or dropped for themselves in a Roles channel: many, so a group of their own,
+        // left out of the whole log unless asked for.
+        inline const QString PickAdd     = QStringLiteral("pick.add");
+        inline const QString PickDrop    = QStringLiteral("pick.drop");
         // Channels and categories
         inline const QString CategoryCreate  = QStringLiteral("category.create");
         inline const QString CategoryRename  = QStringLiteral("category.rename");
@@ -123,6 +127,8 @@ namespace synapsys::model {
         inline const QString ChannelUnlock   = QStringLiteral("channel.unlock");
         /// A reflex-made channel handed to the administrators: no reflex may delete or lock it any more.
         inline const QString ChannelTakeOver = QStringLiteral("channel.takeover");
+        /// A Roles channel's page saved: its groups and the roles in them.
+        inline const QString ChannelRolesPage = QStringLiteral("channel.roles_page");
         inline const QString ThreadRename    = QStringLiteral("thread.rename");
         inline const QString ThreadDelete    = QStringLiteral("thread.delete");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
@@ -189,10 +195,10 @@ namespace synapsys::model {
             MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword, MemberRecover,
             MemberTimeout, MemberTimeoutEnd,
             MemberCallMute, MemberCallUnmute, MemberCallDeafen, MemberCallUndeafen, MemberCallDisconnect, MemberCallStopStream, MemberCallMove,
-            RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
+            RoleCreate, RoleUpdate, RoleDelete, RoleReorder, PickAdd, PickDrop,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
-            ChannelRules, ChannelForum, ChannelList, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ThreadRename, ThreadDelete,
+            ChannelRules, ChannelForum, ChannelList, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ChannelRolesPage, ThreadRename, ThreadDelete,
             ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,
@@ -211,11 +217,19 @@ namespace synapsys::model {
     /** @return The groups a reader may filter by. */
     inline const QStringList& auditGroups() {
         static const QStringList groups = {
-            QStringLiteral("members"), QStringLiteral("roles"), QStringLiteral("channels"),
+            QStringLiteral("members"), QStringLiteral("roles"), QStringLiteral("picks"), QStringLiteral("channels"),
             QStringLiteral("invites"), QStringLiteral("messages"), QStringLiteral("settings"),
             QStringLiteral("expressions"), QStringLiteral("reflexes"),
         };
         return groups;
+    }
+
+    /** @return Every action but members' own picks: what the whole log shows, so they do not bury the rest. */
+    inline QStringList auditActionsShownByDefault() {
+        QStringList out;
+        for (const QString& action : auditActions())
+            if (!action.startsWith(QLatin1String("pick."))) out << action;
+        return out;
     }
 
     /**
@@ -227,6 +241,7 @@ namespace synapsys::model {
         static const QHash<QString, QStringList> prefixes = {
             { QStringLiteral("members"),  { QStringLiteral("member.") } },
             { QStringLiteral("roles"),    { QStringLiteral("role.") } },
+            { QStringLiteral("picks"),    { QStringLiteral("pick.") } },
             { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("thread."),
                                             QStringLiteral("overwrite.") } },
             { QStringLiteral("invites"),  { QStringLiteral("invite.") } },

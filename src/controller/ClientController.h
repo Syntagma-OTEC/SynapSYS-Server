@@ -51,6 +51,7 @@
 #include "handlers/TemplateHandler.h"
 #include "handlers/ReflexHandler.h"
 #include "handlers/RulesHandler.h"
+#include "handlers/RoleMenuHandler.h"
 
 #include <QByteArray>
 #include <QString>
@@ -358,6 +359,7 @@ private:
     ThreadHandler threads_;
     CardHandler cards_;
     RulesHandler rules_;
+    RoleMenuHandler roleMenus_;
     ForumHandler forum_;
     DocsHandler docs_;
     ListsHandler lists_;

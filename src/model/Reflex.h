@@ -252,7 +252,7 @@ namespace synapsys::model::reflex {
 
     /** @brief What sets a reflex off. */
     enum class Trigger { MemberJoin, MemberLeave, RoleGiven, RoleTaken, Command, MessageAction, MemberAction,
-                         Schedule, Message, Reaction, Flood, Mentions, NewLinks, JoinWave, EventSoon };
+                         Schedule, Message, Reaction, Flood, Mentions, NewLinks, JoinWave, EventSoon, RolePicked, RoleDropped };
 
     /** @brief What one step does. */
     enum class StepKind { Post, GiveRole, TakeRole, Reply, If, Wait, ChangeValue, AddLine, Timeout,
@@ -511,6 +511,8 @@ namespace synapsys::model::reflex {
             case Trigger::NewLinks:      return QStringLiteral("new_links");
             case Trigger::JoinWave:      return QStringLiteral("join_wave");
             case Trigger::EventSoon:     return QStringLiteral("event_soon");
+            case Trigger::RolePicked:    return QStringLiteral("role_picked");
+            case Trigger::RoleDropped:   return QStringLiteral("role_dropped");
         }
         return {};
     }
@@ -519,7 +521,7 @@ namespace synapsys::model::reflex {
         for (Trigger t : { Trigger::MemberJoin, Trigger::MemberLeave, Trigger::RoleGiven, Trigger::RoleTaken,
                            Trigger::Command, Trigger::MessageAction, Trigger::MemberAction, Trigger::Schedule,
                            Trigger::Message, Trigger::Reaction, Trigger::Flood, Trigger::Mentions, Trigger::NewLinks,
-                           Trigger::JoinWave, Trigger::EventSoon })
+                           Trigger::JoinWave, Trigger::EventSoon, Trigger::RolePicked, Trigger::RoleDropped })
             if (triggerKey(t) == key) return t;
         return std::nullopt;
     }
@@ -681,6 +683,7 @@ namespace synapsys::model::reflex {
         if (d.trigger == Trigger::JoinWave) keys << QStringLiteral("trigger.joined");
         if (d.trigger == Trigger::EventSoon)
             keys << QStringLiteral("event.title") << QStringLiteral("event.start") << QStringLiteral("event.going");
+        if (d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped) keys << QStringLiteral("role.name");
 
         if (d.trigger == Trigger::Command) {
             for (const Option& o : d.options) {
@@ -1917,6 +1920,20 @@ namespace synapsys::model::reflex {
                 if (d.triggerRole == 0) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.role")); return fail(); }
                 break;
 
+            case Trigger::RolePicked:
+            case Trigger::RoleDropped: {
+                // In a Roles channel, by the member themselves: one role or any, in some Roles channels or any.
+                if (!onlyKeys(t, { "kind", "role", "channels", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
+                if (t.contains("role")) {
+                    d.triggerRole = idOf(t["role"]);
+                    if (d.triggerRole == 0) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.role")); return fail(); }
+                }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                break;
+            }
+
             case Trigger::Schedule: {
                 // When, and in which time zone: no cooldown, it runs when it is time.
                 if (!onlyKeys(t, { "kind", "every", "time", "days", "day", "date", "zone" })) {
@@ -2466,7 +2483,7 @@ namespace synapsys::model::reflex {
             trigger["emoji"] = QJsonArray::fromStringList(d.emoji);
         }
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::NewLinks
-            || d.trigger == Trigger::EventSoon)
+            || d.trigger == Trigger::EventSoon || d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped)
             trigger["channels"] = ids(d.channels);
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::JoinWave) trigger["count"] = d.count;
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::NewLinks || d.trigger == Trigger::JoinWave)

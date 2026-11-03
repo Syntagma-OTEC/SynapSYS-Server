@@ -13,6 +13,7 @@
 
 #include "src/utils/CoreUtils.h"
 #include "src/services/RoleService.h"
+#include "src/services/RoleMenus.h"
 #include "handlers/HandlerSupport.h"
 
 using synapsys::controller::MessageController;
@@ -429,15 +430,19 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
 
     QString result;
     Overwrite after = subject;
+    bool pickDropped = false;
     if (clear) {
         result = roles_->clearOverwrite(id, categoryId, category, subject);
     } else {
         after.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
         after.deny  = op["deny"].toString().toULongLong() & kChannelPermissions & ~after.allow;
         // The account was there when the batch was checked; the database's key holds it to that.
-        result = roles_->setOverwrite(id, categoryId, category, after, subject.member);
+        result = roles_->setOverwrite(id, categoryId, category, after, subject.member, &pickDropped);
     }
     if (!result.isEmpty()) { error = result; return false; }
+
+    // A role members could pick, allowed more here: everyone's list shows it can be picked no more.
+    if (pickDropped) broadcastToChannel(QJsonObject{ {"roles", roles_->rolesJson()} }, MAGIC_ROLE_LIST, 0);
 
     // A clear of nothing on a synced channel leaves it synced and is not an entry.
     if (clear && before.allow == 0 && before.deny == 0) return true;
@@ -447,6 +452,7 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
         {"allowBefore", QString::number(before.allow)}, {"denyBefore", QString::number(before.deny)},
         {"allow", QString::number(after.allow)}, {"deny", QString::number(after.deny)},
     };
+    if (pickDropped) details["pickDropped"] = true;
     if (subject.member) {
         // Ids only: an account's name is sealed where it is kept, and the log is not to hold it in the clear.
         details["member"] = QJsonObject{ {"id", QString::number(subject.id)} };
@@ -673,6 +679,9 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
         for (uint64_t channel : removedChannels)
             if (isCategory) roles_->removeOverwritesFor(channel, false);
     }
+
+    // A Roles channel's page goes with it.
+    if (roleMenus_) roleMenus_->remove(removedChannels);
 
     // A channel a reflex made is no longer its to keep count of once it is gone.
     for (uint64_t channel : removedChannels) {

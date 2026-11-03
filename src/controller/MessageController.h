@@ -27,7 +27,7 @@
 #include <deque>
 #include <utility>
 
-namespace synapsys::services { class RoleService; }
+namespace synapsys::services { class RoleService; class RoleMenus; }
 
 using synapsys::model::Message;
 using synapsys::network::SecureLayer;
@@ -109,6 +109,9 @@ namespace synapsys::controller {
          * @param roles The service. Must outlive this.
          */
         void setRoles(services::RoleService& roles);
+
+        /** @brief The Roles channels' pages, which go with their channels. Set once, at startup, before any request. */
+        void setRoleMenus(services::RoleMenus& menus) { roleMenus_ = &menus; }
 
         /**
          * @brief Stores and broadcasts a chat message.
@@ -1073,6 +1076,7 @@ namespace synapsys::controller {
 
         /** @brief Roles and overwrites; set once the service exists. */
         services::RoleService* roles_ = nullptr;
+        services::RoleMenus* roleMenus_ = nullptr;
 
         /**
          * @brief Every channel with its category and kind, so permission checks never read Mongo.
