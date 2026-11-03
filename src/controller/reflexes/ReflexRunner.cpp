@@ -243,6 +243,7 @@ namespace synapsys::controller {
         rx::detail::Reader reader;
         reader.catalog = &catalog;
         reader.inButton = r.event.pressed;
+        reader.madeChannel = r.made != 0;
         for (int i = 1; r.event.extra.contains(QStringLiteral("form.%1").arg(i)); ++i) reader.formQuestions = i;
         if (r.event.extra.contains(QStringLiteral("form.answers"))) reader.formQuestions = std::max(reader.formQuestions, 0);
         const QSet<QString> allowed = reader.keys(r.def);
@@ -307,6 +308,9 @@ namespace synapsys::controller {
 
     void ReflexEngine::run(uint64_t id, const Event& event) {
         if (pausedAll_) return;
+
+        // What happens in a channel a reflex made never sets that reflex off: no loops.
+        if (event.channelId != 0 && ctx_.messageController.reflexOf(event.channelId) == id) return;
 
         Run r;
         r.id = id;
@@ -515,13 +519,23 @@ namespace synapsys::controller {
 
         switch (step.kind) {
             case rx::StepKind::Post: {
-                const QJsonObject where{ {"channel", QString::number(step.channel)} };
-                if (!ctx_.messageController.channelExists(step.channel)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
+                // By id, or the channel the run is in or made.
+                const uint64_t target = step.place.isEmpty() ? step.channel : placeChannel(step, r);
+                const QJsonObject where{ {"channel", QString::number(target)} };
+
+                // A test run has made nothing: its words are shown, nowhere.
+                if (r.dry && target == kDryMade) {
+                    const auto shown = (step.card || !step.media.empty()) && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
+                    if (!shown) return fail(QStringLiteral("TEXT_EMPTY"));
+                    note("post", QJsonObject{ {"into", "new"} }, *shown);
+                    return Flow::Go;
+                }
+                if (target == 0 || !ctx_.messageController.channelExists(target)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
 
                 // As the saver may write there now. A lock that keeps them out passes, like a time-out.
-                const quint64 perms = channelPermissions(ctx_, r.saver, QString::number(step.channel));
+                const quint64 perms = channelPermissions(ctx_, r.saver, QString::number(target));
                 if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
-                    if (ctx_.roles.lockedOut(r.saver, ctx_.messageController.permissionsFrom(step.channel)))
+                    if (ctx_.roles.lockedOut(r.saver, ctx_.messageController.permissionsFrom(target)))
                         return fail(QStringLiteral("CHANNEL_LOCKED"), where);
                     QJsonObject args = where;
                     args["permission"] = permissionKey(SendMessages);
@@ -544,7 +558,7 @@ namespace synapsys::controller {
                     note("post", args, *text);
                     return Flow::Go;
                 }
-                if (look ? !postLook(r, step, step.channel, *text, false) : !post(step.channel, *text, false))
+                if (look ? !postLook(r, step, target, *text, false) : !post(target, *text, false))
                     return fail(QStringLiteral("POST_FAILED"), where);
                 return Flow::Go;
             }
@@ -731,7 +745,8 @@ namespace synapsys::controller {
                 r.waitStep = pathOf(r.position);
                 const QJsonObject event = r.event.toJson();
                 const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", event}, {"position", pathOf(r.position)},
-                                        {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)} };
+                                        {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)},
+                                        {"made", QString::number(r.made)} };
                 MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
                 row.people = peopleOf(event);
                 row.v = 2;
@@ -907,6 +922,8 @@ namespace synapsys::controller {
         }
 
         r.values = valuesFor(r.event);
+        r.made = data.value("made").toString().toULongLong();
+        restoreMade(r);
         execute(r, position);
     }
 

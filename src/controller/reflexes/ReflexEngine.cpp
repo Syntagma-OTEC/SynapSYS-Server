@@ -234,6 +234,7 @@ namespace synapsys::controller {
         for (uint64_t id : schedules) armSchedule(id);
         rebuildMessageIndex();
         armValuePurge();
+        armMadeSweep();
 
         // Slow modes set for a while are put back at their time, or now if it passed; calendar events looked at.
         for (const MessageDatabase::ReflexRow& row : ctx_.messageController.reflexStore().reflexRows(Rows::Undo)) armUndo(row.id, row.at);
@@ -1225,6 +1226,44 @@ namespace synapsys::controller {
                 || s.kind == rx::StepKind::Mark)
                 continue;
 
+            // A channel made for someone, where the saver may make one and hands out only what they hold themselves; one
+            // closed, as the saver may close any. Where it can be closed is decided again when it runs.
+            if (s.kind == rx::StepKind::CreateChannel || s.kind == rx::StepKind::DeleteChannel) {
+                found.handsOutRoles = true;
+                if (!hasPermission(serverPerms, ManageChannels)) {
+                    details["where"] = at;
+                    details["permission"] = permissionKey(ManageChannels);
+                    return QStringLiteral("FORBIDDEN");
+                }
+                if (s.kind == rx::StepKind::DeleteChannel) continue;
+
+                if (ctx_.messageController.itemName(s.channel, true).isEmpty()) {
+                    details["where"] = at + QStringLiteral(".category");
+                    details["channel"] = QString::number(s.channel);
+                    return QStringLiteral("CHANNEL_NOT_FOUND");
+                }
+                const quint64 held = ctx_.roles.channelPermissions(saver, 0, s.channel);
+                const auto kind = model::channelTypeFromKey(s.channelType);
+                if (!kind || *kind == ChannelType::Rules) {
+                    details["where"] = at + QStringLiteral(".type");
+                    return QStringLiteral("INVALID_STEP");
+                }
+                const quint64 grant = rx::channelGrant(*kind);
+                if (const quint64 missing = grant & ~held; missing != 0) {
+                    details["where"] = at;
+                    details["permission"] = permissionKey(static_cast<Permission>(missing & (~missing + 1)));
+                    details["channel"] = QString::number(s.channel);
+                    return QStringLiteral("FORBIDDEN");
+                }
+                for (quint64 role : s.roles)
+                    if (!roleThere(role, false)) {
+                        details["where"] = at + QStringLiteral(".roles");
+                        details["role"] = QString::number(role);
+                        return QStringLiteral("ROLE_NOT_FOUND");
+                    }
+                continue;
+            }
+
             // Moderation, as the saver could do it by hand; for @everyone it is asked first, as roles are.
             if (s.kind == rx::StepKind::SlowMode || s.kind == rx::StepKind::Lock) {
                 found.handsOutRoles = true;
@@ -1316,8 +1355,8 @@ namespace synapsys::controller {
                     return QStringLiteral("INVALID_STEP");
                 }
 
-                // A channel shown as its messages, that the saver may write in.
-                if (s.kind == rx::StepKind::Post) {
+                // A channel shown as its messages, that the saver may write in; one named by place is the run's own.
+                if (s.kind == rx::StepKind::Post && s.place.isEmpty()) {
                     const QString channel = QString::number(s.channel);
                     if (!textChannel(s.channel)) {
                         details["where"] = at + QStringLiteral(".channel");
@@ -1700,6 +1739,10 @@ namespace synapsys::controller {
         store.trimReflexRows(Rows::Runs, id, 0);
         store.trimReflexRows(Rows::Versions, id, 0);
         store.trimReflexRows(Rows::Posts, id, 0);
+
+        // The channels it made are ordinary ones now: nothing is left that only it could close.
+        for (const MessageDatabase::ReflexRow& made : store.reflexRows(Rows::Made, id)) ctx_.messageController.setReflexChannel(made.id, 0);
+        store.trimReflexRows(Rows::Made, id, 0);
         holdMedia(id);
         ctx_.services.scheduler.cancel(QStringLiteral("reflex-schedule:") + QString::number(id));
 

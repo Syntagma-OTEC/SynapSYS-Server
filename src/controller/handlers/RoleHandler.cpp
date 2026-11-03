@@ -264,6 +264,13 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
 
     const QJsonObject obj = parse(message);
     const QString name = obj.value("name").toString();
+
+    // What lets reflexes make channels is the owner's alone: it is a way to add channels without holding Manage Channels.
+    if (name.startsWith(QLatin1String("reflexChannel")) && !ctx.roles.isOwner(actorId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
     // A whole number, said as one: 50.5 and "50" are not.
     const QJsonValue given = obj.value("value");
     const double asked = given.toDouble(-1);

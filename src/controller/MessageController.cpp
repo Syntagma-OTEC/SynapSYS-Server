@@ -56,6 +56,7 @@ namespace {
 // Constructor for MessageController
 MessageController::MessageController(ServerState& ctx) : context(ctx) {
     refreshChannelCache();
+    for (const auto& row : msgDb.reflexRows(services::MessageDatabase::ReflexRows::Made)) reflexMade_.insert(row.id, row.owner);
     purgeOrphanedMessages();
     loadRules();
     // After the purge, so what it removed is never read.
@@ -148,6 +149,24 @@ void MessageController::holdersChanged(uint64_t userId) {
 uint64_t MessageController::categoryOf(uint64_t channelId) {
     std::lock_guard<std::mutex> lock(channelCacheMutex_);
     return channels_.value(channelId).category;
+}
+
+uint64_t MessageController::reflexOf(uint64_t channelId) {
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    return reflexMade_.value(channelId, 0);
+}
+
+void MessageController::setReflexChannel(uint64_t channelId, uint64_t reflex) {
+    {
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        if (reflex == 0) reflexMade_.remove(channelId);
+        else reflexMade_.insert(channelId, reflex);
+    }
+
+    // The tree says which channels a reflex made; it is read again when next wanted.
+    std::lock_guard<std::mutex> lock(treeMutex_);
+    ++treeGeneration_;
+    treeKnown_ = false;
 }
 
 model::ChannelType MessageController::channelType(uint64_t channelId) {
@@ -655,6 +674,13 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
             if (isCategory) roles_->removeOverwritesFor(channel, false);
     }
 
+    // A channel a reflex made is no longer its to keep count of once it is gone.
+    for (uint64_t channel : removedChannels) {
+        if (reflexOf(channel) == 0) continue;
+        msgDb.removeReflexRow(services::MessageDatabase::ReflexRows::Made, channel);
+        setReflexChannel(channel, 0);
+    }
+
     QJsonObject details{ {"name", name} };
     if (isCategory) details["channels"] = static_cast<int>(removedChannels.size());
     note(done, isCategory ? model::audit::CategoryDelete : model::audit::ChannelDelete,
@@ -826,7 +852,10 @@ QJsonArray MessageController::filteredTree(const QJsonArray& whole, uint64_t use
             if (!hasPermission(perms, ViewChannel)) continue;
             ch["permissions"] = QString::number(perms);
             ch["overwrites"]  = manages ? roles_->overwritesJson(chId, false) : QJsonArray();
-            if (manages) ch["synced"] = roles_->synced(chId);
+            if (manages) {
+                ch["synced"] = roles_->synced(chId);
+                if (const uint64_t reflex = reflexOf(chId); reflex != 0) ch["reflex"] = QString::number(reflex);
+            }
 
             // Slow mode and a lock, for everyone who sees the channel: their
             // client says why it waits or why it cannot write.

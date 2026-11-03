@@ -604,7 +604,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 void MessageDatabase::ensureIndexes() {
     // What reflexes keep beside themselves, by whose and newest first: a history, versions, a value's entries.
-    for (const char* name : { "reflex_runs", "reflex_versions", "reflex_value_entries", "reflex_posts", "reflex_undo", "reflex_post_defs" }) {
+    for (const char* name : { "reflex_runs", "reflex_versions", "reflex_value_entries", "reflex_posts", "reflex_undo", "reflex_post_defs", "reflex_channels" }) {
         try {
             withCollection(*pool_, dbName(), name, [&](auto coll) {
                 mongocxx::options::index opts{};
@@ -4271,6 +4271,7 @@ namespace {
             case MessageDatabase::ReflexRows::Posts:        return "reflex_posts";
             case MessageDatabase::ReflexRows::Undo:         return "reflex_undo";
             case MessageDatabase::ReflexRows::PostDefs:     return "reflex_post_defs";
+            case MessageDatabase::ReflexRows::Made:         return "reflex_channels";
         }
         return "reflex_runs";
     }
@@ -4565,7 +4566,7 @@ namespace {
             { "reflex_runs_waiting", "data", "data" }, { "reflex_values", "data", "data" },
             { "reflex_value_entries", "data", "data" }, { "reflex_posts", "data", "data" },
             { "reflex_posts", "decided", "decided" }, { "reflex_undo", "data", "data" },
-            { "reflex_post_defs", "data", "data" },
+            { "reflex_post_defs", "data", "data" }, { "reflex_channels", "data", "data" },
         };
     }
 

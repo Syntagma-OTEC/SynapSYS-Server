@@ -121,6 +121,8 @@ namespace synapsys::model {
         inline const QString ChannelRoomDelete = QStringLiteral("channel.room_delete");
         inline const QString ChannelLock     = QStringLiteral("channel.lock");
         inline const QString ChannelUnlock   = QStringLiteral("channel.unlock");
+        /// A reflex-made channel handed to the administrators: no reflex may delete or lock it any more.
+        inline const QString ChannelTakeOver = QStringLiteral("channel.takeover");
         inline const QString ThreadRename    = QStringLiteral("thread.rename");
         inline const QString ThreadDelete    = QStringLiteral("thread.delete");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
@@ -190,7 +192,7 @@ namespace synapsys::model {
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
-            ChannelRules, ChannelForum, ChannelList, ChannelSlowMode, ChannelLock, ChannelUnlock, ThreadRename, ThreadDelete,
+            ChannelRules, ChannelForum, ChannelList, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ThreadRename, ThreadDelete,
             ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,

@@ -962,6 +962,9 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
                 ? !ctx.messageController.itemName(id, true).isEmpty() && ctx.messageController.showsCategory(actorId, id)
                 : ctx.messageController.channelExists(id) && ctx.messageController.parentOf(id) == 0;
             if (!there) return refuse(QStringLiteral("FORBIDDEN"));
+
+            // A channel a reflex made has the permissions the reflex gave it, until it is taken over.
+            if (!category && ctx.messageController.reflexOf(id) != 0) return refuse(QStringLiteral("REFLEX_CHANNEL"));
         }
 
         // What applies there now, and what the actor holds with it; somewhere

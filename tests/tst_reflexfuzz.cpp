@@ -158,7 +158,18 @@ namespace {
                              {"poster", QJsonObject{ {"id", QString(32, QLatin1Char('c'))}, {"key", key}, {"type", "jpeg"}, {"w", 64},
                                                      {"h", 36}, {"bytes", 10}, {"name", "c.jpg"} }} } }} } }},
         };
-        return { welcome, hug, warn, weekly, apply, raid, flood, soon, listen, reacted, regions, gallery };
+        const QJsonObject tickets{
+            {"name", "Tickets"}, {"persona", "Helpdesk"},
+            {"trigger", QJsonObject{ {"kind", "command"}, {"name", "ticket"}, {"description", "Open a ticket"}, {"roles", QJsonArray{ "1" }} }},
+            {"steps", QJsonArray{
+                QJsonObject{ {"kind", "create_channel"}, {"name", "ticket-{member.name}"}, {"category", "7"}, {"type", "text"},
+                             {"roles", QJsonArray{ "30" }}, {"perMember", 1}, {"idleDays", 7} },
+                QJsonObject{ {"kind", "post"}, {"into", "new"}, {"text", "Hi {member.mention}, this is {new.channel}"},
+                             {"buttons", QJsonArray{ QJsonObject{ {"label", "Close"}, {"steps", QJsonArray{
+                                 QJsonObject{ {"kind", "lock"}, {"into", "here"}, {"roles", QJsonArray{ "30" }}, {"minutes", 0} },
+                                 QJsonObject{ {"kind", "delete_channel"}, {"into", "here"}, {"minutes", 4320} } }} } }} } }},
+        };
+        return { welcome, hug, warn, weekly, apply, raid, flood, soon, listen, reacted, regions, gallery, tickets };
     }
 
     /** @brief Every value inside a document, to put back somewhere else. */

@@ -193,6 +193,15 @@ namespace synapsys::controller {
         uint64_t categoryOf(uint64_t channelId);
 
         /**
+         * @brief The reflex that made a channel.
+         * @return Its id; 0 for a channel nobody made for it (an ordinary one, or one taken over).
+         */
+        uint64_t reflexOf(uint64_t channelId);
+
+        /** @brief Notes that a reflex made a channel, or with @p reflex 0 that it no longer holds it; the tree is read again. */
+        void setReflexChannel(uint64_t channelId, uint64_t reflex);
+
+        /**
          * @brief What kind a channel is.
          * @param channelId The channel.
          * @return Its kind; text for an unknown channel, which no check lets through anyway.
@@ -1073,6 +1082,9 @@ namespace synapsys::controller {
          */
         QHash<uint64_t, services::MessageDatabase::ChannelPlace> channels_;
         std::mutex channelCacheMutex_;
+
+        /** @brief Which reflex made each channel it did, for the tree and for refusing what only that reflex may change; under channelCacheMutex_. */
+        QHash<uint64_t, uint64_t> reflexMade_;
 
         /**
          * @brief Held across a reload's read and its swap, and across a thread's

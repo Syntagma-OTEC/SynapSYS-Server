@@ -879,7 +879,7 @@ namespace synapsys::controller {
                 const QJsonObject event = r.event.toJson();
                 const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", event}, {"position", pathOf(r.position)},
                                         {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)}, {"form", step.form},
-                                        {"asked", QString::number(whom)} };
+                                        {"asked", QString::number(whom)}, {"made", QString::number(r.made)} };
                 MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
                 row.people = peopleOf(event, whom);
                 row.v = 2;
@@ -968,18 +968,30 @@ namespace synapsys::controller {
             }
 
             case rx::StepKind::Lock: {
-                for (quint64 channel : step.channels) {
+                // By id, or the channel the run is in or made.
+                QVector<quint64> lockChannels = step.channels;
+                if (!step.place.isEmpty()) {
+                    const uint64_t named = placeChannel(step, r);
+                    if (named == 0) return failRun(r, QStringLiteral("CHANNEL_GONE"));
+                    if (r.dry && named == kDryMade) {
+                        noteRun(r, step.on ? "lock" : "unlock", QJsonObject{ {"minutes", step.minutes}, {"channels", 1} });
+                        return Flow::Go;
+                    }
+                    lockChannels = { named };
+                }
+
+                for (quint64 channel : lockChannels) {
                     if (const auto stop = mayIn(channel, ManageChannels)) return *stop;
                     if (ctx_.messageController.parentOf(channel) != 0)
                         return failRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(channel)} });
                 }
                 if (r.dry) {
                     noteRun(r, step.on ? "lock" : "unlock", QJsonObject{ {"minutes", step.minutes},
-                                                                         {"channels", static_cast<int>(step.channels.size())} });
+                                                                         {"channels", static_cast<int>(lockChannels.size())} });
                     return Flow::Go;
                 }
 
-                for (quint64 channel : step.channels) {
+                for (quint64 channel : lockChannels) {
                     const QString name = ctx_.messageController.itemName(channel, false);
                     if (!step.on) {
                         if (const QString result = ctx_.roles.setLock(channel, false, 0, r.saver, {}); !result.isEmpty())
@@ -990,14 +1002,14 @@ namespace synapsys::controller {
                         continue;
                     }
 
-                    // A lock already set to last longer, or until lifted by hand, is left as it is.
-                    const qint64 until = nowMs() + static_cast<qint64>(step.minutes) * 60 * 1000;
+                    // A lock already set to last longer, or until lifted by hand, is left as it is. No minutes, by place: until lifted.
+                    const qint64 until = step.minutes == 0 ? 0 : nowMs() + static_cast<qint64>(step.minutes) * 60 * 1000;
                     if (const auto held = ctx_.roles.moderation(channel);
-                        held.lockActive(nowMs()) && (held.lockUntilMs == 0 || held.lockUntilMs >= until))
+                        held.lockActive(nowMs()) && (held.lockUntilMs == 0 || (until != 0 && held.lockUntilMs >= until)))
                         continue;
                     if (const QString result = ctx_.roles.setLock(channel, true, until, r.saver, step.roles); !result.isEmpty())
                         return failRun(r, result, QJsonObject{ {"channel", QString::number(channel)} });
-                    scheduleLockEnd(ctx_, channel, until);
+                    if (until != 0) scheduleLockEnd(ctx_, channel, until);
 
                     QJsonArray exempt;
                     for (quint64 role : step.roles) {
@@ -1098,6 +1110,12 @@ namespace synapsys::controller {
                 }
                 return Flow::Go;
             }
+
+            case rx::StepKind::CreateChannel:
+                return runCreateChannel(step, r);
+
+            case rx::StepKind::DeleteChannel:
+                return runDeleteChannel(step, r);
 
             case rx::StepKind::CreateThread: {
                 // On the message it is about, or a new one in a channel that holds messages.

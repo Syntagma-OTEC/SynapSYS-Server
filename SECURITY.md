@@ -589,6 +589,43 @@ beside the key file records that it is done. Keep it with the key file, as
 `sealed-text-v2`. A pause, the members a run names and whether a post was
 answered are not sealed this way.
 
+**Channels reflexes make are the owner's to allow, and closed to everyone else.**
+A reflex may make a channel for a member and close it again, which is a way
+round Manage Channels unless it is fenced. It is, by the server, at every run:
+
+- *Off until the owner turns it on.* Only the owner can switch on "Let reflexes
+  create channels", and only they can change its caps; an Administrator cannot.
+  Turning it off stops new channels; existing ones stay.
+- *Its own channels only.* Every channel a reflex makes is recorded with the
+  reflex that made it. Only that reflex may close it, whatever a hand-edited
+  definition says: any other channel is refused, and the run is ended without
+  pausing the reflex. Until the administrators **take it over**, which is
+  final and in the audit log, the channel's permissions are the reflex's and
+  every edit of them is refused.
+- *Fixed when written.* The category and the kind of channel are chosen when the
+  reflex is saved, never from anything a member typed, and a rules channel is
+  never made. The name is built from a template and cleaned: lower case,
+  letters, digits and single dashes, so a member's name can carry no mention,
+  no space and no mark; a name taken gets a number.
+- *A short list of rights.* The member it is for and the named roles get
+  View, Send, Attach and the kind's own "create" right (Connect, and Speak in
+  voice channels), nothing from the Manage group, never Administrator.
+  @everyone is denied View, so the channel is private. The saver must hold
+  every right it hands out in that category, and Manage Channels, checked when
+  it is saved and again at every run; if lost, the reflex pauses itself.
+  A channel is never left open to everyone: if it cannot be closed to them the
+  moment it is made, it is taken back.
+- *Capped.* One open per member by default (at most five), 50 per reflex, 200
+  for the server and 30 seconds between two made for one member; the owner may
+  set these, within limits, and the server's own limit on channels still
+  applies. A member refused is told privately and no reflex pauses because of
+  them.
+- *No loops, no chains.* What happens in a channel a reflex made never sets that
+  reflex off, and no run in such a channel can make another channel.
+- *Everything is in the audit log:* each channel made, closed, locked and taken
+  over, with the reflex and, for the ones made, the member. A channel can close
+  by itself after quiet days or a delay; that too is logged, as the reflex's.
+
 **Protection keeps working under load.** Flood, mention and new-link guards
 are never paused by the reflexes' run limit: runs past it are dropped
 instead. A reflex kept to channels also watches their threads, and its

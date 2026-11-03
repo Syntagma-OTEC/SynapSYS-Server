@@ -334,6 +334,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_VALUE_SET:             return MAGIC_REFLEX_VALUE_SET_RESPONSE;
         case MAGIC_REFLEX_BUTTON:                return MAGIC_REFLEX_BUTTON_RESPONSE;
         case MAGIC_REFLEX_PICK:                  return MAGIC_REFLEX_PICK_RESPONSE;
+        case MAGIC_REFLEX_CHANNEL_TAKEOVER:      return MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE;
         case MAGIC_REFLEX_FORM_ANSWER:           return MAGIC_REFLEX_FORM_ANSWER_RESPONSE;
         case MAGIC_REFLEX_FORM_CANCEL:           return MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
@@ -595,6 +596,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_REFLEX_VALUE_SET:
         case MAGIC_REFLEX_BUTTON:
         case MAGIC_REFLEX_PICK:
+        case MAGIC_REFLEX_CHANNEL_TAKEOVER:
         case MAGIC_REFLEX_FORM_CANCEL:
             return 4 * KiB;
 
@@ -1018,6 +1020,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REFLEX_VALUE_SET:            reflexes_.handleValueSet(messageStr, socket, client, secureLayer.get());        break;
         case MAGIC_REFLEX_BUTTON:               reflexes_.handleButton(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_REFLEX_PICK:                 reflexes_.handlePick(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_REFLEX_CHANNEL_TAKEOVER:     reflexes_.handleTakeOver(messageStr, socket, client, secureLayer.get());        break;
         case MAGIC_REFLEX_FORM_ANSWER:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), true);      break;
         case MAGIC_REFLEX_FORM_CANCEL:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), false);     break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;

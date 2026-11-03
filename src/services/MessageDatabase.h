@@ -716,8 +716,11 @@ namespace synapsys::services {
             QString  decided;       ///< A post: who decided it and how, sealed; empty while undecided. Never written by saveReflexRow.
         };
 
-        /** @brief The collections such rows live in. PostDefs holds each definition posts were made with, once. */
-        enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries, Posts, Undo, PostDefs };
+        /**
+         * @brief The collections such rows live in. PostDefs holds each definition posts were made with, once. Made holds
+         *        the channels reflexes made: its id is the channel's, its owner the reflex, its at when it was made.
+         */
+        enum class ReflexRows { Runs, Versions, Waiting, Values, ValueEntries, Posts, Undo, PostDefs, Made };
 
         /**
          * @return Rows of a collection, the newest first.

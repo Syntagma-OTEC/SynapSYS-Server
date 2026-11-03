@@ -15,6 +15,9 @@
 
 namespace synapsys::controller {
 
+    /** @brief What a test run's "channel made" is: a stand-in, never a channel there is. */
+    inline constexpr uint64_t kDryMade = 1ull << 62;
+
     /** @brief A run under way: what it has, where it is, and what it has done. */
     struct ReflexEngine::Run {
         uint64_t id = 0;              ///< The reflex.
@@ -38,6 +41,8 @@ namespace synapsys::controller {
         QVector<int> position;        ///< Index in each list, and the branch of each If entered.
         QJsonArray waitStep;          ///< Where it waits, kept as the wait is taken.
         qint64 dueMs = 0;             ///< When a run that waits carries on.
+
+        uint64_t made = 0;            ///< The channel a Create channel step made in this run; "new" names it.
 
         QString markNote;             ///< A press: what a mark step says of the decision.
         bool marked = false;

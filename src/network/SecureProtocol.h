@@ -482,6 +482,17 @@
 // and View Channel of the calendar. Errors: FORBIDDEN, CHANNEL_NOT_FOUND, INVALID_FORMAT, RATE_LIMITED.
 #define MAGIC_REFLEX_EVENTS              0x0018001C  // client -> server, {channelId, ids?: [eventId]}
 #define MAGIC_REFLEX_EVENTS_RESPONSE     0x1018001C  // server -> client, {status, channelId, events: [{id, title, start, end, allDay, repeat, until, zone}], more?, missing?: [eventId]} or {channelId, error}
+// Protocol 31: channels reflexes make. Two steps, create_channel and delete_channel; a post or a lock may name the channel
+// the run is in ("here") or the one it made ("new") with "into". A channel a reflex made is private to those it was made for,
+// carries the reflex's id in the channel tree for those who manage channels ("reflex"), and has its permissions set by the
+// reflex until it is taken over: permission edits on it are refused with REFLEX_CHANNEL. TAKEOVER hands it to the
+// administrators for good (Manage Channels, and the channel seen): no reflex may then delete or lock it. Errors: FORBIDDEN,
+// NOT_FOUND (also for a channel not seen), INVALID_FORMAT, RATE_LIMITED. The server settings reflexChannels (0 or 1, off),
+// reflexChannelsServer (200), reflexChannelsPerReflex (50) and reflexChannelWait (30 s) may be changed by the owner alone.
+// A private reply of a refused run carries notice (CHANNELS_OFF, ALREADY_OPEN, TOO_FAST, CHANNEL_LIMIT, NO_CHAIN) and, for
+// ALREADY_OPEN, the open channel's id in channel.
+#define MAGIC_REFLEX_CHANNEL_TAKEOVER    0x0018001D  // client -> server, {channelId}
+#define MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE 0x1018001D // server -> client, {status, channelId} or {channelId, error}
 // Protocol 16: a menu action's icon (trigger.icon, a name from a fixed list; ACTIONS items carry it).
 
 // --- Media (0x14) ------------------------------------------------------------
@@ -682,7 +693,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 30;
+    constexpr quint8 kProtocolVersion = 31;
 
     /**
      * @brief Largest body a frame may declare.
