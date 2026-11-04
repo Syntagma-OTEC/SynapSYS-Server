@@ -122,6 +122,7 @@ int Server::run(QCoreApplication& app) {
     try {
         roles_ = std::make_unique<synapsys::services::RoleService>(userDatabase_);
         roleMenus_ = std::make_unique<synapsys::services::RoleMenus>(userDatabase_);
+        mediaAlbums_ = std::make_unique<synapsys::services::MediaAlbums>(userDatabase_);
     } catch (const std::exception& e) {
         std::cerr << "Failed to load roles: " << e.what() << "\n";
         return -1;
@@ -340,6 +341,8 @@ int Server::run(QCoreApplication& app) {
     messageController_->setRoles(*roles_);
     messageController_->setRoleMenus(*roleMenus_);
     serverContext_->roleMenus = roleMenus_.get();
+    messageController_->setMediaAlbums(*mediaAlbums_);
+    serverContext_->mediaAlbums = mediaAlbums_.get();
 
     presenceController_ = new PresenceController(*serverContext_);
     serverContext_->presence = presenceController_;

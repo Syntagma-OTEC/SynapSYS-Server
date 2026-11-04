@@ -456,6 +456,25 @@ nothing decrypted is written to disk. Files in an ephemeral conversation are
 kept sealed in a folder emptied at every login and logout, their keys only in
 memory.
 
+**Sounds**, in a message or a media channel, are files like these, and the
+server cannot see inside them either, so the client does the checking. A sound is handed to the
+decoder only if its own first bytes are one of the formats sounds are played
+in (Ogg with Opus or Vorbis, FLAC, MP3, WAV with plain samples, M4A); a
+playlist or anything else is refused whatever it is called, and the name the
+decoder is told is chosen from those bytes, never the sender's. An ID3 tag at
+either end of the file is cut off before the decoder sees it, nothing a file
+says about itself is shown, and any picture track it claims is turned off, so
+a cover inside it is never decoded; a sound's cover is a separate picture its
+uploader added. The sender's client runs the same checks before sending: in a
+message, a file that fails them goes as an ordinary file to save, never as a
+sound; in a media channel it is not sent. Like a video, a sound is decoded
+only once you press play, straight from the sealed file, and nothing is sent
+to the server while you listen. An album's name is sealed under the channel's
+key like an item's title; the server knows which items it holds and what kind
+each is, so it can count them, and takes only the channel's own items, from
+whoever may add them; changing somebody else's album needs Manage media and is
+in the audit log.
+
 **Profile pictures and banners** are public to the server, like the rest of a
 profile, and every member's client draws them. A still one is decoded by the
 server, PNG only and under strict limits, and stored as a PNG the server made
@@ -693,6 +712,7 @@ is what the software does, not a promise about any particular server.
 | Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
+| A media channel's album: its sealed name, who made it, its cover and the items it holds in order, each with its kind | Until deleted, or the channel is. A deleted item leaves every album | Showing albums. Visible to everyone who can see the channel; the name only to those who hold its key |
 | A Roles channel's page: its description, its groups and each group's rule, the roles in them and the line under each; and which roles members may pick | Until changed, or the channel is deleted. A deleted role goes from every page | Showing the page and checking picks. Visible to everyone who can see the channel; whether a role may be picked, to every account |
 | Server settings changed from the app, such as how many pins a channel may hold | Until changed again | Limits that outlast a restart. Every account is told the values |
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |

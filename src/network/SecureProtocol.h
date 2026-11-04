@@ -496,14 +496,26 @@
 // Protocol 16: a menu action's icon (trigger.icon, a name from a fixed list; ACTIONS items carry it).
 
 // --- Media (0x14) ------------------------------------------------------------
-// A media channel's pictures, videos and links (model/Media.h). An item is
+// A media channel's pictures, videos, sounds and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create
-// Posts: {content, channelId, kind, media: picture|video|link, attachments}.
+// Posts: {content, channelId, kind, media: picture|video|audio|link, attachments}.
 // Its content is sealed; what it is, the message's target, is not. New,
 // edited, deleted and reacted-to items reach those who see the channel as any
 // message does; an item's comments are a thread started from it.
-#define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|link, before?}
-#define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more} or {channelId, error}
+#define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|audio|link, before?, ref?}
+#define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more, ref?} or {channelId, error, ref?}
+// Protocol 34: sounds (media: audio, the file and an optional cover) and albums. An album's
+// name is sealed under the channel's key; what it holds, by item id and kind, is not. Making
+// one needs Create media; changing or deleting it, being its maker or Manage media (audited
+// when not its maker). 100 albums a channel, 200 items each; a deleted item leaves them all.
+#define MAGIC_MEDIA_ALBUMS               0x00140002  // client -> server, View Channel: {channelId}
+#define MAGIC_MEDIA_ALBUMS_RESPONSE      0x10140002  // server -> client, {status, channelId, albums: [{id, name, makerId, coverId, count, counts: {picture, video, audio, link}}], mayCreate} or {channelId, error}
+#define MAGIC_MEDIA_ALBUM                0x00140003  // client -> server, View Channel: {albumId}
+#define MAGIC_MEDIA_ALBUM_RESPONSE       0x10140003  // server -> client, {status, album: {id, channelId, name, makerId, coverId, items: [id]}, items: [message], mayEdit} or {albumId, error}
+#define MAGIC_MEDIA_ALBUM_EDIT           0x00140004  // client -> server, {op: create, channelId, name, itemIds?} | {op: rename, albumId, name} | {op: cover, albumId, itemId}
+                                                     //   | {op: add, albumId, itemIds} | {op: remove, albumId, itemId} | {op: move, albumId, itemId, to} | {op: delete, albumId}
+#define MAGIC_MEDIA_ALBUM_EDIT_RESPONSE  0x10140004  // server -> client, {status, op, albumId} or {op, albumId?, error}
+#define MAGIC_MEDIA_ALBUM_UPDATE         0x10140005  // server -> client, to those who see the channel: {channelId, albumId, gone?}: ask again
 
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
@@ -708,7 +720,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 33;
+    constexpr quint8 kProtocolVersion = 34;
 
     /**
      * @brief Largest body a frame may declare.

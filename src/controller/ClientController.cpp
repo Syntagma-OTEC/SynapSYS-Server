@@ -280,6 +280,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
         case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
         case MAGIC_MEDIA_LIST:              return MAGIC_MEDIA_LIST_RESPONSE;
+        case MAGIC_MEDIA_ALBUMS:            return MAGIC_MEDIA_ALBUMS_RESPONSE;
+        case MAGIC_MEDIA_ALBUM:             return MAGIC_MEDIA_ALBUM_RESPONSE;
+        case MAGIC_MEDIA_ALBUM_EDIT:        return MAGIC_MEDIA_ALBUM_EDIT_RESPONSE;
         case MAGIC_CALL_TICKET:             return MAGIC_CALL_TICKET_RESPONSE;
         case MAGIC_CALL_JOINED:             return MAGIC_CALL_JOINED_RESPONSE;
         case MAGIC_CALL_LEAVE:              return MAGIC_CALL_LEAVE_RESPONSE;
@@ -518,9 +521,15 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_FORUM_SETTINGS_SAVE:
             return 128 * KiB;
 
-        // A media channel, a kind and an item.
+        // A media channel, a kind and an item; an album.
         case MAGIC_MEDIA_LIST:
+        case MAGIC_MEDIA_ALBUMS:
+        case MAGIC_MEDIA_ALBUM:
             return 4 * KiB;
+
+        // An album's sealed name and up to its whole list of items.
+        case MAGIC_MEDIA_ALBUM_EDIT:
+            return 16 * KiB;
 
         // A channel, an account, an action and two flags at most.
         case MAGIC_CALL_TICKET:
@@ -980,6 +989,9 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_MEDIA_LIST:             media_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_MEDIA_ALBUMS:           media_.handleAlbums(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_MEDIA_ALBUM:            media_.handleAlbum(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_MEDIA_ALBUM_EDIT:       media_.handleAlbumEdit(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_CALL_TICKET:            calls_.handleTicket(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_JOINED:            calls_.handleJoined(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_LEAVE:             calls_.handleLeave(messageStr, socket, client, secureLayer.get());                    break;

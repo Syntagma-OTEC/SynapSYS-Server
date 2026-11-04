@@ -658,6 +658,46 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                36,
+                "media albums",
+                {
+                    // A media channel's albums: a name sealed under the
+                    // channel's key, who made it, and the item that is its
+                    // cover (0 for its first ones). Removed with the channel.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS media_albums (
+                            album_id    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                            channel_id  BIGINT UNSIGNED NOT NULL,
+                            name        VARCHAR(1024)   NOT NULL,
+                            maker_id    BIGINT UNSIGNED NOT NULL,
+                            cover_item  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            updated_at  BIGINT          NOT NULL DEFAULT 0,
+                            PRIMARY KEY (album_id),
+                            KEY idx_media_albums_channel (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_bin
+                    )SQL",
+                    // What each holds, in order, and what kind each item is:
+                    // 0 picture, 1 video, 2 sound, 3 link. Go with the album.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS media_album_items (
+                            album_id  BIGINT UNSIGNED NOT NULL,
+                            item_id   BIGINT UNSIGNED NOT NULL,
+                            position  INT             NOT NULL,
+                            kind      TINYINT         NOT NULL DEFAULT 0,
+                            PRIMARY KEY (album_id, item_id),
+                            KEY idx_media_album_items_item (item_id),
+                            CONSTRAINT fk_media_album_items_album
+                                FOREIGN KEY (album_id) REFERENCES media_albums(album_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

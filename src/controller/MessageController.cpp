@@ -13,6 +13,7 @@
 
 #include "src/utils/CoreUtils.h"
 #include "src/services/RoleService.h"
+#include "src/services/MediaAlbums.h"
 #include "src/services/RoleMenus.h"
 #include "handlers/HandlerSupport.h"
 
@@ -680,8 +681,9 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
             if (isCategory) roles_->removeOverwritesFor(channel, false);
     }
 
-    // A Roles channel's page goes with it.
+    // A Roles channel's page goes with it, and a media channel's albums.
     if (roleMenus_) roleMenus_->remove(removedChannels);
+    if (mediaAlbums_) mediaAlbums_->removeChannels(removedChannels);
 
     // A channel a reflex made is no longer its to keep count of once it is gone.
     for (uint64_t channel : removedChannels) {
@@ -1844,6 +1846,12 @@ void MessageController::forgetMediaItems(const std::vector<uint64_t>& ids, uint6
     // Only an item's comments: not from inside a thread, and not anywhere but a media channel.
     if (ids.empty()) return;
     if (channel != 0 && (parentOf(channel) != 0 || channelType(channel) != model::ChannelType::Media)) return;
+
+    // And the albums they were in: those looking at one ask for it again.
+    if (mediaAlbums_)
+        for (const services::MediaAlbums::Album& a : mediaAlbums_->removeItems(ids))
+            broadcastToChannel(QJsonObject{ {"channelId", QString::number(a.channelId)}, {"albumId", QString::number(a.id)} },
+                               MAGIC_MEDIA_ALBUM_UPDATE, a.channelId);
 
     for (const model::Thread& t : msgDb.threadsStartedFrom(ids)) {
         if (parentOf(t.channelId) != 0 || channelType(t.channelId) != model::ChannelType::Media) continue;

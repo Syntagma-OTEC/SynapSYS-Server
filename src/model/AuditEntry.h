@@ -156,6 +156,9 @@ namespace synapsys::model {
         inline const QString MessageForumSolve = QStringLiteral("message.forum_solve");
         inline const QString MessageForumTags  = QStringLiteral("message.forum_tags");
         inline const QString MessageItemEdit   = QStringLiteral("message.item_edit");
+        // A media album, changed or deleted by whoever manages media, not its maker
+        inline const QString MessageAlbumEdit   = QStringLiteral("message.album_edit");
+        inline const QString MessageAlbumDelete = QStringLiteral("message.album_delete");
         // Events: somebody else's, changed or cancelled by whoever manages events
         inline const QString EventEdit         = QStringLiteral("event.edit");
         inline const QString EventDelete       = QStringLiteral("event.delete");
@@ -207,7 +210,7 @@ namespace synapsys::model {
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
-            MessageReactionClear, MessageForumSolve, MessageForumTags, MessageItemEdit,
+            MessageReactionClear, MessageForumSolve, MessageForumTags, MessageItemEdit, MessageAlbumEdit, MessageAlbumDelete,
             EventEdit, EventDelete, EventPollClose, EventPollReplace,
             SettingsUpdate, SettingsTemplateImport,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
