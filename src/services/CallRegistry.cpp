@@ -188,6 +188,7 @@ CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint6
     if (limit > 0 && there >= limit) return Move::Full;
 
     who->roomId = roomId;
+    clearStage(*who);
     return Move::Moved;
 }
 
@@ -208,6 +209,7 @@ std::vector<uint64_t> CallRegistry::emptyRoom(uint64_t channelId, uint64_t roomI
     for (Member& m : it->members) {
         if (m.roomId != roomId) continue;
         m.roomId = 0;
+        clearStage(m);
         moved.push_back(m.userId);
     }
     return moved;
@@ -328,4 +330,48 @@ void CallRegistry::forget(uint64_t userId) {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     tickets_.remove(userId);
+}
+
+void CallRegistry::clearStage(Member& m) {
+    m.onStage = false;
+    m.stageByRole = false;
+    m.keptDown = false;
+    m.handSinceMs = 0;
+}
+
+CallRegistry::Member* CallRegistry::memberLocked(uint64_t userId) {
+    const uint64_t channelId = callOf_.value(userId, 0);
+    if (channelId == 0) return nullptr;
+    for (Member& m : calls_[channelId].members)
+        if (m.userId == userId) return &m;
+    return nullptr;
+}
+
+uint64_t CallRegistry::setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Member* m = memberLocked(userId);
+    if (!m) return 0;
+
+    m->onStage = onStage;
+    m->stageByRole = onStage && byRole;
+    m->keptDown = !onStage && keptDown;
+    m->handSinceMs = 0;
+    return callOf_.value(userId, 0);
+}
+
+uint64_t CallRegistry::setHand(uint64_t userId, qint64 sinceMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Member* m = memberLocked(userId);
+    if (!m) return 0;
+
+    m->handSinceMs = sinceMs;
+    return callOf_.value(userId, 0);
+}
+
+int CallRegistry::stageCount(uint64_t channelId, uint64_t roomId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = calls_.constFind(channelId);
+    if (it == calls_.cend()) return 0;
+    return static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(),
+                                          [roomId](const Member& m) { return m.roomId == roomId && m.onStage; }));
 }

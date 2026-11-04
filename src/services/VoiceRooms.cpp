@@ -16,8 +16,15 @@ bool VoiceRooms::validSettings(const Settings& s) {
 
 QString VoiceRooms::checkRoom(const Room& room) {
     if (room.name.isEmpty() || room.name.size() > kMaxNameLength) return QStringLiteral("INVALID_NAME");
-    if (room.limit < 0 || room.limit > kMaxLimit) return QStringLiteral("INVALID_LIMIT");
-    if (room.roles.size() > kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
+    if (room.roles.size() > kMaxRoles || room.speakerRoles.size() > kMaxRoles) return QStringLiteral("TOO_MANY_ROLES");
+
+    // A stage always has a bounded audience; an open room may have none at all.
+    if (room.stage) {
+        if (room.limit < 1 || room.limit > kMaxAudience) return QStringLiteral("INVALID_LIMIT");
+        if (room.maxSpeakers < 1 || room.maxSpeakers > kMaxSpeakers) return QStringLiteral("INVALID_SPEAKERS");
+    } else if (room.limit < 0 || room.limit > kMaxLimit) {
+        return QStringLiteral("INVALID_LIMIT");
+    }
     return {};
 }
 

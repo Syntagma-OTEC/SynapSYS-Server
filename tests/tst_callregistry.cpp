@@ -62,6 +62,8 @@ class TestCallRegistry : public QObject {
 
 private slots:
     void aTicketIsUsedOnce();
+    void aStageRoomBoundsItsAudienceAndSpeakers();
+    void aChangeOfRoomEndsAPlaceOnStageAndAHand();
     void aTicketIsForOneChannelAndAWhile();
     void joiningGivesTheCallsKey();
     void goingLiveIsCountedAndTimed();
@@ -652,6 +654,69 @@ void TestCallRegistry::anEmptyTemporaryRoomExpires() {
     rooms.noteOccupied(7, {}, 9000);  // Still empty: the time it went empty holds.
     QVERIFY(rooms.expired(5000 + grace - 1).empty());
     QCOMPARE(rooms.expired(5000 + grace).front().id, uint64_t(40));
+}
+
+void TestCallRegistry::aStageRoomBoundsItsAudienceAndSpeakers() {
+    VoiceRooms::Room room;
+    room.name = QStringLiteral("Town hall");
+    room.stage = true;
+
+    // A stage always has a bounded audience, of up to two hundred; the speakers come on top.
+    room.limit = 0;
+    QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_LIMIT"));
+    room.limit = VoiceRooms::kMaxAudience;
+    QVERIFY(VoiceRooms::checkRoom(room).isEmpty());
+    QCOMPARE(room.capacity(), VoiceRooms::kMaxAudience + VoiceRooms::kDefaultSpeakers);
+    room.limit = VoiceRooms::kMaxAudience + 1;
+    QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_LIMIT"));
+    room.limit = 40;
+
+    for (int speakers : { 0, VoiceRooms::kMaxSpeakers + 1 }) {
+        room.maxSpeakers = speakers;
+        QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_SPEAKERS"));
+    }
+    room.maxSpeakers = VoiceRooms::kMaxSpeakers;
+    room.speakerRoles = QVector<quint64>(VoiceRooms::kMaxRoles + 1, 3);
+    QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("TOO_MANY_ROLES"));
+
+    // An open room keeps its own limit, and none at all is still none.
+    VoiceRooms::Room open;
+    open.name = QStringLiteral("Quiet corner");
+    open.limit = 0;
+    QVERIFY(VoiceRooms::checkRoom(open).isEmpty());
+    QCOMPARE(open.capacity(), 0);
+    open.limit = VoiceRooms::kMaxAudience;
+    QCOMPARE(VoiceRooms::checkRoom(open), QStringLiteral("INVALID_LIMIT"));
+}
+
+void TestCallRegistry::aChangeOfRoomEndsAPlaceOnStageAndAHand() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3 });
+    for (uint64_t id : { 1, 2, 3 }) QCOMPARE(calls.move(id, 7, 50, 0), CallRegistry::Move::Moved);
+
+    QCOMPARE(calls.setStage(1, true, true, false), uint64_t(7));
+    calls.setStage(2, true, false, false);
+    calls.setHand(3, 1000);
+    QCOMPARE(calls.stageCount(7, 50), 2);
+    QVERIFY(calls.member(1)->stageByRole);
+    QVERIFY(!calls.member(2)->stageByRole);
+    QCOMPARE(calls.member(3)->handSinceMs, qint64(1000));
+
+    // Brought up, a hand comes down; sent down, the role does not take them back up.
+    calls.setStage(3, true, false, false);
+    QCOMPARE(calls.member(3)->handSinceMs, qint64(0));
+    calls.setStage(1, false, false, true);
+    QVERIFY(calls.member(1)->keptDown);
+    QVERIFY(!calls.member(1)->onStage);
+
+    // Another room, or the room gone: nothing of the stage stays.
+    calls.setHand(1, 2000);
+    QCOMPARE(calls.move(1, 7, 0, 0), CallRegistry::Move::Moved);
+    QVERIFY(!calls.member(1)->keptDown);
+    QCOMPARE(calls.member(1)->handSinceMs, qint64(0));
+    calls.emptyRoom(7, 50);
+    QCOMPARE(calls.stageCount(7, 50), 0);
+    QVERIFY(!calls.member(2)->onStage);
 }
 
 QTEST_GUILESS_MAIN(TestCallRegistry)

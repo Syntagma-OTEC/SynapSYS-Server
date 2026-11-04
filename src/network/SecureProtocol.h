@@ -579,6 +579,10 @@
 #define MAGIC_CALL_STREAM                0x0019000E  // client -> server, {screen, camera, title?}: what one shows; both false ends it
 #define MAGIC_CALL_STREAM_RESPONSE       0x1019000E  // server -> client, {status, screen, camera, title} or {error}
 #define MAGIC_CALL_DM_TICKET             0x0019000F  // client -> server, {peerId}: a ticket for the call room of a DM conversation
+// Protocol 33: stage rooms. A room save takes {stage, speakerRoles, maxSpeakers, hands} (a stage's limit is its audience,
+// 1-200); rooms carry them; members carry {stage, stageRole, hand}; moderate takes stage_up, stage_down, lower_hand (Mute members).
+#define MAGIC_CALL_HAND                  0x00190010  // client -> server, {action: raise|lower|leave}: in a stage room, one's own hand, or off its stage (protocol 33)
+#define MAGIC_CALL_HAND_RESPONSE         0x10190010  // server -> client, {status, action} or {action, error}
 #define MAGIC_CALL_DM_TICKET_RESPONSE    0x1019000F  // server -> client, {status, peerId, url, token, expiresAt, tlsPins?} or {peerId, error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
 #define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
@@ -704,7 +708,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 32;
+    constexpr quint8 kProtocolVersion = 33;
 
     /**
      * @brief Largest body a frame may declare.

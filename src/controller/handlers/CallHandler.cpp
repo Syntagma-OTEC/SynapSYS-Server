@@ -291,6 +291,9 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
         { "undeafen",   DeafenMembers, &audit::MemberCallUndeafen },
         { "disconnect", MoveMembers,   &audit::MemberCallDisconnect },
         { "stopstream", MuteMembers,   &audit::MemberCallStopStream },
+        { "stage_up",   MuteMembers,   &audit::MemberCallStageUp },
+        { "stage_down", MuteMembers,   &audit::MemberCallStageDown },
+        { "lower_hand", MuteMembers,   &audit::MemberCallLowerHand },
     };
     const Kind* kind = nullptr;
     for (const Kind& k : kinds)
@@ -306,7 +309,9 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_CALL_MODERATE_RESPONSE)) return;
-    if (target == actorId) {
+    // A moderator may take the stage themselves; nothing else here is done to oneself.
+    const bool stageAction = action.startsWith(QLatin1String("stage_")) || action == QLatin1String("lower_hand");
+    if (target == actorId && action != QLatin1String("stage_up")) {
         fail(QStringLiteral("CANNOT_TARGET_SELF"));
         return;
     }
@@ -320,8 +325,29 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
         fail(QStringLiteral("FORBIDDEN"));
         return;
     }
-    if (!mayModerateAuthor(ctx, actorId, target)) {
+    if (target != actorId && !mayModerateAuthor(ctx, actorId, target)) {
         fail(QStringLiteral("INSUFFICIENT_RANK"));
+        return;
+    }
+
+    if (stageAction) {
+        const QString error = moderateStage(channel, target, action);
+        if (error == QLatin1String("UNCHANGED")) {
+            secureLayer->sendSecure(clientSocket, MAGIC_CALL_MODERATE_RESPONSE, 0, {
+                {"status", "success"}, {"channelId", QString::number(channel)}, {"userId", QString::number(target)}, {"action", action}
+            });
+            return;
+        }
+        if (!error.isEmpty()) {
+            fail(error);
+            return;
+        }
+        recordAudit(ctx, actorId, *kind->audited, AuditTarget::User, target,
+                    { {"inChannel", QJsonObject{ {"id", QString::number(channel)},
+                                                 {"name", ctx.messageController.itemName(channel, false)} }} });
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_MODERATE_RESPONSE, 0, {
+            {"status", "success"}, {"channelId", QString::number(channel)}, {"userId", QString::number(target)}, {"action", action}
+        });
         return;
     }
 
@@ -392,6 +418,96 @@ void CallHandler::handleModerate(const std::string& message, SocketType clientSo
     });
 }
 
+QString CallHandler::moderateStage(uint64_t channel, uint64_t target, const QString& action) {
+    CallService& calls = *ctx.calls;
+    const std::optional<CallRegistry::Member> m = calls.registry().member(target);
+    if (!m || calls.registry().callOf(target) != channel) return QStringLiteral("NOT_IN_CALL");
+    const std::optional<VoiceRooms::Room> room = m->roomId == 0 ? std::nullopt : calls.rooms().room(channel, m->roomId);
+    if (!room || !room->stage) return QStringLiteral("NOT_STAGE");
+
+    if (action == QLatin1String("lower_hand")) {
+        if (m->handSinceMs == 0) return QStringLiteral("UNCHANGED");
+        calls.registry().setHand(target, 0);
+    } else if (action == QLatin1String("stage_up")) {
+        // Up only with Speak and a free seat; they start muted, which their own app does on seeing it.
+        if (m->onStage) return QStringLiteral("UNCHANGED");
+        if (!hasPermission(channelPermissions(ctx, target, QString::number(channel)), Speak)) return QStringLiteral("CANNOT_SPEAK");
+        if (calls.registry().stageCount(channel, room->id) >= room->maxSpeakers) return QStringLiteral("STAGE_FULL");
+        calls.registry().setStage(target, true, false, false);
+    } else {
+        if (!m->onStage) return QStringLiteral("UNCHANGED");
+        calls.registry().setStage(target, false, false, true);
+    }
+
+    calls.refreshGrants(target);
+    calls.announce(channel);
+    return {};
+}
+
+void CallHandler::handleHand(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_HAND_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const QString action = obj["action"].toString();
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_HAND_RESPONSE, 1, {{"action", action.left(16)}, {"error", error}});
+    };
+    if (action != QLatin1String("raise") && action != QLatin1String("lower") && action != QLatin1String("leave")) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+    if (!callsOn(ctx)) {
+        fail(QStringLiteral("VOICE_UNAVAILABLE"));
+        return;
+    }
+
+    // A raised hand reaches every moderator's screen: one a few seconds, whatever the button is pressed like.
+    static services::RateLimiter hands = services::RateLimiter::refilling(1, 5);
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(action == QLatin1String("raise") ? hands : ctx.services.chatLimiter, QString::number(userId), clientSocket,
+                       secureLayer, MAGIC_CALL_HAND_RESPONSE))
+        return;
+
+    CallService& calls = *ctx.calls;
+    const uint64_t channel = calls.registry().callOf(userId);
+    const std::optional<CallRegistry::Member> m = calls.registry().member(userId);
+    if (channel == 0 || !m) {
+        fail(QStringLiteral("NOT_IN_CALL"));
+        return;
+    }
+    const std::optional<VoiceRooms::Room> room = m->roomId == 0 ? std::nullopt : calls.rooms().room(channel, m->roomId);
+    if (!room || !room->stage) {
+        fail(QStringLiteral("NOT_STAGE"));
+        return;
+    }
+
+    if (action == QLatin1String("raise")) {
+        // From the floor, while the room takes hands; one hand each, its place in line kept.
+        if (m->onStage) {
+            fail(QStringLiteral("ON_STAGE"));
+            return;
+        }
+        if (!room->hands) {
+            fail(QStringLiteral("HANDS_OFF"));
+            return;
+        }
+        if (m->handSinceMs == 0) calls.registry().setHand(userId, QDateTime::currentMSecsSinceEpoch());
+    } else if (action == QLatin1String("lower")) {
+        calls.registry().setHand(userId, 0);
+    } else {
+        // Off the stage of their own accord; their role does not take them back up until they come in again.
+        if (!m->onStage) {
+            fail(QStringLiteral("NOT_ON_STAGE"));
+            return;
+        }
+        calls.registry().setStage(userId, false, false, true);
+        calls.refreshGrants(userId);
+    }
+
+    calls.announce(channel);
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_HAND_RESPONSE, 0, {{"status", "success"}, {"action", action}});
+}
+
 void CallHandler::handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     Q_UNUSED(message);
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_LIST_RESPONSE)) return;
@@ -443,7 +559,16 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
     const std::optional<uint64_t> roomId = idOrZero(obj["roomId"]);
     const std::optional<int> limit = intIn(obj["limit"], 0, VoiceRooms::kMaxLimit);
     const std::optional<std::vector<uint64_t>> roles = idList(obj["roles"], VoiceRooms::kMaxRoles, false);
-    if (channel == 0 || !roomId || !obj["name"].isString() || !limit || !roles
+    // A stage's own: its speaker roles, how many on its stage, and whether hands go up. Its limit is its audience's.
+    const bool stage = obj["stage"].toBool(false);
+    const std::optional<int> stageLimit = intIn(obj["limit"], 1, VoiceRooms::kMaxAudience);
+    const std::optional<std::vector<uint64_t>> speakers =
+        obj.contains("speakerRoles") ? idList(obj["speakerRoles"], VoiceRooms::kMaxRoles, false) : std::vector<uint64_t>{};
+    const std::optional<int> maxSpeakers =
+        obj.contains("maxSpeakers") ? intIn(obj["maxSpeakers"], 1, VoiceRooms::kMaxSpeakers) : VoiceRooms::kDefaultSpeakers;
+    const bool badStage = (obj.contains("stage") && !obj["stage"].isBool()) || (obj.contains("hands") && !obj["hands"].isBool())
+        || !speakers || !maxSpeakers || (stage && !stageLimit);
+    if (channel == 0 || !roomId || !obj["name"].isString() || (!stage && !limit) || !roles || badStage
         || !obj["pttOnly"].isBool() || (obj.contains("temporary") && !obj["temporary"].isBool())) {
         fail(QStringLiteral("INVALID_FORMAT"));
         return;
@@ -504,8 +629,20 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
     }
 
     room.name = cleanName(obj["name"].toString());
-    room.limit = *limit;
+    room.limit = stage ? *stageLimit : *limit;
     room.pushToTalkOnly = obj["pttOnly"].toBool();
+    room.stage = stage;
+    room.maxSpeakers = *maxSpeakers;
+    room.hands = obj["hands"].toBool(true);
+    room.speakerRoles.clear();
+    for (uint64_t role : *speakers) {
+        const std::optional<model::RoleDef> def = ctx.roles.role(role);
+        if (!def || def->divider || def->isEveryone()) {
+            fail(QStringLiteral("ROLE_NOT_FOUND"));
+            return;
+        }
+        room.speakerRoles.append(role);
+    }
     room.roles.clear();
     room.rolesGone = false;  // Saved by a manager: its roles are what they chose, none included.
     for (uint64_t role : *roles) {
@@ -528,10 +665,13 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
 
     // The one who made a temporary room goes into it, if they are in the call;
     // whoever the room's roles no longer take goes to the lobby.
+    // Its mode may have changed too: everyone still in it is placed on its stage or its floor again.
     if (isNew && room.temporary) calls.registry().move(actorId, channel, room.id, 0);
     for (const CallRegistry::Member& m : calls.registry().members(channel)) {
-        if (m.roomId == room.id && !calls.mayEnter(m.userId, room, channelPermissions(ctx, m.userId, QString::number(channel))))
+        if (m.roomId != room.id) continue;
+        if (!calls.mayEnter(m.userId, room, channelPermissions(ctx, m.userId, QString::number(channel))))
             calls.registry().move(m.userId, channel, 0, 0);
+        calls.refreshGrants(m.userId);
     }
     calls.announceRooms(channel);
     calls.announce(channel);
@@ -650,11 +790,13 @@ void CallHandler::handleMove(const std::string& message, SocketType clientSocket
         return;
     }
 
-    switch (calls.registry().move(target, channel, room.id, self ? room.limit : 0)) {
+    switch (calls.registry().move(target, channel, room.id, self ? room.capacity() : 0)) {
         case CallRegistry::Move::NotInCall: fail(QStringLiteral("NOT_IN_CALL")); return;
         case CallRegistry::Move::Full:      fail(QStringLiteral("ROOM_FULL")); return;
         case CallRegistry::Move::AlreadyThere: break;
         case CallRegistry::Move::Moved:
+            // The room decides their microphone now: a stage's floor has none.
+            calls.refreshGrants(target);
             calls.announce(channel);
             if (!self)
                 recordAudit(ctx, actorId, audit::MemberCallMove, AuditTarget::User, target,
@@ -707,6 +849,11 @@ void CallHandler::handleTalk(const std::string& message, SocketType clientSocket
     const uint64_t channel = calls.registry().callOf(userId);
     if (channel == 0) {
         fail(QStringLiteral("NOT_IN_CALL"));
+        return;
+    }
+    // A stage's audience only listens: no whisper, broadcast or priority from the floor.
+    if (kind->talk != CallRegistry::Talk::Normal && calls.inAudience(userId, channel)) {
+        fail(QStringLiteral("NOT_ON_STAGE"));
         return;
     }
     if (kind->needs) {

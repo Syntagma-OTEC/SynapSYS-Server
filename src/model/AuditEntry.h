@@ -95,6 +95,9 @@ namespace synapsys::model {
         inline const QString MemberCallDisconnect = QStringLiteral("member.call_disconnect");
         inline const QString MemberCallStopStream = QStringLiteral("member.call_stop_stream");
         inline const QString MemberCallMove = QStringLiteral("member.call_move");
+        inline const QString MemberCallStageUp = QStringLiteral("member.call_stage_up");
+        inline const QString MemberCallStageDown = QStringLiteral("member.call_stage_down");
+        inline const QString MemberCallLowerHand = QStringLiteral("member.call_lower_hand");
         // Roles
         inline const QString RoleCreate  = QStringLiteral("role.create");
         inline const QString RoleUpdate  = QStringLiteral("role.update");
@@ -195,6 +198,7 @@ namespace synapsys::model {
             MemberRoleAdd, MemberRoleRemove, MemberOwner, MemberForcePassword, MemberRecover,
             MemberTimeout, MemberTimeoutEnd,
             MemberCallMute, MemberCallUnmute, MemberCallDeafen, MemberCallUndeafen, MemberCallDisconnect, MemberCallStopStream, MemberCallMove,
+            MemberCallStageUp, MemberCallStageDown, MemberCallLowerHand,
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder, PickAdd, PickDrop,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,

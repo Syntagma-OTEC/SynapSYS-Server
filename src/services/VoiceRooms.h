@@ -33,8 +33,15 @@ namespace synapsys::services {
         /** @brief The longest room name, in characters. */
         static constexpr int kMaxNameLength = 48;
 
-        /** @brief Most roles a room can be kept to. */
+        /** @brief Most roles a room can be kept to, or give the stage to. */
         static constexpr int kMaxRoles = 10;
+
+        /** @brief Most people on a stage room's stage at once, and how many it starts with. */
+        static constexpr int kMaxSpeakers = 8;
+        static constexpr int kDefaultSpeakers = 6;
+
+        /** @brief The largest audience a stage room may have. */
+        static constexpr int kMaxAudience = 200;
 
         /** @brief How long an empty temporary room stays, in milliseconds. */
         static constexpr qint64 kTemporaryGraceMs = 5 * 60 * 1000;
@@ -75,6 +82,16 @@ namespace synapsys::services {
             bool temporary = false;
             uint64_t createdBy = 0;
             int position = 0;                ///< Order among the permanent ones.
+
+            // A stage: speakers, heard by everyone in the room, and an audience that only listens. Its limit is the
+            // audience's, 1 to kMaxAudience; the speakers come on top of it.
+            bool stage = false;
+            QVector<quint64> speakerRoles;   ///< Whoever holds one goes on stage on joining, with Speak.
+            int maxSpeakers = kDefaultSpeakers;  ///< 1 to kMaxSpeakers.
+            bool hands = true;               ///< Whether the audience may raise a hand.
+
+            /** @return How many people it holds at most; 0 for no limit. */
+            int capacity() const { return stage ? limit + maxSpeakers : limit; }
         };
 
         VoiceRooms() = default;
@@ -88,7 +105,7 @@ namespace synapsys::services {
         /** @return Whether @p s is within its bounds. */
         static bool validSettings(const Settings& s);
 
-        /** @return Empty, or why @p room cannot be kept: INVALID_NAME, INVALID_LIMIT, TOO_MANY_ROLES. */
+        /** @return Empty, or why @p room cannot be kept: INVALID_NAME, INVALID_LIMIT, TOO_MANY_ROLES, INVALID_SPEAKERS. */
         static QString checkRoom(const Room& room);
 
         /** @return @p channelId's settings; the defaults when none were set. */

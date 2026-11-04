@@ -86,6 +86,12 @@ namespace synapsys::services {
             QString title;                  ///< Their stream's title; may be empty.
             qint64 liveSinceMs = 0;         ///< When they went live; 0 while they are not.
 
+            // In a stage room. Every change of room clears these.
+            bool onStage = false;           ///< Heard by the room; off it, the audience only listens.
+            bool stageByRole = false;       ///< On stage for a speaker role they hold, not brought up by a moderator.
+            bool keptDown = false;          ///< Sent or gone down: not taken up by their role again until they come back.
+            qint64 handSinceMs = 0;         ///< When they raised a hand; 0 for none.
+
             bool live() const { return screen || camera; }
         };
 
@@ -168,6 +174,20 @@ namespace synapsys::services {
          */
         uint64_t setStream(uint64_t userId, bool screen, bool camera, const QString& title, qint64 nowMs);
 
+        /**
+         * @brief Puts someone on a stage or takes them off it; either way their hand comes down.
+         * @param byRole Up for a speaker role they hold; ignored going down.
+         * @param keptDown Going down: whether their role takes them up again before they leave the room.
+         * @return Their call, 0 when they are in none.
+         */
+        uint64_t setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown);
+
+        /** @brief Raises or lowers someone's hand. @return Their call, 0 when they are in none. */
+        uint64_t setHand(uint64_t userId, qint64 sinceMs);
+
+        /** @return How many are on the stage of a room. */
+        int stageCount(uint64_t channelId, uint64_t roomId) const;
+
         /** @return How many in @p channelId's call show a screen or a camera. */
         int liveCount(uint64_t channelId) const;
 
@@ -219,6 +239,12 @@ namespace synapsys::services {
         void forget(uint64_t userId);
 
     private:
+        /** @brief What a change of room ends: their place on a stage and their hand. */
+        static void clearStage(Member& m);
+
+        /** @brief Someone's entry in their call; null when they are in none. Caller holds mutex_. */
+        Member* memberLocked(uint64_t userId);
+
         struct Ticket {
             uint64_t channelId = 0;
             qint64 issuedMs = 0;

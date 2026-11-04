@@ -629,6 +629,35 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                35,
+                "stage rooms",
+                {
+                    // A voice room may be a stage: speakers and an audience
+                    // that listens. Its people limit is then the audience's.
+                    R"SQL(
+                        ALTER TABLE voice_rooms
+                            ADD COLUMN IF NOT EXISTS stage        TINYINT(1) NOT NULL DEFAULT 0,
+                            ADD COLUMN IF NOT EXISTS max_speakers INT        NOT NULL DEFAULT 6,
+                            ADD COLUMN IF NOT EXISTS raise_hands  TINYINT(1) NOT NULL DEFAULT 1
+                    )SQL",
+                    // The roles that go straight on a stage. Go with the room and with the role.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_room_speakers (
+                            room_id  BIGINT UNSIGNED NOT NULL,
+                            role_id  BIGINT UNSIGNED NOT NULL,
+                            PRIMARY KEY (room_id, role_id),
+                            CONSTRAINT fk_voice_room_speakers_room
+                                FOREIGN KEY (room_id) REFERENCES voice_rooms(room_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_voice_room_speakers_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

@@ -241,6 +241,19 @@ adding to it does not take it over. A room kept to roles stays closed to all
 but those who manage rooms once every one of its roles is deleted, also after a
 restart, until a manager saves it again.
 
+**A stage's audience cannot be heard.** In a voice room set to Stage, the
+server gives a microphone only to the people on its stage; everyone else in
+the room gets no right to send sound from LiveKit, so a modified client has
+no microphone to open. Its speakers are holders of the room's speaker roles
+(with Speak) and whoever a moderator brings up; a moderator is anyone with
+Mute members there, who could already silence anyone. Someone brought up
+starts muted. Going down, leaving the room, or losing Speak or the speaker
+role takes the microphone away at once. The audience cannot whisper,
+broadcast or take priority; a raised hand is only a request, one every five
+seconds at most, and sends no sound. A stage holds 1 to 8 speakers and an
+audience of up to 200. Every stage change a moderator makes is in the audit
+log.
+
 **The device guards a call's keys and pictures.** The keys of a call are
 wiped from memory when it ends; a DM call's key is only ever the caller's,
 and a key the server sends during a DM call is ignored. The pinned tunnel to

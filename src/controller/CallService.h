@@ -183,6 +183,9 @@ namespace synapsys::controller {
          */
         GrantRefresh refreshGrants(uint64_t userId);
 
+        /** @return Whether someone is in a stage room's audience: there, and not on its stage. */
+        bool inAudience(uint64_t userId, uint64_t channelId) const;
+
         /** @brief A connection went away: its call ends for that account. Returns at once; the work is on a worker. */
         void connectionClosed(uint64_t userId, model::SocketType socket);
 
@@ -195,6 +198,12 @@ namespace synapsys::controller {
 
         /** @brief What announce() does: the roster to the viewers, the routes to the members. */
         void sendAnnounce(uint64_t channelId);
+
+        /**
+         * @brief Takes someone up onto a stage for a speaker role, or down when they may be up no more.
+         * @return Whether anything changed. Part of refreshGrants(), before what they may send is worked out.
+         */
+        bool settleStage(uint64_t userId, uint64_t channelId, const services::CallRegistry::Member& m, quint64 perms);
 
         /** @return The lock of @p channelId's streams, so its cap holds while other channels go on. */
         std::shared_ptr<std::mutex> streamLock(uint64_t channelId);
