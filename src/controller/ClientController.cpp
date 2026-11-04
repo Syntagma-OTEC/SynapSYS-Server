@@ -78,6 +78,7 @@ ClientController::ClientController(
     cards_(context),
     rules_(context),
     roleMenus_(context),
+    watch_(context),
     forum_(context),
     docs_(context),
     lists_(context),
@@ -343,6 +344,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_ROLEMENU_GET:                 return MAGIC_ROLEMENU_GET_RESPONSE;
         case MAGIC_ROLEMENU_SAVE:                return MAGIC_ROLEMENU_SAVE_RESPONSE;
         case MAGIC_ROLEMENU_PICK:                return MAGIC_ROLEMENU_PICK_RESPONSE;
+        case MAGIC_WATCH_START:                  return MAGIC_WATCH_START_RESPONSE;
+        case MAGIC_WATCH_CONTROL:                return MAGIC_WATCH_CONTROL_RESPONSE;
+        case MAGIC_WATCH_SETTINGS:               return MAGIC_WATCH_SETTINGS_RESPONSE;
+        case MAGIC_WATCH_STATUS:                 return MAGIC_WATCH_STATUS_RESPONSE;
+        case MAGIC_WATCH_STOP:                   return MAGIC_WATCH_STOP_RESPONSE;
+        case MAGIC_WATCH_GET:                    return MAGIC_WATCH_GET_RESPONSE;
         case MAGIC_REFLEX_FORM_ANSWER:           return MAGIC_REFLEX_FORM_ANSWER_RESPONSE;
         case MAGIC_REFLEX_FORM_CANCEL:           return MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
@@ -501,6 +508,15 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_ROLEMENU_GET:
         case MAGIC_ROLEMENU_PICK:
         case MAGIC_CALL_HAND:
+            return 4 * KiB;
+
+        // Watch together: a channel, an item and a position or a word.
+        case MAGIC_WATCH_START:
+        case MAGIC_WATCH_CONTROL:
+        case MAGIC_WATCH_SETTINGS:
+        case MAGIC_WATCH_STATUS:
+        case MAGIC_WATCH_STOP:
+        case MAGIC_WATCH_GET:
             return 4 * KiB;
 
         // Nothing, a version, or a channel id.
@@ -1052,6 +1068,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_ROLEMENU_GET:                roleMenus_.handleGet(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_ROLEMENU_SAVE:               roleMenus_.handleSave(messageStr, socket, client, secureLayer.get());           break;
         case MAGIC_ROLEMENU_PICK:               roleMenus_.handlePick(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_WATCH_START:                 watch_.handleStart(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_WATCH_CONTROL:               watch_.handleControl(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_WATCH_SETTINGS:              watch_.handleSettings(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_WATCH_STATUS:                watch_.handleStatus(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_WATCH_STOP:                  watch_.handleStop(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_WATCH_GET:                   watch_.handleGet(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_REFLEX_FORM_ANSWER:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), true);      break;
         case MAGIC_REFLEX_FORM_CANCEL:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), false);     break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;

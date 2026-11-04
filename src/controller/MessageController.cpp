@@ -1847,6 +1847,9 @@ void MessageController::forgetMediaItems(const std::vector<uint64_t>& ids, uint6
     if (ids.empty()) return;
     if (channel != 0 && (parentOf(channel) != 0 || channelType(channel) != model::ChannelType::Media)) return;
 
+    // A Watch together session showing one ends.
+    if (mediaItemsGone_) mediaItemsGone_(ids);
+
     // And the albums they were in: those looking at one ask for it again.
     if (mediaAlbums_)
         for (const services::MediaAlbums::Album& a : mediaAlbums_->removeItems(ids))

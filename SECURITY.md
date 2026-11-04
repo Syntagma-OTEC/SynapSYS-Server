@@ -254,6 +254,18 @@ seconds at most, and sends no sound. A stage holds 1 to 8 speakers and an
 audience of up to 200. Every stage change a moderator makes is in the audit
 log.
 
+**Watch together never sends a video through the server or the call.** In a
+streaming channel's call, someone with Share screen picks a video from a media
+channel they see; the server checks that it is one, keeps only which item it
+is, where it is and whether it plays, and tells everyone in the call. Each of
+them is given the item only if they see its channel too, and fetches and
+decrypts their own copy as from that channel; whoever does not see it is told
+there is a video, not what it is, and listens in the call only. Only those in
+the call take part, only its host steers (and, if the host allows, pauses for
+everyone), and the session ends when the host stops it, leaves the call, or the
+item is deleted. A moderator stopping someone else's session is in the audit
+log.
+
 **The device guards a call's keys and pictures.** The keys of a call are
 wiped from memory when it ends; a DM call's key is only ever the caller's,
 and a key the server sends during a DM call is ignored. The pinned tunnel to

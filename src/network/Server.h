@@ -13,6 +13,7 @@
 #include "../services/RateLimiter.h"
 #include "../services/RoleService.h"
 #include "../services/MediaAlbums.h"
+#include "../services/WatchSessions.h"
 #include "../services/RoleMenus.h"
 #include "../controller/MessageController.h"
 #include "../controller/ConsoleController.h"
@@ -144,6 +145,7 @@ private:
     std::unique_ptr<synapsys::services::RoleService> roles_;
     std::unique_ptr<synapsys::services::RoleMenus> roleMenus_;
     std::unique_ptr<synapsys::services::MediaAlbums> mediaAlbums_;
+    std::unique_ptr<synapsys::services::WatchSessions> watchSessions_;
     MessageController* messageController_;
     PresenceController* presenceController_;
 

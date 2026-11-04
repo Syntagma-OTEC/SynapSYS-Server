@@ -114,6 +114,9 @@ namespace synapsys::controller {
         void setRoleMenus(services::RoleMenus& menus) { roleMenus_ = &menus; }
         void setMediaAlbums(services::MediaAlbums& albums) { mediaAlbums_ = &albums; }
 
+        /** @brief Who is told of media items deleted, beside their albums: sessions showing one end. Set once at startup. */
+        void setMediaItemsGone(std::function<void(const std::vector<uint64_t>&)> told) { mediaItemsGone_ = std::move(told); }
+
         /**
          * @brief Stores and broadcasts a chat message.
          * @param msg The message, author already set.
@@ -1079,6 +1082,7 @@ namespace synapsys::controller {
         services::RoleService* roles_ = nullptr;
         services::RoleMenus* roleMenus_ = nullptr;
         services::MediaAlbums* mediaAlbums_ = nullptr;
+        std::function<void(const std::vector<uint64_t>&)> mediaItemsGone_;
 
         /**
          * @brief Every channel with its category and kind, so permission checks never read Mongo.

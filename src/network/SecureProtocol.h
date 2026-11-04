@@ -517,6 +517,28 @@
 #define MAGIC_MEDIA_ALBUM_EDIT_RESPONSE  0x10140004  // server -> client, {status, op, albumId} or {op, albumId?, error}
 #define MAGIC_MEDIA_ALBUM_UPDATE         0x10140005  // server -> client, to those who see the channel: {channelId, albumId, gone?}: ask again
 
+// --- Watch together (0x1B) -----------------------------------------------------
+// Protocol 35: a video from a media channel, played in step in a streaming channel's call.
+// The server keeps {item, position, playing, host} and relays changes; every viewer downloads
+// and decrypts its own copy, so no video goes through it. Starting one needs Share screen in
+// the streaming channel and View there and in the media channel; only those in the call take
+// part. One session a channel; it ends when its host stops it, leaves the call, or the item
+// is deleted. Positions are the server's, with its time, so clients correct their drift.
+#define MAGIC_WATCH_START                0x001B0001  // client -> server, in the call: {channelId, sourceChannelId, itemId, durationMs}: the host picks, or picks another
+#define MAGIC_WATCH_START_RESPONSE       0x101B0001  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_CONTROL              0x001B0002  // client -> server, {channelId, action: play|pause|seek, positionMs?}: the host; play and pause by anyone while everyonePause
+#define MAGIC_WATCH_CONTROL_RESPONSE     0x101B0002  // server -> client, {status, channelId, action} or {channelId, action, error}
+#define MAGIC_WATCH_SETTINGS             0x001B0003  // client -> server, {channelId, everyonePause}: the host
+#define MAGIC_WATCH_SETTINGS_RESPONSE    0x101B0003  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_STATUS               0x001B0004  // client -> server, {channelId, load: loading|ready|failed, percent}: how far one's own copy is
+#define MAGIC_WATCH_STATUS_RESPONSE      0x101B0004  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_STOP                 0x001B0005  // client -> server, {channelId}: the host, or a moderator (Mute members there; audited)
+#define MAGIC_WATCH_STOP_RESPONSE        0x101B0005  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_GET                  0x001B0006  // client -> server, {channelId}: the session there, as MAGIC_WATCH_STATE has it
+#define MAGIC_WATCH_GET_RESPONSE         0x101B0006  // server -> client, {status, ...state} or {channelId, error}
+#define MAGIC_WATCH_STATE                0x201B0001  // server -> the call's members, {channelId, active, itemId, sourceChannelId, hostId, positionMs, atMs, serverNowMs,
+                                                     //   playing, everyonePause, durationMs, viewers: {userId: {load, percent}}, mayView, item?: message}; the item only to those who see its channel
+
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
 // through LiveKit beside this server, never through it: the server only says
@@ -720,7 +742,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 34;
+    constexpr quint8 kProtocolVersion = 35;
 
     /**
      * @brief Largest body a frame may declare.

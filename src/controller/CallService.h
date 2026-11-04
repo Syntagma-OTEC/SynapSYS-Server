@@ -150,7 +150,7 @@ namespace synapsys::controller {
         void sendKey(uint64_t channelId, const services::CallRegistry::Key& key, const std::vector<uint64_t>& to);
 
         /** @brief After someone has gone from a call: the rest get its new key, the viewers the new list. */
-        void afterDeparture(const services::CallRegistry::Departure& left);
+        void afterDeparture(const services::CallRegistry::Departure& left, uint64_t userId);
 
         /**
          * @brief Takes @p userId out of their call, here and at LiveKit.

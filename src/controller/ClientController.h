@@ -52,6 +52,7 @@
 #include "handlers/ReflexHandler.h"
 #include "handlers/RulesHandler.h"
 #include "handlers/RoleMenuHandler.h"
+#include "handlers/WatchHandler.h"
 
 #include <QByteArray>
 #include <QString>
@@ -360,6 +361,7 @@ private:
     CardHandler cards_;
     RulesHandler rules_;
     RoleMenuHandler roleMenus_;
+    WatchHandler watch_;
     ForumHandler forum_;
     DocsHandler docs_;
     ListsHandler lists_;

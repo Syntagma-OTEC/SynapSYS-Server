@@ -217,7 +217,7 @@ void CallHandler::handleJoined(const std::string& message, SocketType clientSock
     // One call at a time: the one they were in goes on without them.
     if (left.channelId != 0) {
         calls.liveKit().remove(LiveKit::roomFor(left.channelId), identity);
-        calls.afterDeparture(left);
+        calls.afterDeparture(left, userId);
     }
 
     // What changed between ticket and join reaches LiveKit now.

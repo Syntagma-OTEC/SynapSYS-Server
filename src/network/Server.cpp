@@ -1,4 +1,5 @@
 #include "Server.h"
+#include "../controller/handlers/WatchHandler.h"
 
 #include <unistd.h>
 
@@ -343,6 +344,11 @@ int Server::run(QCoreApplication& app) {
     serverContext_->roleMenus = roleMenus_.get();
     messageController_->setMediaAlbums(*mediaAlbums_);
     serverContext_->mediaAlbums = mediaAlbums_.get();
+    watchSessions_ = std::make_unique<synapsys::services::WatchSessions>();
+    serverContext_->watchSessions = watchSessions_.get();
+    messageController_->setMediaItemsGone([ctx = &*serverContext_](const std::vector<uint64_t>& ids) {
+        synapsys::controller::watch::itemsGone(*ctx, ids);
+    });
 
     presenceController_ = new PresenceController(*serverContext_);
     serverContext_->presence = presenceController_;

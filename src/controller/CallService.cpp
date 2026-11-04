@@ -1,4 +1,5 @@
 #include "CallService.h"
+#include "handlers/WatchHandler.h"
 
 #include "handlers/HandlerSupport.h"
 #include "../model/ChannelType.h"
@@ -501,8 +502,11 @@ void CallService::sendKey(uint64_t channelId, const CallRegistry::Key& key, cons
     sendToUsers(ctx_, MAGIC_CALL_KEY, bodies);
 }
 
-void CallService::afterDeparture(const CallRegistry::Departure& left) {
+void CallService::afterDeparture(const CallRegistry::Departure& left, uint64_t userId) {
     if (left.channelId == 0) return;
+
+    // Out of its Watch together too: the host leaving ends it.
+    watch::departed(ctx_, left.channelId, userId);
 
     if (!left.remaining.empty()) sendKey(left.channelId, left.key, left.remaining);
     announce(left.channelId);
@@ -519,7 +523,7 @@ uint64_t CallService::takeOut(uint64_t userId, SocketType onlySocket, const QStr
     if (!reason.isEmpty())
         sendToUser(ctx_, userId, MAGIC_CALL_ENDED, { { "channelId", QString::number(left.channelId) }, { "reason", reason } });
 
-    afterDeparture(left);
+    afterDeparture(left, userId);
     return left.channelId;
 }
 
