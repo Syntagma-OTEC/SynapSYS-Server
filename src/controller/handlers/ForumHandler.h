@@ -4,8 +4,11 @@
  * @author SashexSRB
  *
  * Whoever sees a forum reads its list and its posts. A post's author, or
- * whoever manages messages there, marks the reply that solved it and changes
- * its tags; whoever manages its channels sets its guidelines and tags.
+ * whoever manages its posts, marks the reply that solved it and changes its
+ * tags; whoever manages its channels sets its guidelines, tags and mode. In
+ * question and answer mode anyone who may write there votes on replies, not
+ * their own. Whoever manages its posts locks them, closes them as
+ * duplicates and merges them, each on the record.
  */
 
 #pragma once
@@ -45,8 +48,23 @@ namespace synapsys::controller {
         /** @brief A forum's guidelines and tags, and how many posts it has. */
         void handleSettingsGet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /** @brief Keeps a forum's guidelines and tags. */
+        /** @brief Keeps a forum's guidelines, tags and mode. */
         void handleSettingsSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Votes a reply of a question and answer post up, or takes the vote back. */
+        void handleVote(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Locks a post against new replies, or unlocks it. */
+        void handleLock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Closes a post as a duplicate of another of its forum, or reopens it. */
+        void handleDuplicate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Moves a post's replies and followers into another post of its forum, and deletes it. */
+        void handleMerge(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief The posts of a forum most like a title being typed. */
+        void handleSimilar(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
     private:
         ServerContext& ctx;

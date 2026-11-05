@@ -169,6 +169,23 @@ namespace synapsys::services {
          */
         std::optional<Result> search(const Query& query) const;
 
+        /** @brief The most posting entries one word of similar() reads: a word that common says little. */
+        static constexpr size_t kMaxSimilarPostings = 200'000;
+        /** @brief The most words of a text similar() looks for. */
+        static constexpr int kMaxSimilarWords = 12;
+
+        /**
+         * @brief The messages of one channel itself, not its threads, most like @p text.
+         *
+         * Each word of the text found in one counts by how rare the word is
+         * everywhere, so a few telling words outweigh many common ones; one
+         * that shares a single word with a longer text is no match. The last
+         * word may still be being typed, so it counts as the start of one.
+         *
+         * @return Their ids, the most alike first, at most @p limit; nothing while the index is not ready.
+         */
+        std::optional<std::vector<uint64_t>> similar(const QString& text, uint64_t channel, int limit) const;
+
         /** @brief Messages indexed, retired ones aside. */
         int64_t size() const;
 

@@ -119,6 +119,21 @@ came "from a direct message"; the client warns before one goes into a channel,
 since that copies it out of the end-to-end encrypted conversation and the
 server can read it from then on. A forward pings nobody.
 
+**A forum's votes stay counts.** In a forum set to questions and answers,
+anyone who may write there can vote a reply up, once, and never their own;
+the server keeps who voted for which answer, so that a vote counts once and
+can be taken back, and tells everyone else only how many. Only the post's
+author or someone with Manage forum posts accepts an answer. Whoever manages
+a forum's posts, and outranks their author, can lock a post (no new replies
+but from those who manage its posts; reactions and votes stay), close it as a
+duplicate of another post of the same forum, or merge it into another of the
+same forum: its replies move with their authors and times, encoded again
+under the other post's thread, its followers follow that one, and it is
+deleted. Each of these is in the audit log. Similar questions, offered while
+a new post's title is typed, are looked up in the search index the server
+keeps anyway: the title is matched and forgotten, never stored or logged,
+and the answer names at most five posts of that forum the person can see.
+
 **In plain terms: the operator of a SynapSYS server can read every channel
 message on it, and cannot read any direct message.** If you are self-hosting,
 you are that operator. If you are joining someone else's server, you are
@@ -725,6 +740,7 @@ is what the software does, not a promise about any particular server.
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | A media channel's album: its sealed name, who made it, its cover and the items it holds in order, each with its kind | Until deleted, or the channel is. A deleted item leaves every album | Showing albums. Visible to everyone who can see the channel; the name only to those who hold its key |
+| A forum answer's votes: how many, and the accounts that gave them | Until the reply, its post or the forum is deleted; an account deleted without its metadata is taken off them | Counting each vote once and letting it be taken back. Others are shown only the count |
 | A Roles channel's page: its description, its groups and each group's rule, the roles in them and the line under each; and which roles members may pick | Until changed, or the channel is deleted. A deleted role goes from every page | Showing the page and checking picks. Visible to everyone who can see the channel; whether a role may be picked, to every account |
 | Server settings changed from the app, such as how many pins a channel may hold | Until changed again | Limits that outlast a restart. Every account is told the values |
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
@@ -893,7 +909,7 @@ server's user alone. Delete it once the owner has logged in.
   | Delete my messages | Delete my metadata | Your channel messages |
   |---|---|---|
   | no | no | Stay under your account's id, shown as Deleted User |
-  | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go, and nothing else names you either: who pinned a message, started or followed a thread, marked a forum answer, changed the rules, timed someone out, locked a channel, paused invites, or set off, pressed or was named by a reflex |
+  | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go, and nothing else names you either: who pinned a message, started or followed a thread, marked a forum answer, voted for one, changed the rules, timed someone out, locked a channel, paused invites, or set off, pressed or was named by a reflex |
   | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time. A forum post or media item someone else replied under stays, with its replies, shown as Deleted User |
   | yes | yes | Go entirely, markers included |
 

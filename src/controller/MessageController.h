@@ -496,6 +496,9 @@ namespace synapsys::controller {
         /** @return The forum post with @p id; nothing for a message that is not one. */
         std::optional<services::MessageDatabase::ForumPostRecord> forumPost(uint64_t id) { return msgDb.forumPost(id); }
 
+        /** @return The forum post whose replies are thread @p threadId; nothing for any other thread. */
+        std::optional<services::MessageDatabase::ForumPostRecord> forumPostByThread(uint64_t threadId) { return msgDb.forumPostByThread(threadId); }
+
         /** @return Each of @p ids that is a forum post, with its state; see MessageDatabase::forumStates(). */
         QHash<uint64_t, QJsonObject> forumStates(const std::vector<uint64_t>& ids) { return msgDb.forumStates(ids); }
 
@@ -519,8 +522,38 @@ namespace synapsys::controller {
             return msgDb.forumSettings(channelId);
         }
 
-        /** @brief Keeps a forum's guidelines and tags, and tells whoever sees it to ask again. */
-        void saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by);
+        /** @brief Keeps a forum's guidelines, tags and mode, and tells whoever sees it to ask again. */
+        void saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, bool qa, uint64_t by);
+
+        /** @return Whether a forum is in question and answer mode. */
+        bool forumQa(uint64_t channelId);
+
+        /** @brief Locks or unlocks a post, closes it as a duplicate or reopens it; see MessageDatabase::setForumLock(). */
+        bool setForumLock(uint64_t postId, bool locked, std::optional<uint64_t> duplicateOf);
+
+        /** @brief A vote given or taken back, and those who see the forum told the count. */
+        std::optional<int> setForumVote(const services::MessageDatabase::ForumPostRecord& post, uint64_t replyId, uint64_t voter, bool on);
+
+        /** @return The votes on these replies; see MessageDatabase::forumVotes(). */
+        QHash<uint64_t, services::MessageDatabase::AnswerVotes> forumVotes(const std::vector<uint64_t>& replyIds, uint64_t viewer) {
+            return msgDb.forumVotes(replyIds, viewer);
+        }
+
+        /** @brief How merging a post into another went. */
+        enum class ForumMergeResult {
+            Done,
+            TooLarge,   ///< It has more replies than model::forum::kMaxMergeReplies.
+            Failed      ///< A thread or a key was not there.
+        };
+
+        /**
+         * @brief Moves a post's replies, their votes and its followers into another post of its forum, then deletes it.
+         *        The replies keep their authors and times, and are encoded again under the other thread's key.
+         * @param hardDelete The server's delete mode, for the post that goes.
+         * @param moved Set to how many replies moved.
+         */
+        ForumMergeResult mergeForumPost(const services::MessageDatabase::ForumPostRecord& from,
+                                        const services::MessageDatabase::ForumPostRecord& into, bool hardDelete, int* moved);
 
         /** @return Who wrote in a post; see MessageDatabase::forumParticipants(). */
         std::vector<uint64_t> forumParticipants(uint64_t threadId, uint64_t authorId, int max) {

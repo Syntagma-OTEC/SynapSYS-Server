@@ -1,4 +1,6 @@
 #include "HandlerSupport.h"
+
+#include <unordered_set>
 #include "../CallService.h"
 #include "../PresenceController.h"
 #include "../reflexes/ReflexEngine.h"
@@ -320,6 +322,34 @@ namespace synapsys::controller {
             const QHash<uint64_t, QJsonObject> states = ctx.messageController.forumStates(forumIds);
             for (auto& msg : messages)
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
+        }
+
+        // Replies in a question and answer forum's posts: their votes, and whether the viewer gave one.
+        // Whether a thread is one is asked once for each.
+        QHash<uint64_t, bool> answering;
+        std::vector<uint64_t> answerIds;
+        for (const auto& msg : messages) {
+            if (msg.deleted() || !msg.kind().isEmpty()) continue;
+            const uint64_t thread = msg.channelId().toULongLong();
+            auto known = answering.constFind(thread);
+            if (known == answering.constEnd()) {
+                bool qa = false;
+                if (ctx.messageController.parentOf(thread) != 0 && ctx.messageController.channelType(thread) == model::ChannelType::Forum)
+                    if (const auto post = ctx.messageController.forumPostByThread(thread))
+                        qa = ctx.messageController.forumQa(post->channelId);
+                known = answering.insert(thread, qa);
+            }
+            if (*known) answerIds.push_back(msg.id().toULongLong());
+        }
+        if (!answerIds.empty()) {
+            const auto votes = ctx.messageController.forumVotes(answerIds, viewer);
+            const std::unordered_set<uint64_t> answers(answerIds.begin(), answerIds.end());
+            for (auto& msg : messages) {
+                const uint64_t id = msg.id().toULongLong();
+                if (!answers.count(id)) continue;
+                const auto v = votes.value(id);
+                msg.setAnswer(QJsonObject{ {"votes", v.votes}, {"voted", v.mine} });
+            }
         }
 
         QHash<uint64_t, model::User> authors = ctx.userDatabase.getUsersByIds(authorIds);

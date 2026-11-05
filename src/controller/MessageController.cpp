@@ -16,6 +16,7 @@
 #include "src/services/MediaAlbums.h"
 #include "src/services/RoleMenus.h"
 #include "handlers/HandlerSupport.h"
+#include "src/utils/NCCrypt.h"
 
 using synapsys::controller::MessageController;
 using synapsys::model::Message;
@@ -1814,7 +1815,8 @@ void MessageController::forgetForumMessage(uint64_t id, uint64_t channel) {
         return;
     }
 
-    // A reply: one fewer, and no longer what solved its post, if it was.
+    // A reply: one fewer, its votes gone, and no longer what solved its post, if it was.
+    msgDb.removeForumVotes({ id });
     const auto thread = msgDb.thread(channel);
     if (const auto post = msgDb.noteForumReplies(channel, thread ? thread->messageCount : 0, false, id)) broadcastForumState(*post);
 }
@@ -1907,9 +1909,92 @@ bool MessageController::setForumTags(uint64_t postId, const QStringList& tags) {
     return true;
 }
 
-void MessageController::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by) {
-    msgDb.saveForumSettings(channelId, content, tagIds, by);
+void MessageController::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, bool qa, uint64_t by) {
+    msgDb.saveForumSettings(channelId, content, tagIds, qa, by);
     broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)} }, MAGIC_FORUM_SETTINGS_UPDATE, channelId);
+}
+
+bool MessageController::forumQa(uint64_t channelId) {
+    const auto settings = msgDb.forumSettings(channelId);
+    return settings && settings->qa;
+}
+
+bool MessageController::setForumLock(uint64_t postId, bool locked, std::optional<uint64_t> duplicateOf) {
+    if (!msgDb.setForumLock(postId, locked, duplicateOf)) return false;
+    broadcastForumUpdate(postId);
+    return true;
+}
+
+std::optional<int> MessageController::setForumVote(const services::MessageDatabase::ForumPostRecord& post, uint64_t replyId,
+                                                   uint64_t voter, bool on) {
+    const auto votes = msgDb.setForumVote(replyId, post.id, post.channelId, voter, on);
+    if (!votes) return std::nullopt;
+
+    // Only the count: who gave them is nobody's business.
+    broadcastToChannel(QJsonObject{ {"channelId", QString::number(post.channelId)}, {"postId", QString::number(post.id)},
+                                    {"replyId", QString::number(replyId)}, {"votes", *votes} }, MAGIC_FORUM_VOTES, post.channelId);
+    return votes;
+}
+
+MessageController::ForumMergeResult MessageController::mergeForumPost(const services::MessageDatabase::ForumPostRecord& from,
+                                                                      const services::MessageDatabase::ForumPostRecord& into,
+                                                                      bool hardDelete, int* moved) {
+    if (moved) *moved = 0;
+    const auto source = msgDb.thread(from.state.threadId);
+    const auto target = msgDb.thread(into.state.threadId);
+    if (!source || !target) return ForumMergeResult::Failed;
+
+    // Every reply, oldest first, a page at a time; past the ceiling it is not merged at all.
+    const QString sourceId = QString::number(source->id);
+    std::vector<Message> replies;
+    QString before;
+    while (true) {
+        std::vector<Message> page = msgDb.fetchMessagesByChannel(sourceId, before, 100);
+        if (page.empty()) break;
+        before = page.front().id();
+        replies.insert(replies.begin(), page.begin(), page.end());
+        if (static_cast<int>(replies.size()) > model::forum::kMaxMergeReplies) return ForumMergeResult::TooLarge;
+        if (page.size() < 100) break;
+    }
+
+    // Encoded again under the other thread's key, all of them before any moves: none is left behind.
+    // A notice stays and goes with its post, as a move leaves one.
+    uint32_t fromKey = 0, toKey = 0;
+    try {
+        fromKey = channelKey(source->id);
+        toKey = channelKey(target->id);
+    } catch (const std::exception&) {
+        return ForumMergeResult::Failed;
+    }
+    QVector<QPair<QString, QString>> items;
+    for (const Message& m : replies) {
+        if (m.deleted() || !m.kind().isEmpty()) continue;
+        try {
+            const std::string plain = NCCrypt(fromKey).msgDecrypt(m.content().toStdString());
+            items.push_back({ m.id(), QString::fromStdString(NCCrypt(toKey).msgEncrypt(plain)) });
+        } catch (const std::exception&) {
+            return ForumMergeResult::Failed;
+        }
+    }
+
+    const std::vector<QString> movedIds = items.isEmpty() ? std::vector<QString>{} : msgDb.bulkMoveMessages(items, QString::number(target->id));
+    msgDb.moveForumVotes(from.id, into.id);
+    msgDb.addThreadFollowers(target->id, source->followers);
+    if (moved) *moved = static_cast<int>(movedIds.size());
+
+    // The other post as it is now: its count, and active if anything came.
+    if (const auto after = msgDb.thread(target->id)) {
+        broadcastThread(*after, QStringLiteral("activity"));
+        if (const auto post = msgDb.noteForumReplies(target->id, after->messageCount, !movedIds.empty(), 0)) broadcastForumState(*post);
+    }
+    if (!movedIds.empty())
+        broadcastBulkMove(QJsonObject{ {"sourceChannelId", sourceId}, {"targetChannelId", QString::number(target->id)} });
+
+    // Then the post itself goes, with its thread and what was left in it.
+    const QString postId = QString::number(from.id);
+    if (deleteMessage(postId, from.authorId, hardDelete, QString::number(from.channelId)))
+        broadcastMessageDelete(QJsonObject{ {"messageId", postId}, {"channelId", QString::number(from.channelId)}, {"hard", hardDelete} });
+    return ForumMergeResult::Done;
 }
 
 void MessageController::broadcastForumUpdate(uint64_t postId) {

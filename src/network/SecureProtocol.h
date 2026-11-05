@@ -260,11 +260,22 @@
 #define MAGIC_FORUM_TAGS                 0x00110004  // client -> server, its author or Manage Messages: {postId, tags: [tagId]}
 #define MAGIC_FORUM_TAGS_RESPONSE        0x10110004  // server -> client, {status, postId} or {postId, error}
 #define MAGIC_FORUM_SETTINGS_GET         0x00110005  // client -> server, View Channel: {channelId}
-#define MAGIC_FORUM_SETTINGS_GET_RESPONSE 0x10110005 // server -> client, {status, channelId, content ("" for none), tagIds, posts, solved} or {channelId, error}
-#define MAGIC_FORUM_SETTINGS_SAVE        0x00110006  // client -> server, Manage Channels: {channelId, content, tagIds}
+#define MAGIC_FORUM_SETTINGS_GET_RESPONSE 0x10110005 // server -> client, {status, channelId, content ("" for none), tagIds, qa, posts, solved} or {channelId, error}
+#define MAGIC_FORUM_SETTINGS_SAVE        0x00110006  // client -> server, Manage Channels: {channelId, content, tagIds, qa}
 #define MAGIC_FORUM_SETTINGS_SAVE_RESPONSE 0x10110006 // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_FORUM_VOTE                 0x00110007  // client -> server, Send Messages, question and answer forums: {replyId, on}
+#define MAGIC_FORUM_VOTE_RESPONSE        0x10110007  // server -> client, {status, replyId, votes, voted} or {replyId, error}
+#define MAGIC_FORUM_LOCK                 0x00110008  // client -> server, Manage Forum Posts: {postId, locked}
+#define MAGIC_FORUM_LOCK_RESPONSE        0x10110008  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_DUPLICATE            0x00110009  // client -> server, Manage Forum Posts: {postId, originalId ("0" reopens)}
+#define MAGIC_FORUM_DUPLICATE_RESPONSE   0x10110009  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_MERGE                0x0011000A  // client -> server, Manage Forum Posts: {postId, intoId}
+#define MAGIC_FORUM_MERGE_RESPONSE       0x1011000A  // server -> client, {status, postId, intoId, moved} or {postId, error}
+#define MAGIC_FORUM_SIMILAR              0x0011000B  // client -> server, View Channel: {channelId, title} (8..200 characters, never kept)
+#define MAGIC_FORUM_SIMILAR_RESPONSE     0x1011000B  // server -> client, {status, channelId, title, posts: [message] (at most 5)} or {channelId, error}
 #define MAGIC_FORUM_UPDATE               0x20110001  // server -> those who see the forum, {channelId, postId, card: PostState}
 #define MAGIC_FORUM_SETTINGS_UPDATE      0x20110002  // server -> those who see the forum, {channelId}: ask again
+#define MAGIC_FORUM_VOTES                0x20110003  // server -> those who see the forum, {channelId, postId, replyId, votes}
 
 // --- Docs (0x12) -------------------------------------------------------------------
 // A docs channel's pages, in a tree (model/Docs.h). Titles and words are
@@ -742,7 +753,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 35;
+    constexpr quint8 kProtocolVersion = 36;
 
     /**
      * @brief Largest body a frame may declare.

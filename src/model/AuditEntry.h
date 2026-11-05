@@ -155,6 +155,10 @@ namespace synapsys::model {
         inline const QString MessageReactionClear = QStringLiteral("message.reaction_clear");
         inline const QString MessageForumSolve = QStringLiteral("message.forum_solve");
         inline const QString MessageForumTags  = QStringLiteral("message.forum_tags");
+        // A forum post locked or unlocked, closed as a duplicate or reopened, or merged into another
+        inline const QString MessageForumLock      = QStringLiteral("message.forum_lock");
+        inline const QString MessageForumDuplicate = QStringLiteral("message.forum_duplicate");
+        inline const QString MessageForumMerge     = QStringLiteral("message.forum_merge");
         inline const QString MessageItemEdit   = QStringLiteral("message.item_edit");
         // A media album, changed or deleted by whoever manages media, not its maker
         inline const QString MessageAlbumEdit   = QStringLiteral("message.album_edit");
@@ -210,7 +214,8 @@ namespace synapsys::model {
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
-            MessageReactionClear, MessageForumSolve, MessageForumTags, MessageItemEdit, MessageAlbumEdit, MessageAlbumDelete,
+            MessageReactionClear, MessageForumSolve, MessageForumTags, MessageForumLock, MessageForumDuplicate, MessageForumMerge,
+            MessageItemEdit, MessageAlbumEdit, MessageAlbumDelete,
             EventEdit, EventDelete, EventPollClose, EventPollReplace,
             SettingsUpdate, SettingsTemplateImport,
             ExpressionAdd, ExpressionRename, ExpressionDelete,

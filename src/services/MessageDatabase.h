@@ -947,6 +947,37 @@ namespace synapsys::services {
         void setForumPinned(uint64_t postId, bool pinned);
 
         /**
+         * @brief Locks a post or unlocks it, and closes it as a duplicate or reopens it.
+         * @param duplicateOf Unset leaves what it is a duplicate of; 0 clears it; a post's id sets it.
+         */
+        bool setForumLock(uint64_t postId, bool locked, std::optional<uint64_t> duplicateOf);
+
+        /**
+         * @brief Gives a reply of a question and answer post @p voter's vote, or takes it back.
+         *        A vote given twice counts once.
+         * @return How many votes the reply has after; nothing if it could not be kept.
+         */
+        std::optional<int> setForumVote(uint64_t replyId, uint64_t postId, uint64_t forumId, uint64_t voter, bool on);
+
+        /** @brief A reply's votes, and whether the one asking gave one. */
+        struct AnswerVotes {
+            int votes = 0;
+            bool mine = false;
+        };
+
+        /** @return The votes of each of @p replyIds that has any, as @p viewer sees them. */
+        QHash<uint64_t, AnswerVotes> forumVotes(const std::vector<uint64_t>& replyIds, uint64_t viewer);
+
+        /** @brief Forgets the votes of these replies, deleted. */
+        void removeForumVotes(const std::vector<uint64_t>& replyIds);
+
+        /** @brief The votes of a post's replies go with them into @p toPost, merged into it. */
+        void moveForumVotes(uint64_t fromPost, uint64_t toPost);
+
+        /** @brief Adds followers to a thread: those of a post merged into its post. */
+        void addThreadFollowers(uint64_t threadId, const QVector<quint64>& followers);
+
+        /**
          * @brief Notes how many replies the post of thread @p threadId has now.
          * @param replied Whether one was just written, which makes it active now.
          * @param gone A reply just deleted: no longer what solved it, if it was.
@@ -954,23 +985,27 @@ namespace synapsys::services {
          */
         std::optional<ForumPostRecord> noteForumReplies(uint64_t threadId, int replies, bool replied, uint64_t gone);
 
-        /** @brief Forgets these posts; ids that are no posts are passed over. */
+        /**
+         * @brief Forgets these posts and their replies' votes; ids that are no posts are passed over.
+         *        A post closed as a duplicate of one of them stays closed, linked to nothing.
+         */
         void removeForumPosts(const std::vector<uint64_t>& ids);
 
-        /** @brief Forgets everything about these forums: their posts and settings. */
+        /** @brief Forgets everything about these forums: their posts, votes and settings. */
         void removeForums(const std::vector<uint64_t>& channelIds);
 
         /** @brief A forum's guidelines and tags as kept. */
         struct ForumSettingsRecord {
             QString content;      ///< Sealed under the forum's key; see model::forum::SettingsText.
             QStringList tagIds;
+            bool qa = false;      ///< Question and answer mode: replies are answers, voted on.
         };
 
         /** @return A forum's settings; nothing for one never set. */
         std::optional<ForumSettingsRecord> forumSettings(uint64_t channelId);
 
         /** @brief Keeps a forum's settings, and takes the tags it no longer has off its posts. */
-        void saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by);
+        void saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, bool qa, uint64_t by);
 
         /** @return Who wrote in a post: its author first, then whoever replied, at most @p max of them. */
         std::vector<uint64_t> forumParticipants(uint64_t threadId, uint64_t authorId, int max);

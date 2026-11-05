@@ -8,6 +8,7 @@
 
 #include "Forward.h"
 
+#include <algorithm>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -219,6 +220,12 @@ namespace synapsys::model {
         /** @param card A card's state; see card(). */
         void setCard(const QJsonObject& card) { card_ = card; }
 
+        /** @return A reply of a question and answer post: {votes, voted} as the server sent it for whoever asked; empty otherwise. */
+        const QJsonObject& answer() const { return answer_; }
+
+        /** @param answer A reply's votes; see answer(). */
+        void setAnswer(const QJsonObject& answer) { answer_ = answer; }
+
         /** @return For a notice, the message it is about; for a media item, what it is (model/Media.h); empty otherwise. */
         QString target() const { return target_; }
 
@@ -332,6 +339,7 @@ namespace synapsys::model {
                 obj["target"] = target_;
             }
             if (!card_.isEmpty()) obj["card"] = card_;
+            if (!answer_.isEmpty()) obj["answer"] = answer_;
             if (!forward_.isEmpty()) obj["forward"] = forward_;
             if (!reflexId_.isEmpty())
                 obj["reflex"] = QJsonObject{ {"id", reflexId_}, {"name", personaName_}, {"picture", personaPicture_} };
@@ -412,6 +420,11 @@ namespace synapsys::model {
             if (obj["card"].isObject() && (msg.kind_ == QLatin1String("poll") || msg.kind_ == QLatin1String("form")
                                            || msg.kind_ == QLatin1String("forum")))
                 msg.card_ = obj["card"].toObject();
+            // A reply's votes, kept to what they say.
+            if (obj["answer"].isObject() && msg.kind_.isEmpty()) {
+                const QJsonObject a = obj["answer"].toObject();
+                msg.answer_ = QJsonObject{ {"votes", std::max(0, a["votes"].toInt())}, {"voted", a["voted"].toBool()} };
+            }
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);
             if (const auto from = forward::fromStamp(obj["forward"])) msg.forward_ = forward::stamp(*from);
@@ -510,6 +523,7 @@ namespace synapsys::model {
 
         /** @brief See card(). Never stored with the message: the server adds it as it sends. */
         QJsonObject card_;
+        QJsonObject answer_;
 
         /** @brief See reactions(). */
         QVector<Reaction> reactions_;

@@ -357,6 +357,11 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
         case MAGIC_FORUM_SETTINGS_GET:      return MAGIC_FORUM_SETTINGS_GET_RESPONSE;
         case MAGIC_FORUM_SETTINGS_SAVE:     return MAGIC_FORUM_SETTINGS_SAVE_RESPONSE;
+        case MAGIC_FORUM_VOTE:              return MAGIC_FORUM_VOTE_RESPONSE;
+        case MAGIC_FORUM_LOCK:              return MAGIC_FORUM_LOCK_RESPONSE;
+        case MAGIC_FORUM_DUPLICATE:         return MAGIC_FORUM_DUPLICATE_RESPONSE;
+        case MAGIC_FORUM_MERGE:             return MAGIC_FORUM_MERGE_RESPONSE;
+        case MAGIC_FORUM_SIMILAR:           return MAGIC_FORUM_SIMILAR_RESPONSE;
         case MAGIC_DOCS_LIST:               return MAGIC_DOCS_LIST_RESPONSE;
         case MAGIC_DOCS_PAGE:               return MAGIC_DOCS_PAGE_RESPONSE;
         case MAGIC_DOCS_CREATE:             return MAGIC_DOCS_CREATE_RESPONSE;
@@ -525,12 +530,18 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_POST_ARCHIVE:
             return 4 * KiB;
 
-        // A forum, an order, a tag and a few words; a post and a reply; a post and five tags.
+        // A forum, an order, a tag and a few words; a post and a reply; a post and five tags;
+        // a reply and a vote; a post and another; a forum and a title being typed.
         case MAGIC_FORUM_LIST:
         case MAGIC_FORUM_POST:
         case MAGIC_FORUM_SOLVE:
         case MAGIC_FORUM_TAGS:
         case MAGIC_FORUM_SETTINGS_GET:
+        case MAGIC_FORUM_VOTE:
+        case MAGIC_FORUM_LOCK:
+        case MAGIC_FORUM_DUPLICATE:
+        case MAGIC_FORUM_MERGE:
+        case MAGIC_FORUM_SIMILAR:
             return 4 * KiB;
 
         // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
@@ -1081,6 +1092,11 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SETTINGS_GET:     forum_.handleSettingsGet(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_FORUM_SETTINGS_SAVE:    forum_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_FORUM_VOTE:             forum_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_FORUM_LOCK:             forum_.handleLock(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_FORUM_DUPLICATE:        forum_.handleDuplicate(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_FORUM_MERGE:            forum_.handleMerge(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_FORUM_SIMILAR:          forum_.handleSimilar(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_DOCS_LIST:              docs_.handleList(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_PAGE:              docs_.handlePage(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_CREATE:            docs_.handleCreate(messageStr, socket, client, secureLayer.get());                    break;

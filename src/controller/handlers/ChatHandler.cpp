@@ -693,6 +693,13 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // A forum post locked, or closed as a duplicate: no new replies, but from whoever manages its posts.
+    if (!topLevel && type == model::ChannelType::Forum && !hasPermission(perms, ManageForumPosts))
+        if (const auto locked = ctx.messageController.forumPostByThread(channelNumber); locked && locked->state.locked) {
+            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "POST_LOCKED"}});
+            return;
+        }
+
     // An item says what it is, which is all the gallery's filters go by.
     std::optional<model::media::Kind> mediaKind;
     if (mediaItem) {

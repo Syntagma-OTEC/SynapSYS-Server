@@ -685,6 +685,7 @@ SYNAPSYS_MONGO_OPTIONS_END
     for (const Who& who : { Who{ "doc_pages", "createdBy" }, Who{ "doc_pages", "editedBy" }, Who{ "doc_versions", "editedBy" },
                             Who{ "list_items", "assignee" }, Who{ "list_items", "createdBy" }, Who{ "list_items", "activity.by" },
                             Who{ "list_items", "voters" }, Who{ "forum_posts", "authorId" }, Who{ "forum_posts", "solvedBy" },
+                            Who{ "forum_answers", "voters" },
                             Who{ "threads", "createdBy" } }) {
         try {
             withCollection(*pool_, dbName(), who.collection, [&](auto coll) {
@@ -843,6 +844,12 @@ SYNAPSYS_MONGO_OPTIONS_END
             coll.create_index(make_document(kvp("channelId", 1), kvp("pinned", -1), kvp("lastActivity", -1), kvp("_id", -1)).view());
             coll.create_index(make_document(kvp("channelId", 1), kvp("pinned", -1), kvp("_id", -1)).view());
             coll.create_index(make_document(kvp("threadId", 1)).view());
+            coll.create_index(make_document(kvp("duplicateOf", 1)).view());
+        });
+        // A question's answers' votes, by its post and by its forum, for when they go.
+        withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) {
+            coll.create_index(make_document(kvp("postId", 1)).view());
+            coll.create_index(make_document(kvp("forumId", 1)).view());
         });
     } catch (const std::exception& e) {
         qWarning() << "Could not create the indexes of forum posts:" << e.what();
@@ -2791,6 +2798,8 @@ namespace {
         if (auto e = doc["replies"]; e && e.type() == bsoncxx::type::k_int32) r.state.replies = std::max(0, e.get_int32().value);
         r.state.lastActivityMs = getDate(doc, "lastActivity").toMSecsSinceEpoch();
         r.state.pinned = getBool(doc, "pinned");
+        r.state.locked = getBool(doc, "locked");
+        r.state.duplicateOf = getU64(doc, "duplicateOf");
         if (auto e = doc["tags"]; e && e.type() == bsoncxx::type::k_array)
             for (const auto& v : e.get_array().value)
                 if (v.type() == bsoncxx::type::k_string && r.state.tags.size() < synapsys::model::forum::kMaxTagsPerPost)
@@ -2913,6 +2922,106 @@ void MessageDatabase::setForumPinned(uint64_t postId, bool pinned) {
     });
 }
 
+bool MessageDatabase::setForumLock(uint64_t postId, bool locked, std::optional<uint64_t> duplicateOf) {
+    return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        bsoncxx::builder::basic::document set;
+        set.append(kvp("locked", locked));
+        if (duplicateOf && *duplicateOf != 0) set.append(kvp("duplicateOf", asB64(*duplicateOf)));
+
+        bsoncxx::builder::basic::document change;
+        change.append(kvp("$set", set.extract()));
+        if (duplicateOf && *duplicateOf == 0) change.append(kvp("$unset", make_document(kvp("duplicateOf", ""))));
+
+        auto result = coll.update_one(idFilter(postId).view(), change.view());
+        return result && result->matched_count() > 0;
+    });
+}
+
+std::optional<int> MessageDatabase::setForumVote(uint64_t replyId, uint64_t postId, uint64_t forumId, uint64_t voter, bool on) {
+    return withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) -> std::optional<int> {
+        // Its record first, made by the first vote it gets.
+        if (on) {
+            mongocxx::options::update upsert{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            upsert.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.update_one(idFilter(replyId).view(),
+                            make_document(kvp("$setOnInsert", make_document(kvp("postId", asB64(postId)), kvp("forumId", asB64(forumId)),
+                                                                            kvp("votes", bsoncxx::types::b_int32{0}),
+                                                                            kvp("voters", bsoncxx::builder::basic::array{})))).view(),
+                            upsert);
+        }
+
+        // Counted only when it changes anything, as a list item's are.
+        const auto filter = on ? make_document(kvp("_id", asB64(replyId)), kvp("voters", make_document(kvp("$ne", asB64(voter)))))
+                               : make_document(kvp("_id", asB64(replyId)), kvp("voters", asB64(voter)));
+        const auto change = on ? make_document(kvp("$addToSet", make_document(kvp("voters", asB64(voter)))),
+                                               kvp("$inc", make_document(kvp("votes", 1))))
+                               : make_document(kvp("$pull", make_document(kvp("voters", asB64(voter)))),
+                                               kvp("$inc", make_document(kvp("votes", -1))));
+        coll.update_one(filter.view(), change.view());
+
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("votes", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto doc = coll.find_one(idFilter(replyId).view(), opts);
+        if (!doc) return on ? std::nullopt : std::optional<int>(0);
+        return std::max(0, getInt(doc->view(), "votes"));
+    });
+}
+
+QHash<uint64_t, MessageDatabase::AnswerVotes> MessageDatabase::forumVotes(const std::vector<uint64_t>& replyIds, uint64_t viewer) {
+    QHash<uint64_t, AnswerVotes> out;
+    if (replyIds.empty()) return out;
+
+    withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : replyIds) in.append(asB64(id));
+
+        // Whether the viewer is among the voters, without reading them all.
+        mongocxx::pipeline p;
+        p.match(make_document(kvp("_id", make_document(kvp("$in", in)))));
+        p.project(make_document(kvp("votes", 1),
+                                kvp("mine", make_document(kvp("$in", bsoncxx::builder::basic::make_array(asB64(viewer), "$voters"))))));
+        for (const auto& doc : coll.aggregate(p)) {
+            AnswerVotes v;
+            v.votes = std::max(0, getInt(doc, "votes"));
+            v.mine = getBool(doc, "mine");
+            if (v.votes > 0) out.insert(getU64(doc, "_id"), v);
+        }
+    });
+    return out;
+}
+
+void MessageDatabase::removeForumVotes(const std::vector<uint64_t>& replyIds) {
+    if (replyIds.empty()) return;
+
+    withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) {
+        bsoncxx::builder::basic::array in;
+        for (uint64_t id : replyIds) in.append(asB64(id));
+        coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", in)))).view());
+    });
+}
+
+void MessageDatabase::moveForumVotes(uint64_t fromPost, uint64_t toPost) {
+    withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) {
+        coll.update_many(make_document(kvp("postId", asB64(fromPost))).view(),
+                         make_document(kvp("$set", make_document(kvp("postId", asB64(toPost))))).view());
+    });
+}
+
+void MessageDatabase::addThreadFollowers(uint64_t threadId, const QVector<quint64>& followers) {
+    if (followers.isEmpty()) return;
+
+    withCollection(*pool_, dbName(), "threads", [&](auto coll) {
+        bsoncxx::builder::basic::array each;
+        for (quint64 f : followers) each.append(asB64(f));
+        coll.update_one(idFilter(threadId).view(),
+                        make_document(kvp("$addToSet", make_document(kvp("followers", make_document(kvp("$each", each)))))).view());
+    });
+}
+
 std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::noteForumReplies(uint64_t threadId, int replies, bool replied,
                                                                                   uint64_t gone) {
     return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) -> std::optional<ForumPostRecord> {
@@ -2936,10 +3045,16 @@ std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::noteForumReplie
 void MessageDatabase::removeForumPosts(const std::vector<uint64_t>& ids) {
     if (ids.empty()) return;
 
-    withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+    withDb(*pool_, dbName(), [&](auto db) {
         bsoncxx::builder::basic::array in;
         for (uint64_t id : ids) in.append(asB64(id));
-        coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", in)))).view());
+        const bsoncxx::array::value list = in.extract();
+        db["forum_posts"].delete_many(make_document(kvp("_id", make_document(kvp("$in", list.view())))).view());
+        db["forum_answers"].delete_many(make_document(kvp("postId", make_document(kvp("$in", list.view())))).view());
+
+        // Duplicates of a post that went stay closed; what they pointed at is no more.
+        db["forum_posts"].update_many(make_document(kvp("duplicateOf", make_document(kvp("$in", list.view())))).view(),
+                                      make_document(kvp("$unset", make_document(kvp("duplicateOf", "")))).view());
     });
 }
 
@@ -2950,6 +3065,7 @@ void MessageDatabase::removeForums(const std::vector<uint64_t>& channelIds) {
         bsoncxx::builder::basic::array in;
         for (uint64_t id : channelIds) in.append(asB64(id));
         db["forum_posts"].delete_many(make_document(kvp("channelId", make_document(kvp("$in", in)))).view());
+        db["forum_answers"].delete_many(make_document(kvp("forumId", make_document(kvp("$in", in)))).view());
         db["forum_settings"].delete_many(make_document(kvp("_id", make_document(kvp("$in", in)))).view());
     });
 }
@@ -2963,11 +3079,12 @@ std::optional<MessageDatabase::ForumSettingsRecord> MessageDatabase::forumSettin
         if (auto e = doc->view()["tagIds"]; e && e.type() == bsoncxx::type::k_array)
             for (const auto& v : e.get_array().value)
                 if (v.type() == bsoncxx::type::k_string) r.tagIds << QString::fromStdString(std::string(v.get_string().value));
+        r.qa = getBool(doc->view(), "qa");
         return r;
     });
 }
 
-void MessageDatabase::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, uint64_t by) {
+void MessageDatabase::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, bool qa, uint64_t by) {
     withDb(*pool_, dbName(), [&](auto db) {
         mongocxx::options::update upsert{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -2975,7 +3092,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
         db["forum_settings"].update_one(idFilter(channelId).view(),
             make_document(kvp("$set", make_document(kvp("content", sealed(bindId("forum_settings", channelId), "content", content)), kvp("tagIds", stringArray(tagIds)),
-                                                    kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
+                                                    kvp("qa", qa), kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
             upsert);
 
         // A tag the forum no longer has comes off every post that had it.
@@ -3282,6 +3399,11 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
 
         const auto solved = renamed("solvedBy");
         db["forum_posts"].update_many(solved.first.view(), solved.second.view());
+
+        // Their votes on answers: taken back, as a list item's are.
+        db["forum_answers"].update_many(make_document(kvp("voters", asB64(userId))).view(),
+                                        make_document(kvp("$pull", make_document(kvp("voters", asB64(userId)))),
+                                                      kvp("$inc", make_document(kvp("votes", -1)))).view());
 
         const auto rulesBy = renamed("updatedBy");
         db["rules"].update_many(rulesBy.first.view(), rulesBy.second.view());
