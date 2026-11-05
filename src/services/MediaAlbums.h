@@ -43,7 +43,9 @@ namespace synapsys::services {
             uint64_t channelId = 0;
             QString  name;            ///< Sealed under the channel's key.
             uint64_t makerId = 0;
-            uint64_t coverId = 0;     ///< An item in it; 0 for the first ones'.
+            uint64_t coverId = 0;     ///< An item in it, or a picture of its channel; 0 for none.
+            QString  coverPicture;    ///< A picture uploaded for it instead: its token, sealed under the channel's key; empty for none.
+            QString  coverBlob;       ///< That picture's file, the album's own; empty for none.
             qint64   updatedAt = 0;
             QVector<Entry> items;
         };
@@ -53,6 +55,9 @@ namespace synapsys::services {
 
         MediaAlbums(const MediaAlbums&) = delete;
         MediaAlbums& operator=(const MediaAlbums&) = delete;
+
+        /** @return The albums of these channels, for the files of their covers to go with them. */
+        std::vector<uint64_t> albumIdsIn(const std::vector<uint64_t>& channelIds) const;
 
         /** @return A channel's albums, newest change first. */
         std::vector<Album> albums(uint64_t channelId) const;

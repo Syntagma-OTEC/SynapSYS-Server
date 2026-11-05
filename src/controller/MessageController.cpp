@@ -684,7 +684,12 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
 
     // A Roles channel's page goes with it, and a media channel's albums.
     if (roleMenus_) roleMenus_->remove(removedChannels);
-    if (mediaAlbums_) mediaAlbums_->removeChannels(removedChannels);
+    if (mediaAlbums_) {
+        // Their own covers' files with them.
+        const std::vector<uint64_t> albums = mediaAlbums_->albumIdsIn(removedChannels);
+        attachmentDb.removeForAlbums(QVector<uint64_t>(albums.cbegin(), albums.cend()));
+        mediaAlbums_->removeChannels(removedChannels);
+    }
 
     // A channel a reflex made is no longer its to keep count of once it is gone.
     for (uint64_t channel : removedChannels) {

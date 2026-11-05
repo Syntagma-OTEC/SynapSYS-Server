@@ -54,7 +54,7 @@ void MediaAlbums::load() {
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
 
-    if (!q.exec(QStringLiteral("SELECT album_id, channel_id, name, maker_id, cover_item, updated_at FROM media_albums")))
+    if (!q.exec(QStringLiteral("SELECT album_id, channel_id, name, maker_id, cover_item, updated_at, cover_picture, cover_blob FROM media_albums")))
         throw std::runtime_error("MediaAlbums: cannot read media_albums: " + q.lastError().text().toStdString());
     while (q.next()) {
         Album a;
@@ -64,6 +64,8 @@ void MediaAlbums::load() {
         a.makerId = q.value(3).toULongLong();
         a.coverId = q.value(4).toULongLong();
         a.updatedAt = q.value(5).toLongLong();
+        a.coverPicture = q.value(6).toString();
+        a.coverBlob = q.value(7).toString();
         albums.insert(a.id, a);
     }
 
@@ -106,6 +108,14 @@ std::vector<MediaAlbums::Album> MediaAlbums::albums(uint64_t channelId) const {
     return out;
 }
 
+std::vector<uint64_t> MediaAlbums::albumIdsIn(const std::vector<uint64_t>& channelIds) const {
+    std::vector<uint64_t> out;
+    std::shared_lock lock(mutex_);
+    for (const Album& a : albums_)
+        if (std::find(channelIds.cbegin(), channelIds.cend(), a.channelId) != channelIds.cend()) out.push_back(a.id);
+    return out;
+}
+
 std::optional<MediaAlbums::Album> MediaAlbums::album(uint64_t albumId) const {
     std::shared_lock lock(mutex_);
     const auto it = albums_.constFind(albumId);
@@ -118,10 +128,17 @@ int MediaAlbums::count(uint64_t channelId) const {
     return static_cast<int>(std::count_if(albums_.cbegin(), albums_.cend(), [channelId](const Album& a) { return a.channelId == channelId; }));
 }
 
+namespace {
+    /** @return @p text, empty rather than null: an empty string binds as NULL, which the columns do not take. */
+    QString notNull(const QString& text) { return text.isNull() ? QStringLiteral("") : text; }
+}
+
 bool MediaAlbums::write(QSqlDatabase& db, const Album& album, bool fresh) {
     QSqlQuery q(db);
-    bool ok = fresh || run(q, QStringLiteral("UPDATE media_albums SET name = :n, cover_item = :c, updated_at = :u WHERE album_id = :a"),
-                           { { ":n", album.name }, { ":c", u64(album.coverId) }, { ":u", album.updatedAt }, { ":a", u64(album.id) } });
+    bool ok = fresh || run(q, QStringLiteral("UPDATE media_albums SET name = :n, cover_item = :c, cover_picture = :p, cover_blob = :b, "
+                                             "updated_at = :u WHERE album_id = :a"),
+                           { { ":n", album.name }, { ":c", u64(album.coverId) }, { ":p", notNull(album.coverPicture) }, { ":b", notNull(album.coverBlob) },
+                             { ":u", album.updatedAt }, { ":a", u64(album.id) } });
     ok = ok && run(q, QStringLiteral("DELETE FROM media_album_items WHERE album_id = :a"), { { ":a", u64(album.id) } });
     for (int i = 0; ok && i < album.items.size(); ++i)
         ok = run(q, QStringLiteral("INSERT INTO media_album_items (album_id, item_id, position, kind) VALUES (:a, :i, :p, :k)"),
@@ -208,11 +225,14 @@ std::vector<MediaAlbums::Album> MediaAlbums::removeItems(const std::vector<uint6
     std::vector<Album> changed;
     std::unique_lock lock(mutex_);
 
-    // Only the albums that hold one: most deletes touch none, and ask nothing of the database.
+    // Only the albums that hold one, or have one as their cover: most deletes touch none, and ask nothing of the database.
     QVector<uint64_t> touched;
     for (uint64_t item : itemIds)
         for (uint64_t album : byItem_.value(item))
             if (!touched.contains(album)) touched.append(album);
+    for (const Album& a : std::as_const(albums_))
+        if (a.coverId != 0 && !touched.contains(a.id) && std::find(itemIds.cbegin(), itemIds.cend(), a.coverId) != itemIds.cend())
+            touched.append(a.id);
     if (touched.isEmpty()) return changed;
 
     auto guard = db_.acquire();

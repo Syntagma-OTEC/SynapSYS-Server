@@ -2,6 +2,7 @@
 
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/MediaAlbums.h"
 #include "../../utils/dotenv.h"
 
 #include <QDateTime>
@@ -345,6 +346,10 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
             if (reflexAllowed_.size() >= kRememberedReflexFiles) reflexAllowed_.clear();
             reflexAllowed_.insert(id, now + kReflexAllowedMs);
         }
+    } else if (record->albumId != 0) {
+        // An album's cover: wherever its album is seen.
+        const auto album = ctx.mediaAlbums ? ctx.mediaAlbums->album(record->albumId) : std::nullopt;
+        allowed = album && ctx.messageController.canView(userId, album->channelId);
     } else if (record->messageId != 0) {
         // A channel file goes only where the channel goes: its message's, or its page's.
         uint64_t channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();

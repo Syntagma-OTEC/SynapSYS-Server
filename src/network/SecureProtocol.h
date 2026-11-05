@@ -523,7 +523,7 @@
 #define MAGIC_MEDIA_ALBUMS_RESPONSE      0x10140002  // server -> client, {status, channelId, albums: [{id, name, makerId, coverId, count, counts: {picture, video, audio, link}}], mayCreate} or {channelId, error}
 #define MAGIC_MEDIA_ALBUM                0x00140003  // client -> server, View Channel: {albumId}
 #define MAGIC_MEDIA_ALBUM_RESPONSE       0x10140003  // server -> client, {status, album: {id, channelId, name, makerId, coverId, items: [id]}, items: [message], mayEdit} or {albumId, error}
-#define MAGIC_MEDIA_ALBUM_EDIT           0x00140004  // client -> server, {op: create, channelId, name, itemIds?} | {op: rename, albumId, name} | {op: cover, albumId, itemId}
+#define MAGIC_MEDIA_ALBUM_EDIT           0x00140004  // client -> server, {op: create, channelId, name, itemIds?} | {op: rename, albumId, name} | {op: cover, albumId, itemId ("0" none) | attachmentId, picture}
                                                      //   | {op: add, albumId, itemIds} | {op: remove, albumId, itemId} | {op: move, albumId, itemId, to} | {op: delete, albumId}
 #define MAGIC_MEDIA_ALBUM_EDIT_RESPONSE  0x10140004  // server -> client, {status, op, albumId} or {op, albumId?, error}
 #define MAGIC_MEDIA_ALBUM_UPDATE         0x10140005  // server -> client, to those who see the channel: {channelId, albumId, gone?}: ask again
@@ -647,7 +647,7 @@
 #define MAGIC_ROLEMENU_UPDATE            0x201A0001  // server -> the channel's viewers, {channelId, counts?}: counts after a pick, none after a save (ask again)
 
 // --- Message edit/delete (0xCC) --------------------------------------------------
-#define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
+#define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server, {messageId, channelId, content, attachments?, dropAttachments?}: a media item's own pictures
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
 #define MAGIC_MSG_EDIT_BROADCAST         0x20CC0001  // server -> clients
 #define MAGIC_MSG_DELETE_BROADCAST       0x20CC0002  // server -> clients
@@ -753,7 +753,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 36;
+    constexpr quint8 kProtocolVersion = 37;
 
     /**
      * @brief Largest body a frame may declare.

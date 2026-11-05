@@ -1442,10 +1442,37 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
         }
     }
 
+    // A media item's own pictures, changed with it: a cover uploaded for it now, the one it had let go of.
+    // At most two of each; the new ones the editor's unsent uploads, the old ones theirs and this item's.
+    QVector<QString> adding, dropping;
+    auto attachmentIds = [](const QJsonValue& v, QVector<QString>& out) {
+        if (v.isUndefined()) return true;
+        if (!v.isArray() || v.toArray().size() > 2) return false;
+        for (const QJsonValue& x : v.toArray()) {
+            if (!AttachmentHandler::isAttachmentId(x.toString())) return false;
+            if (!out.contains(x.toString())) out.append(x.toString());
+        }
+        return true;
+    };
+    if (!attachmentIds(obj.value("attachments"), adding) || !attachmentIds(obj.value("dropAttachments"), dropping)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+    if ((!adding.isEmpty() || !dropping.isEmpty()) && kind != QLatin1String("media")) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    if (!adding.isEmpty() && !ctx.messageController.attachments().areUnsentChannelUploads(adding, requesterUserId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+        return;
+    }
+
     if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
         return;
     }
+    if (!adding.isEmpty()) ctx.messageController.attachments().bindToMessage(adding, requesterUserId, messageId.toULongLong());
+    if (!dropping.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(dropping, requesterUserId, messageId.toULongLong());
 
     QJsonObject broadcast;
     broadcast["messageId"]  = messageId;

@@ -48,6 +48,8 @@ namespace synapsys::model::media {
 
     /** @brief The longest a sealed album name may be, as the server takes it. */
     inline constexpr int kMaxSealedAlbumName = 1024;
+    /** @brief An album's own cover: a picture's token, sealed, in UTF-16 units. */
+    inline constexpr int kMaxSealedAlbumCover = 2048;
 
     /** @brief What an item is. */
     enum class Kind {

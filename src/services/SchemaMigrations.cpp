@@ -698,6 +698,20 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                37,
+                "media album covers of their own",
+                {
+                    // A picture uploaded as an album's cover: its token sealed
+                    // under the channel's key, and its file, the album's own.
+                    R"SQL(
+                        ALTER TABLE media_albums
+                        ADD COLUMN IF NOT EXISTS cover_picture VARCHAR(2048) NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS cover_blob    VARCHAR(32)   NOT NULL DEFAULT ''
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

@@ -7,7 +7,9 @@
 #include "../../model/AuditEntry.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/MediaAlbums.h"
+#include "AttachmentHandler.h"
 
+#include <QHash>
 #include <QJsonArray>
 
 #include <QJsonDocument>
@@ -43,10 +45,24 @@ namespace {
         for (const services::MediaAlbums::Entry& e : a.items) ++counts[static_cast<int>(e.kind)];
         return QJsonObject{
             {"id", QString::number(a.id)}, {"name", a.name}, {"makerId", QString::number(a.makerId)},
-            {"coverId", a.coverId != 0 ? QString::number(a.coverId) : QString()}, {"count", static_cast<int>(a.items.size())},
+            {"coverId", a.coverId != 0 ? QString::number(a.coverId) : QString()}, {"coverPicture", a.coverPicture},
+            {"count", static_cast<int>(a.items.size())},
             {"counts", QJsonObject{ {"picture", counts[static_cast<int>(media::Kind::Picture)]}, {"video", counts[static_cast<int>(media::Kind::Video)]},
                                     {"audio", counts[static_cast<int>(media::Kind::Audio)]}, {"link", counts[static_cast<int>(media::Kind::Link)]} }},
         };
+    }
+
+    /** @brief The items that are covers of these albums, by id, as the viewer gets them: a cover need not be in its album. */
+    QHash<uint64_t, QJsonObject> coverItems(ServerContext& ctx, const std::vector<Album>& albums, uint64_t viewer) {
+        QVector<int64_t> ids;
+        for (const Album& a : albums)
+            if (a.coverId != 0 && !ids.contains(static_cast<int64_t>(a.coverId))) ids.append(static_cast<int64_t>(a.coverId));
+        QHash<uint64_t, QJsonObject> out;
+        if (ids.isEmpty()) return out;
+        std::vector<Message> found = ctx.messageController.returnMessagesByIds(ids);
+        found.erase(std::remove_if(found.begin(), found.end(), [](const Message& m) { return m.deleted(); }), found.end());
+        for (const QJsonValue& v : messagesToJson(ctx, found, viewer)) out.insert(v.toObject()["id"].toString().toULongLong(), v.toObject());
+        return out;
     }
 
     /** @return Whether a sealed name is one the server keeps: words as a message has them, short enough. */
@@ -142,8 +158,15 @@ void MediaHandler::handleAlbums(const std::string& message, SocketType clientSoc
     if (!ctx.mediaAlbums || !isMedia(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel))
         return fail("CHANNEL_NOT_FOUND");
 
+    // Each with its cover's item, if it has one, to draw it from.
+    const std::vector<Album> all = ctx.mediaAlbums->albums(channel);
+    const QHash<uint64_t, QJsonObject> covers = coverItems(ctx, all, userId);
     QJsonArray albums;
-    for (const Album& a : ctx.mediaAlbums->albums(channel)) albums.append(albumSummary(a));
+    for (const Album& a : all) {
+        QJsonObject summary = albumSummary(a);
+        if (const auto it = covers.constFind(a.coverId); it != covers.constEnd()) summary["cover"] = *it;
+        albums.append(summary);
+    }
     secureLayer->sendSecure(clientSocket, MAGIC_MEDIA_ALBUMS_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"albums", albums},
         {"mayCreate", hasChannelPermission(ctx, userId, QString::number(channel), CreateMedia)}
@@ -179,6 +202,8 @@ void MediaHandler::handleAlbum(const std::string& message, SocketType clientSock
     QJsonObject shown = albumSummary(*album);
     shown["channelId"] = QString::number(album->channelId);
     shown["items"] = order;
+    const QHash<uint64_t, QJsonObject> covers = coverItems(ctx, { *album }, userId);
+    if (const auto it = covers.constFind(album->coverId); it != covers.constEnd()) shown["cover"] = *it;
     const bool mayEdit = album->makerId == userId
                       || hasChannelPermission(ctx, userId, QString::number(album->channelId), ManageMedia);
     secureLayer->sendSecure(clientSocket, MAGIC_MEDIA_ALBUM_RESPONSE, 0, {
@@ -245,12 +270,14 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
 
     if (op == QLatin1String("delete")) {
         if (const QString error = ctx.mediaAlbums->remove(albumId); !error.isEmpty()) return fail(error.toLatin1().constData());
+        ctx.messageController.attachments().removeForAlbums({ albumId });
         record(audit::MessageAlbumDelete);
         return done(album->channelId, true);
     }
 
     // What is asked, checked first; then made to the album as it is when it is changed.
     std::function<QString(Album&)> change;
+    QString bound, replaced;   // a cover's file given to it now, and the one it had
     const auto at = [](const Album& a, uint64_t itemId) {
         for (int i = 0; i < a.items.size(); ++i)
             if (a.items.at(i).itemId == itemId) return i;
@@ -262,13 +289,43 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
         if (!acceptableName(name)) return fail("INVALID_FORMAT");
         change = [name](Album& a) { a.name = name; return QString(); };
     } else if (op == QLatin1String("cover")) {
-        const uint64_t itemId = idFrom(obj["itemId"]);
-        if (itemId == 0) return fail("ITEM_NOT_FOUND");
-        change = [itemId, at](Album& a) {
-            if (at(a, itemId) < 0) return QStringLiteral("ITEM_NOT_FOUND");
-            a.coverId = itemId;
-            return QString();
-        };
+        // An item of the album, or any picture of its channel; a picture uploaded for it, its own; or none.
+        const QString blob = obj["attachmentId"].toString();
+        if (!blob.isEmpty()) {
+            const QString picture = obj["picture"].toString();
+            if (!AttachmentHandler::isAttachmentId(blob) || !isAcceptableChatContent(picture, media::kMaxSealedAlbumCover))
+                return fail("INVALID_FORMAT");
+            if (!ctx.messageController.attachments().bindToAlbum(blob, actorId, albumId)) return fail("ATTACHMENT_INVALID");
+            bound = blob;
+            change = [blob, picture, &replaced](Album& a) {
+                replaced = a.coverBlob;
+                a.coverId = 0;
+                a.coverPicture = picture;
+                a.coverBlob = blob;
+                return QString();
+            };
+        } else if (obj["itemId"].toString() == QLatin1String("0")) {
+            change = [&replaced](Album& a) {
+                replaced = a.coverBlob;
+                a.coverId = 0;
+                a.coverPicture.clear();
+                a.coverBlob.clear();
+                return QString();
+            };
+        } else {
+            const uint64_t itemId = idFrom(obj["itemId"]);
+            if (itemId == 0) return fail("ITEM_NOT_FOUND");
+            const auto picture = itemsOf(ctx, album->channelId, { itemId });
+            const bool channelPicture = picture && picture->first().kind == media::Kind::Picture;
+            change = [itemId, at, channelPicture, &replaced](Album& a) {
+                if (at(a, itemId) < 0 && !channelPicture) return QStringLiteral("ITEM_NOT_FOUND");
+                replaced = a.coverBlob;
+                a.coverId = itemId;
+                a.coverPicture.clear();
+                a.coverBlob.clear();
+                return QString();
+            };
+        }
     } else if (op == QLatin1String("add")) {
         // Adding is adding to the channel's own: it needs what making an album does.
         QVector<uint64_t> ids;
@@ -308,7 +365,13 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
         return fail("INVALID_FORMAT");
     }
 
-    if (const QString error = ctx.mediaAlbums->edit(albumId, change); !error.isEmpty()) return fail(error.toLatin1().constData());
+    if (const QString error = ctx.mediaAlbums->edit(albumId, change); !error.isEmpty()) {
+        // A cover uploaded for a change that did not happen is nobody's.
+        if (!bound.isEmpty()) ctx.messageController.attachments().remove(bound);
+        return fail(error.toLatin1().constData());
+    }
+    // The cover's own file it had before, let go of.
+    if (!replaced.isEmpty() && replaced != bound) ctx.messageController.attachments().remove(replaced);
     record(audit::MessageAlbumEdit);
     done(album->channelId, false);
 }
