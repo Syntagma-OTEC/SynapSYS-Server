@@ -86,6 +86,11 @@ namespace {
         return true;
     }
 
+    /** @return Whether every one of @p items is a sound: all an album holds. */
+    bool allSounds(const QVector<services::MediaAlbums::Entry>& items) {
+        return std::all_of(items.cbegin(), items.cend(), [](const services::MediaAlbums::Entry& e) { return e.kind == media::Kind::Audio; });
+    }
+
     /** @return The items of @p channel among @p ids, each with its kind; nothing if one of them is not one. */
     std::optional<QVector<services::MediaAlbums::Entry>> itemsOf(ServerContext& ctx, uint64_t channel, const QVector<uint64_t>& ids) {
         QVector<services::MediaAlbums::Entry> out;
@@ -236,7 +241,7 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
         ctx.messageController.broadcastToChannel(change, MAGIC_MEDIA_ALBUM_UPDATE, channel);
     };
 
-    // A new one: in a media channel one may add items to, of its own items only.
+    // A new one: in a media channel one may add items to, of its own sounds only.
     if (op == QLatin1String("create")) {
         const uint64_t channel = idFrom(obj["channelId"]);
         const QString name = obj["name"].toString();
@@ -247,6 +252,7 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
 
         const auto items = itemsOf(ctx, channel, ids);
         if (!items) return fail("ITEM_NOT_FOUND");
+        if (!allSounds(*items)) return fail("AUDIO_ONLY");
         if (const QString error = ctx.mediaAlbums->create(channel, name, actorId, *items, &albumId); !error.isEmpty())
             return fail(error.toLatin1().constData());
         return done(channel, false);
@@ -333,6 +339,7 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
         if (!hasChannelPermission(ctx, actorId, channelText, CreateMedia)) return fail("FORBIDDEN");
         const auto items = itemsOf(ctx, album->channelId, ids);
         if (!items) return fail("ITEM_NOT_FOUND");
+        if (!allSounds(*items)) return fail("AUDIO_ONLY");
         change = [items = *items, at](Album& a) {
             QVector<services::MediaAlbums::Entry> fresh;
             for (const services::MediaAlbums::Entry& e : items)

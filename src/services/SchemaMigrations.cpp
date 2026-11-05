@@ -712,6 +712,18 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                38,
+                "media albums hold sounds only",
+                {
+                    // An album is a list of tracks: what else albums held
+                    // leaves them. The items themselves stay in their gallery.
+                    R"SQL(
+                        DELETE FROM media_album_items WHERE kind <> 2
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

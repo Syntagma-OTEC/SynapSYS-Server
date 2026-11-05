@@ -523,8 +523,8 @@
 #define MAGIC_MEDIA_ALBUMS_RESPONSE      0x10140002  // server -> client, {status, channelId, albums: [{id, name, makerId, coverId, count, counts: {picture, video, audio, link}}], mayCreate} or {channelId, error}
 #define MAGIC_MEDIA_ALBUM                0x00140003  // client -> server, View Channel: {albumId}
 #define MAGIC_MEDIA_ALBUM_RESPONSE       0x10140003  // server -> client, {status, album: {id, channelId, name, makerId, coverId, items: [id]}, items: [message], mayEdit} or {albumId, error}
-#define MAGIC_MEDIA_ALBUM_EDIT           0x00140004  // client -> server, {op: create, channelId, name, itemIds?} | {op: rename, albumId, name} | {op: cover, albumId, itemId ("0" none) | attachmentId, picture}
-                                                     //   | {op: add, albumId, itemIds} | {op: remove, albumId, itemId} | {op: move, albumId, itemId, to} | {op: delete, albumId}
+#define MAGIC_MEDIA_ALBUM_EDIT           0x00140004  // client -> server, {op: create, channelId, name, itemIds? (sounds only)} | {op: rename, albumId, name} | {op: cover, albumId, itemId ("0" none) | attachmentId, picture}
+                                                     //   | {op: add, albumId, itemIds (sounds only)} | {op: remove, albumId, itemId} | {op: move, albumId, itemId, to} | {op: delete, albumId}
 #define MAGIC_MEDIA_ALBUM_EDIT_RESPONSE  0x10140004  // server -> client, {status, op, albumId} or {op, albumId?, error}
 #define MAGIC_MEDIA_ALBUM_UPDATE         0x10140005  // server -> client, to those who see the channel: {channelId, albumId, gone?}: ask again
 
