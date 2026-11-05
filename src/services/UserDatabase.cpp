@@ -4,6 +4,7 @@
 #include "../utils/AuthUtils.h"
 #include "../utils/LoginCredential.h"
 #include "../utils/UsernamePolicy.h"
+#include "../utils/ImageUtils.h"
 
 #include <QSqlQuery>
 #include <QSqlError>
@@ -1295,7 +1296,12 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     // Written here, not by a trigger, so the one function both sides of
     // the wire agree on is the only thing producing this value.
     const QString newAvatarHash = User::avatarHashOf(qNewProfilePic);
-    if (!qNewProfilePic.isEmpty() && newAvatarHash != existingAvatarHash) {
+    if (extras.clearAvatar) {
+        if (!existingAvatarHash.isEmpty()) {
+            fields << "profile_picture = NULL";
+            fields << "profile_picture_hash = NULL";
+        }
+    } else if (!qNewProfilePic.isEmpty() && newAvatarHash != existingAvatarHash) {
         fields << "profile_picture = ?";
         values << qNewProfilePic;
 
@@ -2651,6 +2657,73 @@ bool UserDatabase::addServerSetting(const QString& name, const QString& value) {
 
     // One row when it was not there; none when it was, which is left as it is.
     return query.numRowsAffected() == 1;
+}
+
+int UserDatabase::replaceFormerDefaultAvatars(uint64_t ownerId, const QString& ownerPicture) {
+    static const QString kDone = QStringLiteral("pass.formerDefaultAvatars");
+    if (serverSettings().contains(kDone)) return -1;
+
+    QList<qint64> changed;
+    {
+        auto guard = acquire();
+
+        // Every account a server gave the default holds the same bytes: one picture read per hash.
+        QSqlQuery distinct(guard.db());
+        if (!distinct.exec(QStringLiteral(R"SQL(
+                SELECT profile_picture_hash, MIN(user_id) FROM users
+                WHERE profile_picture_hash IS NOT NULL AND profile_picture_hash <> ''
+                GROUP BY profile_picture_hash
+            )SQL"))) {
+            qWarning() << "replaceFormerDefaultAvatars failed:" << distinct.lastError().text();
+            return -1;
+        }
+
+        QList<QPair<QString, qint64>> held;
+        while (distinct.next()) held.append({ distinct.value(0).toString(), distinct.value(1).toLongLong() });
+
+        QStringList former;
+        QSqlQuery one(guard.db());
+        one.prepare(QStringLiteral("SELECT profile_picture FROM users WHERE user_id = :id"));
+        for (const auto& [hash, userId] : std::as_const(held)) {
+            one.bindValue(":id", userId);
+            if (one.exec() && one.next() && isFormerDefaultAvatar(one.value(0).toString())) former << hash;
+        }
+
+        // Whose they are, so the roster reads them again; the owner's becomes the crown, the rest none.
+        const QString ownerHash = User::avatarHashOf(ownerPicture);
+        for (const QString& hash : std::as_const(former)) {
+            QSqlQuery who(guard.db());
+            who.prepare(QStringLiteral("SELECT user_id FROM users WHERE profile_picture_hash = :hash"));
+            who.bindValue(":hash", hash);
+            if (!who.exec()) continue;
+            while (who.next()) changed << who.value(0).toLongLong();
+
+            QSqlQuery clear(guard.db());
+            clear.prepare(QStringLiteral(R"SQL(
+                UPDATE users SET profile_picture = NULL, profile_picture_hash = NULL
+                WHERE profile_picture_hash = :hash AND user_id <> :owner
+            )SQL"));
+            clear.bindValue(":hash", hash);
+            clear.bindValue(":owner", static_cast<qint64>(ownerId));
+            if (!clear.exec()) qWarning() << "replaceFormerDefaultAvatars failed:" << clear.lastError().text();
+
+            if (ownerId == 0 || ownerPicture.isEmpty()) continue;
+            QSqlQuery crown(guard.db());
+            crown.prepare(QStringLiteral(R"SQL(
+                UPDATE users SET profile_picture = :picture, profile_picture_hash = :picture_hash
+                WHERE profile_picture_hash = :hash AND user_id = :owner
+            )SQL"));
+            crown.bindValue(":picture", ownerPicture);
+            crown.bindValue(":picture_hash", ownerHash);
+            crown.bindValue(":hash", hash);
+            crown.bindValue(":owner", static_cast<qint64>(ownerId));
+            if (!crown.exec()) qWarning() << "replaceFormerDefaultAvatars failed:" << crown.lastError().text();
+        }
+    }
+
+    for (qint64 userId : std::as_const(changed)) memberChanged(static_cast<uint64_t>(userId));
+    addServerSetting(kDone, QStringLiteral("1"));
+    return static_cast<int>(changed.size());
 }
 
 namespace {

@@ -67,10 +67,8 @@ namespace {
      * @param keepChain The resume chain of the sign-in doing the erasing.
      */
     UserDatabase::ErasedProfile erasedProfileFor(const UserDatabase::ApoptosisSlot& slot, const QString& keepChain) {
-        static const QString defaultPfpBase64 = defaultAvatarBase64("assets/user.png");
-
+        // No picture: the client makes one of the initial, as for anyone without one.
         UserDatabase::ErasedProfile profile;
-        profile.avatarBase64 = defaultPfpBase64;
         profile.extraHash = slot.hash;
         profile.own = slot.own;
         profile.usedMs = QDateTime::currentMSecsSinceEpoch();
@@ -934,15 +932,12 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     QStringList storedCodes;
     for (const QString& verifier : *verifiers) storedCodes << UserDatabase::backupCodeDigest(verifier);
 
-    // assets/user.png does not change at runtime, so it is made once, the
-    // way an upload is, and the result reused for every registration.
-    static const QString defaultPfpBase64 = defaultAvatarBase64("assets/user.png");
-
+    // No picture: the client makes one of the initial until its holder picks one.
     User user(
         userId,
         username,
         accountId,
-        defaultPfpBase64,
+        QString(),
         QString::fromStdString(argon2Hash),
         QString(),
         QDateTime::currentDateTime(),
@@ -1021,6 +1016,8 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     QString currentPwd = obj.value("current").toString();
     QString newPwd = obj.value("new").toString();
     QString avatar = obj.value("avatar").toString();
+    const bool clearAvatar = obj.value("clearAvatar").toBool(false);
+    if (clearAvatar) avatar.clear();
 
     // What everyone sees of an account is writing too: a timed-out member
     // changes none of it until the time-out ends. Their password, and
@@ -1130,6 +1127,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
         extras.displayName = displayName;
     }
 
+    extras.clearAvatar = clearAvatar;
     extras.clearBanner = obj.value("clearBanner").toBool(false);
     QString banner = obj.value("banner").toString();
     if (!banner.isEmpty() && !extras.clearBanner) {

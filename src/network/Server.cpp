@@ -159,6 +159,9 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
+    // Once: the picture every account used to be given goes; the owner's becomes the crown.
+    userDatabase_.replaceFormerDefaultAvatars(roles_->ownerId(), ownerAvatarBase64());
+
     if (roles_->ownerId() == 0) {
         // Only if the owner role was taken from everyone from the console.
         // The server runs, but nobody can manage anything until it is given.
@@ -527,13 +530,14 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
     for (unsigned char b : rawId) accountId += QString("%1").arg(b, 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
 
-    const QString defaultPfp = defaultAvatarBase64("assets/user.png");
+    // The owner's own picture: the accent red, a white crown on it.
+    const QString ownerPicture = ownerAvatarBase64();
 
     User owner(
         static_cast<qint64>(generateSnowflake()),
         QStringLiteral("admin"),
         accountId,
-        defaultPfp,
+        ownerPicture,
         QString::fromStdString(argon2),
         QString(),
         QDateTime::currentDateTime(),

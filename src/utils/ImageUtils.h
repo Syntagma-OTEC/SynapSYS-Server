@@ -76,12 +76,26 @@ bool normalizeBannerBase64(const QString& base64In, QString& base64Out);
 bool normalizeExpressionBase64(const QString& base64In, int edge, QString& base64Out);
 
 /**
- * @brief The picture an account starts with, made like any upload.
+ * @brief The owner's picture, made when the owner's account is: the client's accent red, a white crown on it.
  *
- * Read from the server's asset, a PNG, and re-encoded as every avatar is,
- * whatever size the file on disk happens to be (up to 4096 pixels either way).
+ * Drawn here, pixel by pixel, and encoded as every avatar is: no asset, no
+ * graphics library. Nobody else is given a picture; the client makes one
+ * of their initial.
  *
- * @param path The image file.
- * @return The avatar, base64; empty if the file is missing or will not do.
+ * @return The picture, base64 PNG, kAvatarStoredEdge square; empty if it could not be encoded.
  */
-QString defaultAvatarBase64(const QString& path);
+QString ownerAvatarBase64();
+
+/**
+ * @brief A picture as eight by eight: its grey and alpha, as hex.
+ * @return Empty for one that is not a square PNG within the avatar's limits.
+ */
+QString pictureFingerprint(const QString& base64);
+
+/**
+ * @brief Whether @p base64 is the picture every account was once given, at whatever size it was stored.
+ *
+ * Read by its pixels, not its bytes: the same picture compressed by another
+ * libpng is still it.
+ */
+bool isFormerDefaultAvatar(const QString& base64);

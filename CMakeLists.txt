@@ -148,7 +148,7 @@ add_custom_command(TARGET SynapSYS-Server POST_BUILD
 # ---------------------------------------------------------------------------
 install(TARGETS SynapSYS-Server RUNTIME DESTINATION .)
 
-install(FILES assets/icon.png assets/user.png
+install(FILES assets/icon.png
         DESTINATION assets)
 
 install(FILES packaging/linux/env.example
