@@ -391,6 +391,10 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_LIST_DELETE:             return MAGIC_LIST_DELETE_RESPONSE;
         case MAGIC_LIST_THREAD:             return MAGIC_LIST_THREAD_RESPONSE;
         case MAGIC_LIST_SETTINGS_SAVE:      return MAGIC_LIST_SETTINGS_SAVE_RESPONSE;
+        case MAGIC_LIST_TEMPLATES:          return MAGIC_LIST_TEMPLATES_RESPONSE;
+        case MAGIC_LIST_TEMPLATE_SAVE:      return MAGIC_LIST_TEMPLATE_SAVE_RESPONSE;
+        case MAGIC_LIST_TEMPLATE_DELETE:    return MAGIC_LIST_TEMPLATE_DELETE_RESPONSE;
+        case MAGIC_LIST_TEMPLATE_APPLY:     return MAGIC_LIST_TEMPLATE_APPLY_RESPONSE;
         default:                            return 0;
     }
 }
@@ -704,7 +708,17 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_LIST_VOTE:
         case MAGIC_LIST_DELETE:
         case MAGIC_LIST_THREAD:
+        case MAGIC_LIST_TEMPLATES:
+        case MAGIC_LIST_TEMPLATE_DELETE:
             return 4 * KiB;
+
+        // A template, model::lists::kMaxTemplateChars of it at four bytes a character at worst.
+        case MAGIC_LIST_TEMPLATE_SAVE:
+            return 80 * KiB;
+
+        // A list's sealed settings and the sample items of a template, each sealed.
+        case MAGIC_LIST_TEMPLATE_APPLY:
+            return 1024 * KiB;
 
         // An item's sealed title and words at their longest, four bytes a character at worst, and its fields.
         case MAGIC_LIST_CREATE:
@@ -1150,6 +1164,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_LIST_DELETE:            lists_.handleDelete(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_LIST_THREAD:            lists_.handleThread(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_LIST_SETTINGS_SAVE:     lists_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_LIST_TEMPLATES:         lists_.handleTemplates(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_LIST_TEMPLATE_SAVE:     lists_.handleTemplateSave(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_LIST_TEMPLATE_DELETE:   lists_.handleTemplateDelete(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_LIST_TEMPLATE_APPLY:    lists_.handleTemplateApply(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;

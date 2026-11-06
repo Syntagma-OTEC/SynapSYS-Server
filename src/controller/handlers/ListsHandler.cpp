@@ -7,6 +7,7 @@
 #include "../../model/Role.h"
 #include "../../model/Thread.h"
 #include "../../network/SecureProtocol.h"
+#include "../../utils/CoreUtils.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -77,6 +78,7 @@ namespace {
             case ListResult::AssigneeInvalid: return "ASSIGNEE_INVALID";
             case ListResult::IndexInvalid:    return "INVALID_FORMAT";
             case ListResult::TooMany:         return "ITEM_LIMIT";
+            case ListResult::DueRequired:     return "DUE_REQUIRED";
         }
         return "INVALID_FORMAT";
     }
@@ -189,6 +191,9 @@ void ListsHandler::handleCreate(const std::string& message, SocketType clientSoc
     const auto label = obj.contains("label") ? labelFrom(obj["label"]) : std::optional<QString>(QString());
     const auto assignee = obj.contains("assignee") ? assigneeFrom(ctx, obj["assignee"]) : std::optional<uint64_t>(0);
     const QString due = obj["due"].toString();
+    const int repeat = obj["repeat"].toInt(lists::NoRepeat);
+    if (repeat < lists::NoRepeat || repeat >= lists::kRepeats) { fail("INVALID_FORMAT"); return; }
+    if (repeat != lists::NoRepeat && due.isEmpty()) { fail("DUE_REQUIRED"); return; }
     if (channel == 0 || !lists::isId(column) || !checks || !label || !lists::isDue(due)
         || !isSealed(obj["title"], lists::kMaxSealedTitleChars) || !isSealed(obj["content"], lists::kMaxSealedContentChars)) {
         fail("INVALID_FORMAT");
@@ -211,6 +216,7 @@ void ListsHandler::handleCreate(const std::string& message, SocketType clientSoc
     item.label = *label;
     item.assignee = *assignee;
     item.due = due;
+    item.repeat = repeat;
 
     uint64_t itemId = 0;
     const ListResult result = ctx.messageController.createListItem(channel, item, obj["content"].toString(), userId, &itemId);
@@ -251,6 +257,11 @@ void ListsHandler::handleEdit(const std::string& message, SocketType clientSocke
     if (obj.contains("due")) {
         ok = ok && obj["due"].isString() && lists::isDue(obj["due"].toString());
         edit.due = obj["due"].toString();
+    }
+    if (obj.contains("repeat")) {
+        const int repeat = obj["repeat"].toInt(-1);
+        ok = ok && obj["repeat"].isDouble() && repeat >= lists::NoRepeat && repeat < lists::kRepeats;
+        edit.repeat = repeat;
     }
     const QString threadName = cleanName(obj["threadName"].toString());
     ok = ok && threadName.size() <= kThreadNameMax;
@@ -479,6 +490,159 @@ void ListsHandler::handleSettingsSave(const std::string& message, SocketType cli
     recordAudit(ctx, actorId, audit::ChannelList, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
                   {"labels", static_cast<int>(labelIds->size())} });
+}
+
+
+// --- Templates --------------------------------------------------------------------------
+
+void ListsHandler::handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATES_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATES_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATES_RESPONSE)) return;
+
+    // For whoever may set a list up: they are what it is set up from.
+    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+
+    QJsonArray templates;
+    for (const auto& t : ctx.messageController.listTemplates()) {
+        const auto content = lists::templateFrom(QJsonDocument::fromJson(t.content.toUtf8()).object());
+        if (!content) continue;
+        templates.append(QJsonObject{ {"id", QString::number(t.id)}, {"template", *content}, {"createdBy", QString::number(t.createdBy)} });
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATES_RESPONSE, 0, {
+        {"status", "success"}, {"channelId", QString::number(channel)}, {"templates", templates}
+    });
+}
+
+void ListsHandler::handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+
+    // Whole and well formed, and no longer than one is kept.
+    const auto content = lists::templateFrom(obj["template"].toObject());
+    const QString written = content ? QString::fromUtf8(QJsonDocument(*content).toJson(QJsonDocument::Compact)) : QString();
+    if (channel == 0 || !content || written.size() > lists::kMaxTemplateChars) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE)) return;
+
+    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+
+    services::MessageDatabase::ListTemplateRecord record{ generateSnowflake(), written, userId };
+    if (!ctx.messageController.addListTemplate(record)) { fail("TEMPLATE_LIMIT"); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_SAVE_RESPONSE, 0, {
+        {"status", "success"}, {"templateId", QString::number(record.id)}
+    });
+    recordAudit(ctx, userId, audit::ListTemplateSave, AuditTarget::Channel, channel,
+                { {"name", ctx.messageController.itemName(channel, false)}, {"template", (*content)["name"].toString()} });
+}
+
+void ListsHandler::handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    const uint64_t templateId = idFrom(obj["templateId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE, 1, {{"templateId", QString::number(templateId)}, {"error", error}});
+    };
+    if (channel == 0 || templateId == 0) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE)) return;
+
+    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+
+    // The whole server's: its maker, or whoever manages channels across the server.
+    const auto kept = ctx.messageController.listTemplate(templateId);
+    if (!kept) { fail("TEMPLATE_NOT_FOUND"); return; }
+    if (kept->createdBy != userId && !hasPermission(ctx.roles.serverPermissions(userId), ManageChannels)) { fail("FORBIDDEN"); return; }
+    if (!ctx.messageController.removeListTemplate(templateId)) { fail("TEMPLATE_NOT_FOUND"); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_DELETE_RESPONSE, 0, {
+        {"status", "success"}, {"templateId", QString::number(templateId)}
+    });
+    const auto content = lists::templateFrom(QJsonDocument::fromJson(kept->content.toUtf8()).object());
+    recordAudit(ctx, userId, audit::ListTemplateDelete, AuditTarget::Channel, channel,
+                { {"name", ctx.messageController.itemName(channel, false)}, {"template", content ? (*content)["name"].toString() : QString()} });
+}
+
+void ListsHandler::handleTemplateApply(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+
+    // The settings as a settings save takes them; each sample as a new item, at most a template's worth.
+    const auto columnIds = lists::idsFrom(obj.value("columnIds"), 1, lists::kMaxColumns);
+    const auto labelIds = lists::idsFrom(obj.value("labelIds"), 0, lists::kMaxLabels);
+    const QJsonArray samples = obj["items"].toArray();
+    if (channel == 0 || !columnIds || !labelIds || !isSealed(obj["content"], lists::kMaxSealedSettingsChars)
+        || !obj["items"].isArray() || samples.size() > lists::kMaxTemplateItems) {
+        fail("INVALID_FORMAT");
+        return;
+    }
+
+    std::vector<MessageController::TemplateItem> items;
+    for (const QJsonValue& v : samples) {
+        const QJsonObject o = v.toObject();
+        const auto checks = checksFrom(o["checks"]);
+        const auto label = o.contains("label") ? labelFrom(o["label"]) : std::optional<QString>(QString());
+        if (!lists::isId(o["column"].toString()) || !checks || !label || !isSealed(o["title"], lists::kMaxSealedTitleChars)
+            || !isSealed(o["content"], lists::kMaxSealedContentChars)) {
+            fail("INVALID_FORMAT");
+            return;
+        }
+        MessageController::TemplateItem t;
+        t.info.column = o["column"].toString();
+        t.info.label = *label;
+        t.info.title = o["title"].toString();
+        t.info.checks = *checks;
+        t.content = o["content"].toString();
+        items.push_back(t);
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE)) return;
+
+    const quint64 perms = isList(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+    if (!hasPermission(perms, ManageChannels) || (!items.empty() && !hasPermission(perms, CreateListItems))) { fail("FORBIDDEN"); return; }
+
+    services::MessageDatabase::ListSettingsRecord settings;
+    settings.content = obj["content"].toString();
+    settings.columnIds = *columnIds;
+    settings.labelIds = *labelIds;
+    const ListResult result = ctx.messageController.applyListTemplate(channel, settings, items, userId);
+    if (result != ListResult::Done) { fail(errorFor(result)); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_LIST_TEMPLATE_APPLY_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
+    recordAudit(ctx, userId, audit::ChannelListTemplateApply, AuditTarget::Channel, channel,
+                { {"name", ctx.messageController.itemName(channel, false)}, {"columns", static_cast<int>(columnIds->size())},
+                  {"items", static_cast<int>(items.size())} });
 }
 
 }

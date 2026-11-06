@@ -121,6 +121,10 @@ namespace synapsys::model {
         inline const QString ChannelRules    = QStringLiteral("channel.rules");
         inline const QString ChannelForum    = QStringLiteral("channel.forum");
         inline const QString ChannelList     = QStringLiteral("channel.list");
+        // A list template applied to a list; kept for the server, or removed
+        inline const QString ChannelListTemplateApply = QStringLiteral("channel.list_template_apply");
+        inline const QString ListTemplateSave         = QStringLiteral("channel.list_template_save");
+        inline const QString ListTemplateDelete       = QStringLiteral("channel.list_template_delete");
         inline const QString ChannelSlowMode = QStringLiteral("channel.slowmode");
         inline const QString ChannelVoiceSettings = QStringLiteral("channel.voice_settings");
         inline const QString ChannelRoomCreate = QStringLiteral("channel.room_create");
@@ -217,7 +221,7 @@ namespace synapsys::model {
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder, PickAdd, PickDrop,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
-            ChannelRules, ChannelForum, ChannelList, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ChannelRolesPage, ThreadRename, ThreadDelete,
+            ChannelRules, ChannelForum, ChannelList, ChannelListTemplateApply, ListTemplateSave, ListTemplateDelete, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ChannelRolesPage, ThreadRename, ThreadDelete,
             ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,

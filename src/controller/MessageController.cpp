@@ -2529,11 +2529,17 @@ MessageController::ListResult MessageController::createListItem(uint64_t channel
     return ListResult::Done;
 }
 
-MessageController::ListResult MessageController::editListItem(uint64_t id, const services::MessageDatabase::ListEdit& edit,
+MessageController::ListResult MessageController::editListItem(uint64_t id, const services::MessageDatabase::ListEdit& asked,
                                                                const QString& threadName, uint64_t by) {
     const auto before = msgDb.listItem(id, false);
     if (!before) return ListResult::NotFound;
     const uint64_t channelId = before->channelId;
+
+    // A repeat counts from the due date: one taken away takes the repeat with it, and a repeat needs one.
+    services::MessageDatabase::ListEdit edit = asked;
+    const QString due = edit.due ? *edit.due : before->info.due;
+    if (edit.due && due.isEmpty() && !edit.repeat && before->info.repeat != lists::NoRepeat) edit.repeat = lists::NoRepeat;
+    if ((edit.repeat ? *edit.repeat : before->info.repeat) != lists::NoRepeat && due.isEmpty()) return ListResult::DueRequired;
 
     if (edit.label && !edit.label->isEmpty() && !listLabels(channelId).contains(*edit.label)) return ListResult::LabelInvalid;
     if (edit.assignee && *edit.assignee != 0 && !canView(*edit.assignee, channelId)) return ListResult::AssigneeInvalid;
@@ -2546,6 +2552,8 @@ MessageController::ListResult MessageController::editListItem(uint64_t id, const
         logged << activity(by, QStringLiteral("assigned"), QString(), QString::number(*edit.assignee));
     if (edit.due && *edit.due != before->info.due) logged << activity(by, QStringLiteral("due"), QString(), *edit.due);
     if (edit.label && *edit.label != before->info.label) logged << activity(by, QStringLiteral("label"), QString(), *edit.label);
+    if (edit.repeat && *edit.repeat != before->info.repeat)
+        logged << activity(by, QStringLiteral("repeat"), QString(), QString::number(*edit.repeat));
 
     if (!msgDb.editListItem(id, edit, logged)) return ListResult::NotFound;
 
@@ -2595,9 +2603,50 @@ MessageController::ListResult MessageController::moveListItem(uint64_t id, const
     QVector<lists::Activity> logged;
     if (from != column) logged << activity(by, QStringLiteral("moved"), from, column);
     msgDb.setListPlaces(changed, id, logged);
+
+    // A repeating item done: its next copy, at the end of the first column, due again and nothing ticked.
+    // The repeat goes with it, so there is only ever one copy to come.
+    const QStringList columns = listColumns(channelId);
+    uint64_t next = 0;
+    if (item->info.repeat != lists::NoRepeat && from != column && column == columns.last() && columns.first() != column) {
+        int total = 0;
+        int end = 0;
+        for (auto it = byColumn.constBegin(); it != byColumn.constEnd(); ++it) {
+            total += static_cast<int>(it->size());
+            if (it.key() == columns.first())
+                for (const auto& r : *it) end = std::max(end, r.info.position + 1);
+        }
+
+        const auto full = msgDb.listItem(id, true);
+        const QString due = lists::nextDue(item->info.due, item->info.repeat, QDateTime::currentDateTimeUtc().date());
+        if (full && !due.isEmpty() && total < lists::kMaxItems) {
+            services::MessageDatabase::ListItemRecord copy;
+            copy.info = full->info;
+            copy.info.id = generateSnowflake();
+            copy.info.column = columns.first();
+            copy.info.position = end;
+            copy.info.due = due;
+            copy.info.checks = QVector<bool>(full->info.checks.size(), false);
+            copy.info.votes = 0;
+            copy.info.threadId = 0;
+            copy.channelId = channelId;
+            copy.content = full->content;
+            copy.activity = { activity(by, QStringLiteral("created"), QString(), columns.first()) };
+            msgDb.createListItem(copy);
+
+            services::MessageDatabase::ListEdit done;
+            done.repeat = lists::NoRepeat;
+            msgDb.editListItem(id, done, { activity(by, QStringLiteral("repeated"), QString(), due) });
+            next = copy.info.id;
+        }
+    }
     lock.unlock();
 
     broadcastList(channelId, QStringLiteral("moved"), QJsonObject{ {"places", places} });
+    if (next != 0) {
+        broadcastListItem(next);
+        broadcastListItem(id);
+    }
     return ListResult::Done;
 }
 
@@ -2692,6 +2741,20 @@ void MessageController::saveListSettings(uint64_t channelId, const services::Mes
     lock.unlock();
 
     broadcastList(channelId, QStringLiteral("settings"), QJsonObject{});
+}
+
+MessageController::ListResult MessageController::applyListTemplate(uint64_t channelId,
+                                                                    const services::MessageDatabase::ListSettingsRecord& settings,
+                                                                    const std::vector<TemplateItem>& items, uint64_t by) {
+    // Room for every sample first: a template half applied is worse than none.
+    if (static_cast<int>(msgDb.listItems(channelId).size() + items.size()) > lists::kMaxItems) return ListResult::TooMany;
+    for (const TemplateItem& t : items)
+        if (!settings.columnIds.contains(t.info.column) || (!t.info.label.isEmpty() && !settings.labelIds.contains(t.info.label)))
+            return ListResult::ColumnInvalid;
+
+    saveListSettings(channelId, settings, by);
+    for (const TemplateItem& t : items) createListItem(channelId, t.info, t.content, by, nullptr);
+    return ListResult::Done;
 }
 
 std::vector<uint64_t> MessageController::listChannels() {

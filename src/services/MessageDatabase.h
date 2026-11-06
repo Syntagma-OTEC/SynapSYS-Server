@@ -1179,6 +1179,7 @@ namespace synapsys::services {
             std::optional<QString> label;
             std::optional<uint64_t> assignee;
             std::optional<QString> due;
+            std::optional<int> repeat;
         };
 
         /** @brief Changes an item and adds to its activity, newest first. @return false if it is gone. */
@@ -1226,6 +1227,25 @@ namespace synapsys::services {
          *        items and activity no longer name it, and its votes go, the counts with them.
          */
         void anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
+
+        /** @brief A list template kept for the whole server: its content as model::lists::templateFrom() wrote it. */
+        struct ListTemplateRecord {
+            uint64_t id = 0;
+            QString content;
+            uint64_t createdBy = 0;
+        };
+
+        /** @return The server's list templates, oldest first. */
+        std::vector<ListTemplateRecord> listTemplates();
+
+        /** @return One list template; nothing if there is none. */
+        std::optional<ListTemplateRecord> listTemplate(uint64_t id);
+
+        /** @return Whether the template was kept: false when the server has model::lists::kMaxTemplates already. */
+        bool addListTemplate(const ListTemplateRecord& record);
+
+        /** @return Whether there was one to remove. */
+        bool removeListTemplate(uint64_t id);
 
     private:
         /**

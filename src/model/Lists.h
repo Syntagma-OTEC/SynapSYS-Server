@@ -51,11 +51,92 @@ namespace synapsys::model::lists {
     inline constexpr int kMaxSealedContentChars = 64 * 1024;
     inline constexpr int kMaxSealedSettingsChars = 16 * 1024;
 
-    /** @brief The most changes an item's activity keeps, newest first. */
-    inline constexpr int kMaxActivity = 40;
-
     /** @brief How many colours a column or a label picks from; see colourOf(). */
     inline constexpr int kColours = 8;
+
+    /** @brief How an item repeats: when it reaches the last column, its next copy starts in the first, due again. */
+    enum Repeat { NoRepeat = 0, Daily = 1, Weekly = 2, Fortnightly = 3, Monthly = 4, Yearly = 5 };
+    inline constexpr int kRepeats = 6;
+
+    /**
+     * @return When the next copy of an item due on @p due is due: one step on, then as many more as it takes to
+     *         be after @p today, so one done late does not come back overdue. Empty for no due date or no repeat.
+     */
+    inline QString nextDue(const QString& due, int repeat, const QDate& today) {
+        QDate d = QDate::fromString(due, Qt::ISODate);
+        if (!d.isValid() || repeat <= NoRepeat || repeat >= kRepeats) return {};
+
+        auto step = [repeat](const QDate& from) {
+            switch (repeat) {
+                case Daily:       return from.addDays(1);
+                case Weekly:      return from.addDays(7);
+                case Fortnightly: return from.addDays(14);
+                case Monthly:     return from.addMonths(1);
+                default:          return from.addYears(1);
+            }
+        };
+        d = step(d);
+        for (int i = 0; d <= today && i < 40000; ++i) d = step(d);
+        return d.isValid() ? d.toString(Qt::ISODate) : QString();
+    }
+
+    /** @brief The most templates a server keeps beside the built-in ones, and sample items one holds. */
+    inline constexpr int kMaxTemplates = 20;
+    inline constexpr int kMaxTemplateItems = 20;
+    inline constexpr int kMaxTemplateChars = 16 * 1024;
+
+    /**
+     * @return A template's content, checked and written again compactly: a name, 1 to kMaxColumns columns and up
+     *         to kMaxLabels labels (each a name and a colour), and up to kMaxTemplateItems sample items (a title,
+     *         the column and label they are in by place, and a checklist). Nothing for anything else.
+     *
+     * Templates belong to the whole server, not to a list: the server reads them, so they are kept apart from
+     * any list's sealed words.
+     */
+    inline std::optional<QJsonObject> templateFrom(const QJsonObject& o) {
+        auto entries = [](const QJsonValue& v, int min, int max) -> std::optional<QJsonArray> {
+            if (!v.isArray() || v.toArray().size() < min || v.toArray().size() > max) return std::nullopt;
+            QJsonArray out;
+            for (const QJsonValue& item : v.toArray()) {
+                const QJsonObject e = item.toObject();
+                const QString name = e["name"].toString().simplified();
+                const int colour = e["colour"].toInt(-1);
+                if (name.isEmpty() || name.size() > kMaxNameChars || colour < 0 || colour >= kColours) return std::nullopt;
+                out.append(QJsonObject{ {"name", name}, {"colour", colour} });
+            }
+            return out;
+        };
+
+        const QString name = o["name"].toString().simplified();
+        const auto columns = entries(o["columns"], 1, kMaxColumns);
+        const auto labels = entries(o["labels"], 0, kMaxLabels);
+        if (name.isEmpty() || name.size() > kMaxNameChars || !columns || !labels || !o["items"].isArray()
+            || o["items"].toArray().size() > kMaxTemplateItems)
+            return std::nullopt;
+
+        QJsonArray items;
+        for (const QJsonValue& v : o["items"].toArray()) {
+            const QJsonObject i = v.toObject();
+            const QString title = i["title"].toString().simplified();
+            const int column = i["column"].toInt(-1);
+            const int label = i["label"].toInt(-1);
+            if (title.isEmpty() || title.size() > kMaxTitleChars || column < 0 || column >= columns->size()
+                || label < -1 || label >= labels->size() || !i["checklist"].isArray() || i["checklist"].toArray().size() > kMaxChecklist)
+                return std::nullopt;
+
+            QJsonArray checklist;
+            for (const QJsonValue& c : i["checklist"].toArray()) {
+                const QString entry = c.toString().simplified();
+                if (entry.isEmpty() || entry.size() > kMaxChecklistChars) return std::nullopt;
+                checklist.append(entry);
+            }
+            items.append(QJsonObject{ {"title", title}, {"column", column}, {"label", label}, {"checklist", checklist} });
+        }
+        return QJsonObject{ {"name", name}, {"columns", *columns}, {"labels", *labels}, {"items", items} };
+    }
+
+    /** @brief The most changes an item's activity keeps, newest first. */
+    inline constexpr int kMaxActivity = 40;
 
     /** @brief The columns a list has until it is set up otherwise. */
     inline const QStringList& defaultColumnIds() {
@@ -185,6 +266,7 @@ namespace synapsys::model::lists {
         QString label;              ///< A label's id; empty for none.
         quint64 assignee = 0;       ///< 0 for nobody.
         QString due;                ///< yyyy-MM-dd; empty for none.
+        int repeat = NoRepeat;      ///< See Repeat; only with a due date.
         int votes = 0;
         bool voted = false;         ///< Whether the account it was sent to voted for it.
         QVector<bool> checks;       ///< Which checklist entries are done, in order.
@@ -207,6 +289,7 @@ namespace synapsys::model::lists {
             if (!label.isEmpty()) o["label"] = label;
             if (assignee != 0) o["assignee"] = QString::number(assignee);
             if (!due.isEmpty()) o["due"] = due;
+            if (repeat != NoRepeat) o["repeat"] = repeat;
             if (threadId != 0) o["threadId"] = QString::number(threadId);
             return o;
         }
@@ -220,6 +303,7 @@ namespace synapsys::model::lists {
             i.label = isId(o["label"].toString()) ? o["label"].toString() : QString();
             i.assignee = o["assignee"].toString().toULongLong();
             i.due = isDue(o["due"].toString()) ? o["due"].toString() : QString();
+            i.repeat = std::clamp(o["repeat"].toInt(), int(NoRepeat), kRepeats - 1);
             i.votes = std::max(0, o["votes"].toInt());
             i.voted = o["voted"].toBool();
             for (const QJsonValue& v : o["checks"].toArray()) {
@@ -239,10 +323,11 @@ namespace synapsys::model::lists {
     struct Activity {
         qint64 atMs = 0;
         quint64 by = 0;
-        QString kind;     ///< created, moved, assigned, due, label, checked, unchecked, edited.
+        QString kind;     ///< created, moved, assigned, due, label, checked, unchecked, edited, repeat, repeated.
         QString from;     ///< For moved: the column it left.
         QString to;       ///< For moved: the column; assigned: the user, "0" for nobody; due: the date;
-                          ///< label: its id; checked/unchecked: the entry's place.
+                          ///< label: its id; checked/unchecked: the entry's place; repeat: how, "0" for no
+                          ///< longer; repeated: the next copy's due date.
 
         QJsonObject toJson() const {
             QJsonObject o{ {"at", QString::number(atMs)}, {"by", QString::number(by)}, {"kind", kind} };

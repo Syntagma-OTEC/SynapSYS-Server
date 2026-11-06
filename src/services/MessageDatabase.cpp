@@ -3682,6 +3682,7 @@ namespace {
         i.label = getStr(doc, "label");
         i.assignee = getU64(doc, "assignee");
         i.due = getStr(doc, "due");
+        i.repeat = std::clamp(getInt32(doc, "repeat"), int(lists::NoRepeat), lists::kRepeats - 1);
         i.votes = std::max(0, getInt32(doc, "votes"));
         i.threadId = getU64(doc, "threadId");
         i.createdBy = getU64(doc, "createdBy");
@@ -3765,6 +3766,7 @@ void MessageDatabase::createListItem(const ListItemRecord& item) {
     if (!i.label.isEmpty()) d.append(kvp("label", i.label.toStdString()));
     if (i.assignee != 0) d.append(kvp("assignee", asB64(i.assignee)));
     if (!i.due.isEmpty()) d.append(kvp("due", i.due.toStdString()));
+    if (i.repeat != lists::NoRepeat) d.append(kvp("repeat", bsoncxx::types::b_int32{ i.repeat }));
 
     bsoncxx::builder::basic::array activity;
     for (const lists::Activity& a : item.activity) activity.append(activityDoc(bindId("list_items", i.id), a));
@@ -3792,6 +3794,10 @@ bool MessageDatabase::editListItem(uint64_t id, const ListEdit& edit, const QVec
     if (edit.due) {
         if (edit.due->isEmpty()) { unset.append(kvp("due", "")); anyUnset = true; }
         else set.append(kvp("due", edit.due->toStdString()));
+    }
+    if (edit.repeat) {
+        if (*edit.repeat == lists::NoRepeat) { unset.append(kvp("repeat", "")); anyUnset = true; }
+        else set.append(kvp("repeat", bsoncxx::types::b_int32{ *edit.repeat }));
     }
 
     bsoncxx::builder::basic::document change;
@@ -3967,6 +3973,46 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
 }
 
+std::vector<MessageDatabase::ListTemplateRecord> MessageDatabase::listTemplates() {
+    return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("_id", 1)));
+        opts.limit(static_cast<int64_t>(lists::kMaxTemplates) * 2);
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<ListTemplateRecord> out;
+        for (const auto& doc : coll.find({}, opts))
+            out.push_back({ getU64(doc, "_id"), getSealed("list_templates", doc, "content"), getU64(doc, "createdBy") });
+        return out;
+    });
+}
+
+std::optional<MessageDatabase::ListTemplateRecord> MessageDatabase::listTemplate(uint64_t id) {
+    return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> std::optional<ListTemplateRecord> {
+        const auto doc = coll.find_one(idFilter(id).view());
+        if (!doc) return std::nullopt;
+        return ListTemplateRecord{ id, getSealed("list_templates", doc->view(), "content"), getU64(doc->view(), "createdBy") };
+    });
+}
+
+bool MessageDatabase::addListTemplate(const ListTemplateRecord& record) {
+    return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> bool {
+        if (coll.count_documents({}) >= lists::kMaxTemplates) return false;
+        coll.insert_one(make_document(kvp("_id", asB64(record.id)),
+                                      kvp("content", sealed(bindId("list_templates", record.id), "content", record.content)),
+                                      kvp("createdBy", asB64(record.createdBy)), kvp("createdAt", now())).view());
+        return true;
+    });
+}
+
+bool MessageDatabase::removeListTemplate(uint64_t id) {
+    return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> bool {
+        const auto removed = coll.delete_one(idFilter(id).view());
+        return removed && removed->deleted_count() > 0;
+    });
+}
+
 void MessageDatabase::anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata) {
     if (userId == 0) return;
 
@@ -3995,6 +4041,13 @@ SYNAPSYS_MONGO_OPTIONS_END
                              make_document(kvp("$pull", make_document(kvp("voters", asB64(userId)))),
                                            kvp("$inc", make_document(kvp("votes", -1)))).view());
     });
+
+    // The templates they kept for the server.
+    if (removeMetadata)
+        withCollection(*pool_, dbName(), "list_templates", [&](auto coll) {
+            coll.update_many(make_document(kvp("createdBy", asB64(userId))).view(),
+                             make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
+        });
 }
 
 // --- Calendars ---
@@ -4893,6 +4946,7 @@ namespace {
             { "doc_comments", "content", "content" },
             { "list_items", "title", "title" }, { "list_items", "content", "content" },
             { "list_settings", "content", "content" },
+            { "list_templates", "content", "content" },
             { "events", "title", "title" }, { "events", "content", "content" }, { "events", "spec", "spec" },
             { "event_rsvps", "answers", "answers" },
             { "sched_polls", "title", "title" }, { "sched_answers", "free", "free" },

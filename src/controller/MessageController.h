@@ -718,7 +718,8 @@ namespace synapsys::controller {
             LabelInvalid,      ///< A label the list does not have.
             AssigneeInvalid,   ///< Somebody who cannot see the list, or nobody at all.
             IndexInvalid,      ///< A checklist entry the item does not have.
-            TooMany            ///< The list has as many items as it may.
+            TooMany,           ///< The list has as many items as it may.
+            DueRequired        ///< A repeating item without a due date to count from.
         };
 
         /** @return A list's columns, in order: its own, or the ones every list starts with. */
@@ -777,6 +778,31 @@ namespace synapsys::controller {
          *        a label it no longer has comes off its items.
          */
         void saveListSettings(uint64_t channelId, const services::MessageDatabase::ListSettingsRecord& settings, uint64_t by);
+
+        /** @brief A sample item of a template being applied: what the board knows of it, and its sealed words. */
+        struct TemplateItem {
+            model::lists::ItemInfo info;
+            QString content;
+        };
+
+        /**
+         * @brief Applies a template to a list: its columns and labels, as saveListSettings(), then its sample items at
+         *        the ends of their columns. Nothing changes when the items would not fit in the list.
+         */
+        ListResult applyListTemplate(uint64_t channelId, const services::MessageDatabase::ListSettingsRecord& settings,
+                                     const std::vector<TemplateItem>& items, uint64_t by);
+
+        /** @return The server's list templates; see MessageDatabase::listTemplates(). */
+        std::vector<services::MessageDatabase::ListTemplateRecord> listTemplates() { return msgDb.listTemplates(); }
+
+        /** @return One list template. */
+        std::optional<services::MessageDatabase::ListTemplateRecord> listTemplate(uint64_t id) { return msgDb.listTemplate(id); }
+
+        /** @return Whether a template was kept; see MessageDatabase::addListTemplate(). */
+        bool addListTemplate(const services::MessageDatabase::ListTemplateRecord& record) { return msgDb.addListTemplate(record); }
+
+        /** @return Whether there was one to remove. */
+        bool removeListTemplate(uint64_t id) { return msgDb.removeListTemplate(id); }
 
         /** @return The lists: channels, not threads, of that kind. */
         std::vector<uint64_t> listChannels();

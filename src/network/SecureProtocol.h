@@ -341,9 +341,9 @@
 #define MAGIC_LIST_GET_RESPONSE          0x10130001  // server -> client, {status, channelId, settings ("" for none), columnIds, labelIds, items: [ItemInfo]} or {channelId, error}
 #define MAGIC_LIST_ITEM                  0x00130002  // client -> server, View Channel: {itemId}
 #define MAGIC_LIST_ITEM_RESPONSE         0x10130002  // server -> client, {status, channelId, item: ItemInfo, content, activity: [Activity]} or {itemId, error}
-#define MAGIC_LIST_CREATE                0x00130003  // client -> server, Create Posts: {channelId, column, title, content, checks: [bool], label?, assignee?, due?}
+#define MAGIC_LIST_CREATE                0x00130003  // client -> server, Create Posts: {channelId, column, title, content, checks: [bool], label?, assignee?, due?, repeat? (with due)}
 #define MAGIC_LIST_CREATE_RESPONSE       0x10130003  // server -> client, {status, channelId, itemId} or {channelId, error}
-#define MAGIC_LIST_EDIT                  0x00130004  // client -> server: {itemId, title?, content? and checks?, label? ("" none), assignee? ("0" none), due? ("" none), threadName?}
+#define MAGIC_LIST_EDIT                  0x00130004  // client -> server: {itemId, title?, content? and checks?, label? ("" none), assignee? ("0" none), due? ("" none), repeat? (0 none), threadName?}
 #define MAGIC_LIST_EDIT_RESPONSE         0x10130004  // server -> client, {status, itemId} or {itemId, error}
 #define MAGIC_LIST_MOVE                  0x00130005  // client -> server: {itemId, column, index}
 #define MAGIC_LIST_MOVE_RESPONSE         0x10130005  // server -> client, {status, itemId} or {itemId, error}
@@ -357,6 +357,14 @@
 #define MAGIC_LIST_THREAD_RESPONSE       0x10130009  // server -> client, {status, itemId, threadId} or {itemId, error}
 #define MAGIC_LIST_SETTINGS_SAVE         0x0013000A  // client -> server, Manage Channels: {channelId, content, columnIds, labelIds}
 #define MAGIC_LIST_SETTINGS_SAVE_RESPONSE 0x1013000A // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_LIST_TEMPLATES             0x0013000B  // client -> server, Manage Channels there: {channelId}
+#define MAGIC_LIST_TEMPLATES_RESPONSE    0x1013000B  // server -> client, {status, channelId, templates: [{id, template, createdBy}]} or {channelId, error}
+#define MAGIC_LIST_TEMPLATE_SAVE         0x0013000C  // client -> server, Manage Channels there: {channelId, template}: kept for the whole server
+#define MAGIC_LIST_TEMPLATE_SAVE_RESPONSE 0x1013000C // server -> client, {status, templateId} or {channelId, error}
+#define MAGIC_LIST_TEMPLATE_DELETE       0x0013000D  // client -> server, Manage Channels there, its maker or server-wide: {channelId, templateId}
+#define MAGIC_LIST_TEMPLATE_DELETE_RESPONSE 0x1013000D // server -> client, {status, templateId} or {templateId, error}
+#define MAGIC_LIST_TEMPLATE_APPLY        0x0013000E  // client -> server, Manage Channels and Create List Items: {channelId, content, columnIds, labelIds, items: [{column, label?, title, content, checks}]}
+#define MAGIC_LIST_TEMPLATE_APPLY_RESPONSE 0x1013000E // server -> client, {status, channelId} or {channelId, error}
 #define MAGIC_LIST_UPDATE                0x20130001  // server -> those who see the list, {channelId, change, ...}:
                                                      //   "item": item: ItemInfo without "voted"; "deleted": itemId;
                                                      //   "moved": places: [{id, column, position}]; "vote": itemId, votes, userId, on;
@@ -773,7 +781,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 39;
+    constexpr quint8 kProtocolVersion = 40;
 
     /**
      * @brief Largest body a frame may declare.
