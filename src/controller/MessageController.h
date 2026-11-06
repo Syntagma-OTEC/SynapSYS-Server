@@ -609,6 +609,35 @@ namespace synapsys::controller {
         /** @return Whether there was such a template, now gone. */
         bool removeDocTemplate(uint64_t id) { return msgDb.removeDocTemplate(id); }
 
+        /** @brief How adding a comment to a page went. */
+        enum class CommentResult {
+            Done,
+            NotFound,      ///< The thread replied to is not on that page, or is resolved.
+            ThreadLimit,   ///< The page has model::docs::kMaxOpenThreads open already.
+            ReplyLimit,    ///< The thread has model::docs::kMaxReplies already.
+        };
+
+        /** @return A page's comments; see MessageDatabase::docComments(). */
+        std::vector<model::docs::Comment> docComments(uint64_t pageId) { return msgDb.docComments(pageId); }
+
+        /** @return One comment, without its words. */
+        std::optional<model::docs::Comment> docComment(uint64_t id) { return msgDb.docComment(id); }
+
+        /**
+         * @brief Keeps a comment on a page of @p channelId, within the page's limits, and tells its readers.
+         * @param comment Its page, its thread (0 for a new one), author, kind and sealed words; given its id here.
+         */
+        CommentResult addDocComment(model::docs::Comment& comment, uint64_t channelId);
+
+        /** @brief Resolves a thread, or opens it again, and tells the page's readers. @return Whether there was one. */
+        bool resolveDocThread(const model::docs::Comment& thread, bool resolved, uint64_t by, uint64_t channelId);
+
+        /** @brief Settles an open suggestion, and tells the page's readers. @return Whether it was still open. */
+        bool settleDocSuggestion(const model::docs::Comment& suggestion, bool accepted, uint64_t by, uint64_t channelId);
+
+        /** @brief Removes a reply, or a thread with its replies, and tells the page's readers. */
+        void removeDocComment(const model::docs::Comment& comment, uint64_t channelId);
+
         /** @return A docs channel's pages, each with who is editing it. */
         std::vector<model::docs::PageInfo> docPages(uint64_t channelId);
 
@@ -1299,6 +1328,8 @@ namespace synapsys::controller {
         mutable std::mutex docLocksMutex_;
         /** @brief Held around every change to a docs channel's tree and every save, so each sees the last. */
         std::mutex docsMutex_;
+        /** @brief Held around counting a page's comments and adding one, so no two go past a limit together. */
+        std::mutex docCommentsMutex_;
 
         /** @brief Reads the rules and the agreements, at start. */
         void loadRules();

@@ -155,6 +155,10 @@ namespace synapsys::model {
         inline const QString MessagePageAccess         = QStringLiteral("message.page_access");
         inline const QString MessagePageTemplate       = QStringLiteral("message.page_template");
         inline const QString MessagePageTemplateDelete = QStringLiteral("message.page_template_delete");
+        // Someone else's comment on a docs page resolved, opened again, or deleted
+        inline const QString MessagePageCommentResolve = QStringLiteral("message.page_comment_resolve");
+        inline const QString MessagePageCommentReopen  = QStringLiteral("message.page_comment_reopen");
+        inline const QString MessagePageCommentDelete  = QStringLiteral("message.page_comment_delete");
         inline const QString MessageItemDelete = QStringLiteral("message.item_delete");
         inline const QString MessageReactionClear = QStringLiteral("message.reaction_clear");
         inline const QString MessageForumSolve = QStringLiteral("message.forum_solve");
@@ -218,7 +222,7 @@ namespace synapsys::model {
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,
             MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessagePageAccess, MessagePageTemplate,
-            MessagePageTemplateDelete, MessageItemDelete,
+            MessagePageTemplateDelete, MessagePageCommentResolve, MessagePageCommentReopen, MessagePageCommentDelete, MessageItemDelete,
             MessageReactionClear, MessageForumSolve, MessageForumTags, MessageForumLock, MessageForumDuplicate, MessageForumMerge,
             MessageItemEdit, MessageAlbumEdit, MessageAlbumDelete,
             EventEdit, EventDelete, EventPollClose, EventPollReplace,

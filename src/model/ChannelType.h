@@ -160,7 +160,8 @@ namespace synapsys::model {
      * what it allows is already spelled out bit by bit in what a channel's
      * permissions are worked out to, and the rest of that stays.
      *
-     * A docs channel keeps attaching: its pages carry files. A list keeps
+     * A docs channel keeps attaching, its pages carry files, and sending:
+     * commenting on a page and suggesting a change to it. A list keeps
      * all but pinning: its items' comments are threads of its, which take
      * what any thread takes, and voting is sending. A calendar and a
      * scheduling channel keep sending: answering an event, and saying when
@@ -171,7 +172,7 @@ namespace synapsys::model {
         if (holdsMessages(t)) return held;
 
         quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
-        if (t == ChannelType::Docs) messaging &= ~AttachFiles;
+        if (t == ChannelType::Docs) messaging &= ~(AttachFiles | SendMessages);
         if (t == ChannelType::List) messaging = PinMessages;
         if (t == ChannelType::Calendar || t == ChannelType::Scheduling) messaging &= ~SendMessages;
 

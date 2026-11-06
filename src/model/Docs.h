@@ -77,6 +77,17 @@ namespace synapsys::model::docs {
     /** @brief Most templates a channel keeps beside the built-in ones. */
     inline constexpr int kMaxTemplates = 20;
 
+    /** @brief Threads on a page still open, and the resolved ones kept after them (the oldest go). */
+    inline constexpr int kMaxOpenThreads = 100;
+    inline constexpr int kMaxResolvedThreads = 100;
+    /** @brief Replies under one thread. */
+    inline constexpr int kMaxReplies = 50;
+    /** @brief A comment's words, the text it quotes, and a suggestion's new text, in characters, before sealing. */
+    inline constexpr int kMaxCommentChars = 2000;
+    inline constexpr int kMaxQuoteChars = 500;
+    /** @brief A comment as sealed: its words, quote and new text, in any script, with room to spare. */
+    inline constexpr int kMaxSealedCommentChars = 24 * 1024;
+
     /** @brief What a page's row says of one role: what the page above says, or yes, or no. */
     enum class Grant : int { Inherit = 0, Yes = 1, No = 2 };
 
@@ -298,6 +309,53 @@ namespace synapsys::model::docs {
             t.content = o["content"].toString().left(kMaxSealedContentChars);
             t.createdBy = o["createdBy"].toString().toULongLong();
             return t;
+        }
+    };
+
+    /**
+     * @brief A comment on a page, a reply to one, or a suggested change.
+     *
+     * What it says is sealed under the channel's key: its words, and for the
+     * first of a thread the text it is about (block, where, and the quote) and
+     * a suggestion's new text. The server keeps who, when and how it stands.
+     */
+    struct Comment {
+        enum Kind { Note = 0, Suggestion = 1 };
+        enum State { Open = 0, Accepted = 1, Rejected = 2 };
+
+        quint64 id = 0;
+        quint64 pageId = 0;
+        quint64 threadId = 0;      ///< The thread's first comment; its own id for that one.
+        quint64 authorId = 0;
+        int kind = Note;
+        int state = Open;          ///< A suggestion's; a note stays Open.
+        QString content;           ///< Sealed.
+        qint64 createdAtMs = 0;
+        bool resolved = false;
+        quint64 resolvedBy = 0;
+
+        bool isThread() const { return threadId == id; }
+
+        QJsonObject toJson() const {
+            return QJsonObject{ {"id", QString::number(id)}, {"pageId", QString::number(pageId)},
+                                {"threadId", QString::number(threadId)}, {"authorId", QString::number(authorId)},
+                                {"kind", kind}, {"state", state}, {"content", content},
+                                {"createdAt", createdAtMs}, {"resolved", resolved}, {"resolvedBy", QString::number(resolvedBy)} };
+        }
+
+        static Comment fromJson(const QJsonObject& o) {
+            Comment c;
+            c.id = o["id"].toString().toULongLong();
+            c.pageId = o["pageId"].toString().toULongLong();
+            c.threadId = o["threadId"].toString().toULongLong();
+            c.authorId = o["authorId"].toString().toULongLong();
+            c.kind = o["kind"].toInt() == Suggestion ? Suggestion : Note;
+            c.state = std::clamp(o["state"].toInt(), int(Open), int(Rejected));
+            c.content = o["content"].toString().left(kMaxSealedCommentChars);
+            c.createdAtMs = o["createdAt"].toInteger();
+            c.resolved = o["resolved"].toBool();
+            c.resolvedBy = o["resolvedBy"].toString().toULongLong();
+            return c;
         }
     };
 }

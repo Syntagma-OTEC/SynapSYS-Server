@@ -2365,6 +2365,52 @@ void MessageController::setDocAccess(uint64_t pageId, uint64_t channelId, const 
     broadcastDocs(channelId, QStringLiteral("access"), QJsonObject{});
 }
 
+MessageController::CommentResult MessageController::addDocComment(model::docs::Comment& comment, uint64_t channelId) {
+    {
+        std::lock_guard<std::mutex> lock(docCommentsMutex_);
+
+        comment.id = generateSnowflake();
+        if (comment.threadId == 0) {
+            if (msgDb.docOpenThreads(comment.pageId) >= model::docs::kMaxOpenThreads) return CommentResult::ThreadLimit;
+            comment.threadId = comment.id;
+        } else {
+            // A reply: to an open thread of the same page.
+            const auto thread = msgDb.docComment(comment.threadId);
+            if (!thread || !thread->isThread() || thread->pageId != comment.pageId || thread->resolved) return CommentResult::NotFound;
+            if (msgDb.docReplies(comment.threadId) >= model::docs::kMaxReplies) return CommentResult::ReplyLimit;
+            comment.kind = model::docs::Comment::Note;
+        }
+        comment.state = model::docs::Comment::Open;
+        msgDb.addDocComment(comment, channelId);
+    }
+
+    broadcastDocs(channelId, QStringLiteral("comments"), QJsonObject{ {"pageId", QString::number(comment.pageId)} });
+    return CommentResult::Done;
+}
+
+bool MessageController::resolveDocThread(const model::docs::Comment& thread, bool resolved, uint64_t by, uint64_t channelId) {
+    if (!msgDb.setDocThreadResolved(thread.id, resolved, by)) return false;
+
+    // The resolved ones kept are the newest: the page's history of talk, not all of it.
+    if (resolved) msgDb.pruneResolvedDocThreads(thread.pageId, model::docs::kMaxResolvedThreads);
+    broadcastDocs(channelId, QStringLiteral("comments"), QJsonObject{ {"pageId", QString::number(thread.pageId)} });
+    return true;
+}
+
+bool MessageController::settleDocSuggestion(const model::docs::Comment& suggestion, bool accepted, uint64_t by, uint64_t channelId) {
+    const int state = accepted ? model::docs::Comment::Accepted : model::docs::Comment::Rejected;
+    if (!msgDb.settleDocSuggestion(suggestion.id, state, by)) return false;
+
+    msgDb.pruneResolvedDocThreads(suggestion.pageId, model::docs::kMaxResolvedThreads);
+    broadcastDocs(channelId, QStringLiteral("comments"), QJsonObject{ {"pageId", QString::number(suggestion.pageId)} });
+    return true;
+}
+
+void MessageController::removeDocComment(const model::docs::Comment& comment, uint64_t channelId) {
+    msgDb.removeDocComment(comment.id, comment.isThread());
+    broadcastDocs(channelId, QStringLiteral("comments"), QJsonObject{ {"pageId", QString::number(comment.pageId)} });
+}
+
 void MessageController::broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload) {
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;

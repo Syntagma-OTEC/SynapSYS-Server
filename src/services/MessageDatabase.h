@@ -1053,6 +1053,33 @@ namespace synapsys::services {
         /** @return Whether there was such a template, now gone. */
         bool removeDocTemplate(uint64_t id);
 
+        /** @return A page's comments, threads and replies, oldest first, words sealed. */
+        std::vector<model::docs::Comment> docComments(uint64_t pageId);
+
+        /** @return One comment without its words; nothing if there is none. */
+        std::optional<model::docs::Comment> docComment(uint64_t id);
+
+        /** @return How many threads on a page are still open. */
+        int64_t docOpenThreads(uint64_t pageId);
+
+        /** @return How many replies a thread has. */
+        int64_t docReplies(uint64_t threadId);
+
+        /** @brief Keeps a new comment, in @p channelId. */
+        void addDocComment(const model::docs::Comment& comment, uint64_t channelId);
+
+        /** @brief Marks a thread resolved by @p by, or open again; a settled suggestion keeps its state. */
+        bool setDocThreadResolved(uint64_t threadId, bool resolved, uint64_t by);
+
+        /** @brief Settles an open suggestion: accepted or rejected, and resolved, by @p by. */
+        bool settleDocSuggestion(uint64_t id, int state, uint64_t by);
+
+        /** @brief Removes a reply, or a thread with its replies. @return How many went. */
+        int64_t removeDocComment(uint64_t id, bool wholeThread);
+
+        /** @brief Keeps a page's newest @p keep resolved threads, by when they were started; the older go. */
+        void pruneResolvedDocThreads(uint64_t pageId, int keep);
+
         /** @brief Keeps a new page as its first version. */
         void createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
                            const QString& content, uint64_t by);
@@ -1102,7 +1129,7 @@ namespace synapsys::services {
         /** @return Version @p version of a page; nothing if it does not keep it. */
         std::optional<DocVersionRecord> docVersion(uint64_t pageId, int version);
 
-        /** @brief Pages and versions written by @p userId no longer name them. */
+        /** @brief Pages, versions, templates and comments by @p userId no longer name them. */
         void anonymizeDocs(uint64_t userId, uint64_t anonymousId);
 
         /**

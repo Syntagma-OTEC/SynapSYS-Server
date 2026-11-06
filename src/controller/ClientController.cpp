@@ -376,6 +376,11 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DOCS_TEMPLATES:          return MAGIC_DOCS_TEMPLATES_RESPONSE;
         case MAGIC_DOCS_TEMPLATE_SAVE:      return MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE;
         case MAGIC_DOCS_TEMPLATE_DELETE:    return MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE;
+        case MAGIC_DOCS_COMMENTS:           return MAGIC_DOCS_COMMENTS_RESPONSE;
+        case MAGIC_DOCS_COMMENT_ADD:        return MAGIC_DOCS_COMMENT_ADD_RESPONSE;
+        case MAGIC_DOCS_COMMENT_RESOLVE:    return MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE;
+        case MAGIC_DOCS_COMMENT_DELETE:     return MAGIC_DOCS_COMMENT_DELETE_RESPONSE;
+        case MAGIC_DOCS_SUGGESTION_SETTLE:  return MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE;
         case MAGIC_LIST_GET:                return MAGIC_LIST_GET_RESPONSE;
         case MAGIC_LIST_ITEM:               return MAGIC_LIST_ITEM_RESPONSE;
         case MAGIC_LIST_CREATE:             return MAGIC_LIST_CREATE_RESPONSE;
@@ -670,7 +675,15 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_DOCS_DELETE:
         case MAGIC_DOCS_TEMPLATES:
         case MAGIC_DOCS_TEMPLATE_DELETE:
+        case MAGIC_DOCS_COMMENTS:
+        case MAGIC_DOCS_COMMENT_RESOLVE:
+        case MAGIC_DOCS_COMMENT_DELETE:
+        case MAGIC_DOCS_SUGGESTION_SETTLE:
             return 4 * KiB;
+
+        // A comment: its sealed words, quote and new text, and its place.
+        case MAGIC_DOCS_COMMENT_ADD:
+            return 32 * KiB;
 
         // A page's rows: twenty-five roles, each an id and two numbers.
         case MAGIC_DOCS_ACCESS:
@@ -1122,6 +1135,11 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DOCS_TEMPLATES:         docs_.handleTemplates(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_DOCS_TEMPLATE_SAVE:     docs_.handleTemplateSave(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_DOCS_TEMPLATE_DELETE:   docs_.handleTemplateDelete(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_DOCS_COMMENTS:          docs_.handleComments(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_DOCS_COMMENT_ADD:       docs_.handleCommentAdd(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_DOCS_COMMENT_RESOLVE:   docs_.handleCommentResolve(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_DOCS_COMMENT_DELETE:    docs_.handleCommentDelete(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_DOCS_SUGGESTION_SETTLE: docs_.handleSuggestionSettle(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_LIST_GET:               lists_.handleGet(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_LIST_ITEM:              lists_.handleItem(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_LIST_CREATE:            lists_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;

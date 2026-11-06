@@ -7,6 +7,8 @@
  * create posts there writes, moves and restores pages, one writer at a time
  * per page; new files take Attach Files as well. A page is deleted, with the
  * pages inside it, by its creator or by whoever manages messages there.
+ * Readers who may send messages comment on a page and suggest changes to it;
+ * its editors settle the suggestions.
  */
 
 #pragma once
@@ -72,6 +74,21 @@ namespace synapsys::controller {
 
         /** @brief MAGIC_DOCS_TEMPLATE_DELETE: removes a template, with Manage Channels. */
         void handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENTS: a page's comments and suggestions, for whoever reads it. */
+        void handleComments(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENT_ADD: a new thread, suggestion or reply, from a reader with Send Messages. */
+        void handleCommentAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENT_RESOLVE: resolves a thread or opens it again, by its author or the page's editors. */
+        void handleCommentResolve(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENT_DELETE: removes a comment, by its author or whoever manages pages and outranks them. */
+        void handleCommentDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_SUGGESTION_SETTLE: accepts or rejects a suggestion, by the page's editors. */
+        void handleSuggestionSettle(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
     private:
         /**

@@ -683,6 +683,7 @@ SYNAPSYS_MONGO_OPTIONS_END
     // Sparse, as most documents of some of them leave the field out.
     struct Who { const char* collection; const char* field; };
     for (const Who& who : { Who{ "doc_pages", "createdBy" }, Who{ "doc_pages", "editedBy" }, Who{ "doc_versions", "editedBy" },
+                            Who{ "doc_comments", "authorId" }, Who{ "doc_comments", "resolvedBy" },
                             Who{ "list_items", "assignee" }, Who{ "list_items", "createdBy" }, Who{ "list_items", "activity.by" },
                             Who{ "list_items", "voters" }, Who{ "forum_posts", "authorId" }, Who{ "forum_posts", "solvedBy" },
                             Who{ "forum_answers", "voters" },
@@ -861,6 +862,11 @@ SYNAPSYS_MONGO_OPTIONS_END
             coll.create_index(make_document(kvp("channelId", 1), kvp("parentId", 1), kvp("position", 1)).view());
         });
         withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) {
+            coll.create_index(make_document(kvp("channelId", 1)).view());
+        });
+        withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+            coll.create_index(make_document(kvp("pageId", 1), kvp("thread", 1), kvp("resolved", 1)).view());
+            coll.create_index(make_document(kvp("threadId", 1)).view());
             coll.create_index(make_document(kvp("channelId", 1)).view());
         });
         withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) {
@@ -3290,6 +3296,122 @@ bool MessageDatabase::removeDocTemplate(uint64_t id) {
     });
 }
 
+namespace {
+    synapsys::model::docs::Comment docCommentFrom(const bsoncxx::document::view& doc, bool withContent) {
+        synapsys::model::docs::Comment c;
+        c.id = getU64(doc, "_id");
+        c.pageId = getU64(doc, "pageId");
+        c.threadId = getU64(doc, "threadId");
+        c.authorId = getU64(doc, "authorId");
+        c.kind = getInt32(doc, "kind") == synapsys::model::docs::Comment::Suggestion
+                   ? synapsys::model::docs::Comment::Suggestion : synapsys::model::docs::Comment::Note;
+        c.state = std::clamp(getInt32(doc, "state"), 0, 2);
+        if (withContent) c.content = getSealed("doc_comments", doc, "content");
+        c.createdAtMs = getDate(doc, "createdAt").toMSecsSinceEpoch();
+        c.resolved = getBool(doc, "resolved");
+        c.resolvedBy = getU64(doc, "resolvedBy");
+        return c;
+    }
+}
+
+std::vector<synapsys::model::docs::Comment> MessageDatabase::docComments(uint64_t pageId) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+        // No more than a page keeps: every thread open and resolved, each full.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("_id", 1)));
+        opts.limit(static_cast<int64_t>(model::docs::kMaxOpenThreads + model::docs::kMaxResolvedThreads + 1)
+                   * (model::docs::kMaxReplies + 1));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<synapsys::model::docs::Comment> out;
+        for (const auto& doc : coll.find(make_document(kvp("pageId", asB64(pageId))).view(), opts))
+            out.push_back(docCommentFrom(doc, true));
+        return out;
+    });
+}
+
+std::optional<synapsys::model::docs::Comment> MessageDatabase::docComment(uint64_t id) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) -> std::optional<synapsys::model::docs::Comment> {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("content", 0)));
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto doc = coll.find_one(idFilter(id).view(), opts);
+        if (!doc) return std::nullopt;
+        return docCommentFrom(doc->view(), false);
+    });
+}
+
+int64_t MessageDatabase::docOpenThreads(uint64_t pageId) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+        return coll.count_documents(make_document(kvp("pageId", asB64(pageId)), kvp("thread", true), kvp("resolved", false)).view());
+    });
+}
+
+int64_t MessageDatabase::docReplies(uint64_t threadId) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+        return coll.count_documents(make_document(kvp("threadId", asB64(threadId)), kvp("thread", false)).view());
+    });
+}
+
+void MessageDatabase::addDocComment(const synapsys::model::docs::Comment& c, uint64_t channelId) {
+    withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+        coll.insert_one(make_document(
+            kvp("_id", asB64(c.id)), kvp("channelId", asB64(channelId)), kvp("pageId", asB64(c.pageId)),
+            kvp("threadId", asB64(c.threadId)), kvp("thread", c.isThread()), kvp("authorId", asB64(c.authorId)),
+            kvp("kind", bsoncxx::types::b_int32{ c.kind }), kvp("state", bsoncxx::types::b_int32{ c.state }),
+            kvp("content", sealed(bindId("doc_comments", c.id), "content", c.content)), kvp("createdAt", now()),
+            kvp("resolved", false)).view());
+    });
+}
+
+bool MessageDatabase::setDocThreadResolved(uint64_t threadId, bool resolved, uint64_t by) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) -> bool {
+        auto change = resolved
+            ? make_document(kvp("$set", make_document(kvp("resolved", true), kvp("resolvedBy", asB64(by)), kvp("resolvedAt", now()))))
+            : make_document(kvp("$set", make_document(kvp("resolved", false))), kvp("$unset", make_document(kvp("resolvedBy", ""), kvp("resolvedAt", ""))));
+        const auto r = coll.update_one(make_document(kvp("_id", asB64(threadId)), kvp("thread", true)).view(), change.view());
+        return r && r->matched_count() > 0;
+    });
+}
+
+bool MessageDatabase::settleDocSuggestion(uint64_t id, int state, uint64_t by) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) -> bool {
+        // Only one still open: two settling it at once, the second finds it settled.
+        const auto r = coll.update_one(
+            make_document(kvp("_id", asB64(id)), kvp("thread", true), kvp("kind", bsoncxx::types::b_int32{ synapsys::model::docs::Comment::Suggestion }),
+                          kvp("state", bsoncxx::types::b_int32{ synapsys::model::docs::Comment::Open })).view(),
+            make_document(kvp("$set", make_document(kvp("state", bsoncxx::types::b_int32{ state }), kvp("resolved", true),
+                                                    kvp("resolvedBy", asB64(by)), kvp("resolvedAt", now())))).view());
+        return r && r->modified_count() > 0;
+    });
+}
+
+int64_t MessageDatabase::removeDocComment(uint64_t id, bool wholeThread) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) -> int64_t {
+        const auto r = wholeThread ? coll.delete_many(make_document(kvp("threadId", asB64(id))).view())
+                                   : coll.delete_one(make_document(kvp("_id", asB64(id)), kvp("thread", false)).view());
+        return r ? r->deleted_count() : 0;
+    });
+}
+
+void MessageDatabase::pruneResolvedDocThreads(uint64_t pageId, int keep) {
+    withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("_id", -1)));
+        opts.skip(keep);
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<uint64_t> old;
+        for (const auto& doc : coll.find(make_document(kvp("pageId", asB64(pageId)), kvp("thread", true), kvp("resolved", true)).view(), opts))
+            old.push_back(getU64(doc, "_id"));
+        if (!old.empty()) coll.delete_many(make_document(kvp("threadId", make_document(kvp("$in", pageIdArray(old))))).view());
+    });
+}
+
 void MessageDatabase::createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
                                     const QString& content, uint64_t by) {
     withDb(*pool_, dbName(), [&](auto db) {
@@ -3370,6 +3492,7 @@ void MessageDatabase::removeDocPages(const std::vector<uint64_t>& ids) {
     withDb(*pool_, dbName(), [&](auto db) {
         db["doc_pages"].delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(ids))))).view());
         db["doc_versions"].delete_many(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids))))).view());
+        db["doc_comments"].delete_many(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids))))).view());
     });
 }
 
@@ -3402,6 +3525,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         db["doc_pages"].delete_many(inChannels.view());
         db["doc_versions"].delete_many(inChannels.view());
         db["doc_templates"].delete_many(inChannels.view());
+        db["doc_comments"].delete_many(inChannels.view());
     });
     return pages;
 }
@@ -3457,6 +3581,9 @@ void MessageDatabase::anonymizeDocs(uint64_t userId, uint64_t anonymousId) {
                                        make_document(kvp("$set", make_document(kvp("editedBy", asB64(anonymousId))))).view());
         db["doc_templates"].update_many(make_document(kvp("createdBy", asB64(userId))).view(),
                                         make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
+        for (const std::string field : { "authorId", "resolvedBy" })
+            db["doc_comments"].update_many(make_document(kvp(field, asB64(userId))).view(),
+                                           make_document(kvp("$set", make_document(kvp(field, asB64(anonymousId))))).view());
     });
 }
 
@@ -4762,6 +4889,8 @@ namespace {
             { "forum_posts", "content", "content" }, { "forum_settings", "content", "content" },
             { "doc_pages", "title", "title" }, { "doc_pages", "content", "content" },
             { "doc_versions", "title", "title" }, { "doc_versions", "content", "content" },
+            { "doc_templates", "title", "title" }, { "doc_templates", "content", "content" },
+            { "doc_comments", "content", "content" },
             { "list_items", "title", "title" }, { "list_items", "content", "content" },
             { "list_settings", "content", "content" },
             { "events", "title", "title" }, { "events", "content", "content" }, { "events", "spec", "spec" },

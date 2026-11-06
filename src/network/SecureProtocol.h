@@ -312,6 +312,16 @@
 #define MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE 0x1012000D // server -> client, {status, channelId, templateId} or {channelId, error}
 #define MAGIC_DOCS_TEMPLATE_DELETE       0x0012000E  // client -> server, Manage Channels: {templateId}
 #define MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE 0x1012000E // server -> client, {status, templateId} or {templateId, error}
+#define MAGIC_DOCS_COMMENTS              0x0012000F  // client -> server, page readers: {pageId}
+#define MAGIC_DOCS_COMMENTS_RESPONSE     0x1012000F  // server -> client, {status, pageId, comments: [Comment]} or {pageId, error}
+#define MAGIC_DOCS_COMMENT_ADD           0x00120010  // client -> server, page readers with Send Messages: {pageId, threadId ("0" for new), kind, content (sealed)}
+#define MAGIC_DOCS_COMMENT_ADD_RESPONSE  0x10120010  // server -> client, {status, pageId, commentId} or {pageId, error}
+#define MAGIC_DOCS_COMMENT_RESOLVE       0x00120011  // client -> server, the thread's author or the page's editors: {commentId, resolved}
+#define MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE 0x10120011 // server -> client, {status, commentId} or {commentId, error}
+#define MAGIC_DOCS_COMMENT_DELETE        0x00120012  // client -> server, its author or Manage Pages: {commentId}
+#define MAGIC_DOCS_COMMENT_DELETE_RESPONSE 0x10120012 // server -> client, {status, commentId} or {commentId, error}
+#define MAGIC_DOCS_SUGGESTION_SETTLE     0x00120013  // client -> server, the page's editors: {commentId, accepted}; accepting saves the page first
+#define MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE 0x10120013 // server -> client, {status, commentId} or {commentId, error}
 #define MAGIC_DOCS_UPDATE                0x20120001  // server -> those who see the channel, {channelId, change, ...}:
                                                      //   "created"/"saved": page: PageInfo; "moved": places: [{id, parentId, position}];
                                                      //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy;
@@ -763,7 +773,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 38;
+    constexpr quint8 kProtocolVersion = 39;
 
     /**
      * @brief Largest body a frame may declare.

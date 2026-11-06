@@ -136,6 +136,13 @@ namespace {
         return links;
     }
 
+    /** @return Why a timed-out or locked-out account may not write here; nullptr if it may. */
+    const char* writeRefusal(ServerContext& ctx, uint64_t userId, uint64_t channel) {
+        const QString refused = interactionRefusal(ctx, userId, QString::number(channel));
+        if (refused.isEmpty()) return nullptr;
+        return refused == QLatin1String("TIMED_OUT") ? "TIMED_OUT" : "CHANNEL_LOCKED";
+    }
+
     /** @return Where a write's budget is kept: the account's, apart from its messages'. */
     QString writeKey(uint64_t userId) {
         return QStringLiteral("docs:") + QString::number(userId);
@@ -261,6 +268,7 @@ void DocsHandler::handleCreate(const std::string& message, SocketType clientSock
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+    if (const char* refused = writeRefusal(ctx, userId, channel)) { fail(refused); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
 
@@ -316,6 +324,7 @@ void DocsHandler::handleSave(const std::string& message, SocketType clientSocket
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+    if (const char* refused = writeRefusal(ctx, userId, channel)) { fail(refused); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
 
@@ -367,6 +376,7 @@ void DocsHandler::handleLock(const std::string& message, SocketType clientSocket
     // Letting go needs no right: whoever lost theirs since still gives the page back.
     if (on) {
         if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+        if (const char* refused = writeRefusal(ctx, userId, channel)) { fail(refused); return; }
         if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
 
         const docs::Rights rights = rightsOn(channel, userId, pageId);
@@ -404,6 +414,7 @@ void DocsHandler::handleMove(const std::string& message, SocketType clientSocket
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+    if (const char* refused = writeRefusal(ctx, userId, channel)) { fail(refused); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
 
     // The page, and where it goes, both this account's to edit.
@@ -508,6 +519,7 @@ void DocsHandler::handleRestore(const std::string& message, SocketType clientSoc
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+    if (const char* refused = writeRefusal(ctx, userId, channel)) { fail(refused); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
 
     const docs::Rights rights = rightsOn(channel, userId, pageId);
@@ -689,5 +701,200 @@ void DocsHandler::handleTemplateDelete(const std::string& message, SocketType cl
     });
     recordAudit(ctx, userId, audit::MessagePageTemplateDelete, AuditTarget::Channel, channel,
                 { {"name", ctx.messageController.itemName(channel, false)} });
+}
+
+// --- Comments and suggestions -----------------------------------------------------------
+
+namespace {
+    using CommentResult = MessageController::CommentResult;
+
+    /** @return Sealed comment words: text, not empty, not longer than one can be. */
+    bool isSealedComment(const QJsonValue& v) {
+        return v.isString() && !v.toString().isEmpty() && v.toString().size() <= docs::kMaxSealedCommentChars;
+    }
+
+    const char* errorFor(CommentResult result) {
+        switch (result) {
+            case CommentResult::Done:        break;
+            case CommentResult::NotFound:    return "COMMENT_NOT_FOUND";
+            case CommentResult::ThreadLimit: return "COMMENT_LIMIT";
+            case CommentResult::ReplyLimit:  return "REPLY_LIMIT";
+        }
+        return "INVALID_FORMAT";
+    }
+}
+
+void DocsHandler::handleComments(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_COMMENTS_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t pageId = idFrom(obj["pageId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENTS_RESPONSE, 1, {{"pageId", QString::number(pageId)}, {"error", error}});
+    };
+    if (pageId == 0) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENTS_RESPONSE)) return;
+
+    // Whoever reads the page reads what is said about it.
+    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, userId, pageId).read) { fail("PAGE_NOT_FOUND"); return; }
+
+    QJsonArray comments;
+    for (const docs::Comment& c : ctx.messageController.docComments(pageId)) comments.append(c.toJson());
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENTS_RESPONSE, 0, {
+        {"status", "success"}, {"pageId", QString::number(pageId)}, {"comments", comments}
+    });
+}
+
+void DocsHandler::handleCommentAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_COMMENT_ADD_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t pageId = idFrom(obj["pageId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_ADD_RESPONSE, 1, {{"pageId", QString::number(pageId)}, {"error", error}});
+    };
+
+    // A new thread ("0", or none) or a reply; a suggestion only starts one.
+    const auto thread = obj.contains("threadId") ? parentFrom(obj["threadId"]) : std::optional<uint64_t>(0);
+    const int kind = obj["kind"].toInt(-1);
+    if (pageId == 0 || !thread || (kind != docs::Comment::Note && kind != docs::Comment::Suggestion)
+        || (kind == docs::Comment::Suggestion && *thread != 0) || !isSealedComment(obj["content"])) {
+        fail("INVALID_FORMAT");
+        return;
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_ADD_RESPONSE)) return;
+
+    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, userId, pageId).read) { fail("PAGE_NOT_FOUND"); return; }
+    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+    if (const char* refused = writeRefusal(ctx, userId, channel)) { fail(refused); return; }
+    if (!hasPermission(perms, SendMessages)) { fail("FORBIDDEN"); return; }
+
+    const auto refuse = [&](int retryAfter) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_ADD_RESPONSE, 1,
+            {{"pageId", QString::number(pageId)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
+    };
+    if (!withinDocWrites(userId, obj["content"].toString().size(), refuse)) return;
+
+    docs::Comment comment;
+    comment.pageId = pageId;
+    comment.threadId = *thread;
+    comment.authorId = userId;
+    comment.kind = kind;
+    comment.content = obj["content"].toString();
+    const CommentResult result = ctx.messageController.addDocComment(comment, channel);
+    if (result != CommentResult::Done) { fail(errorFor(result)); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_ADD_RESPONSE, 0, {
+        {"status", "success"}, {"pageId", QString::number(pageId)}, {"commentId", QString::number(comment.id)}
+    });
+}
+
+void DocsHandler::handleCommentResolve(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t commentId = idFrom(obj["commentId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE, 1, {{"commentId", QString::number(commentId)}, {"error", error}});
+    };
+    if (commentId == 0 || !obj["resolved"].isBool()) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE)) return;
+
+    // A thread of a page this account reads; one answer for one not there and one not seen.
+    const auto thread = ctx.messageController.docComment(commentId);
+    const uint64_t channel = thread ? ctx.messageController.docPageChannel(thread->pageId) : 0;
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    const docs::Rights rights = hasPermission(perms, ViewChannel) ? rightsOn(channel, userId, thread->pageId) : docs::Rights{};
+    if (!rights.read || !thread->isThread()) { fail("COMMENT_NOT_FOUND"); return; }
+
+    // A suggestion is settled, not resolved.
+    if (thread->kind == docs::Comment::Suggestion) { fail("INVALID_FORMAT"); return; }
+    if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+
+    const bool author = thread->authorId == userId;
+    if (!author && !rights.edit) { fail("FORBIDDEN"); return; }
+    if (!ctx.messageController.resolveDocThread(*thread, obj["resolved"].toBool(), userId, channel)) { fail("COMMENT_NOT_FOUND"); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE, 0, {
+        {"status", "success"}, {"commentId", QString::number(commentId)}
+    });
+
+    // Someone else's thread, closed or opened by an editor: on the record.
+    if (!author)
+        recordAudit(ctx, userId, obj["resolved"].toBool() ? audit::MessagePageCommentResolve : audit::MessagePageCommentReopen,
+                    AuditTarget::Channel, channel, { {"name", ctx.messageController.itemName(channel, false)} });
+}
+
+void DocsHandler::handleCommentDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_COMMENT_DELETE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t commentId = idFrom(obj["commentId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_DELETE_RESPONSE, 1, {{"commentId", QString::number(commentId)}, {"error", error}});
+    };
+    if (commentId == 0) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENT_DELETE_RESPONSE)) return;
+
+    const auto comment = ctx.messageController.docComment(commentId);
+    const uint64_t channel = comment ? ctx.messageController.docPageChannel(comment->pageId) : 0;
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, userId, comment->pageId).read) { fail("COMMENT_NOT_FOUND"); return; }
+
+    // Its author; or whoever manages pages here, over someone they outrank. A thread goes with its replies.
+    const bool author = comment->authorId == userId;
+    const bool moderator = hasPermission(perms, ManagePages) && mayModerateAuthor(ctx, userId, comment->authorId);
+    if (!author && !moderator) { fail("FORBIDDEN"); return; }
+    ctx.messageController.removeDocComment(*comment, channel);
+
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_DELETE_RESPONSE, 0, {
+        {"status", "success"}, {"commentId", QString::number(commentId)}
+    });
+    if (!author)
+        recordAudit(ctx, userId, audit::MessagePageCommentDelete, AuditTarget::Channel, channel,
+                    { {"name", ctx.messageController.itemName(channel, false)}, {"thread", comment->isThread()} });
+}
+
+void DocsHandler::handleSuggestionSettle(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t commentId = idFrom(obj["commentId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE, 1, {{"commentId", QString::number(commentId)}, {"error", error}});
+    };
+    if (commentId == 0 || !obj["accepted"].isBool()) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE)) return;
+
+    const auto suggestion = ctx.messageController.docComment(commentId);
+    const uint64_t channel = suggestion ? ctx.messageController.docPageChannel(suggestion->pageId) : 0;
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    const docs::Rights rights = hasPermission(perms, ViewChannel) ? rightsOn(channel, userId, suggestion->pageId) : docs::Rights{};
+    if (!rights.read || !suggestion->isThread() || suggestion->kind != docs::Comment::Suggestion) { fail("COMMENT_NOT_FOUND"); return; }
+
+    // Whoever may write the page decides; accepting, they have saved it with the change already.
+    if (!rights.edit) { fail("FORBIDDEN"); return; }
+    if (!ctx.messageController.settleDocSuggestion(*suggestion, obj["accepted"].toBool(), userId, channel)) {
+        fail("SUGGESTION_SETTLED");
+        return;
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE, 0, {
+        {"status", "success"}, {"commentId", QString::number(commentId)}
+    });
 }
 }
