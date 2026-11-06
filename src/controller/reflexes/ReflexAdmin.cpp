@@ -267,6 +267,15 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("role.name"), rx::Value{ role ? rx::escapeValue(role->name) : QStringLiteral("…"), {}, {}, {}, {} });
             if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
         }
+        if (rx::isListTrigger(def->trigger)) {
+            // An item as the tester names it, in the list it listens to; nothing is moved by a test.
+            const QString title = pretend.value("text").toString().simplified().left(model::lists::kMaxTitleChars);
+            event.extra.insert(QStringLiteral("item.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : rx::escapeValue(title), {}, {}, {}, {} });
+            event.extra.insert(QStringLiteral("item.column"), rx::Value{ def->triggerColumn.isEmpty() ? QStringLiteral("…") : def->triggerColumn, {}, {}, {}, {} });
+            if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
+            event.extra.insert(QStringLiteral("item.list"), rx::Value{ event.channelId != 0
+                ? rx::escapeValue(ctx_.messageController.itemName(event.channelId, false)) : QStringLiteral("…"), {}, {}, {}, {} });
+        }
         if (def->trigger == rx::Trigger::EventSoon) {
             const QString title = pretend.value("text").toString().simplified().left(150);
             event.extra.insert(QStringLiteral("event.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : title, {}, {}, {}, {} });

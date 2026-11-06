@@ -147,6 +147,13 @@ namespace synapsys::controller {
          */
         void rolePicked(uint64_t userId, quint64 roleId, uint64_t channelId, bool picked);
 
+        /**
+         * @brief A member added a list item, moved one to another column, or moved one into the last column.
+         *
+         * Only what members do by hand: an item a reflex makes or moves sets nothing off, so no reflex can feed itself.
+         */
+        void listItem(model::reflex::Trigger trigger, uint64_t userId, uint64_t channelId, uint64_t itemId, const QString& column);
+
         /** @brief A member wrote a message in a channel: its words are read off the handler's thread, and only if a reflex listens there. */
         void messagePosted(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
 
@@ -337,6 +344,8 @@ namespace synapsys::controller {
             bool pressed = false;            ///< A button's press: the actor pressed it.
             uint64_t postChannelId = 0;      ///< A press: where the post is.
             uint64_t postMessageId = 0;      ///< A press: the post.
+            uint64_t itemId = 0;             ///< A list item added, moved or done.
+            QString itemColumn;              ///< The column it went into, by id.
 
             QJsonObject toJson() const;
             static Event fromJson(const QJsonObject& o);

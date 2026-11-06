@@ -237,18 +237,40 @@ namespace synapsys::model::lists {
         }
     };
 
-    /** @brief An item's words apart from its title, as they are sealed: its description and its checklist. */
+    /**
+     * @brief An item's words apart from its title, as they are sealed: its description, its checklist, and for one
+     *        made from a message, which message, to go back to.
+     */
     struct ItemText {
         QString body;
         QStringList checklist;
+        QString sourceChannel;      ///< A channel's id; empty for an item not made from a message.
+        QString sourceMessage;
 
         QJsonObject toJson() const {
-            return QJsonObject{ {"body", body}, {"checklist", QJsonArray::fromStringList(checklist)} };
+            QJsonObject o{ {"body", body}, {"checklist", QJsonArray::fromStringList(checklist)} };
+            if (!sourceChannel.isEmpty() && !sourceMessage.isEmpty())
+                o["source"] = QJsonObject{ {"channel", sourceChannel}, {"message", sourceMessage} };
+            return o;
         }
 
         static ItemText fromJson(const QJsonObject& o) {
+            // Someone else's words: a source only as ids.
+            const auto idOf = [](const QJsonValue& v) {
+                const QString id = v.toString();
+                bool ok = false;
+                return id.size() <= 20 && id.toULongLong(&ok) > 0 && ok ? id : QString();
+            };
+
             ItemText t;
             t.body = o["body"].toString().left(kMaxBodyChars);
+            const QJsonObject source = o["source"].toObject();
+            t.sourceChannel = idOf(source["channel"]);
+            t.sourceMessage = idOf(source["message"]);
+            if (t.sourceChannel.isEmpty() || t.sourceMessage.isEmpty()) {
+                t.sourceChannel.clear();
+                t.sourceMessage.clear();
+            }
             for (const QJsonValue& v : o["checklist"].toArray()) {
                 if (t.checklist.size() >= kMaxChecklist) break;
                 t.checklist << v.toString().simplified().left(kMaxChecklistChars);

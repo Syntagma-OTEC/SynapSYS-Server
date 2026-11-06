@@ -18,6 +18,7 @@
 
 #include "Card.h"
 #include "ChannelType.h"
+#include "Lists.h"
 #include "Role.h"
 
 #include <QDate>
@@ -252,13 +253,14 @@ namespace synapsys::model::reflex {
 
     /** @brief What sets a reflex off. */
     enum class Trigger { MemberJoin, MemberLeave, RoleGiven, RoleTaken, Command, MessageAction, MemberAction,
-                         Schedule, Message, Reaction, Flood, Mentions, NewLinks, JoinWave, EventSoon, RolePicked, RoleDropped };
+                         Schedule, Message, Reaction, Flood, Mentions, NewLinks, JoinWave, EventSoon, RolePicked, RoleDropped,
+                         ListItemAdded, ListItemMoved, ListItemDone };
 
     /** @brief What one step does. */
     enum class StepKind { Post, GiveRole, TakeRole, Reply, If, Wait, ChangeValue, AddLine, Timeout,
                           AskForm, Mark, SlowMode, Lock, PauseInvites, Delete,
                           CreateThread, CreatePoll, CreateEvent, CreateListItem, CreateForumPost,
-                          CreateChannel, DeleteChannel };
+                          CreateChannel, DeleteChannel, MoveListItem };
 
     /** @brief Whose runs a cooldown spaces out. */
     enum class Cooldown { None, PerMember, Overall };
@@ -423,6 +425,7 @@ namespace synapsys::model::reflex {
         QString channelType;            ///< Create channel: the kind's key, never "rules".
         int perMember = 1;              ///< Create channel: the most it keeps open for one member.
         int idleDays = 0;               ///< Create channel: it closes by itself after so many quiet days; 0 for never.
+        QString column;                 ///< Move a list item: the column of the trigger's list it goes to.
     };
 
     /** @brief A reflex as defined; who saved it, and its state, live beside it. */
@@ -431,6 +434,7 @@ namespace synapsys::model::reflex {
         QString persona;
         Trigger trigger = Trigger::MemberJoin;
         quint64 triggerRole = 0;        ///< Role given or taken: which.
+        QString triggerColumn;          ///< List item moved: only into this column of its one list; empty for any.
         Cooldown cooldown = Cooldown::None;
         int cooldownSeconds = 0;
 
@@ -480,6 +484,11 @@ namespace synapsys::model::reflex {
         return t != Trigger::Schedule && t != Trigger::JoinWave && t != Trigger::EventSoon;
     }
 
+    /** @return Whether a list item is what it is about: added to a list, moved, or done. */
+    inline bool isListTrigger(Trigger t) {
+        return t == Trigger::ListItemAdded || t == Trigger::ListItemMoved || t == Trigger::ListItemDone;
+    }
+
     /** @return Whether it happened in a channel, which a reply goes to and a condition can ask about. */
     inline bool hasPlace(Trigger t) {
         return t == Trigger::Command || t == Trigger::MessageAction || t == Trigger::Message || t == Trigger::Reaction
@@ -513,6 +522,9 @@ namespace synapsys::model::reflex {
             case Trigger::EventSoon:     return QStringLiteral("event_soon");
             case Trigger::RolePicked:    return QStringLiteral("role_picked");
             case Trigger::RoleDropped:   return QStringLiteral("role_dropped");
+            case Trigger::ListItemAdded: return QStringLiteral("list_item_added");
+            case Trigger::ListItemMoved: return QStringLiteral("list_item_moved");
+            case Trigger::ListItemDone:  return QStringLiteral("list_item_done");
         }
         return {};
     }
@@ -521,7 +533,8 @@ namespace synapsys::model::reflex {
         for (Trigger t : { Trigger::MemberJoin, Trigger::MemberLeave, Trigger::RoleGiven, Trigger::RoleTaken,
                            Trigger::Command, Trigger::MessageAction, Trigger::MemberAction, Trigger::Schedule,
                            Trigger::Message, Trigger::Reaction, Trigger::Flood, Trigger::Mentions, Trigger::NewLinks,
-                           Trigger::JoinWave, Trigger::EventSoon, Trigger::RolePicked, Trigger::RoleDropped })
+                           Trigger::JoinWave, Trigger::EventSoon, Trigger::RolePicked, Trigger::RoleDropped,
+                           Trigger::ListItemAdded, Trigger::ListItemMoved, Trigger::ListItemDone })
             if (triggerKey(t) == key) return t;
         return std::nullopt;
     }
@@ -550,6 +563,7 @@ namespace synapsys::model::reflex {
             case StepKind::CreateForumPost: return QStringLiteral("create_forum_post");
             case StepKind::CreateChannel:   return QStringLiteral("create_channel");
             case StepKind::DeleteChannel:   return QStringLiteral("delete_channel");
+            case StepKind::MoveListItem:    return QStringLiteral("move_list_item");
         }
         return {};
     }
@@ -560,7 +574,7 @@ namespace synapsys::model::reflex {
                             StepKind::AskForm, StepKind::Mark, StepKind::SlowMode, StepKind::Lock, StepKind::PauseInvites,
                             StepKind::Delete, StepKind::CreateThread, StepKind::CreatePoll, StepKind::CreateEvent,
                             StepKind::CreateListItem, StepKind::CreateForumPost, StepKind::CreateChannel,
-                            StepKind::DeleteChannel })
+                            StepKind::DeleteChannel, StepKind::MoveListItem })
             if (stepKey(k) == key) return k;
         return std::nullopt;
     }
@@ -684,6 +698,7 @@ namespace synapsys::model::reflex {
         if (d.trigger == Trigger::EventSoon)
             keys << QStringLiteral("event.title") << QStringLiteral("event.start") << QStringLiteral("event.going");
         if (d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped) keys << QStringLiteral("role.name");
+        if (isListTrigger(d.trigger)) keys << QStringLiteral("item.title") << QStringLiteral("item.column") << QStringLiteral("item.list");
 
         if (d.trigger == Trigger::Command) {
             for (const Option& o : d.options) {
@@ -1587,6 +1602,14 @@ namespace synapsys::model::reflex {
                     return !s.contains("minutes") || readMinutes(s, step, 0, kMaxCloseMinutes, r, at);
                 }
 
+                case StepKind::MoveListItem:
+                    // The item that set it off, within its one list: a column that list has, checked when it is saved and run.
+                    if (!onlyKeys(s, { "kind", "column" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!isListTrigger(d.trigger) || d.channels.size() != 1) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
+                    step.column = s["column"].toString();
+                    if (!lists::isId(step.column)) return r.refuse("INVALID_COLUMN", at + QStringLiteral(".column"));
+                    return true;
+
                 default:
                     break;
             }
@@ -1931,6 +1954,28 @@ namespace synapsys::model::reflex {
                 const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
                 if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
                 d.channels = *channels;
+                break;
+            }
+
+            case Trigger::ListItemAdded:
+            case Trigger::ListItemMoved:
+            case Trigger::ListItemDone: {
+                // In some lists or any; one moved into a column only of one list, whose columns it names.
+                const bool moved = d.trigger == Trigger::ListItemMoved;
+                if (moved ? !onlyKeys(t, { "kind", "channels", "column", "cooldown" }) : !onlyKeys(t, { "kind", "channels", "cooldown" })) {
+                    r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
+                    return fail();
+                }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                if (moved && t.contains("column")) {
+                    d.triggerColumn = t["column"].toString();
+                    if (!lists::isId(d.triggerColumn) || d.channels.size() != 1) {
+                        r.refuse("INVALID_COLUMN", QStringLiteral("trigger.column"));
+                        return fail();
+                    }
+                }
                 break;
             }
 
@@ -2413,6 +2458,9 @@ namespace synapsys::model::reflex {
                 o["into"] = s.place;
                 o["minutes"] = s.minutes;
                 break;
+            case StepKind::MoveListItem:
+                o["column"] = s.column;
+                break;
         }
         return o;
     }
@@ -2483,8 +2531,10 @@ namespace synapsys::model::reflex {
             trigger["emoji"] = QJsonArray::fromStringList(d.emoji);
         }
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::NewLinks
-            || d.trigger == Trigger::EventSoon || d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped)
+            || d.trigger == Trigger::EventSoon || d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped
+            || isListTrigger(d.trigger))
             trigger["channels"] = ids(d.channels);
+        if (d.trigger == Trigger::ListItemMoved && !d.triggerColumn.isEmpty()) trigger["column"] = d.triggerColumn;
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::JoinWave) trigger["count"] = d.count;
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::NewLinks || d.trigger == Trigger::JoinWave)
             trigger["seconds"] = d.windowSeconds;

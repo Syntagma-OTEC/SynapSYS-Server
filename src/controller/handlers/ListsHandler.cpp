@@ -1,6 +1,7 @@
 #include "ListsHandler.h"
 
 #include "HandlerSupport.h"
+#include "../reflexes/ReflexEngine.h"
 #include "../../model/AuditEntry.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Lists.h"
@@ -186,7 +187,9 @@ void ListsHandler::handleCreate(const std::string& message, SocketType clientSoc
         secureLayer->sendSecure(clientSocket, MAGIC_LIST_CREATE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
     };
 
-    const QString column = obj["column"].toString();
+    // No column given: the list's first, wherever that is now.
+    const QString column = obj["column"].toString().isEmpty() && channel != 0 && isList(ctx, channel)
+                         ? ctx.messageController.listColumns(channel).value(0) : obj["column"].toString();
     const auto checks = checksFrom(obj["checks"]);
     const auto label = obj.contains("label") ? labelFrom(obj["label"]) : std::optional<QString>(QString());
     const auto assignee = obj.contains("assignee") ? assigneeFrom(ctx, obj["assignee"]) : std::optional<uint64_t>(0);
@@ -225,6 +228,9 @@ void ListsHandler::handleCreate(const std::string& message, SocketType clientSoc
     secureLayer->sendSecure(clientSocket, MAGIC_LIST_CREATE_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"itemId", QString::number(itemId)}
     });
+
+    // Added by hand: what reflexes listen for. One a reflex adds sets nothing off.
+    if (ctx.reflexes) ctx.reflexes->listItem(model::reflex::Trigger::ListItemAdded, userId, channel, itemId, column);
 }
 
 void ListsHandler::handleEdit(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -317,6 +323,13 @@ void ListsHandler::handleMove(const std::string& message, SocketType clientSocke
     if (result != ListResult::Done) { fail(errorFor(result)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_LIST_MOVE_RESPONSE, 0, {{"status", "success"}, {"itemId", QString::number(itemId)}});
+
+    // Into another column by hand, and done when that is the last.
+    if (ctx.reflexes && access.item->info.column != column) {
+        ctx.reflexes->listItem(model::reflex::Trigger::ListItemMoved, userId, access.item->channelId, itemId, column);
+        if (column == ctx.messageController.listColumns(access.item->channelId).last())
+            ctx.reflexes->listItem(model::reflex::Trigger::ListItemDone, userId, access.item->channelId, itemId, column);
+    }
 }
 
 void ListsHandler::handleCheck(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

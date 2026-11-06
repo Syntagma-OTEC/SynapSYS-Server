@@ -102,7 +102,7 @@ namespace synapsys::controller {
             {"options", options}, {"optionMembers", members}, {"invocationName", invocationName},
             {"invocationArgs", invocationArgs}, {"message", QString::number(messageId)}, {"messageText", messageText},
             {"extra", valuesJson(extra)}, {"pressed", pressed}, {"postChannel", QString::number(postChannelId)},
-            {"postMessage", QString::number(postMessageId)} };
+            {"postMessage", QString::number(postMessageId)}, {"item", QString::number(itemId)}, {"itemColumn", itemColumn} };
     }
 
     ReflexEngine::Event ReflexEngine::Event::fromJson(const QJsonObject& o) {
@@ -127,6 +127,8 @@ namespace synapsys::controller {
         e.invocationArgs = o.value("invocationArgs").toString();
         e.messageId = o.value("message").toString().toULongLong();
         e.messageText = o.value("messageText").toString();
+        e.itemId = o.value("item").toString().toULongLong();
+        e.itemColumn = o.value("itemColumn").toString().left(model::lists::kMaxIdChars);
         return e;
     }
 

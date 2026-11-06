@@ -1225,6 +1225,28 @@ namespace synapsys::controller {
                 return Flow::Go;
             }
 
+            case rx::StepKind::MoveListItem: {
+                // The item that set it off, in its list, to a column that list still has: at its end.
+                const uint64_t list = r.event.channelId;
+                if (!topOfType(ctx_, list, ChannelType::List))
+                    return haltRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(list)} });
+                if (const auto stop = mayIn(list, ManageListItems)) return *stop;
+                if (!ctx_.messageController.listColumns(list).contains(step.column))
+                    return failRun(r, QStringLiteral("COLUMN_NOT_FOUND"), QJsonObject{ {"channel", QString::number(list)} });
+                if (r.dry) {
+                    noteRun(r, "move_list_item", QJsonObject{ {"channel", QString::number(list)}, {"column", step.column} });
+                    return Flow::Go;
+                }
+
+                const auto item = r.event.itemId != 0 ? ctx_.messageController.listItem(r.event.itemId, false, 0) : std::nullopt;
+                if (!item || item->channelId != list) return failRun(r, QStringLiteral("NOT_FOUND"));
+                if (item->info.column == step.column) return Flow::Go;
+                if (ctx_.messageController.moveListItem(r.event.itemId, step.column, lists::kMaxItems, r.saver)
+                    != MessageController::ListResult::Done)
+                    return failRun(r, QStringLiteral("NOT_FOUND"));
+                return Flow::Go;
+            }
+
             case rx::StepKind::CreateListItem: {
                 if (!topOfType(ctx_, step.channel, ChannelType::List))
                     return haltRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(step.channel)} });
