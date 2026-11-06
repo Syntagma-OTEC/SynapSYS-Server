@@ -304,9 +304,19 @@
 #define MAGIC_DOCS_RESTORE_RESPONSE      0x10120009  // server -> client, {status, pageId, version} or {pageId, error}
 #define MAGIC_DOCS_DELETE                0x0012000A  // client -> server, its creator or Manage Messages: {pageId}
 #define MAGIC_DOCS_DELETE_RESPONSE       0x1012000A  // server -> client, {status, pageId, removed} or {pageId, error}
+#define MAGIC_DOCS_ACCESS                0x0012000B  // client -> server, Manage Channels: {pageId, rows: [AccessRow]}: the page's own rows, all of them
+#define MAGIC_DOCS_ACCESS_RESPONSE       0x1012000B  // server -> client, {status, pageId} or {pageId, error}
+#define MAGIC_DOCS_TEMPLATES             0x0012000C  // client -> server, Create Pages: {channelId}
+#define MAGIC_DOCS_TEMPLATES_RESPONSE    0x1012000C  // server -> client, {status, channelId, templates: [Template]} or {channelId, error}
+#define MAGIC_DOCS_TEMPLATE_SAVE         0x0012000D  // client -> server, Manage Channels: {channelId, title, content}, both sealed
+#define MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE 0x1012000D // server -> client, {status, channelId, templateId} or {channelId, error}
+#define MAGIC_DOCS_TEMPLATE_DELETE       0x0012000E  // client -> server, Manage Channels: {templateId}
+#define MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE 0x1012000E // server -> client, {status, templateId} or {templateId, error}
 #define MAGIC_DOCS_UPDATE                0x20120001  // server -> those who see the channel, {channelId, change, ...}:
                                                      //   "created"/"saved": page: PageInfo; "moved": places: [{id, parentId, position}];
-                                                     //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy
+                                                     //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy;
+                                                     //   "access": nothing, read the tree again. Pages are sent only to
+                                                     //   whoever may read them (model::docs::rightsFor()).
 
 // --- Lists (0x13) ------------------------------------------------------------------
 // A list channel's items in its columns (model/Lists.h). An item's title is
@@ -753,7 +763,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 37;
+    constexpr quint8 kProtocolVersion = 38;
 
     /**
      * @brief Largest body a frame may declare.

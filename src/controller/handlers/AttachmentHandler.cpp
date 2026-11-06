@@ -353,9 +353,15 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     } else if (record->messageId != 0) {
         // A channel file goes only where the channel goes: its message's, or its page's.
         uint64_t channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
-        if (channel == 0) channel = ctx.messageController.docPageChannel(record->messageId);
+        const bool onPage = channel == 0;
+        if (onPage) channel = ctx.messageController.docPageChannel(record->messageId);
 
         allowed = channel != 0 && ctx.messageController.canView(userId, channel);
+
+        // A page's file, only for whoever may read the page: one hidden from them hides its files too.
+        if (allowed && onPage)
+            allowed = ctx.messageController.docRights(channel, userId, ctx.messageController.docPages(channel))
+                          .value(record->messageId).read;
     }
     if (!allowed) return refuse();
 

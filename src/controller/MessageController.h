@@ -583,6 +583,32 @@ namespace synapsys::controller {
             NotOwned           ///< Pages inside it are somebody else's.
         };
 
+        /**
+         * @return What @p userId may do with each of @p pages, a docs channel's: model::docs::rightsFor() with the roles
+         *         they hold and what the channel lets them.
+         */
+        QHash<quint64, model::docs::Rights> docRights(uint64_t channelId, uint64_t userId, const std::vector<model::docs::PageInfo>& pages);
+
+        /** @brief Sets a page's own access rows, and tells whoever sees the channel to read its tree again. */
+        void setDocAccess(uint64_t pageId, uint64_t channelId, const QVector<model::docs::AccessRow>& rows);
+
+        /** @brief Sets the pages a page links to; see MessageDatabase::setDocPageLinks(). */
+        void setDocLinks(uint64_t pageId, const QVector<quint64>& links) { msgDb.setDocPageLinks(pageId, links); }
+
+        /** @return A docs channel's templates; see MessageDatabase::docTemplates(). */
+        std::vector<model::docs::Template> docTemplates(uint64_t channelId) { return msgDb.docTemplates(channelId); }
+
+        /** @return The channel a template is in; 0 for none. */
+        uint64_t docTemplateChannel(uint64_t id) { return msgDb.docTemplateChannel(id); }
+
+        /** @return Whether a template was kept, as a new one with @p id; see MessageDatabase::addDocTemplate(). */
+        bool addDocTemplate(uint64_t id, uint64_t channelId, const QString& title, const QString& content, uint64_t by) {
+            return msgDb.addDocTemplate(id, channelId, title, content, by);
+        }
+
+        /** @return Whether there was such a template, now gone. */
+        bool removeDocTemplate(uint64_t id) { return msgDb.removeDocTemplate(id); }
+
         /** @return A docs channel's pages, each with who is editing it. */
         std::vector<model::docs::PageInfo> docPages(uint64_t channelId);
 

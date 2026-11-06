@@ -860,6 +860,9 @@ SYNAPSYS_MONGO_OPTIONS_END
         withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
             coll.create_index(make_document(kvp("channelId", 1), kvp("parentId", 1), kvp("position", 1)).view());
         });
+        withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) {
+            coll.create_index(make_document(kvp("channelId", 1)).view());
+        });
         withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) {
             mongocxx::options::index unique{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -3143,6 +3146,19 @@ namespace {
         p.createdBy = getU64(doc, "createdBy");
         p.editedBy = getU64(doc, "editedBy");
         p.editedAtMs = getDate(doc, "editedAt").toMSecsSinceEpoch();
+        p.links = getU64Array(doc, "links");
+
+        // Its own rows: a role, and what it may do, each Inherit, Yes or No.
+        if (auto e = doc["access"]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& v : e.get_array().value) {
+                if (v.type() != bsoncxx::type::k_document || p.access.size() >= synapsys::model::docs::kMaxAccessRows) continue;
+                const auto row = v.get_document().value;
+                synapsys::model::docs::AccessRow r;
+                r.roleId = getU64(row, "role");
+                r.read = synapsys::model::docs::grantFrom(QJsonValue(getInt32(row, "read")));
+                r.edit = synapsys::model::docs::grantFrom(QJsonValue(getInt32(row, "edit")));
+                if (r.roleId != 0) p.access.append(r);
+            }
         return p;
     }
 
@@ -3204,6 +3220,73 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         const auto doc = coll.find_one(idFilter(id).view(), opts);
         return doc ? getU64(doc->view(), "channelId") : 0;
+    });
+}
+
+void MessageDatabase::setDocPageAccess(uint64_t id, const QVector<synapsys::model::docs::AccessRow>& rows) {
+    withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
+        bsoncxx::builder::basic::array kept;
+        for (const synapsys::model::docs::AccessRow& r : rows)
+            kept.append(make_document(kvp("role", asB64(r.roleId)), kvp("read", bsoncxx::types::b_int32{ static_cast<int>(r.read) }),
+                                      kvp("edit", bsoncxx::types::b_int32{ static_cast<int>(r.edit) })));
+        coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("access", kept)))).view());
+    });
+}
+
+void MessageDatabase::setDocPageLinks(uint64_t id, const QVector<quint64>& links) {
+    withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
+        bsoncxx::builder::basic::array kept;
+        for (quint64 link : links) kept.append(asB64(link));
+        coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("links", kept)))).view());
+    });
+}
+
+std::vector<synapsys::model::docs::Template> MessageDatabase::docTemplates(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("_id", 1)));
+        opts.limit(static_cast<int64_t>(model::docs::kMaxTemplates) * 2);
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<synapsys::model::docs::Template> out;
+        for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId))).view(), opts)) {
+            synapsys::model::docs::Template t;
+            t.id = getU64(doc, "_id");
+            t.title = getSealed("doc_templates", doc, "title");
+            t.content = getSealed("doc_templates", doc, "content");
+            t.createdBy = getU64(doc, "createdBy");
+            out.push_back(t);
+        }
+        return out;
+    });
+}
+
+uint64_t MessageDatabase::docTemplateChannel(uint64_t id) {
+    return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) -> uint64_t {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("channelId", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        const auto doc = coll.find_one(idFilter(id).view(), opts);
+        return doc ? getU64(doc->view(), "channelId") : 0;
+    });
+}
+
+bool MessageDatabase::addDocTemplate(uint64_t id, uint64_t channelId, const QString& title, const QString& content, uint64_t by) {
+    return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) -> bool {
+        if (coll.count_documents(make_document(kvp("channelId", asB64(channelId))).view()) >= model::docs::kMaxTemplates) return false;
+        coll.insert_one(make_document(
+            kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("title", sealed(bindId("doc_templates", id), "title", title)),
+            kvp("content", sealed(bindId("doc_templates", id), "content", content)), kvp("createdBy", asB64(by)), kvp("createdAt", now())).view());
+        return true;
+    });
+}
+
+bool MessageDatabase::removeDocTemplate(uint64_t id) {
+    return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) -> bool {
+        const auto removed = coll.delete_one(idFilter(id).view());
+        return removed && removed->deleted_count() > 0;
     });
 }
 
@@ -3318,6 +3401,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         db["doc_pages"].delete_many(inChannels.view());
         db["doc_versions"].delete_many(inChannels.view());
+        db["doc_templates"].delete_many(inChannels.view());
     });
     return pages;
 }
@@ -3371,6 +3455,8 @@ void MessageDatabase::anonymizeDocs(uint64_t userId, uint64_t anonymousId) {
 
         db["doc_versions"].update_many(make_document(kvp("editedBy", asB64(userId))).view(),
                                        make_document(kvp("$set", make_document(kvp("editedBy", asB64(anonymousId))))).view());
+        db["doc_templates"].update_many(make_document(kvp("createdBy", asB64(userId))).view(),
+                                        make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
     });
 }
 

@@ -13,7 +13,10 @@
 
 #include "../../model/ServerContext.h"
 
+#include "../../model/Docs.h"
+
 #include <string>
+#include <vector>
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -58,7 +61,26 @@ namespace synapsys::controller {
         /** @brief Deletes a page and what is inside it. */
         void handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief MAGIC_DOCS_ACCESS: sets a page's own access rows, with Manage Channels. */
+        void handleAccess(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_TEMPLATES: a channel's templates, for whoever may write pages. */
+        void handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_TEMPLATE_SAVE: keeps a template, with Manage Channels. */
+        void handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_TEMPLATE_DELETE: removes a template, with Manage Channels. */
+        void handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
+        /**
+         * @return What @p userId may do with @p pageId of @p channel: none of it for a page not there.
+         * @param pagesOut Set to the channel's pages, for whoever needs them again.
+         */
+        model::docs::Rights rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
+                                     std::vector<model::docs::PageInfo>* pagesOut = nullptr);
+
         ServerContext& ctx;
     };
 }

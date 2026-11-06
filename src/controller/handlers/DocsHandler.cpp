@@ -3,6 +3,7 @@
 #include "AttachmentHandler.h"
 #include "HandlerSupport.h"
 #include "../../model/AuditEntry.h"
+#include "../../utils/CoreUtils.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Docs.h"
 #include "../../model/Role.h"
@@ -11,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 #include <algorithm>
 #include <functional>
@@ -115,6 +117,25 @@ namespace {
         return false;
     }
 
+    /**
+     * @brief The pages a page links to, as sent with it: other pages of its channel, distinct, at most
+     *        docs::kMaxLinks. Nothing when it sent none (the ones kept stay), and for anything malformed.
+     */
+    std::optional<QVector<quint64>> linksFrom(const QJsonValue& v, const std::vector<docs::PageInfo>& pages, uint64_t self) {
+        if (!v.isArray() || v.toArray().size() > docs::kMaxLinks) return std::nullopt;
+
+        QSet<quint64> here;
+        for (const docs::PageInfo& p : pages) here.insert(p.id);
+
+        QVector<quint64> links;
+        for (const QJsonValue& item : v.toArray()) {
+            const quint64 id = idFrom(item);
+            if (id == 0 || id == self || !here.contains(id) || links.contains(id)) continue;
+            links.append(id);
+        }
+        return links;
+    }
+
     /** @return Where a write's budget is kept: the account's, apart from its messages'. */
     QString writeKey(uint64_t userId) {
         return QStringLiteral("docs:") + QString::number(userId);
@@ -122,6 +143,14 @@ namespace {
 }
 
 DocsHandler::DocsHandler(ServerContext& context) : ctx(context) {}
+
+model::docs::Rights DocsHandler::rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
+                                          std::vector<model::docs::PageInfo>* pagesOut) {
+    std::vector<docs::PageInfo> pages = ctx.messageController.docPages(channel);
+    const docs::Rights rights = ctx.messageController.docRights(channel, userId, pages).value(pageId);
+    if (pagesOut) *pagesOut = std::move(pages);
+    return rights;
+}
 
 void DocsHandler::handleList(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_LIST_RESPONSE)) return;
@@ -141,8 +170,16 @@ void DocsHandler::handleList(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // Only the pages this account may read: the rest are not in its tree at all.
+    std::vector<docs::PageInfo> all = ctx.messageController.docPages(channel);
+    const QHash<quint64, docs::Rights> rights = ctx.messageController.docRights(channel, userId, all);
     QJsonArray pages;
-    for (const docs::PageInfo& p : ctx.messageController.docPages(channel)) pages.append(p.toJson());
+    for (docs::PageInfo& p : all) {
+        const docs::Rights r = rights.value(p.id);
+        if (!r.read) continue;
+        p.readOnly = !r.edit;
+        pages.append(p.toJson());
+    }
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_LIST_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"pages", pages},
@@ -164,12 +201,21 @@ void DocsHandler::handlePage(const std::string& message, SocketType clientSocket
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_PAGE_RESPONSE)) return;
 
     // One answer for a page that is not there and one this account may not see.
-    const auto page = ctx.messageController.docPage(pageId, true);
-    if (!page || !isDocs(ctx, page->channelId)
-        || !hasChannelPermission(ctx, userId, QString::number(page->channelId), ViewChannel)) {
+    auto page = ctx.messageController.docPage(pageId, true);
+    const quint64 perms = page && isDocs(ctx, page->channelId) ? channelPermissions(ctx, userId, QString::number(page->channelId)) : 0;
+    std::vector<docs::PageInfo> all;
+    const docs::Rights rights = hasPermission(perms, ViewChannel) ? rightsOn(page->channelId, userId, pageId, &all) : docs::Rights{};
+    if (!rights.read) {
         fail("PAGE_NOT_FOUND");
         return;
     }
+    page->info.readOnly = !rights.edit;
+
+    // The pages that link here, of those this account may read.
+    const QHash<quint64, docs::Rights> readable = ctx.messageController.docRights(page->channelId, userId, all);
+    QJsonArray backlinks;
+    for (const docs::PageInfo& p : all)
+        if (p.id != pageId && p.links.contains(pageId) && readable.value(p.id).read) backlinks.append(QString::number(p.id));
 
     bool more = false;
     int64_t total = 0;
@@ -177,10 +223,20 @@ void DocsHandler::handlePage(const std::string& message, SocketType clientSocket
     for (const docs::VersionInfo& v : ctx.messageController.docVersions(pageId, 0, kNewestVersions, &more, &total))
         versions.append(v.toJson());
 
-    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_PAGE_RESPONSE, 0, {
+    QJsonObject answer{
         {"status", "success"}, {"channelId", QString::number(page->channelId)}, {"page", page->info.toJson()},
-        {"content", page->content}, {"versions", versions}, {"versionCount", static_cast<qint64>(total)}
-    });
+        {"content", page->content}, {"versions", versions}, {"versionCount", static_cast<qint64>(total)}, {"backlinks", backlinks}
+    };
+
+    // Its own rows, for whoever may change them.
+    if (hasPermission(perms, ManageChannels)) {
+        QJsonArray rows;
+        for (const docs::PageInfo& p : all)
+            if (p.id == pageId)
+                for (const docs::AccessRow& r : p.access) rows.append(r.toJson());
+        answer["access"] = rows;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_PAGE_RESPONSE, 0, answer);
 }
 
 void DocsHandler::handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -208,6 +264,18 @@ void DocsHandler::handleCreate(const std::string& message, SocketType clientSock
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
 
+    // Under a page only by whoever may edit it: what is made there follows its rows.
+    std::vector<docs::PageInfo> all;
+    if (*parent != 0) {
+        const docs::Rights above = rightsOn(channel, userId, *parent, &all);
+        if (!above.read) { fail("PARENT_NOT_FOUND"); return; }
+        if (!above.edit) { fail("FORBIDDEN"); return; }
+    } else {
+        all = ctx.messageController.docPages(channel);
+    }
+    const auto links = obj.contains("links") ? linksFrom(obj["links"], all, 0) : std::optional<QVector<quint64>>(QVector<quint64>());
+    if (!links) { fail("INVALID_FORMAT"); return; }
+
     const auto refuse = [&](int retryAfter) {
         secureLayer->sendSecure(clientSocket, MAGIC_DOCS_CREATE_RESPONSE, 1,
             {{"channelId", QString::number(channel)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
@@ -218,6 +286,7 @@ void DocsHandler::handleCreate(const std::string& message, SocketType clientSock
     const DocsResult result = ctx.messageController.createDocPage(channel, *parent, obj["title"].toString(),
                                                                   obj["content"].toString(), *attachments, userId, &pageId);
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
+    if (!links->isEmpty()) ctx.messageController.setDocLinks(pageId, *links);
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_CREATE_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"pageId", QString::number(pageId)}
@@ -250,6 +319,13 @@ void DocsHandler::handleSave(const std::string& message, SocketType clientSocket
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
     if (!attachments->isEmpty() && !hasPermission(perms, AttachFiles)) { fail("FORBIDDEN"); return; }
 
+    std::vector<docs::PageInfo> all;
+    const docs::Rights rights = rightsOn(channel, userId, pageId, &all);
+    if (!rights.read) { fail("PAGE_NOT_FOUND"); return; }
+    if (!rights.edit) { fail("FORBIDDEN"); return; }
+    const auto links = obj.contains("links") ? linksFrom(obj["links"], all, pageId) : std::optional<QVector<quint64>>();
+    if (obj.contains("links") && !links) { fail("INVALID_FORMAT"); return; }
+
     const auto refuse = [&](int retryAfter) {
         secureLayer->sendSecure(clientSocket, MAGIC_DOCS_SAVE_RESPONSE, 1,
             {{"pageId", QString::number(pageId)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
@@ -261,6 +337,7 @@ void DocsHandler::handleSave(const std::string& message, SocketType clientSocket
                                                                 obj["content"].toString(), *attachments, userId,
                                                                 clientSocket, &version);
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
+    if (links) ctx.messageController.setDocLinks(pageId, *links);
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_SAVE_RESPONSE, 0, {
         {"status", "success"}, {"pageId", QString::number(pageId)}, {"version", version}
@@ -291,6 +368,10 @@ void DocsHandler::handleLock(const std::string& message, SocketType clientSocket
     if (on) {
         if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
         if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
+
+        const docs::Rights rights = rightsOn(channel, userId, pageId);
+        if (!rights.read) { fail("PAGE_NOT_FOUND"); return; }
+        if (!rights.edit) { fail("FORBIDDEN"); return; }
     }
 
     uint64_t lockedBy = 0;
@@ -325,6 +406,17 @@ void DocsHandler::handleMove(const std::string& message, SocketType clientSocket
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
 
+    // The page, and where it goes, both this account's to edit.
+    std::vector<docs::PageInfo> all;
+    const docs::Rights rights = rightsOn(channel, userId, pageId, &all);
+    if (!rights.read) { fail("PAGE_NOT_FOUND"); return; }
+    if (!rights.edit) { fail("FORBIDDEN"); return; }
+    if (*parent != 0) {
+        const docs::Rights above = ctx.messageController.docRights(channel, userId, all).value(*parent);
+        if (!above.read) { fail("PARENT_NOT_FOUND"); return; }
+        if (!above.edit) { fail("FORBIDDEN"); return; }
+    }
+
     const DocsResult result = ctx.messageController.moveDocPage(pageId, *parent, index);
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
 
@@ -347,7 +439,8 @@ void DocsHandler::handleHistory(const std::string& message, SocketType clientSoc
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_HISTORY_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    if (!isDocs(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
+    if (!isDocs(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)
+        || !rightsOn(channel, userId, pageId).read) {
         fail("PAGE_NOT_FOUND");
         return;
     }
@@ -380,7 +473,8 @@ void DocsHandler::handleVersion(const std::string& message, SocketType clientSoc
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_VERSION_RESPONSE)) return;
 
     const uint64_t channel = ctx.messageController.docPageChannel(pageId);
-    if (!isDocs(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)) {
+    if (!isDocs(ctx, channel) || !hasChannelPermission(ctx, userId, QString::number(channel), ViewChannel)
+        || !rightsOn(channel, userId, pageId).read) {
         fail("PAGE_NOT_FOUND");
         return;
     }
@@ -416,6 +510,10 @@ void DocsHandler::handleRestore(const std::string& message, SocketType clientSoc
     if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
     if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
 
+    const docs::Rights rights = rightsOn(channel, userId, pageId);
+    if (!rights.read) { fail("PAGE_NOT_FOUND"); return; }
+    if (!rights.edit) { fail("FORBIDDEN"); return; }
+
     const auto refuse = [&](int retryAfter) {
         secureLayer->sendSecure(clientSocket, MAGIC_DOCS_RESTORE_RESPONSE, 1,
             {{"pageId", QString::number(pageId)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
@@ -447,7 +545,7 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
 
     const auto page = ctx.messageController.docPage(pageId, false);
     const quint64 perms = page && isDocs(ctx, page->channelId) ? channelPermissions(ctx, userId, QString::number(page->channelId)) : 0;
-    if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
+    if (!hasPermission(perms, ViewChannel) || !rightsOn(page->channelId, userId, pageId).read) { fail("PAGE_NOT_FOUND"); return; }
 
     // Its creator, while they still write here, when everything inside it is
     // theirs too; or whoever manages pages here.
@@ -474,4 +572,122 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
                     { {"name", ctx.messageController.itemName(page->channelId, false)}, {"pages", removed} });
 }
 
+
+void DocsHandler::handleAccess(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_ACCESS_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t pageId = idFrom(obj["pageId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_ACCESS_RESPONSE, 1, {{"pageId", QString::number(pageId)}, {"error", error}});
+    };
+
+    const auto rows = docs::accessFrom(obj["rows"]);
+    if (pageId == 0 || !rows) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_ACCESS_RESPONSE)) return;
+
+    const uint64_t channel = ctx.messageController.docPageChannel(pageId);
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) { fail("PAGE_NOT_FOUND"); return; }
+    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+
+    // Every row names a role there is, the owner's never: it holds everything wherever it is.
+    for (const docs::AccessRow& row : *rows)
+        if (row.roleId == kOwnerRoleId || !ctx.roles.role(row.roleId)) { fail("ROLE_NOT_FOUND"); return; }
+
+    ctx.messageController.setDocAccess(pageId, channel, *rows);
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_ACCESS_RESPONSE, 0, {{"status", "success"}, {"pageId", QString::number(pageId)}});
+
+    recordAudit(ctx, userId, audit::MessagePageAccess, AuditTarget::Channel, channel,
+                { {"name", ctx.messageController.itemName(channel, false)}, {"rows", static_cast<int>(rows->size())} });
+}
+
+void DocsHandler::handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_TEMPLATES_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_TEMPLATES_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+    if (channel == 0) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATES_RESPONSE)) return;
+
+    // For starting pages from: whoever may write them.
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (!hasPermission(perms, CreatePages)) { fail("FORBIDDEN"); return; }
+
+    QJsonArray templates;
+    for (const docs::Template& t : ctx.messageController.docTemplates(channel)) templates.append(t.toJson());
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_TEMPLATES_RESPONSE, 0, {
+        {"status", "success"}, {"channelId", QString::number(channel)}, {"templates", templates}
+    });
+}
+
+void DocsHandler::handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t channel = idFrom(obj["channelId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE, 1, {{"channelId", QString::number(channel)}, {"error", error}});
+    };
+    if (channel == 0 || !isSealedTitle(obj["title"]) || !isSealedContent(obj["content"])) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE)) return;
+
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) { fail("CHANNEL_NOT_FOUND"); return; }
+    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+
+    const auto refuse = [&](int retryAfter) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE, 1,
+            {{"channelId", QString::number(channel)}, {"error", "RATE_LIMITED"}, {"retryAfterSeconds", retryAfter}});
+    };
+    if (!withinDocWrites(userId, obj["title"].toString().size() + obj["content"].toString().size(), refuse)) return;
+
+    const uint64_t templateId = generateSnowflake();
+    if (!ctx.messageController.addDocTemplate(templateId, channel, obj["title"].toString(), obj["content"].toString(), userId)) {
+        fail("TEMPLATE_LIMIT");
+        return;
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE, 0, {
+        {"status", "success"}, {"channelId", QString::number(channel)}, {"templateId", QString::number(templateId)}
+    });
+    recordAudit(ctx, userId, audit::MessagePageTemplate, AuditTarget::Channel, channel,
+                { {"name", ctx.messageController.itemName(channel, false)} });
+}
+
+void DocsHandler::handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t templateId = idFrom(obj["templateId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE, 1, {{"templateId", QString::number(templateId)}, {"error", error}});
+    };
+    if (templateId == 0) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE)) return;
+
+    const uint64_t channel = ctx.messageController.docTemplateChannel(templateId);
+    const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
+    if (!hasPermission(perms, ViewChannel)) { fail("TEMPLATE_NOT_FOUND"); return; }
+    if (!hasPermission(perms, ManageChannels)) { fail("FORBIDDEN"); return; }
+    if (!ctx.messageController.removeDocTemplate(templateId)) { fail("TEMPLATE_NOT_FOUND"); return; }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE, 0, {
+        {"status", "success"}, {"templateId", QString::number(templateId)}
+    });
+    recordAudit(ctx, userId, audit::MessagePageTemplateDelete, AuditTarget::Channel, channel,
+                { {"name", ctx.messageController.itemName(channel, false)} });
+}
 }

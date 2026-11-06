@@ -2346,10 +2346,45 @@ MessageController::DocsResult MessageController::deleteDocPage(uint64_t pageId, 
     return DocsResult::Done;
 }
 
+QHash<quint64, model::docs::Rights> MessageController::docRights(uint64_t channelId, uint64_t userId,
+                                                                const std::vector<model::docs::PageInfo>& pages) {
+    if (!roles_) return {};
+    const quint64 perms = gatedByRules(userId, model::permissionsIn(channelType(channelId),
+                                       roles_->channelPermissions(userId, permissionsFrom(channelId), categoryOf(channelId))));
+
+    QSet<quint64> held{ model::kEveryoneRoleId };
+    for (quint64 role : roles_->rolesOf(userId)) held.insert(role);
+    return model::docs::rightsFor(pages, held, model::kEveryoneRoleId, model::hasPermission(perms, model::ViewChannel),
+                                  model::hasPermission(perms, model::CreatePages), model::hasPermission(perms, model::ManageChannels));
+}
+
+void MessageController::setDocAccess(uint64_t pageId, uint64_t channelId, const QVector<model::docs::AccessRow>& rows) {
+    msgDb.setDocPageAccess(pageId, rows);
+
+    // Who sees which pages changed: everyone who sees the channel asks for its tree again.
+    broadcastDocs(channelId, QStringLiteral("access"), QJsonObject{});
+}
+
 void MessageController::broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload) {
     payload["channelId"] = QString::number(channelId);
     payload["change"] = change;
-    broadcastToChannel(payload, MAGIC_DOCS_UPDATE, channelId);
+
+    // About one page: only to whoever may read it, when any page here narrows who may.
+    const quint64 pageId = payload.contains("page") ? payload["page"].toObject()["id"].toString().toULongLong()
+                                                    : payload["pageId"].toString().toULongLong();
+    const std::vector<model::docs::PageInfo> pages = pageId != 0 ? msgDb.docPages(channelId) : std::vector<model::docs::PageInfo>();
+    const bool narrowed = std::any_of(pages.begin(), pages.end(), [](const model::docs::PageInfo& p) { return !p.access.isEmpty(); });
+    if (!narrowed) {
+        broadcastToChannel(payload, MAGIC_DOCS_UPDATE, channelId);
+        return;
+    }
+
+    broadcastToSome(payload, MAGIC_DOCS_UPDATE, [this, channelId, pageId, pages](const std::vector<uint64_t>& users) {
+        QSet<uint64_t> readers;
+        for (uint64_t user : viewersAmong(users, channelId))
+            if (docRights(channelId, user, pages).value(pageId).read) readers.insert(user);
+        return readers;
+    });
 }
 
 // --- Lists ---

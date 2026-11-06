@@ -1035,6 +1035,24 @@ namespace synapsys::services {
         /** @return The channel page @p id is in; 0 for no page. */
         uint64_t docPageChannel(uint64_t id);
 
+        /** @brief Sets a page's own access rows, the ones pages below it follow. */
+        void setDocPageAccess(uint64_t id, const QVector<model::docs::AccessRow>& rows);
+
+        /** @brief Sets the pages a page links to, for backlinks. */
+        void setDocPageLinks(uint64_t id, const QVector<quint64>& links);
+
+        /** @return A docs channel's templates, oldest first. */
+        std::vector<model::docs::Template> docTemplates(uint64_t channelId);
+
+        /** @return The channel template @p id is in; 0 for no template. */
+        uint64_t docTemplateChannel(uint64_t id);
+
+        /** @return Whether the template was kept: false when the channel has model::docs::kMaxTemplates already. */
+        bool addDocTemplate(uint64_t id, uint64_t channelId, const QString& title, const QString& content, uint64_t by);
+
+        /** @return Whether there was such a template, now gone. */
+        bool removeDocTemplate(uint64_t id);
+
         /** @brief Keeps a new page as its first version. */
         void createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
                            const QString& content, uint64_t by);

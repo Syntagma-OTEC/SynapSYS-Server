@@ -151,6 +151,10 @@ namespace synapsys::model {
         inline const QString MessageUnpin      = QStringLiteral("message.unpin");
         inline const QString MessageCardClose  = QStringLiteral("message.card_close");
         inline const QString MessagePageDelete = QStringLiteral("message.page_delete");
+        // A docs page's access rows set; a docs template kept or removed
+        inline const QString MessagePageAccess         = QStringLiteral("message.page_access");
+        inline const QString MessagePageTemplate       = QStringLiteral("message.page_template");
+        inline const QString MessagePageTemplateDelete = QStringLiteral("message.page_template_delete");
         inline const QString MessageItemDelete = QStringLiteral("message.item_delete");
         inline const QString MessageReactionClear = QStringLiteral("message.reaction_clear");
         inline const QString MessageForumSolve = QStringLiteral("message.forum_solve");
@@ -213,7 +217,8 @@ namespace synapsys::model {
             ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,
-            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessageItemDelete,
+            MessageDelete, MessageBulkDelete, MessageBulkMove, MessagePin, MessageUnpin, MessageCardClose, MessagePageDelete, MessagePageAccess, MessagePageTemplate,
+            MessagePageTemplateDelete, MessageItemDelete,
             MessageReactionClear, MessageForumSolve, MessageForumTags, MessageForumLock, MessageForumDuplicate, MessageForumMerge,
             MessageItemEdit, MessageAlbumEdit, MessageAlbumDelete,
             EventEdit, EventDelete, EventPollClose, EventPollReplace,

@@ -372,6 +372,10 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DOCS_VERSION:            return MAGIC_DOCS_VERSION_RESPONSE;
         case MAGIC_DOCS_RESTORE:            return MAGIC_DOCS_RESTORE_RESPONSE;
         case MAGIC_DOCS_DELETE:             return MAGIC_DOCS_DELETE_RESPONSE;
+        case MAGIC_DOCS_ACCESS:             return MAGIC_DOCS_ACCESS_RESPONSE;
+        case MAGIC_DOCS_TEMPLATES:          return MAGIC_DOCS_TEMPLATES_RESPONSE;
+        case MAGIC_DOCS_TEMPLATE_SAVE:      return MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE;
+        case MAGIC_DOCS_TEMPLATE_DELETE:    return MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE;
         case MAGIC_LIST_GET:                return MAGIC_LIST_GET_RESPONSE;
         case MAGIC_LIST_ITEM:               return MAGIC_LIST_ITEM_RESPONSE;
         case MAGIC_LIST_CREATE:             return MAGIC_LIST_CREATE_RESPONSE;
@@ -664,12 +668,19 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_DOCS_VERSION:
         case MAGIC_DOCS_RESTORE:
         case MAGIC_DOCS_DELETE:
+        case MAGIC_DOCS_TEMPLATES:
+        case MAGIC_DOCS_TEMPLATE_DELETE:
             return 4 * KiB;
+
+        // A page's rows: twenty-five roles, each an id and two numbers.
+        case MAGIC_DOCS_ACCESS:
+            return 8 * KiB;
 
         // A page's sealed title and words at their longest, four bytes a character at
         // worst, and the ids of its new files.
         case MAGIC_DOCS_CREATE:
         case MAGIC_DOCS_SAVE:
+        case MAGIC_DOCS_TEMPLATE_SAVE:
             return 1536 * KiB;
 
         // Ids, a column, an index, a flag, a thread's name.
@@ -1107,6 +1118,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DOCS_VERSION:           docs_.handleVersion(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DOCS_RESTORE:           docs_.handleRestore(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DOCS_DELETE:            docs_.handleDelete(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_DOCS_ACCESS:            docs_.handleAccess(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_DOCS_TEMPLATES:         docs_.handleTemplates(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_DOCS_TEMPLATE_SAVE:     docs_.handleTemplateSave(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_DOCS_TEMPLATE_DELETE:   docs_.handleTemplateDelete(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_LIST_GET:               lists_.handleGet(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_LIST_ITEM:              lists_.handleItem(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_LIST_CREATE:            lists_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
