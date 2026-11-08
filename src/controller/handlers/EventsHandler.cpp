@@ -1,13 +1,16 @@
 #include "EventsHandler.h"
 
 #include "HandlerSupport.h"
+#include "../CallService.h"
 #include "../reflexes/ReflexEngine.h"
 #include "../../model/AuditEntry.h"
 #include "../../model/Card.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Events.h"
 #include "../../model/Role.h"
+#include "../../model/Thread.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/VoiceRooms.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -26,8 +29,10 @@ namespace {
     /** @return An event as @p reader is told it: the channel it happens in only if they see that channel. */
     QJsonObject eventFor(ServerContext& ctx, const events::EventInfo& e, uint64_t reader) {
         QJsonObject o = e.toJson();
-        if (e.placeChannelId != 0 && !ctx.messageController.canView(reader, e.placeChannelId))
+        if (e.placeChannelId != 0 && !ctx.messageController.canView(reader, e.placeChannelId)) {
             o.remove(QStringLiteral("placeChannelId"));
+            o.remove(QStringLiteral("placeRoomId"));
+        }
         return o;
     }
 
@@ -105,6 +110,17 @@ namespace {
                 return fail("PLACE_NOT_FOUND");
         }
 
+        // And one of its rooms, when it is a voice channel: a permanent one, a temporary one being gone in minutes.
+        uint64_t room = 0;
+        if (o.contains("placeRoomId")) {
+            room = idFrom(o["placeRoomId"]);
+            if (room == 0 || place == 0 || !ctx.calls || ctx.messageController.parentOf(place) != 0
+                || ctx.messageController.channelType(place) != ChannelType::Voice)
+                return fail("PLACE_NOT_FOUND");
+            const auto found = ctx.calls->rooms().room(place, room);
+            if (!found || found->temporary) return fail("PLACE_NOT_FOUND");
+        }
+
         // What it asks whoever answers: a form's shape, or nothing.
         QJsonObject spec;
         if (o.contains("spec")) {
@@ -125,6 +141,7 @@ namespace {
         r.info.zone = zone;
         r.info.colour = static_cast<int>(colour);
         r.info.placeChannelId = place;
+        r.info.placeRoomId = room;
         r.info.spec = spec;
         return true;
     }
@@ -248,6 +265,9 @@ void EventsHandler::handleGet(const std::string& message, SocketType clientSocke
         {"counts", QJsonObject{ {"going", counts.going}, {"maybe", counts.maybe}, {"cant", counts.cant} }},
         {"mayReadAnswers", access.mayChange}
     };
+    if (access.event->info.threadId != 0)
+        if (const auto thread = ctx.messageController.thread(access.event->info.threadId))
+            answer["threadReplies"] = thread->messageCount;
     for (const auto& r : ctx.messageController.rsvpsBy(userId, { eventId }, *occurrence, *occurrence + 1))
         if (r.occurrence == *occurrence) answer["mine"] = QJsonObject{ {"status", r.status}, {"answers", r.answers} };
 
@@ -441,6 +461,41 @@ void EventsHandler::handleAnswers(const std::string& message, SocketType clientS
     secureLayer->sendSecure(clientSocket, MAGIC_EVENT_ANSWERS_RESPONSE, 0, {
         {"status", "success"}, {"eventId", QString::number(eventId)}, {"occurrence", *occurrence}, {"offset", offset},
         {"responses", responses}, {"total", total}
+    });
+}
+
+void EventsHandler::handleThread(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_EVENT_THREAD_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t eventId = idFrom(obj["eventId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_EVENT_THREAD_RESPONSE, 1, {{"eventId", QString::number(eventId)}, {"error", error}});
+    };
+
+    const QString name = cleanName(obj["name"].toString());
+    if (eventId == 0 || name.isEmpty() || name.size() > kThreadNameMax) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, writeKey(userId), clientSocket, secureLayer, MAGIC_EVENT_THREAD_RESPONSE)) return;
+    const Access access = accessTo(ctx, eventId, userId);
+    if (!access.event) { fail("EVENT_NOT_FOUND"); return; }
+
+    // One that has started is read by everyone who sees the calendar; the first is started by whoever may write in it.
+    uint64_t threadId = access.event->info.threadId;
+    if (threadId == 0) {
+        if (ctx.messageController.mustAgreeToRules(userId)) { fail("RULES_NOT_AGREED"); return; }
+        if (!hasPermission(access.perms, SendMessages)) { fail("FORBIDDEN"); return; }
+
+        switch (ctx.messageController.eventThread(eventId, name, userId, &threadId)) {
+            case MessageController::EventThreadResult::TooMany:  fail("THREAD_LIMIT");    return;
+            case MessageController::EventThreadResult::NotFound: fail("EVENT_NOT_FOUND"); return;
+            case MessageController::EventThreadResult::Done:     break;
+        }
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_EVENT_THREAD_RESPONSE, 0, {
+        {"status", "success"}, {"eventId", QString::number(eventId)}, {"threadId", QString::number(threadId)}
     });
 }
 

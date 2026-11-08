@@ -308,6 +308,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_EVENT_DELETE:            return MAGIC_EVENT_DELETE_RESPONSE;
         case MAGIC_EVENT_RSVP:              return MAGIC_EVENT_RSVP_RESPONSE;
         case MAGIC_EVENT_ANSWERS:           return MAGIC_EVENT_ANSWERS_RESPONSE;
+        case MAGIC_EVENT_THREAD:            return MAGIC_EVENT_THREAD_RESPONSE;
         case MAGIC_SCHED_GET:               return MAGIC_SCHED_GET_RESPONSE;
         case MAGIC_SCHED_CREATE:            return MAGIC_SCHED_CREATE_RESPONSE;
         case MAGIC_SCHED_ANSWER:            return MAGIC_SCHED_ANSWER_RESPONSE;
@@ -605,6 +606,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_EVENT_GET:
         case MAGIC_EVENT_DELETE:
         case MAGIC_EVENT_ANSWERS:
+        case MAGIC_EVENT_THREAD:
             return 4 * KiB;
 
         // An event's sealed title and words at their longest, and its questions' shape.
@@ -1097,6 +1099,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_EVENT_DELETE:           events_.handleDelete(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_EVENT_RSVP:             events_.handleRsvp(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_ANSWERS:          events_.handleAnswers(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_EVENT_THREAD:           events_.handleThread(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_SCHED_GET:              scheduling_.handleGet(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_SCHED_CREATE:           scheduling_.handleCreate(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_SCHED_ANSWER:           scheduling_.handleAnswer(messageStr, socket, client, secureLayer.get());              break;

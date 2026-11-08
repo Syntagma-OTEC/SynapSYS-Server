@@ -2843,7 +2843,46 @@ bool MessageController::editEvent(const services::MessageDatabase::EventRecord& 
 }
 
 bool MessageController::removeEvent(uint64_t id) {
-    return msgDb.removeEvent(id);
+    const auto was = msgDb.event(id);
+    if (!msgDb.removeEvent(id)) return false;
+
+    // Its discussion goes with it.
+    if (was && was->info.threadId != 0 && deleteThread(was->info.threadId))
+        broadcastThreadDeleted(was->info.threadId, was->info.channelId);
+    return true;
+}
+
+MessageController::EventThreadResult MessageController::eventThread(uint64_t id, const QString& name, uint64_t by, uint64_t* threadId) {
+    const auto event = msgDb.event(id);
+    if (!event) return EventThreadResult::NotFound;
+
+    if (event->info.threadId != 0) {
+        if (threadId) *threadId = event->info.threadId;
+        return EventThreadResult::Done;
+    }
+
+    model::Thread made;
+    if (createThread(event->info.channelId, name, 0, by, &made) != services::MessageDatabase::ThreadStart::Done)
+        return EventThreadResult::TooMany;
+
+    // Two asking at once: the first to give the event its thread wins, and the other's goes again.
+    const uint64_t kept = msgDb.setEventThread(id, made.id);
+    if (kept != made.id) {
+        deleteThread(made.id);
+        if (kept == 0) return EventThreadResult::NotFound;
+    } else {
+        broadcastThread(made, QStringLiteral("created"));
+        if (auto now = msgDb.event(id)) broadcastEvent(now->info);
+    }
+
+    if (threadId) *threadId = kept;
+    return EventThreadResult::Done;
+}
+
+void MessageController::detachEventThread(uint64_t threadId) {
+    const uint64_t event = msgDb.clearEventThread(threadId);
+    if (event == 0) return;
+    if (auto now = msgDb.event(event)) broadcastEvent(now->info);
 }
 
 std::vector<services::MessageDatabase::RsvpCount> MessageController::rsvpCounts(const std::vector<uint64_t>& eventIds,
@@ -2883,6 +2922,7 @@ void MessageController::broadcastEvent(const model::events::EventInfo& info) {
 
     const QJsonObject named{ {"channelId", QString::number(channel)}, {"change", QStringLiteral("event")}, {"event", event} };
     event.remove(QStringLiteral("placeChannelId"));
+    event.remove(QStringLiteral("placeRoomId"));
     const QJsonObject unnamed{ {"channelId", QString::number(channel)}, {"change", QStringLiteral("event")}, {"event", event} };
 
     broadcastToSome(named, MAGIC_EVENT_UPDATE, [this, channel, place](const std::vector<uint64_t>& users) {

@@ -858,8 +858,17 @@ namespace synapsys::controller {
         /** @brief See MessageDatabase::editEvent(). */
         bool editEvent(const services::MessageDatabase::EventRecord& record);
 
-        /** @brief See MessageDatabase::removeEvent(). */
+        /** @brief Deletes an event with its discussion. @return false if it was gone. */
         bool removeEvent(uint64_t id);
+
+        /** @brief What starting an event's discussion came to. */
+        enum class EventThreadResult { Done, NotFound, TooMany };
+
+        /** @brief An event's discussion thread, made named @p name in its calendar if it has none yet. */
+        EventThreadResult eventThread(uint64_t id, const QString& name, uint64_t by, uint64_t* threadId);
+
+        /** @brief Thread @p threadId is going: the event it was the discussion of keeps on without it, and its next Discuss starts anew. */
+        void detachEventThread(uint64_t threadId);
 
         /** @brief See MessageDatabase::rsvpCounts(). */
         std::vector<services::MessageDatabase::RsvpCount> rsvpCounts(const std::vector<uint64_t>& eventIds, qint64 fromMs, qint64 toMs);

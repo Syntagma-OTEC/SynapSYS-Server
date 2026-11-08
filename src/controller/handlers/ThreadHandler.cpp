@@ -208,6 +208,7 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
 
     // A list item's comments may go; the item stays, and its next comment starts a new thread.
     if (type == ChannelType::List) ctx.messageController.detachListThread(id);
+    if (type == ChannelType::Calendar) ctx.messageController.detachEventThread(id);
 
     const auto gone = ctx.messageController.deleteThread(id);
     if (!gone) { fail("THREAD_NOT_FOUND"); return; }

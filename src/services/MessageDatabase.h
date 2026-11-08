@@ -806,6 +806,12 @@ namespace synapsys::services {
         /** @brief Deletes an event, and what was said about going to it. @return false if it was gone. */
         bool removeEvent(uint64_t id);
 
+        /** @brief Gives an event its discussion's thread, unless it has one. @return The thread it has after; 0 if it is gone. */
+        uint64_t setEventThread(uint64_t id, uint64_t threadId);
+
+        /** @brief Lets go of thread @p threadId as an event's discussion. @return The event it was; 0 for none. */
+        uint64_t clearEventThread(uint64_t threadId);
+
         /** @brief Deletes these calendars' events, and their answers. */
         void removeEvents(const std::vector<uint64_t>& channelIds);
 

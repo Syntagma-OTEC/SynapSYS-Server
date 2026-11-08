@@ -804,6 +804,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         withCollection(*pool_, dbName(), "events", [&](auto coll) {
             coll.create_index(make_document(kvp("channelId", 1), kvp("start", 1)).view());
             coll.create_index(make_document(kvp("organizerId", 1)).view());
+            coll.create_index(make_document(kvp("threadId", 1)).view());
         });
         withCollection(*pool_, dbName(), "event_rsvps", [&](auto coll) {
             mongocxx::options::index unique{};
@@ -3892,6 +3893,36 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
 }
 
+uint64_t MessageDatabase::setEventThread(uint64_t id, uint64_t threadId) {
+    return withCollection(*pool_, dbName(), "events", [&](auto coll) -> uint64_t {
+        coll.update_one(make_document(kvp("_id", asB64(id)), kvp("threadId", make_document(kvp("$exists", false)))).view(),
+                        make_document(kvp("$set", make_document(kvp("threadId", asB64(threadId))))).view());
+
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("threadId", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        const auto doc = coll.find_one(idFilter(id).view(), opts);
+        return doc ? getU64(doc->view(), "threadId") : 0;
+    });
+}
+
+uint64_t MessageDatabase::clearEventThread(uint64_t threadId) {
+    if (threadId == 0) return 0;
+
+    return withCollection(*pool_, dbName(), "events", [&](auto coll) -> uint64_t {
+        mongocxx::options::find_one_and_update opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+
+        const auto doc = coll.find_one_and_update(make_document(kvp("threadId", asB64(threadId))).view(),
+                                                  make_document(kvp("$unset", make_document(kvp("threadId", "")))).view(), opts);
+        return doc ? getU64(doc->view(), "_id") : 0;
+    });
+}
+
 uint64_t MessageDatabase::setListThread(uint64_t id, uint64_t threadId) {
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) -> uint64_t {
         coll.update_one(make_document(kvp("_id", asB64(id)), kvp("threadId", make_document(kvp("$exists", false)))).view(),
@@ -4301,6 +4332,8 @@ namespace {
         e.zone = getStr(doc, "zone");
         e.colour = std::clamp(getInt(doc, "colour"), 0, synapsys::model::lists::kColours - 1);
         e.placeChannelId = getU64(doc, "placeChannelId");
+        e.placeRoomId = getU64(doc, "placeRoomId");
+        e.threadId = getU64(doc, "threadId");
         e.organizerId = getU64(doc, "organizerId");
         e.spec = getSealedJsonObject("events", doc, "spec");
         e.createdAtMs = getI64(doc, "createdAt");
@@ -4329,7 +4362,7 @@ namespace {
                  kvp("start", asI64(e.startMs)), kvp("end", asI64(e.endMs)), kvp("allDay", e.allDay),
                  kvp("repeat", ev::repeatKey(e.repeat).toStdString()), kvp("until", asI64(e.untilMs)),
                  kvp("zone", e.zone.toStdString()), kvp("colour", bsoncxx::types::b_int32{ e.colour }),
-                 kvp("placeChannelId", asB64(e.placeChannelId)),
+                 kvp("placeChannelId", asB64(e.placeChannelId)), kvp("placeRoomId", asB64(e.placeRoomId)),
                  kvp("spec", sealed(bindId("events", e.id), "spec", QString::fromUtf8(QJsonDocument(e.spec).toJson(QJsonDocument::Compact)))),
                  kvp("updatedAt", asI64(e.updatedAtMs)));
     }
