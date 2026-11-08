@@ -42,6 +42,7 @@
 #include "handlers/ThreadHandler.h"
 #include "handlers/CardHandler.h"
 #include "handlers/DocsHandler.h"
+#include "handlers/PostScheduleHandler.h"
 #include "handlers/ForumHandler.h"
 #include "handlers/ListsHandler.h"
 #include "handlers/MediaHandler.h"
@@ -364,6 +365,7 @@ private:
     WatchHandler watch_;
     ForumHandler forum_;
     DocsHandler docs_;
+    PostScheduleHandler postSchedule_;
     ListsHandler lists_;
     MediaHandler media_;
     CallHandler calls_;

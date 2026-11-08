@@ -81,6 +81,7 @@ ClientController::ClientController(
     watch_(context),
     forum_(context),
     docs_(context),
+    postSchedule_(context),
     lists_(context),
     media_(context),
     calls_(context),
@@ -376,6 +377,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DOCS_TEMPLATES:          return MAGIC_DOCS_TEMPLATES_RESPONSE;
         case MAGIC_DOCS_TEMPLATE_SAVE:      return MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE;
         case MAGIC_DOCS_TEMPLATE_DELETE:    return MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE;
+        case MAGIC_POST_SCHEDULE:           return MAGIC_POST_SCHEDULE_RESPONSE;
+        case MAGIC_POST_SCHEDULED:          return MAGIC_POST_SCHEDULED_RESPONSE;
+        case MAGIC_POST_SCHEDULE_CANCEL:    return MAGIC_POST_SCHEDULE_CANCEL_RESPONSE;
         case MAGIC_DOCS_COMMENTS:           return MAGIC_DOCS_COMMENTS_RESPONSE;
         case MAGIC_DOCS_COMMENT_ADD:        return MAGIC_DOCS_COMMENT_ADD_RESPONSE;
         case MAGIC_DOCS_COMMENT_RESOLVE:    return MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE;
@@ -680,10 +684,16 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_DOCS_TEMPLATES:
         case MAGIC_DOCS_TEMPLATE_DELETE:
         case MAGIC_DOCS_COMMENTS:
+        case MAGIC_POST_SCHEDULED:
+        case MAGIC_POST_SCHEDULE_CANCEL:
         case MAGIC_DOCS_COMMENT_RESOLVE:
         case MAGIC_DOCS_COMMENT_DELETE:
         case MAGIC_DOCS_SUGGESTION_SETTLE:
             return 4 * KiB;
+
+        // A post's copies, each sealed as a message at its longest, with their covers and roles.
+        case MAGIC_POST_SCHEDULE:
+            return 320 * KiB;
 
         // A comment: its sealed words, quote and new text, and its place.
         case MAGIC_DOCS_COMMENT_ADD:
@@ -1135,6 +1145,9 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_FORUM_DUPLICATE:        forum_.handleDuplicate(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_FORUM_MERGE:            forum_.handleMerge(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_FORUM_SIMILAR:          forum_.handleSimilar(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_POST_SCHEDULE:          postSchedule_.handleSchedule(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_POST_SCHEDULED:         postSchedule_.handleScheduled(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_POST_SCHEDULE_CANCEL:   postSchedule_.handleCancel(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_DOCS_LIST:              docs_.handleList(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_PAGE:              docs_.handlePage(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_CREATE:            docs_.handleCreate(messageStr, socket, client, secureLayer.get());                    break;

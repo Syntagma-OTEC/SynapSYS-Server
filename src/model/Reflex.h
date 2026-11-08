@@ -254,7 +254,7 @@ namespace synapsys::model::reflex {
     /** @brief What sets a reflex off. */
     enum class Trigger { MemberJoin, MemberLeave, RoleGiven, RoleTaken, Command, MessageAction, MemberAction,
                          Schedule, Message, Reaction, Flood, Mentions, NewLinks, JoinWave, EventSoon, RolePicked, RoleDropped,
-                         ListItemAdded, ListItemMoved, ListItemDone };
+                         ListItemAdded, ListItemMoved, ListItemDone, PostPublished };
 
     /** @brief What one step does. */
     enum class StepKind { Post, GiveRole, TakeRole, Reply, If, Wait, ChangeValue, AddLine, Timeout,
@@ -525,6 +525,7 @@ namespace synapsys::model::reflex {
             case Trigger::ListItemAdded: return QStringLiteral("list_item_added");
             case Trigger::ListItemMoved: return QStringLiteral("list_item_moved");
             case Trigger::ListItemDone:  return QStringLiteral("list_item_done");
+            case Trigger::PostPublished: return QStringLiteral("post_published");
         }
         return {};
     }
@@ -534,7 +535,7 @@ namespace synapsys::model::reflex {
                            Trigger::Command, Trigger::MessageAction, Trigger::MemberAction, Trigger::Schedule,
                            Trigger::Message, Trigger::Reaction, Trigger::Flood, Trigger::Mentions, Trigger::NewLinks,
                            Trigger::JoinWave, Trigger::EventSoon, Trigger::RolePicked, Trigger::RoleDropped,
-                           Trigger::ListItemAdded, Trigger::ListItemMoved, Trigger::ListItemDone })
+                           Trigger::ListItemAdded, Trigger::ListItemMoved, Trigger::ListItemDone, Trigger::PostPublished })
             if (triggerKey(t) == key) return t;
         return std::nullopt;
     }
@@ -699,6 +700,7 @@ namespace synapsys::model::reflex {
             keys << QStringLiteral("event.title") << QStringLiteral("event.start") << QStringLiteral("event.going");
         if (d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped) keys << QStringLiteral("role.name");
         if (isListTrigger(d.trigger)) keys << QStringLiteral("item.title") << QStringLiteral("item.column") << QStringLiteral("item.list");
+        if (d.trigger == Trigger::PostPublished) keys << QStringLiteral("post.title") << QStringLiteral("post.channel");
 
         if (d.trigger == Trigger::Command) {
             for (const Option& o : d.options) {
@@ -1957,6 +1959,15 @@ namespace synapsys::model::reflex {
                 break;
             }
 
+            case Trigger::PostPublished: {
+                // A post that waited, gone out: in some announcement channels or any.
+                if (!onlyKeys(t, { "kind", "channels", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                break;
+            }
+
             case Trigger::ListItemAdded:
             case Trigger::ListItemMoved:
             case Trigger::ListItemDone: {
@@ -2532,7 +2543,7 @@ namespace synapsys::model::reflex {
         }
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::NewLinks
             || d.trigger == Trigger::EventSoon || d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped
-            || isListTrigger(d.trigger))
+            || isListTrigger(d.trigger) || d.trigger == Trigger::PostPublished)
             trigger["channels"] = ids(d.channels);
         if (d.trigger == Trigger::ListItemMoved && !d.triggerColumn.isEmpty()) trigger["column"] = d.triggerColumn;
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::JoinWave) trigger["count"] = d.count;

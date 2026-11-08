@@ -260,6 +260,20 @@ bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t own
     }
 }
 
+bool AttachmentDatabase::rebindMessage(uint64_t from, uint64_t to) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    try {
+        db[kFiles].update_many(make_document(kvp("messageId", asB64(from))).view(),
+                               make_document(kvp("$set", make_document(kvp("messageId", asB64(to))))).view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Moving the files of" << from << "to message" << to << "failed:" << e.what();
+        return false;
+    }
+}
+
 qint64 AttachmentDatabase::bytesStoredForOwner(uint64_t owner) {
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kFiles];

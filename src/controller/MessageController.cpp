@@ -106,6 +106,8 @@ void MessageController::purgeOrphanedMessages() {
     msgDb.removeLists(orphans);
     msgDb.removeEvents(orphans);
     msgDb.removeScheduling(orphans);
+    const std::vector<uint64_t> waiting = msgDb.removeScheduledIn(orphans);
+    attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
               << orphans.size() << " channel(s) deleted while the server stopped\n";
 }
@@ -299,6 +301,46 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
     broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
     if (madeId) *madeId = msgId;
     return true;
+}
+
+bool MessageController::publishPost(const Message& incoming, uint64_t heldBy, uint64_t* madeId) {
+    if (incoming.username().isEmpty() || incoming.content().isEmpty()) return false;
+
+    Message msg = incoming;
+    const uint64_t msgId = generateSnowflake();
+    msg.setId(QString::number(msgId));
+
+    // Its files, held for it while it waited, are the message's before anyone can read it.
+    if (!attachmentDb.rebindMessage(heldBy, msgId)) return false;
+
+    const uint64_t channel = msg.channelId().toULongLong();
+    msgDb.insertMessageWithId(msg, msgId, parentOf(channel) != 0);
+
+    QJsonObject payload;
+    payload["message"] = msg.toJsonObject();
+    broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
+    if (madeId) *madeId = msgId;
+    return true;
+}
+
+void MessageController::cancelScheduledGroup(uint64_t groupId) {
+    const std::vector<uint64_t> gone = msgDb.removeScheduledGroup(groupId);
+    attachmentDb.removeForMessages(QVector<uint64_t>(gone.begin(), gone.end()));
+}
+
+void MessageController::announceScheduled(uint64_t channelId) {
+    const QJsonObject payload{ {"channelId", QString::number(channelId)} };
+    broadcastToSome(payload, MAGIC_POST_SCHEDULED_UPDATE, [this, channelId](const std::vector<uint64_t>& users) {
+        QSet<uint64_t> wanted;
+        if (!roles_) return wanted;
+        for (uint64_t user : viewersAmong(users, channelId)) {
+            const quint64 perms = gatedByRules(user, model::permissionsIn(channelType(channelId),
+                                               roles_->channelPermissions(user, permissionsFrom(channelId), categoryOf(channelId))));
+            if (model::hasPermission(perms, model::CreateAnnouncements) || model::hasPermission(perms, model::ManageAnnouncements))
+                wanted.insert(user);
+        }
+        return wanted;
+    });
 }
 
 bool MessageController::applyChannelBatch(const QJsonArray& ops, QHash<QString, uint64_t>& outTempToReal, QString& outError,
@@ -659,6 +701,8 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     msgDb.removeLists(removedChannels);
     msgDb.removeEvents(removedChannels);
     msgDb.removeScheduling(removedChannels);
+    const std::vector<uint64_t> waiting = msgDb.removeScheduledIn(removedChannels);
+    attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
 
     // The rules go with their channel, and with them what nobody could do without agreeing.
     bool rulesGone = false;
@@ -1515,6 +1559,10 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
 
     QVector<uint64_t> removed(purge.removedIds.begin(), purge.removedIds.end());
     attachmentDb.removeForMessages(removed);
+
+    // What they had waiting to go out never does.
+    const std::vector<uint64_t> waiting = msgDb.removeScheduledBy(userId);
+    attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
     attachmentDb.purgeOwner(userId, removeMetadata, anonymous);
     msgDb.removeCards(std::vector<uint64_t>(purge.removedIds.begin(), purge.removedIds.end()));
 

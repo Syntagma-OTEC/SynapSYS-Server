@@ -135,6 +135,12 @@ namespace synapsys::services {
         bool bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
 
         /**
+         * @brief Moves what is bound to @p from over to @p to: a scheduled post's files to the message it becomes.
+         * @return false if the write failed.
+         */
+        bool rebindMessage(uint64_t from, uint64_t to);
+
+        /**
          * @brief Whether every id is one a reflex may show: already its own, or one of the saver's unsent channel uploads.
          * @param ids The blobs its definition names.
          * @param saver Who is saving it.

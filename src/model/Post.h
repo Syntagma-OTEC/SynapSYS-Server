@@ -14,8 +14,11 @@
 
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
+#include <QVector>
 
 namespace synapsys::model::posts {
 
@@ -71,6 +74,54 @@ namespace synapsys::model::posts {
             t.body = o["body"].toString();
             t.layout = layoutFromKey(o["layout"].toString());
             return t;
+        }
+    };
+
+    /** @brief How many posts one channel may have waiting to go out, and other channels one may also go to. */
+    inline constexpr int kMaxScheduledPerChannel = 20;
+    inline constexpr int kMaxAlsoPostIn = 5;
+
+    /** @brief How soon and how late a post may be set to go out, from when it is set. */
+    inline constexpr qint64 kMinScheduleAheadMs = 60LL * 1000;
+    inline constexpr qint64 kMaxScheduleAheadMs = 366LL * 24 * 60 * 60 * 1000;
+
+    /**
+     * @brief A post waiting to go out: sealed as it will be sent, with the files it names, at a time.
+     *
+     * Copies of one post going to several channels share a group, edited and
+     * cancelled together; each is sealed under its own channel's key.
+     */
+    struct ScheduledPost {
+        quint64 id = 0;
+        quint64 groupId = 0;
+        quint64 channelId = 0;
+        quint64 authorId = 0;
+        qint64 publishAtMs = 0;
+        QString content;              ///< Sealed PostText.
+        QStringList attachments;      ///< The cover, uploaded already and held for it.
+        QVector<quint64> mentionRoles;
+
+        QJsonObject toJson() const {
+            QJsonArray roles;
+            for (quint64 r : mentionRoles) roles.append(QString::number(r));
+            return QJsonObject{ {"id", QString::number(id)}, {"groupId", QString::number(groupId)}, {"channelId", QString::number(channelId)},
+                                {"authorId", QString::number(authorId)}, {"publishAt", publishAtMs}, {"content", content},
+                                {"attachments", QJsonArray::fromStringList(attachments)}, {"mentionRoles", roles} };
+        }
+
+        static ScheduledPost fromJson(const QJsonObject& o) {
+            ScheduledPost s;
+            s.id = o["id"].toString().toULongLong();
+            s.groupId = o["groupId"].toString().toULongLong();
+            s.channelId = o["channelId"].toString().toULongLong();
+            s.authorId = o["authorId"].toString().toULongLong();
+            s.publishAtMs = o["publishAt"].toInteger();
+            s.content = o["content"].toString();
+            for (const QJsonValue& v : o["attachments"].toArray())
+                if (s.attachments.size() < 10) s.attachments << v.toString().left(64);
+            for (const QJsonValue& v : o["mentionRoles"].toArray())
+                if (s.mentionRoles.size() < 20) s.mentionRoles << v.toString().toULongLong();
+            return s;
         }
     };
 }

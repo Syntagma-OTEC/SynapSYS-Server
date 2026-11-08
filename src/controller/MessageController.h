@@ -129,6 +129,27 @@ namespace synapsys::controller {
         bool handleClientMessage(const Message& msg, const QVector<QString>& attachmentIds = {}, uint64_t* madeId = nullptr,
                                  const QVector<QString>& reflexShown = {});
 
+        /**
+         * @brief Sends a post that waited, as its author: a new message, the files held for @p heldBy now its own,
+         *        told to everyone in the channel.
+         * @return false if it was refused, as handleClientMessage() refuses.
+         */
+        bool publishPost(const Message& msg, uint64_t heldBy, uint64_t* madeId);
+
+        /** @return The posts waiting; see MessageDatabase. */
+        std::vector<model::posts::ScheduledPost> scheduledPosts(uint64_t channelId) { return msgDb.scheduledPosts(channelId); }
+        std::vector<model::posts::ScheduledPost> scheduledGroup(uint64_t groupId) { return msgDb.scheduledGroup(groupId); }
+        std::optional<model::posts::ScheduledPost> scheduledPost(uint64_t id) { return msgDb.scheduledPost(id); }
+        int64_t scheduledCount(uint64_t channelId, uint64_t notGroup) { return msgDb.scheduledCount(channelId, notGroup); }
+        void saveScheduledPost(const model::posts::ScheduledPost& post) { msgDb.saveScheduledPost(post); }
+        bool removeScheduledPost(uint64_t id) { return msgDb.removeScheduledPost(id); }
+
+        /** @brief Cancels the copies of one post, and lets their files go. */
+        void cancelScheduledGroup(uint64_t groupId);
+
+        /** @brief Tells whoever may post or manage posts in a channel that what waits there changed. */
+        void announceScheduled(uint64_t channelId);
+
         /** @return The attachment store. */
         services::AttachmentDatabase& attachments() { return attachmentDb; }
 

@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include "../model/ChannelType.h"
 #include "../model/Docs.h"
+#include "../model/Post.h"
 #include "../model/Events.h"
 #include "../model/Lists.h"
 #include "../model/Forum.h"
@@ -1227,6 +1228,29 @@ namespace synapsys::services {
          *        items and activity no longer name it, and its votes go, the counts with them.
          */
         void anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata);
+
+        // --- Scheduled posts (model/Post.h) ---
+
+        /** @return The posts waiting in a channel, soonest first; every one there is for 0. */
+        std::vector<model::posts::ScheduledPost> scheduledPosts(uint64_t channelId);
+
+        /** @return The copies of one post. */
+        std::vector<model::posts::ScheduledPost> scheduledGroup(uint64_t groupId);
+
+        /** @return One waiting post; nothing if it went out or was cancelled. */
+        std::optional<model::posts::ScheduledPost> scheduledPost(uint64_t id);
+
+        /** @return How many posts wait in a channel, those of @p notGroup left out. */
+        int64_t scheduledCount(uint64_t channelId, uint64_t notGroup);
+
+        /** @brief Keeps a waiting post, or writes it again over the one with its id. */
+        void saveScheduledPost(const model::posts::ScheduledPost& post);
+
+        /** @return The waiting posts removed: by id, by group, in channels, or by an author. */
+        bool removeScheduledPost(uint64_t id);
+        std::vector<uint64_t> removeScheduledGroup(uint64_t groupId);
+        std::vector<uint64_t> removeScheduledIn(const std::vector<uint64_t>& channelIds);
+        std::vector<uint64_t> removeScheduledBy(uint64_t authorId);
 
         /** @brief A list template kept for the whole server: its content as model::lists::templateFrom() wrote it. */
         struct ListTemplateRecord {

@@ -11,6 +11,7 @@
 #include "src/utils/LoginCredential.h"
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/handlers/PostScheduleHandler.h"
 #include "src/controller/reflexes/ReflexEngine.h"
 #include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"
@@ -359,6 +360,7 @@ int Server::run(QCoreApplication& app) {
     // What ends by itself: time-outs, locks and the invite pause that were in
     // force when the server stopped, and those that ended meanwhile, at once.
     synapsys::controller::scheduleModerationTimers(*serverContext_);
+    synapsys::controller::scheduleWaitingPosts(*serverContext_);
 
     // The reflexes, and the roles they gave for a while that are still to be taken back.
     reflexes_ = std::make_unique<synapsys::controller::ReflexEngine>(*serverContext_);

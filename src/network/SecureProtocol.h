@@ -240,7 +240,14 @@
 #define MAGIC_RULES_AGREE_RESPONSE       0x10100003  // server -> client, {status, version} or {error}
 #define MAGIC_POST_ARCHIVE               0x00100004  // client -> server, View Channel: {channelId}
 #define MAGIC_POST_ARCHIVE_RESPONSE      0x10100004  // server -> client, {status, channelId, months: [{month: "yyyy-MM", count, firstId}], posters: [roleId]} or {error}
+#define MAGIC_POST_SCHEDULE              0x00100005  // client -> server, Create Posts in each: {groupId? (an edit), publishAt (ms), posts: [{channelId, content, attachments?, mentionRoles?}]}
+#define MAGIC_POST_SCHEDULE_RESPONSE     0x10100005  // server -> client, {status, groupId} or {error}
+#define MAGIC_POST_SCHEDULED             0x00100006  // client -> server, View Channel: {channelId, groupId?}: its own waiting posts, every one for Manage Posts; with groupId every copy of one of its own
+#define MAGIC_POST_SCHEDULED_RESPONSE    0x10100006  // server -> client, {status, channelId, posts: [ScheduledPost + channels: [channelId]]} or {channelId, error}
+#define MAGIC_POST_SCHEDULE_CANCEL       0x00100007  // client -> server, its author or Manage Posts in every channel: {groupId}
+#define MAGIC_POST_SCHEDULE_CANCEL_RESPONSE 0x10100007 // server -> client, {status, groupId} or {groupId, error}
 #define MAGIC_RULES_UPDATE               0x20100001  // server -> all clients, {channelId, version, requiredVersion} (channelId "0" once there are none)
+#define MAGIC_POST_SCHEDULED_UPDATE      0x20100002  // server -> who may post or manage posts there, {channelId}; to the author alone {channelId, failed, reason} when one could not go out
 
 // --- Forums (0x11) ---------------------------------------------------------------
 // A forum post is MAGIC_CHAT_SEND with kind "forum" at the top of a forum
@@ -781,7 +788,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 41;
+    constexpr quint8 kProtocolVersion = 42;
 
     /**
      * @brief Largest body a frame may declare.

@@ -154,6 +154,9 @@ namespace synapsys::controller {
          */
         void listItem(model::reflex::Trigger trigger, uint64_t userId, uint64_t channelId, uint64_t itemId, const QString& column);
 
+        /** @brief A post set for later went out, as its author: its title is read off the handler's thread. */
+        void postPublished(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
+
         /** @brief A member wrote a message in a channel: its words are read off the handler's thread, and only if a reflex listens there. */
         void messagePosted(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
 

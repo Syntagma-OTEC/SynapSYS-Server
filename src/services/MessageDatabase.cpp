@@ -864,6 +864,11 @@ SYNAPSYS_MONGO_OPTIONS_END
         withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) {
             coll.create_index(make_document(kvp("channelId", 1)).view());
         });
+        withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+            coll.create_index(make_document(kvp("channelId", 1), kvp("publishAt", 1)).view());
+            coll.create_index(make_document(kvp("groupId", 1)).view());
+            coll.create_index(make_document(kvp("authorId", 1)).view());
+        });
         withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
             coll.create_index(make_document(kvp("pageId", 1), kvp("thread", 1), kvp("resolved", 1)).view());
             coll.create_index(make_document(kvp("threadId", 1)).view());
@@ -3973,6 +3978,116 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
 }
 
+namespace {
+    synapsys::model::posts::ScheduledPost scheduledFrom(const bsoncxx::document::view& doc) {
+        synapsys::model::posts::ScheduledPost p;
+        p.id = getU64(doc, "_id");
+        p.groupId = getU64(doc, "groupId");
+        p.channelId = getU64(doc, "channelId");
+        p.authorId = getU64(doc, "authorId");
+        if (auto e = doc["publishAt"]; e && e.type() == bsoncxx::type::k_int64) p.publishAtMs = e.get_int64().value;
+        p.content = getSealed("scheduled_posts", doc, "content");
+        if (auto e = doc["attachments"]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& v : e.get_array().value)
+                if (v.type() == bsoncxx::type::k_string) p.attachments << QString::fromStdString(std::string(v.get_string().value));
+        p.mentionRoles = getU64Array(doc, "mentionRoles");
+        return p;
+    }
+
+    std::vector<uint64_t> removedScheduled(mongocxx::collection& coll, const bsoncxx::document::view& filter) {
+        std::vector<uint64_t> ids;
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        for (const auto& doc : coll.find(filter, opts)) ids.push_back(getU64(doc, "_id"));
+        if (!ids.empty()) coll.delete_many(filter);
+        return ids;
+    }
+}
+
+std::vector<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledPosts(uint64_t channelId) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("publishAt", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        std::vector<synapsys::model::posts::ScheduledPost> out;
+        const auto filter = channelId != 0 ? make_document(kvp("channelId", asB64(channelId))) : make_document();
+        for (const auto& doc : coll.find(filter.view(), opts)) out.push_back(scheduledFrom(doc));
+        return out;
+    });
+}
+
+std::vector<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledGroup(uint64_t groupId) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        std::vector<synapsys::model::posts::ScheduledPost> out;
+        for (const auto& doc : coll.find(make_document(kvp("groupId", asB64(groupId))).view())) out.push_back(scheduledFrom(doc));
+        return out;
+    });
+}
+
+std::optional<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledPost(uint64_t id) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) -> std::optional<synapsys::model::posts::ScheduledPost> {
+        const auto doc = coll.find_one(idFilter(id).view());
+        if (!doc) return std::nullopt;
+        return scheduledFrom(doc->view());
+    });
+}
+
+int64_t MessageDatabase::scheduledCount(uint64_t channelId, uint64_t notGroup) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        return coll.count_documents(make_document(kvp("channelId", asB64(channelId)),
+                                                  kvp("groupId", make_document(kvp("$ne", asB64(notGroup))))).view());
+    });
+}
+
+void MessageDatabase::saveScheduledPost(const synapsys::model::posts::ScheduledPost& p) {
+    bsoncxx::builder::basic::array attachments;
+    for (const QString& a : p.attachments) attachments.append(a.toStdString());
+    bsoncxx::builder::basic::array roles;
+    for (quint64 r : p.mentionRoles) roles.append(asB64(r));
+
+    withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        mongocxx::options::replace upsert{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        upsert.upsert(true);
+SYNAPSYS_MONGO_OPTIONS_END
+        coll.replace_one(idFilter(p.id).view(),
+            make_document(kvp("_id", asB64(p.id)), kvp("groupId", asB64(p.groupId)), kvp("channelId", asB64(p.channelId)),
+                          kvp("authorId", asB64(p.authorId)), kvp("publishAt", bsoncxx::types::b_int64{ p.publishAtMs }),
+                          kvp("content", sealed(bindId("scheduled_posts", p.id), "content", p.content)),
+                          kvp("attachments", attachments.extract()), kvp("mentionRoles", roles.extract())).view(),
+            upsert);
+    });
+}
+
+bool MessageDatabase::removeScheduledPost(uint64_t id) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        const auto r = coll.delete_one(idFilter(id).view());
+        return r && r->deleted_count() > 0;
+    });
+}
+
+std::vector<uint64_t> MessageDatabase::removeScheduledGroup(uint64_t groupId) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        return removedScheduled(coll, make_document(kvp("groupId", asB64(groupId))).view());
+    });
+}
+
+std::vector<uint64_t> MessageDatabase::removeScheduledIn(const std::vector<uint64_t>& channelIds) {
+    if (channelIds.empty()) return {};
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        return removedScheduled(coll, make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds))))).view());
+    });
+}
+
+std::vector<uint64_t> MessageDatabase::removeScheduledBy(uint64_t authorId) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+        return removedScheduled(coll, make_document(kvp("authorId", asB64(authorId))).view());
+    });
+}
+
 std::vector<MessageDatabase::ListTemplateRecord> MessageDatabase::listTemplates() {
     return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) {
         mongocxx::options::find opts{};
@@ -4947,6 +5062,7 @@ namespace {
             { "list_items", "title", "title" }, { "list_items", "content", "content" },
             { "list_settings", "content", "content" },
             { "list_templates", "content", "content" },
+            { "scheduled_posts", "content", "content" },
             { "events", "title", "title" }, { "events", "content", "content" }, { "events", "spec", "spec" },
             { "event_rsvps", "answers", "answers" },
             { "sched_polls", "title", "title" }, { "sched_answers", "free", "free" },
