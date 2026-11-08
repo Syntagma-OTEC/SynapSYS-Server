@@ -240,14 +240,22 @@
 #define MAGIC_RULES_AGREE_RESPONSE       0x10100003  // server -> client, {status, version} or {error}
 #define MAGIC_POST_ARCHIVE               0x00100004  // client -> server, View Channel: {channelId}
 #define MAGIC_POST_ARCHIVE_RESPONSE      0x10100004  // server -> client, {status, channelId, months: [{month: "yyyy-MM", count, firstId}], posters: [roleId]} or {error}
-#define MAGIC_POST_SCHEDULE              0x00100005  // client -> server, Create Posts in each: {groupId? (an edit), publishAt (ms), posts: [{channelId, content, attachments?, mentionRoles?}]}
+#define MAGIC_POST_SCHEDULE              0x00100005  // client -> server, Create Posts in each: {groupId? (an edit), publishAt (ms), posts: [{channelId, content, attachments?, mentionRoles?, confirm?}]}
 #define MAGIC_POST_SCHEDULE_RESPONSE     0x10100005  // server -> client, {status, groupId} or {error}
 #define MAGIC_POST_SCHEDULED             0x00100006  // client -> server, View Channel: {channelId, groupId?}: its own waiting posts, every one for Manage Posts; with groupId every copy of one of its own
 #define MAGIC_POST_SCHEDULED_RESPONSE    0x10100006  // server -> client, {status, channelId, posts: [ScheduledPost + channels: [channelId]]} or {channelId, error}
 #define MAGIC_POST_SCHEDULE_CANCEL       0x00100007  // client -> server, its author or Manage Posts in every channel: {groupId}
 #define MAGIC_POST_SCHEDULE_CANCEL_RESPONSE 0x10100007 // server -> client, {status, groupId} or {groupId, error}
+#define MAGIC_POST_ACK                   0x00100008  // client -> server, View Channel: {messageId}: Got it, on a post that asks for it
+#define MAGIC_POST_ACK_RESPONSE          0x10100008  // server -> client, {status, messageId, count} or {messageId, error}
+#define MAGIC_POST_ACKS                  0x00100009  // client -> server, View Channel: {messageId}: how many got it, and who has not for its author or Manage Posts
+#define MAGIC_POST_ACKS_RESPONSE         0x10100009  // server -> client, {status, messageId, channelId, count, total, mine, missing? [userId], remindedAt?} or {messageId, error}
+#define MAGIC_POST_REMIND                0x0010000A  // client -> server, its author or Manage Posts: {messageId}: once every 12 h
+#define MAGIC_POST_REMIND_RESPONSE       0x1010000A  // server -> client, {status, messageId, reminded} or {messageId, error, retryAfterSeconds?}
 #define MAGIC_RULES_UPDATE               0x20100001  // server -> all clients, {channelId, version, requiredVersion} (channelId "0" once there are none)
 #define MAGIC_POST_SCHEDULED_UPDATE      0x20100002  // server -> who may post or manage posts there, {channelId}; to the author alone {channelId, failed, reason} when one could not go out
+#define MAGIC_POST_ACK_UPDATE            0x20100003  // server -> those who see the channel, {channelId, messageId, count}
+#define MAGIC_POST_REMINDER              0x20100004  // server -> a member reminded, {channelId, messageId, authorId, content}: a post they have not pressed Got it on
 
 // --- Forums (0x11) ---------------------------------------------------------------
 // A forum post is MAGIC_CHAT_SEND with kind "forum" at the top of a forum
@@ -703,7 +711,7 @@
 #define MAGIC_SEARCH                     0x00CC0008  // client -> server, {requestId, text?, channelIds?, authorIds?, mentionIds?, has?, pinned?, after?, before?, olderThan?}
 #define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more, threads} or {requestId, error, progress?}
 #define MAGIC_INBOX                      0x00CC000A  // client -> server, {requestId, pings, skipChannelIds?, olderThan?, after?}: messages that ping the asker
-#define MAGIC_INBOX_RESPONSE             0x10CC000A  // server -> client, as MAGIC_SEARCH_RESPONSE
+#define MAGIC_INBOX_RESPONSE             0x10CC000A  // server -> client, as MAGIC_SEARCH_RESPONSE; the first page adds reminders: [{message, at}]
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID
@@ -788,7 +796,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 42;
+    constexpr quint8 kProtocolVersion = 43;
 
     /**
      * @brief Largest body a frame may declare.

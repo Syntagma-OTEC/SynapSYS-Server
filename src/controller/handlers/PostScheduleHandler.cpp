@@ -60,6 +60,7 @@ namespace {
         QString content;
         QStringList attachments;
         QVector<quint64> mentionRoles;
+        bool confirm = false;
     };
 
     std::optional<Copy> copyFrom(const QJsonValue& v) {
@@ -76,6 +77,7 @@ namespace {
             c.attachments << a.toString();
         }
 
+        c.confirm = o["confirm"].toBool();
         const QJsonArray roles = o["mentionRoles"].toArray();
         if (roles.size() > 20) return std::nullopt;
         for (const QJsonValue& r : roles)
@@ -120,6 +122,7 @@ namespace {
 
         uint64_t made = 0;
         if (!ctx.messageController.publishPost(msg, id, &made)) { failed(QStringLiteral("ACTION_FAILED")); return; }
+        if (post->confirm) ctx.messageController.createPostAck(made, channel, post->authorId);
         ctx.messageController.announceScheduled(channel);
         if (ctx.reflexes) ctx.reflexes->postPublished(post->authorId, channel, made, post->content);
     }
@@ -202,6 +205,7 @@ void PostScheduleHandler::handleSchedule(const std::string& message, SocketType 
         post.content = c.content;
         post.attachments = c.attachments;
         post.mentionRoles = c.mentionRoles;
+        post.confirm = c.confirm;
 
         const auto old = std::find_if(before.begin(), before.end(), [&c](const auto& b) { return b.channelId == c.channel; });
         if (old != before.end()) {

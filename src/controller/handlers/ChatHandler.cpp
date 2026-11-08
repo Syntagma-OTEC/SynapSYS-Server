@@ -836,6 +836,9 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // A post that asks its readers to confirm: who presses Got it is kept from now on.
+    if (post && obj.value("confirm").toBool()) ctx.messageController.createPostAck(made, channelId.toULongLong(), authorId);
+
     // What reflexes listen for: a chat message in a channel of its own, not a post, an item, a forward or a thread's.
     const uint64_t where = channelId.toULongLong();
     if (ctx.reflexes && !post && !mediaKind && !forwarding && ctx.messageController.channelExists(where)
@@ -1969,12 +1972,30 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
         return;
     }
 
-    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query, userId);
+    // Reminders of posts not yet confirmed, on the first page and newest first: counted with what is new.
+    QJsonArray reminders;
+    if (query.olderThan == 0) {
+        const auto kept = ctx.messageController.postReminders(userId, query.afterMs, search::kPageSize);
+        QVector<int64_t> ids;
+        for (const auto& r : kept)
+            if (!skip.count(r.channelId) && ctx.messageController.canView(userId, r.channelId)) ids.append(static_cast<int64_t>(r.messageId));
+        std::vector<Message> posts;
+        for (Message& m : ctx.messageController.returnMessagesByIds(ids))
+            if (!m.deleted()) posts.push_back(std::move(m));
+        const QJsonArray shown = messagesToJson(ctx, posts, userId);
+        for (const QJsonValue& v : shown) {
+            const QString id = v.toObject().value("id").toString();
+            for (const auto& r : kept)
+                if (QString::number(r.messageId) == id) reminders.append(QJsonObject{ {"message", v}, {"at", static_cast<double>(r.atMs)} });
+        }
+    }
+
+    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query, userId, reminders);
 }
 
 void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
                             const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
-                            uint64_t userId) {
+                            uint64_t userId, const QJsonArray& reminders) {
     // In the order found; any deleted between the query and now are left out.
     QVector<int64_t> ids;
     for (uint64_t id : found.ids) ids.append(static_cast<int64_t>(id));
@@ -2001,14 +2022,16 @@ void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, q
         if (const auto t = ctx.messageController.thread(channel)) threads[m.channelId()] = t->toJson();
     }
 
-    secureLayer->sendSecure(clientSocket, magic, 0, {
+    QJsonObject answer{
         {"requestId", requestId},
         {"status", "success"},
-        {"total", static_cast<double>(found.total)},
+        {"total", static_cast<double>(found.total + static_cast<size_t>(reminders.size()))},
         {"more", found.more},
         {"messages", messagesToJson(ctx, messages, userId)},
         {"threads", threads}
-    });
+    };
+    if (!reminders.isEmpty()) answer["reminders"] = reminders;
+    secureLayer->sendSecure(clientSocket, magic, 0, answer);
 }
 
 void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

@@ -106,6 +106,7 @@ void MessageController::purgeOrphanedMessages() {
     msgDb.removeLists(orphans);
     msgDb.removeEvents(orphans);
     msgDb.removeScheduling(orphans);
+    msgDb.removePostAcksIn(orphans);
     const std::vector<uint64_t> waiting = msgDb.removeScheduledIn(orphans);
     attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
     std::cout << "[INFO] Removed " << messages.size() << " message(s) left behind by "
@@ -321,6 +322,11 @@ bool MessageController::publishPost(const Message& incoming, uint64_t heldBy, ui
     broadcastToChannel(payload, MAGIC_CHAT_MESSAGE, channel);
     if (madeId) *madeId = msgId;
     return true;
+}
+
+void MessageController::announcePostAck(uint64_t channelId, uint64_t messageId, int count) {
+    broadcastToChannel(QJsonObject{ {"channelId", QString::number(channelId)}, {"messageId", QString::number(messageId)}, {"count", count} },
+                       MAGIC_POST_ACK_UPDATE, channelId);
 }
 
 void MessageController::cancelScheduledGroup(uint64_t groupId) {
@@ -701,6 +707,7 @@ bool MessageController::applyDeleteItem(const QJsonObject& op, const QHash<QStri
     msgDb.removeLists(removedChannels);
     msgDb.removeEvents(removedChannels);
     msgDb.removeScheduling(removedChannels);
+    msgDb.removePostAcksIn(removedChannels);
     const std::vector<uint64_t> waiting = msgDb.removeScheduledIn(removedChannels);
     attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
 
@@ -1560,7 +1567,8 @@ QSet<QString> MessageController::purgeAuthor(uint64_t userId, bool removeMessage
     QVector<uint64_t> removed(purge.removedIds.begin(), purge.removedIds.end());
     attachmentDb.removeForMessages(removed);
 
-    // What they had waiting to go out never does.
+    // What they had waiting to go out never does; whether they pressed Got it, and their reminders, go.
+    msgDb.forgetPostAcker(userId);
     const std::vector<uint64_t> waiting = msgDb.removeScheduledBy(userId);
     attachmentDb.removeForMessages(QVector<uint64_t>(waiting.begin(), waiting.end()));
     attachmentDb.purgeOwner(userId, removeMetadata, anonymous);

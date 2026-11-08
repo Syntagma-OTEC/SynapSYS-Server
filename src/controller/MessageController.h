@@ -150,6 +150,21 @@ namespace synapsys::controller {
         /** @brief Tells whoever may post or manage posts in a channel that what waits there changed. */
         void announceScheduled(uint64_t channelId);
 
+        /** @return Posts that ask to be confirmed; see MessageDatabase. */
+        void createPostAck(uint64_t messageId, uint64_t channelId, uint64_t authorId) { msgDb.createPostAck(messageId, channelId, authorId); }
+        std::optional<services::MessageDatabase::PostAck> postAck(uint64_t messageId) { return msgDb.postAck(messageId); }
+        bool addPostAcker(uint64_t messageId, uint64_t userId) { return msgDb.addPostAcker(messageId, userId); }
+        bool takeRemindTurn(uint64_t messageId, qint64 nowMs, qint64 everyMs) { return msgDb.takeRemindTurn(messageId, nowMs, everyMs); }
+        void addPostReminders(uint64_t messageId, uint64_t channelId, const QVector<uint64_t>& userIds, qint64 atMs) {
+            msgDb.addPostReminders(messageId, channelId, userIds, atMs);
+        }
+        std::vector<services::MessageDatabase::PostReminder> postReminders(uint64_t userId, qint64 afterMs, int limit) {
+            return msgDb.postReminders(userId, afterMs, limit);
+        }
+
+        /** @brief Tells everyone who sees a post's channel how many got it now. */
+        void announcePostAck(uint64_t channelId, uint64_t messageId, int count);
+
         /** @return The attachment store. */
         services::AttachmentDatabase& attachments() { return attachmentDb; }
 

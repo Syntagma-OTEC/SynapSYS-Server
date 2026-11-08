@@ -864,6 +864,20 @@ SYNAPSYS_MONGO_OPTIONS_END
         withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) {
             coll.create_index(make_document(kvp("channelId", 1)).view());
         });
+        withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
+            coll.create_index(make_document(kvp("channelId", 1)).view());
+        });
+        withCollection(*pool_, dbName(), "post_reminders", [&](auto coll) {
+            coll.create_index(make_document(kvp("userId", 1), kvp("at", -1)).view());
+            coll.create_index(make_document(kvp("messageId", 1)).view());
+            coll.create_index(make_document(kvp("channelId", 1)).view());
+            // Kept for as long as the inbox looks back, then gone by themselves.
+            mongocxx::options::index ttl{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            ttl.expire_after(std::chrono::seconds(synapsys::model::posts::kReminderKeptMs / 1000));
+SYNAPSYS_MONGO_OPTIONS_END
+            coll.create_index(make_document(kvp("expires", 1)).view(), ttl);
+        });
         withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
             coll.create_index(make_document(kvp("channelId", 1), kvp("publishAt", 1)).view());
             coll.create_index(make_document(kvp("groupId", 1)).view());
@@ -3991,6 +4005,7 @@ namespace {
             for (const auto& v : e.get_array().value)
                 if (v.type() == bsoncxx::type::k_string) p.attachments << QString::fromStdString(std::string(v.get_string().value));
         p.mentionRoles = getU64Array(doc, "mentionRoles");
+        p.confirm = getBool(doc, "confirm");
         return p;
     }
 
@@ -4004,6 +4019,100 @@ SYNAPSYS_MONGO_OPTIONS_END
         if (!ids.empty()) coll.delete_many(filter);
         return ids;
     }
+}
+
+void MessageDatabase::createPostAck(uint64_t messageId, uint64_t channelId, uint64_t authorId) {
+    withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
+        coll.insert_one(make_document(kvp("_id", asB64(messageId)), kvp("channelId", asB64(channelId)), kvp("authorId", asB64(authorId)),
+                                      kvp("ackers", bsoncxx::builder::basic::array{}), kvp("remindedAt", bsoncxx::types::b_int64{ 0 })).view());
+    });
+}
+
+std::optional<MessageDatabase::PostAck> MessageDatabase::postAck(uint64_t messageId) {
+    return withCollection(*pool_, dbName(), "post_acks", [&](auto coll) -> std::optional<PostAck> {
+        const auto doc = coll.find_one(idFilter(messageId).view());
+        if (!doc) return std::nullopt;
+        PostAck a;
+        a.messageId = messageId;
+        a.channelId = getU64(doc->view(), "channelId");
+        a.authorId = getU64(doc->view(), "authorId");
+        for (quint64 id : getU64Array(doc->view(), "ackers")) a.ackers.insert(id);
+        if (auto e = doc->view()["remindedAt"]; e && e.type() == bsoncxx::type::k_int64) a.remindedAtMs = e.get_int64().value;
+        return a;
+    });
+}
+
+bool MessageDatabase::addPostAcker(uint64_t messageId, uint64_t userId) {
+    const bool added = withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
+        const auto r = coll.update_one(make_document(kvp("_id", asB64(messageId)), kvp("ackers", make_document(kvp("$ne", asB64(userId))))).view(),
+                                       make_document(kvp("$addToSet", make_document(kvp("ackers", asB64(userId))))).view());
+        return r && r->modified_count() > 0;
+    });
+    withCollection(*pool_, dbName(), "post_reminders", [&](auto coll) {
+        coll.delete_many(make_document(kvp("messageId", asB64(messageId)), kvp("userId", asB64(userId))).view());
+    });
+    return added;
+}
+
+bool MessageDatabase::takeRemindTurn(uint64_t messageId, qint64 nowMs, qint64 everyMs) {
+    return withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
+        // The filter is the check: two at once, only one finds the turn free.
+        const auto r = coll.update_one(make_document(kvp("_id", asB64(messageId)),
+                                                     kvp("remindedAt", make_document(kvp("$lte", bsoncxx::types::b_int64{ nowMs - everyMs })))).view(),
+                                       make_document(kvp("$set", make_document(kvp("remindedAt", bsoncxx::types::b_int64{ nowMs })))).view());
+        return r && r->modified_count() > 0;
+    });
+}
+
+void MessageDatabase::addPostReminders(uint64_t messageId, uint64_t channelId, const QVector<uint64_t>& userIds, qint64 atMs) {
+    if (userIds.isEmpty()) return;
+    withCollection(*pool_, dbName(), "post_reminders", [&](auto coll) {
+        coll.delete_many(make_document(kvp("messageId", asB64(messageId))).view());
+        std::vector<bsoncxx::document::value> docs;
+        docs.reserve(static_cast<size_t>(userIds.size()));
+        for (uint64_t user : userIds)
+            docs.push_back(make_document(kvp("userId", asB64(user)), kvp("messageId", asB64(messageId)), kvp("channelId", asB64(channelId)),
+                                         kvp("at", bsoncxx::types::b_int64{ atMs }),
+                                         kvp("expires", bsoncxx::types::b_date{ std::chrono::milliseconds(atMs) })));
+        coll.insert_many(docs);
+    });
+}
+
+std::vector<MessageDatabase::PostReminder> MessageDatabase::postReminders(uint64_t userId, qint64 afterMs, int limit) {
+    return withCollection(*pool_, dbName(), "post_reminders", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("at", -1)));
+        opts.limit(limit);
+SYNAPSYS_MONGO_OPTIONS_END
+        std::vector<PostReminder> out;
+        for (const auto& doc : coll.find(make_document(kvp("userId", asB64(userId)),
+                                                       kvp("at", make_document(kvp("$gt", bsoncxx::types::b_int64{ afterMs })))).view(), opts)) {
+            PostReminder r;
+            r.messageId = getU64(doc, "messageId");
+            r.channelId = getU64(doc, "channelId");
+            if (auto e = doc["at"]; e && e.type() == bsoncxx::type::k_int64) r.atMs = e.get_int64().value;
+            out.push_back(r);
+        }
+        return out;
+    });
+}
+
+void MessageDatabase::removePostAcksIn(const std::vector<uint64_t>& channelIds) {
+    if (channelIds.empty()) return;
+    withDb(*pool_, dbName(), [&](auto db) {
+        const auto inChannels = make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds)))));
+        db["post_acks"].delete_many(inChannels.view());
+        db["post_reminders"].delete_many(inChannels.view());
+    });
+}
+
+void MessageDatabase::forgetPostAcker(uint64_t userId) {
+    withDb(*pool_, dbName(), [&](auto db) {
+        db["post_acks"].update_many(make_document(kvp("ackers", asB64(userId))).view(),
+                                    make_document(kvp("$pull", make_document(kvp("ackers", asB64(userId))))).view());
+        db["post_reminders"].delete_many(make_document(kvp("userId", asB64(userId))).view());
+    });
 }
 
 std::vector<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledPosts(uint64_t channelId) {
@@ -4057,7 +4166,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             make_document(kvp("_id", asB64(p.id)), kvp("groupId", asB64(p.groupId)), kvp("channelId", asB64(p.channelId)),
                           kvp("authorId", asB64(p.authorId)), kvp("publishAt", bsoncxx::types::b_int64{ p.publishAtMs }),
                           kvp("content", sealed(bindId("scheduled_posts", p.id), "content", p.content)),
-                          kvp("attachments", attachments.extract()), kvp("mentionRoles", roles.extract())).view(),
+                          kvp("attachments", attachments.extract()), kvp("mentionRoles", roles.extract()), kvp("confirm", p.confirm)).view(),
             upsert);
     });
 }

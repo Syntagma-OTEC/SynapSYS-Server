@@ -82,6 +82,7 @@ ClientController::ClientController(
     forum_(context),
     docs_(context),
     postSchedule_(context),
+    postAcks_(context),
     lists_(context),
     media_(context),
     calls_(context),
@@ -380,6 +381,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_POST_SCHEDULE:           return MAGIC_POST_SCHEDULE_RESPONSE;
         case MAGIC_POST_SCHEDULED:          return MAGIC_POST_SCHEDULED_RESPONSE;
         case MAGIC_POST_SCHEDULE_CANCEL:    return MAGIC_POST_SCHEDULE_CANCEL_RESPONSE;
+        case MAGIC_POST_ACK:                return MAGIC_POST_ACK_RESPONSE;
+        case MAGIC_POST_ACKS:               return MAGIC_POST_ACKS_RESPONSE;
+        case MAGIC_POST_REMIND:             return MAGIC_POST_REMIND_RESPONSE;
         case MAGIC_DOCS_COMMENTS:           return MAGIC_DOCS_COMMENTS_RESPONSE;
         case MAGIC_DOCS_COMMENT_ADD:        return MAGIC_DOCS_COMMENT_ADD_RESPONSE;
         case MAGIC_DOCS_COMMENT_RESOLVE:    return MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE;
@@ -686,6 +690,9 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_DOCS_COMMENTS:
         case MAGIC_POST_SCHEDULED:
         case MAGIC_POST_SCHEDULE_CANCEL:
+        case MAGIC_POST_ACK:
+        case MAGIC_POST_ACKS:
+        case MAGIC_POST_REMIND:
         case MAGIC_DOCS_COMMENT_RESOLVE:
         case MAGIC_DOCS_COMMENT_DELETE:
         case MAGIC_DOCS_SUGGESTION_SETTLE:
@@ -1148,6 +1155,9 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_POST_SCHEDULE:          postSchedule_.handleSchedule(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_POST_SCHEDULED:         postSchedule_.handleScheduled(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_POST_SCHEDULE_CANCEL:   postSchedule_.handleCancel(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_POST_ACK:               postAcks_.handleAck(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_POST_ACKS:              postAcks_.handleAcks(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_POST_REMIND:            postAcks_.handleRemind(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_DOCS_LIST:              docs_.handleList(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_PAGE:              docs_.handlePage(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_CREATE:            docs_.handleCreate(messageStr, socket, client, secureLayer.get());                    break;

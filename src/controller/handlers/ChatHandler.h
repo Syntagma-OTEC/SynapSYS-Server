@@ -171,10 +171,11 @@ namespace synapsys::controller {
          * @brief Sends a page of what the search index found, as handleSearch() and handleInbox() answer.
          * @param magic The response's magic.
          * @param where Where the asker may read: anything found elsewhere since is left out.
+         * @param reminders The inbox's reminders of posts to confirm, each {message, at}: counted in the total.
          */
         void sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
                        const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
-                       uint64_t userId);
+                       uint64_t userId, const QJsonArray& reminders = QJsonArray());
 
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;

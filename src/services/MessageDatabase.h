@@ -1252,6 +1252,46 @@ namespace synapsys::services {
         std::vector<uint64_t> removeScheduledIn(const std::vector<uint64_t>& channelIds);
         std::vector<uint64_t> removeScheduledBy(uint64_t authorId);
 
+        // --- Posts that ask to be confirmed ---
+
+        /** @brief Who pressed Got it on a post, and when its readers were last reminded. */
+        struct PostAck {
+            uint64_t messageId = 0;
+            uint64_t channelId = 0;
+            uint64_t authorId = 0;
+            QSet<uint64_t> ackers;
+            qint64 remindedAtMs = 0;
+        };
+
+        /** @brief Starts keeping who presses Got it on a post. */
+        void createPostAck(uint64_t messageId, uint64_t channelId, uint64_t authorId);
+
+        /** @return A post's Got it record; nothing for a post that does not ask. */
+        std::optional<PostAck> postAck(uint64_t messageId);
+
+        /** @return Whether @p userId pressed it now, not before; their reminder of it goes. */
+        bool addPostAcker(uint64_t messageId, uint64_t userId);
+
+        /** @return Whether the reminder may go now: the last was @p everyMs ago or more; it is then noted as now. */
+        bool takeRemindTurn(uint64_t messageId, qint64 nowMs, qint64 everyMs);
+
+        /** @brief Notes a reminder of a post for each of @p userIds, replacing one they had of it. */
+        void addPostReminders(uint64_t messageId, uint64_t channelId, const QVector<uint64_t>& userIds, qint64 atMs);
+
+        /** @brief A reminder, as kept: which post, where, and when. */
+        struct PostReminder {
+            uint64_t messageId = 0;
+            uint64_t channelId = 0;
+            qint64 atMs = 0;
+        };
+
+        /** @return @p userId's reminders since @p afterMs, newest first, at most @p limit. */
+        std::vector<PostReminder> postReminders(uint64_t userId, qint64 afterMs, int limit);
+
+        /** @brief Forgets what posts in channels, or an account, had to do with Got it. */
+        void removePostAcksIn(const std::vector<uint64_t>& channelIds);
+        void forgetPostAcker(uint64_t userId);
+
         /** @brief A list template kept for the whole server: its content as model::lists::templateFrom() wrote it. */
         struct ListTemplateRecord {
             uint64_t id = 0;
