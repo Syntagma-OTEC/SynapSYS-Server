@@ -534,6 +534,15 @@ namespace synapsys::services {
         /** @return Whether a thread with @p id was there to rename. */
         bool renameThread(uint64_t id, const QString& name);
 
+        /** @brief Locks a thread, or lets it be written in again; @p byManager says whose lock it is. @return false if it is gone. */
+        bool setThreadLock(uint64_t id, bool on, bool byManager);
+
+        /** @brief Archives a thread, or brings it back; @p byManager says whose archive it is. @return false if it is gone. */
+        bool setThreadArchive(uint64_t id, bool on, bool byManager);
+
+        /** @brief Notes the forum post a thread became, and locks it as a manager's. @return false if it is gone. */
+        bool setThreadMoved(uint64_t id, uint64_t forumId, uint64_t postId);
+
         /**
          * @brief Deletes a thread, freeing the message it started from; its messages are the caller's to delete.
          * @return The thread as it was, if there was one.

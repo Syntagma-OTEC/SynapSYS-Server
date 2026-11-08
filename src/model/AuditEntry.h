@@ -138,6 +138,12 @@ namespace synapsys::model {
         inline const QString ChannelRolesPage = QStringLiteral("channel.roles_page");
         inline const QString ThreadRename    = QStringLiteral("thread.rename");
         inline const QString ThreadDelete    = QStringLiteral("thread.delete");
+        inline const QString ThreadLock      = QStringLiteral("thread.lock");
+        inline const QString ThreadUnlock    = QStringLiteral("thread.unlock");
+        inline const QString ThreadArchive   = QStringLiteral("thread.archive");
+        inline const QString ThreadUnarchive = QStringLiteral("thread.unarchive");
+        /// A thread copied into a forum post, which it now points to, locked.
+        inline const QString ThreadToForum   = QStringLiteral("thread.to_forum");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
         inline const QString OverwriteClear  = QStringLiteral("overwrite.clear");
         inline const QString OverwriteSync   = QStringLiteral("overwrite.sync");
@@ -224,6 +230,7 @@ namespace synapsys::model {
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
             ChannelRules, ChannelForum, ChannelList, ChannelListTemplateApply, ListTemplateSave, ListTemplateDelete, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ChannelRolesPage, ThreadRename, ThreadDelete,
+            ThreadLock, ThreadUnlock, ThreadArchive, ThreadUnarchive, ThreadToForum,
             ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,

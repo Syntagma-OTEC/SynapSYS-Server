@@ -17,6 +17,9 @@
 #include "src/services/RoleMenus.h"
 #include "handlers/HandlerSupport.h"
 #include "src/utils/NCCrypt.h"
+#include "../model/Forward.h"
+#include "../model/Post.h"
+#include <QRegularExpression>
 
 using synapsys::controller::MessageController;
 using synapsys::model::Message;
@@ -1532,6 +1535,115 @@ void MessageController::broadcastThread(const model::Thread& thread, const QStri
     }
 
     broadcastToChannel(news, MAGIC_THREAD_UPDATE, thread.channelId);
+}
+
+bool MessageController::setThreadLock(uint64_t id, bool on, bool byManager) {
+    if (!msgDb.setThreadLock(id, on, byManager)) return false;
+    if (const auto now = msgDb.thread(id)) broadcastThread(*now, QStringLiteral("changed"));
+    return true;
+}
+
+bool MessageController::setThreadArchive(uint64_t id, bool on, bool byManager) {
+    if (!msgDb.setThreadArchive(id, on, byManager)) return false;
+    if (const auto now = msgDb.thread(id)) broadcastThread(*now, QStringLiteral("changed"));
+    return true;
+}
+
+namespace {
+    /**
+     * @return A message's words without its files, its link preview or what it replied to; @p files set to how
+     *         many pictures, videos, sounds and files it carried.
+     */
+    QString wordsWithoutFiles(const QString& plain, int* files) {
+        namespace detail = synapsys::model::search::detail;
+        const synapsys::model::forward::Parts parts = synapsys::model::forward::parts(plain);
+        *files = int(parts.images.size() + parts.files.size());
+
+        // A sound, or a file after one, and the link preview after them: what the server's reading stops at.
+        static const QRegularExpression audio(QStringLiteral(
+            "<audio:([0-9a-f]{32}):([A-Za-z0-9_-]{43}):([0-9]{1,10}):([0-9]{1,13}):([0-9a-f]{32})?:([A-Za-z0-9%._~-]{0,1600})>"));
+        QString body = parts.body;
+        int pos = 0;
+        while (true) {
+            if (const auto m = detail::at(audio, body, pos); m.hasMatch()) { ++*files; pos = int(m.capturedEnd(0)); continue; }
+            if (const auto m = detail::at(detail::fileToken(), body, pos); m.hasMatch()) { ++*files; pos = int(m.capturedEnd(0)); continue; }
+            if (const auto m = detail::at(detail::videoToken(), body, pos); m.hasMatch()) { ++*files; pos = int(m.capturedEnd(0)); continue; }
+            if (const auto m = detail::at(detail::linkToken(), body, pos); m.hasMatch()) { pos = int(m.capturedEnd(0)); continue; }
+            break;
+        }
+        return body.mid(pos);
+    }
+}
+
+MessageController::ThreadMoveResult MessageController::moveThreadToForum(const model::Thread& thread, uint64_t forumId,
+                                                                         const QStringList& tags, uint64_t by, uint64_t* postId) {
+    // What it said, oldest first: the message it started from, then its own. Only what people wrote: no notices,
+    // no cards, nothing deleted.
+    std::vector<Message> said;
+    if (thread.starterMessageId != 0)
+        for (Message& m : returnMessagesByIds({ static_cast<int64_t>(thread.starterMessageId) }))
+            if (!m.deleted() && m.kind().isEmpty()) said.push_back(std::move(m));
+    bool more = false;
+    for (Message& m : returnMessagesAfter(QString::number(thread.id), QStringLiteral("0"), kMaxMovedMessages + 1, more))
+        if (!m.deleted() && m.kind().isEmpty()) said.push_back(std::move(m));
+    if (more || said.size() > static_cast<size_t>(kMaxMovedMessages)) return ThreadMoveResult::TooLong;
+    if (said.empty()) return ThreadMoveResult::NothingToMove;
+
+    // Each opened under the key of where it was, its files taken out.
+    const auto words = [this](const Message& m, int* files) -> QString {
+        try {
+            const std::string plain = NCCrypt(channelKey(m.channelId().toULongLong())).msgDecrypt(m.content().toStdString());
+            return wordsWithoutFiles(QString::fromStdString(plain), files);
+        } catch (const std::exception&) {
+            *files = 0;
+            return {};
+        }
+    };
+    const auto seal = [this](uint64_t channel, const QString& plain) {
+        return QString::fromStdString(NCCrypt(channelKey(channel)).msgEncrypt(plain.toStdString()));
+    };
+
+    // The post: the first message, by its author at its time, named as the thread, saying where it came from.
+    const Message& first = said.front();
+    int files = 0;
+    model::posts::PostText text;
+    text.title = thread.name;
+    text.body = words(first, &files);
+    Message post(QString(), seal(forumId, QString::fromUtf8(QJsonDocument(text.toJson()).toJson(QJsonDocument::Compact))),
+                 first.timestamp(), QString::number(forumId));
+    post.setUserId(first.userId());
+    post.setKind(model::forum::kForum, QString());
+    QJsonObject from{ {"channelId", QString::number(thread.channelId)}, {"threadId", QString::number(thread.id)},
+                      {"by", QString::number(by)} };
+    if (files > 0) from["files"] = files;
+    post.setMoved(from);
+
+    uint64_t made = 0;
+    if (createForumPost(post, {}, tags, thread.name, &made) != ForumPostResult::Done) return ThreadMoveResult::ThreadLimit;
+    const auto record = msgDb.forumPost(made);
+    const uint64_t replies = record ? record->state.threadId : 0;
+
+    // The rest its replies, in order; one that said nothing but its files says only how many it left.
+    for (size_t i = 1; replies != 0 && i < said.size(); ++i) {
+        int kept = 0;
+        const QString reply = words(said[i], &kept);
+        if (reply.trimmed().isEmpty() && kept == 0) continue;
+        Message copy(QString(), seal(replies, reply), said[i].timestamp(), QString::number(replies));
+        copy.setUserId(said[i].userId());
+        if (kept > 0) copy.setMoved(QJsonObject{ {"files", kept} });
+        msgDb.insertMessageWithId(copy, generateSnowflake(), true);
+    }
+
+    // The post's count and place in its forum, then the thread locked and pointing at it.
+    if (const auto t = msgDb.thread(replies)) {
+        if (const auto counted = msgDb.noteForumReplies(replies, t->messageCount, false, 0)) broadcastForumState(*counted);
+        broadcastThread(*t, QStringLiteral("changed"));
+    }
+    msgDb.setThreadMoved(thread.id, forumId, made);
+    if (const auto t = msgDb.thread(thread.id)) broadcastThread(*t, QStringLiteral("changed"));
+
+    if (postId) *postId = made;
+    return ThreadMoveResult::Done;
 }
 
 void MessageController::broadcastThreadDeleted(uint64_t id, uint64_t channelId) {

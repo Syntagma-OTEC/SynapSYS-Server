@@ -1216,7 +1216,8 @@ namespace synapsys::controller {
                 if (!s.buttons.empty()) step["buttons"] = static_cast<int>(s.buttons.size());
                 if (s.menu) step["menu"] = s.menu->multiple ? QStringLiteral("several") : QStringLiteral("one");
                 if (s.card) step["card"] = true;
-                if (s.kind == rx::StepKind::Lock) step["locked"] = s.on;
+                if (s.kind == rx::StepKind::Lock || s.kind == rx::StepKind::LockThread) step["locked"] = s.on;
+                if (s.kind == rx::StepKind::ArchiveThread) step["archived"] = s.on;
                 if (s.kind == rx::StepKind::Delete) step["what"] = s.what;
                 if (s.minutes != 0) step["minutes"] = s.minutes;
                 steps.append(step);
@@ -1341,6 +1342,19 @@ namespace synapsys::controller {
             // A channel made for someone, where the saver may make one and hands out only what they hold themselves; one
             // closed, as the saver may close any. Where it can be closed is decided again when it runs.
             // An item of the trigger's one list, moved by the reflex as one who manages its items would: to a column it has.
+            // A thread it happened in, locked or archived as one who manages threads there would: in each channel it listens
+            // in, or anywhere for one that listens everywhere. Checked again where it runs.
+            if (s.kind == rx::StepKind::LockThread || s.kind == rx::StepKind::ArchiveThread) {
+                if (d.channels.isEmpty() && !hasPermission(serverPerms, ManagePublicThreads)) {
+                    details["where"] = at;
+                    details["permission"] = permissionKey(ManagePublicThreads);
+                    return QStringLiteral("FORBIDDEN");
+                }
+                for (quint64 channel : d.channels)
+                    if (const QString why = mayIn(channel, ManagePublicThreads, at); !why.isEmpty()) return why;
+                continue;
+            }
+
             if (s.kind == rx::StepKind::MoveListItem) {
                 const QString where = at + QStringLiteral(".column");
                 const quint64 list = d.channels.isEmpty() ? 0 : d.channels.first();

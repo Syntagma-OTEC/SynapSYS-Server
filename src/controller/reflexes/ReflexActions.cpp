@@ -1225,6 +1225,37 @@ namespace synapsys::controller {
                 return Flow::Go;
             }
 
+            case rx::StepKind::LockThread:
+            case rx::StepKind::ArchiveThread: {
+                // The thread it happened in, of a channel that is not a forum, as one who manages threads there.
+                const bool archive = step.kind == rx::StepKind::ArchiveThread;
+                const uint64_t thread = r.event.channelId;
+                const uint64_t parent = thread != 0 ? ctx_.messageController.parentOf(thread) : 0;
+                if (parent == 0) return failRun(r, QStringLiteral("NOT_A_THREAD"));
+                if (ctx_.messageController.channelType(parent) == ChannelType::Forum)
+                    return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(parent)} });
+                if (const auto stop = mayIn(parent, ManagePublicThreads)) return *stop;
+                const auto now = ctx_.messageController.thread(thread);
+                if (!now) return failRun(r, QStringLiteral("NOT_A_THREAD"));
+                const char* what = archive ? (step.on ? "archive_thread" : "unarchive_thread") : (step.on ? "lock_thread" : "unlock_thread");
+                if (r.dry) {
+                    noteRun(r, what, QJsonObject{ {"channel", QString::number(parent)} }, now->name);
+                    return Flow::Go;
+                }
+
+                // A thread that became a forum post stays locked.
+                if (!archive && !step.on && now->movedToPost != 0) return Flow::Go;
+                const bool done = archive ? ctx_.messageController.setThreadArchive(thread, step.on, true)
+                                          : ctx_.messageController.setThreadLock(thread, step.on, true);
+                if (!done) return failRun(r, QStringLiteral("NOT_A_THREAD"));
+                recordAudit(ctx_, r.saver, archive ? (step.on ? audit::ThreadArchive : audit::ThreadUnarchive)
+                                                   : (step.on ? audit::ThreadLock : audit::ThreadUnlock),
+                            AuditTarget::Channel, parent,
+                            QJsonObject{ {"name", ctx_.messageController.itemName(parent, false)}, {"thread", now->name},
+                                         {"reflex", r.reflexJson} });
+                return Flow::Go;
+            }
+
             case rx::StepKind::MoveListItem: {
                 // The item that set it off, in its list, to a column that list still has: at its end.
                 const uint64_t list = r.event.channelId;

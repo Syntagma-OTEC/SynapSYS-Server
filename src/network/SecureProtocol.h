@@ -193,12 +193,18 @@
 #define MAGIC_THREAD_CREATE_RESPONSE     0x100E0001  // server -> client, {status, thread} or {error}
 #define MAGIC_THREAD_LIST                0x000E0002  // client -> server, {channelId, offset?} or {channelId, ids: [threadId, ...] (1..50)}
 #define MAGIC_THREAD_LIST_RESPONSE       0x100E0002  // server -> client, {status, channelId, offset, threads, more}, {status, channelId, byId: true, threads} or {error}
-#define MAGIC_THREAD_RENAME              0x000E0003  // client -> server, its starter or Manage Messages: {threadId, name}
+#define MAGIC_THREAD_RENAME              0x000E0003  // client -> server, its starter or Manage public threads: {threadId, name}
 #define MAGIC_THREAD_RENAME_RESPONSE     0x100E0003  // server -> client, {status, threadId} or {error}
-#define MAGIC_THREAD_DELETE              0x000E0004  // client -> server, Manage Messages: {threadId}
+#define MAGIC_THREAD_DELETE              0x000E0004  // client -> server, Manage public threads: {threadId}
 #define MAGIC_THREAD_DELETE_RESPONSE     0x100E0004  // server -> client, {status, threadId} or {error}
 #define MAGIC_THREAD_FOLLOW              0x000E0005  // client -> server, {threadId, on}
 #define MAGIC_THREAD_FOLLOW_RESPONSE     0x100E0005  // server -> client, {status, thread} or {error}
+#define MAGIC_THREAD_LOCK                0x000E0006  // client -> server, its starter or Manage public threads (a manager's lock: only them): {threadId, on}
+#define MAGIC_THREAD_LOCK_RESPONSE       0x100E0006  // server -> client, {status, threadId} or {threadId, error}
+#define MAGIC_THREAD_ARCHIVE             0x000E0007  // client -> server, as LOCK: {threadId, on}; archived, nobody writes in it
+#define MAGIC_THREAD_ARCHIVE_RESPONSE    0x100E0007  // server -> client, {status, threadId} or {threadId, error}
+#define MAGIC_THREAD_TO_FORUM            0x000E0008  // client -> server, Manage public threads, and Create forum posts in the forum: {threadId, forumId, tags}
+#define MAGIC_THREAD_TO_FORUM_RESPONSE   0x100E0008  // server -> client, {status, threadId, forumId, postId} or {threadId, error}: NOTHING_TO_MOVE, TOO_LONG, ALREADY_MOVED, TAG_UNKNOWN, TAGS_REQUIRED
 #define MAGIC_THREAD_UPDATE              0x200E0001  // server -> clients that see the channel, {op, thread} or {op: "deleted", threadId, channelId}
 
 // --- Polls and forms (0x0F) -----------------------------------------------------
@@ -798,7 +804,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 44;
+    constexpr quint8 kProtocolVersion = 45;
 
     /**
      * @brief Largest body a frame may declare.

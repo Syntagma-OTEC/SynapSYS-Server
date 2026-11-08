@@ -724,6 +724,31 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                39,
+                "manage public threads",
+                {
+                    // Moderating threads leaves Manage Messages (bit 20) for
+                    // Manage public threads (bit 47): whoever could do it keeps
+                    // it, on roles and in overwrites alike. OR-ing is safe to repeat.
+                    R"SQL(
+                        UPDATE roles
+                        SET permissions = permissions | 140737488355328
+                        WHERE permissions & 1048576
+                    )SQL",
+                    R"SQL(
+                        UPDATE permission_overwrites
+                        SET allow_bits = allow_bits | IF(allow_bits & 1048576, 140737488355328, 0),
+                            deny_bits = deny_bits | IF(deny_bits & 1048576, 140737488355328, 0)
+                    )SQL",
+                    R"SQL(
+                        UPDATE member_overwrites
+                        SET allow_bits = allow_bits | IF(allow_bits & 1048576, 140737488355328, 0),
+                            deny_bits = deny_bits | IF(deny_bits & 1048576, 140737488355328, 0)
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

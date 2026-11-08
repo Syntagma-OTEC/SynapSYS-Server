@@ -260,7 +260,7 @@ namespace synapsys::model::reflex {
     enum class StepKind { Post, GiveRole, TakeRole, Reply, If, Wait, ChangeValue, AddLine, Timeout,
                           AskForm, Mark, SlowMode, Lock, PauseInvites, Delete,
                           CreateThread, CreatePoll, CreateEvent, CreateListItem, CreateForumPost,
-                          CreateChannel, DeleteChannel, MoveListItem };
+                          CreateChannel, DeleteChannel, MoveListItem, LockThread, ArchiveThread };
 
     /** @brief Whose runs a cooldown spaces out. */
     enum class Cooldown { None, PerMember, Overall };
@@ -565,6 +565,8 @@ namespace synapsys::model::reflex {
             case StepKind::CreateChannel:   return QStringLiteral("create_channel");
             case StepKind::DeleteChannel:   return QStringLiteral("delete_channel");
             case StepKind::MoveListItem:    return QStringLiteral("move_list_item");
+            case StepKind::LockThread:      return QStringLiteral("lock_thread");
+            case StepKind::ArchiveThread:   return QStringLiteral("archive_thread");
         }
         return {};
     }
@@ -575,7 +577,7 @@ namespace synapsys::model::reflex {
                             StepKind::AskForm, StepKind::Mark, StepKind::SlowMode, StepKind::Lock, StepKind::PauseInvites,
                             StepKind::Delete, StepKind::CreateThread, StepKind::CreatePoll, StepKind::CreateEvent,
                             StepKind::CreateListItem, StepKind::CreateForumPost, StepKind::CreateChannel,
-                            StepKind::DeleteChannel, StepKind::MoveListItem })
+                            StepKind::DeleteChannel, StepKind::MoveListItem, StepKind::LockThread, StepKind::ArchiveThread })
             if (stepKey(k) == key) return k;
         return std::nullopt;
     }
@@ -1604,6 +1606,18 @@ namespace synapsys::model::reflex {
                     return !s.contains("minutes") || readMinutes(s, step, 0, kMaxCloseMinutes, r, at);
                 }
 
+                case StepKind::LockThread:
+                case StepKind::ArchiveThread: {
+                    // The thread it happened in: locked or archived, or opened again. Whether it is a thread is seen when it runs.
+                    const char* flag = step.kind == StepKind::LockThread ? "locked" : "archived";
+                    if (!onlyKeys(s, { "kind", flag })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!r.place(d) || r.inButton) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
+                    if (s.contains(QLatin1String(flag)) && !s[QLatin1String(flag)].isBool())
+                        return r.refuse("INVALID_STEP", at + QLatin1Char('.') + QLatin1String(flag));
+                    step.on = s[QLatin1String(flag)].toBool(true);
+                    return true;
+                }
+
                 case StepKind::MoveListItem:
                     // The item that set it off, within its one list: a column that list has, checked when it is saved and run.
                     if (!onlyKeys(s, { "kind", "column" })) return r.refuse("UNKNOWN_FIELD", at);
@@ -2471,6 +2485,12 @@ namespace synapsys::model::reflex {
                 break;
             case StepKind::MoveListItem:
                 o["column"] = s.column;
+                break;
+            case StepKind::LockThread:
+                o["locked"] = s.on;
+                break;
+            case StepKind::ArchiveThread:
+                o["archived"] = s.on;
                 break;
         }
         return o;

@@ -103,7 +103,7 @@ namespace {
     bsoncxx::document::value tombstoneUnset() {
         return make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""), kvp("reactions", ""), kvp("invocation", ""),
                              kvp("mentionRoles", ""), kvp("mentionEveryone", ""), kvp("edited", ""), kvp("editedAt", ""),
-                             kvp("kind", ""), kvp("target", ""), kvp("reflex", ""), kvp("forward", ""));
+                             kvp("kind", ""), kvp("target", ""), kvp("reflex", ""), kvp("forward", ""), kvp("moved", ""));
     }
 
     bool parseId(const QString& s, int64_t& out) {
@@ -326,6 +326,15 @@ namespace {
         return defaultVal;
     }
 
+    /** @return An int32 or int64 field; 0 when it is not there. */
+    int getInt(const bsoncxx::document::view& doc, const char* field) {
+        if (auto e = doc[field]) {
+            if (e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+            if (e.type() == bsoncxx::type::k_int64) return static_cast<int>(e.get_int64().value);
+        }
+        return 0;
+    }
+
     QString getIdStr(const bsoncxx::document::view& doc) {
         if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
             return QString::number(static_cast<qint64>(e.get_int64().value));
@@ -366,6 +375,16 @@ namespace {
             from.sentMs = sent.isValid() ? sent.toMSecsSinceEpoch() : 0;
             if (from.dm || (from.channelId != 0 && from.messageId != 0 && from.authorId != 0 && from.sentMs > 0))
                 msg.setForward(synapsys::model::forward::stamp(from));
+        }
+
+        // A copy a thread's turning into a forum post made: what it left behind, and where the post came from.
+        if (auto e = doc["moved"]; e && e.type() == bsoncxx::type::k_document) {
+            const auto m = e.get_document().view();
+            QJsonObject moved;
+            if (const int files = getInt(m, "files"); files > 0) moved["files"] = files;
+            for (const char* key : { "channelId", "threadId", "by" })
+                if (const uint64_t id = getU64(m, key); id != 0) moved[QLatin1String(key)] = QString::number(id);
+            if (!moved.isEmpty()) msg.setMoved(moved);
         }
 
         // A reflex's post keeps only which reflex: its name and picture are filled in as it is sent.
@@ -427,15 +446,6 @@ namespace {
         return out;
     }
 
-    /** @return An int32 or int64 field; 0 when it is not there. */
-    int getInt(const bsoncxx::document::view& doc, const char* field) {
-        if (auto e = doc[field]) {
-            if (e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
-            if (e.type() == bsoncxx::type::k_int64) return static_cast<int>(e.get_int64().value);
-        }
-        return 0;
-    }
-
     /** @brief Categories and channels in the order they are shown. */
     mongocxx::options::find shownOrder() {
         mongocxx::options::find opts{};
@@ -491,6 +501,16 @@ SYNAPSYS_MONGO_OPTIONS_END
         t.lastActivity = getDate(doc, "lastActivity");
         t.followers = getU64Array(doc, "followers");
         t.messageCount = std::max(0, getInt(doc, "messageCount"));
+        const QString locked = getStr(doc, "locked");
+        t.locked = !locked.isEmpty();
+        t.lockedByManager = locked == QLatin1String("manager");
+        const QString archived = getStr(doc, "archived");
+        t.archived = !archived.isEmpty();
+        t.archivedByManager = archived == QLatin1String("manager");
+        if (auto moved = doc["movedTo"]; moved && moved.type() == bsoncxx::type::k_document) {
+            t.movedToChannel = getU64(moved.get_document().view(), "channelId");
+            t.movedToPost = getU64(moved.get_document().view(), "postId");
+        }
         return t;
     }
 }
@@ -1026,6 +1046,14 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         }
         if (const uint64_t reflex = message.reflexId().toULongLong(); reflex != 0)
             doc.append(kvp("reflex", asB64(reflex)));
+        if (const QJsonObject& moved = message.moved(); !moved.isEmpty()) {
+            bsoncxx::builder::basic::document m{};
+            if (const int files = moved["files"].toInt(); files > 0) m.append(kvp("files", bsoncxx::types::b_int32{ files }));
+            for (const char* key : { "channelId", "threadId", "by" })
+                if (const uint64_t id = moved[QLatin1String(key)].toString().toULongLong(); id != 0)
+                    m.append(kvp(std::string_view(key), asB64(id)));
+            doc.append(kvp("moved", m.extract()));
+        }
         if (message.invokerId() != 0)
             doc.append(kvp("invocation", make_document(kvp("user", asB64(message.invokerId())),
                                                        kvp("kind", message.invocationKind().toStdString()),
@@ -2337,6 +2365,38 @@ bool MessageDatabase::renameThread(uint64_t id, const QString& name) {
     return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
         auto result = coll.update_one(idFilter(id).view(),
             make_document(kvp("$set", make_document(kvp("name", sealed(bindId("threads", id), "name", name))))).view());
+        return result && result->matched_count() > 0;
+    });
+}
+
+namespace {
+    /** @return An update that sets @p field to whose it is, or takes it away. */
+    bsoncxx::document::value markUpdate(const char* field, bool on, bool byManager) {
+        const std::string_view key(field);
+        if (!on) return make_document(kvp("$unset", make_document(kvp(key, ""))));
+        return make_document(kvp("$set", make_document(kvp(key, byManager ? "manager" : "starter"))));
+    }
+}
+
+bool MessageDatabase::setThreadLock(uint64_t id, bool on, bool byManager) {
+    return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
+        const auto result = coll.update_one(idFilter(id).view(), markUpdate("locked", on, byManager).view());
+        return result && result->matched_count() > 0;
+    });
+}
+
+bool MessageDatabase::setThreadArchive(uint64_t id, bool on, bool byManager) {
+    return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
+        const auto result = coll.update_one(idFilter(id).view(), markUpdate("archived", on, byManager).view());
+        return result && result->matched_count() > 0;
+    });
+}
+
+bool MessageDatabase::setThreadMoved(uint64_t id, uint64_t forumId, uint64_t postId) {
+    return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
+        const auto moved = make_document(kvp("channelId", asB64(forumId)), kvp("postId", asB64(postId)));
+        const auto update = make_document(kvp("$set", make_document(kvp("locked", "manager"), kvp("movedTo", moved.view()))));
+        const auto result = coll.update_one(idFilter(id).view(), update.view());
         return result && result->matched_count() > 0;
     });
 }

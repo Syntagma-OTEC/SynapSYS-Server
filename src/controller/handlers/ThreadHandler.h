@@ -50,6 +50,12 @@ namespace synapsys::controller {
         /** @brief Follows a thread, or stops. */
         void handleFollow(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief Locks or unlocks (@p archive false), archives or brings back (true) a thread: its starter's own, or a manager's. */
+        void handleMark(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool archive);
+
+        /** @brief Copies a thread into a new forum post, which it then points to, locked. */
+        void handleToForum(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
         ServerContext& ctx;
     };

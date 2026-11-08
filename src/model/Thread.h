@@ -54,9 +54,16 @@ namespace synapsys::model {
         QDateTime        lastActivity;       ///< Its newest message, or when it was started.
         int              messageCount = 0;
         QVector<quint64> followers;
+        bool             locked = false;             ///< Only Manage public threads may still write in it.
+        bool             lockedByManager = false;    ///< Locked by one who manages threads, not its starter: theirs to undo.
+        bool             archived = false;           ///< Nobody writes in it; out of the channel list, under Archived in the threads list.
+        bool             archivedByManager = false;
+        quint64          movedToChannel = 0;         ///< Turned into a forum post: the forum, and the post.
+        quint64          movedToPost = 0;
 
         /** @return Whether the channel list shows it to @p userId at @p now. */
         bool shownTo(quint64 userId, const QDateTime& now) const {
+            if (archived) return false;
             return followers.contains(userId)
                 || (lastActivity.isValid() && lastActivity.secsTo(now) <= kThreadActiveSeconds);
         }
@@ -77,6 +84,10 @@ namespace synapsys::model {
             };
 
             if (starterMessageId != 0) o["starterMessageId"] = QString::number(starterMessageId);
+            if (locked) o["locked"] = lockedByManager ? QStringLiteral("manager") : QStringLiteral("starter");
+            if (archived) o["archived"] = archivedByManager ? QStringLiteral("manager") : QStringLiteral("starter");
+            if (movedToPost != 0)
+                o["movedTo"] = QJsonObject{ {"channelId", QString::number(movedToChannel)}, {"postId", QString::number(movedToPost)} };
             return o;
         }
 
@@ -90,6 +101,13 @@ namespace synapsys::model {
             t.createdAt = QDateTime::fromString(o["createdAt"].toString(), Qt::ISODateWithMs);
             t.lastActivity = QDateTime::fromString(o["lastActivity"].toString(), Qt::ISODateWithMs);
             t.messageCount = std::max(0, o["messageCount"].toInt());
+            t.locked = o.contains("locked");
+            t.lockedByManager = o["locked"].toString() == QLatin1String("manager");
+            t.archived = o.contains("archived");
+            t.archivedByManager = o["archived"].toString() == QLatin1String("manager");
+            const QJsonObject moved = o["movedTo"].toObject();
+            t.movedToChannel = moved["channelId"].toString().toULongLong();
+            t.movedToPost = t.movedToChannel != 0 ? moved["postId"].toString().toULongLong() : 0;
 
             for (const QJsonValue& v : o["followers"].toArray())
                 if (const quint64 f = v.toString().toULongLong(); f != 0 && !t.followers.contains(f)) t.followers.append(f);

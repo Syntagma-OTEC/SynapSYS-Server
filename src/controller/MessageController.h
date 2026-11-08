@@ -493,6 +493,26 @@ namespace synapsys::controller {
         /** @return Whether the thread was there to rename. */
         bool renameThread(uint64_t id, const QString& name) { return msgDb.renameThread(id, name); }
 
+        /** @brief See MessageDatabase::setThreadLock(), ::setThreadArchive(). Told to the channel. */
+        bool setThreadLock(uint64_t id, bool on, bool byManager);
+        bool setThreadArchive(uint64_t id, bool on, bool byManager);
+
+        /** @brief The most messages a thread may have to be turned into a forum post. */
+        static constexpr int kMaxMovedMessages = 500;
+
+        /** @brief What turning a thread into a forum post came to. */
+        enum class ThreadMoveResult { Done, NothingToMove, TooLong, ThreadLimit };
+
+        /**
+         * @brief Copies a thread into a new post of forum @p forumId: its first message the post, named as the
+         *        thread is, the rest its replies, each by its author at its time, opened and sealed again under
+         *        the forum's key. Files stay in the thread; each copy says how many it left. The thread is locked
+         *        and points at the post.
+         * @param postId Set to the post's id.
+         */
+        ThreadMoveResult moveThreadToForum(const model::Thread& thread, uint64_t forumId, const QStringList& tags, uint64_t by,
+                                           uint64_t* postId);
+
         /** @brief Deletes a thread with its messages and their files. @return The thread as it was. */
         std::optional<model::Thread> deleteThread(uint64_t id);
 

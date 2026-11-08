@@ -700,6 +700,15 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
             return;
         }
 
+    // Any other thread archived: nobody writes in it. Locked: only whoever manages threads here.
+    if (!topLevel && type != model::ChannelType::Forum)
+        if (const auto thread = ctx.messageController.thread(channelNumber); thread && (thread->archived || thread->locked)) {
+            if (thread->archived || !hasPermission(perms, ManagePublicThreads)) {
+                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", thread->archived ? "THREAD_ARCHIVED" : "THREAD_LOCKED"}});
+                return;
+            }
+        }
+
     // An item says what it is, which is all the gallery's filters go by.
     std::optional<model::media::Kind> mediaKind;
     if (mediaItem) {

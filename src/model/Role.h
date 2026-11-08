@@ -115,6 +115,9 @@ namespace synapsys::model {
         DeafenMembers       = 1ull << 44,  ///< Stop someone hearing anything in calls.
         ShareScreen         = 1ull << 45,  ///< Show a screen or a window in a streaming channel.
         Camera              = 1ull << 46,  ///< Show one's camera in a streaming channel.
+
+        // Threads (Phase 15i): moderating them, apart from their messages.
+        ManagePublicThreads = 1ull << 47,  ///< Lock, archive, rename, delete and turn into a forum post other people's threads.
     };
 
     /** @brief The content pairs: everything a channel holds besides messages. */
@@ -133,12 +136,12 @@ namespace synapsys::model {
         | KickMembers | BanMembers | DeleteAccounts | ViewAccountIds | ViewAuditLog | ManageExpressions | TimeoutMembers
         | ManageReflexes
         | ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages
-        | kContentPermissions | kCallPermissions;
+        | kContentPermissions | kCallPermissions | ManagePublicThreads;
 
     /** @brief The permissions an overwrite may allow or deny. */
     inline constexpr quint64 kChannelPermissions =
         ViewChannel | SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages | kContentPermissions
-        | kCallPermissions;
+        | kCallPermissions | ManagePublicThreads;
 
     /**
      * @brief What the @everyone role starts out with: reading and writing messages, and talking in calls.
@@ -726,7 +729,7 @@ namespace synapsys::model {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
                  KickMembers, BanMembers, TimeoutMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
                  ManageReflexes,
-                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, PinMessages,
+                 ViewChannel, SendMessages, AttachFiles, MentionEveryone, ManageMessages, ManagePublicThreads, PinMessages,
                  CreateAnnouncements, ManageAnnouncements, CreateForumPosts, ManageForumPosts, CreateListItems,
                  ManageListItems, CreatePages, ManagePages, CreateMedia, ManageMedia, CreateEvents, ManageEvents,
                  Connect, Speak, UseVoiceActivity, Whisper, Broadcast, PrioritySpeaker, CreateRooms, MoveMembers,
@@ -783,6 +786,7 @@ namespace synapsys::model {
             case DeafenMembers:       return "deafen_members";
             case ShareScreen:         return "share_screen";
             case Camera:              return "camera";
+            case ManagePublicThreads: return "manage_public_threads";
         }
         return "unknown";
     }

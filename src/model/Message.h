@@ -214,6 +214,13 @@ namespace synapsys::model {
         /** @brief Stamps it as a forward; see forward(). */
         void setForward(const QJsonObject& stamp) { forward_ = stamp; }
 
+        /**
+         * @brief What a copy made when a thread became a forum post says about it: {files} it left in the
+         *        thread, and on the post {channelId, threadId, by} it came from. Empty for anything else.
+         */
+        const QJsonObject& moved() const { return moved_; }
+        void setMoved(const QJsonObject& moved) { moved_ = moved; }
+
         /** @return A card's state as the server sent it for whoever asked; empty for anything else. */
         const QJsonObject& card() const { return card_; }
 
@@ -341,6 +348,7 @@ namespace synapsys::model {
             if (!card_.isEmpty()) obj["card"] = card_;
             if (!answer_.isEmpty()) obj["answer"] = answer_;
             if (!forward_.isEmpty()) obj["forward"] = forward_;
+            if (!moved_.isEmpty()) obj["moved"] = moved_;
             if (!reflexId_.isEmpty())
                 obj["reflex"] = QJsonObject{ {"id", reflexId_}, {"name", personaName_}, {"picture", personaPicture_} };
             if (invokerId_ != 0)
@@ -428,6 +436,15 @@ namespace synapsys::model {
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);
             if (const auto from = forward::fromStamp(obj["forward"])) msg.forward_ = forward::stamp(*from);
+            if (obj["moved"].isObject()) {
+                // Only what a copy carries: how many files it left behind, and where the post came from.
+                const QJsonObject m = obj["moved"].toObject();
+                QJsonObject kept;
+                if (const int files = m["files"].toInt(); files > 0) kept["files"] = std::min(files, 1000);
+                for (const char* key : { "channelId", "threadId", "by" })
+                    if (const quint64 id = m[key].toString().toULongLong(); id != 0) kept[QLatin1String(key)] = QString::number(id);
+                msg.moved_ = kept;
+            }
 
             // Only on the author no account has: a person's message never passes for a reflex's.
             if (msg.userId_ == kReflexAuthorId && obj["reflex"].isObject()) {
@@ -530,6 +547,7 @@ namespace synapsys::model {
 
         /** @brief See forward(). */
         QJsonObject forward_;
+        QJsonObject moved_;
 
         /** @brief See threadId(). */
         QString threadId_;
