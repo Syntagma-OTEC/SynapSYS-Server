@@ -50,7 +50,23 @@ namespace synapsys::controller {
         /** @brief Follows a thread, or stops. */
         void handleFollow(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief Locks or unlocks (@p archive false), archives or brings back (true) a thread: its starter's own, or a manager's. */
+        void handleMark(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool archive);
+
+        /** @brief Copies a thread into a new forum post, which it then points to, locked. */
+        void handleToForum(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Who is in a private thread: set by its starter or a manager, or left by one put in it. */
+        void handleAudience(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
+        /**
+         * @return Why a private thread's roles and people may not be these, or nothing: roles that are there and
+         *         not @everyone, accounts that are there and not its starter. Those in @p had are not looked up again.
+         */
+        QString checkAudience(const QVector<quint64>& roles, const QVector<quint64>& members, uint64_t starter,
+                              const QVector<quint64>& had);
+
         ServerContext& ctx;
     };
 }

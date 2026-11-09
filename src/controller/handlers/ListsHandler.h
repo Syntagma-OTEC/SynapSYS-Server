@@ -59,6 +59,18 @@ namespace synapsys::controller {
         /** @brief A list's columns and labels. */
         void handleSettingsSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief MAGIC_LIST_TEMPLATES: the server's list templates, for whoever manages a list. */
+        void handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_LIST_TEMPLATE_SAVE: keeps a template for the whole server. */
+        void handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_LIST_TEMPLATE_DELETE: removes one, by its maker or whoever manages channels server-wide. */
+        void handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_LIST_TEMPLATE_APPLY: a template's columns, labels and sample items, sealed, into a list. */
+        void handleTemplateApply(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
         ServerContext& ctx;
     };

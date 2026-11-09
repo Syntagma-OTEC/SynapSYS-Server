@@ -237,19 +237,28 @@ private slots:
         }
     }
 
-    void theDefaultAvatarIsMadeLikeAnUpload() {
-        QTemporaryDir dir;
-        const QString big = dir.filePath("big.png");
-        QVERIFY(pattern(3000, 1500).save(big, "PNG"));
+    void theOwnerPictureIsACrownOnRed() {
+        const QImage owner = decode(ownerAvatarBase64());
+        QCOMPARE(owner.size(), QSize(kAvatarStoredEdge, kAvatarStoredEdge));
 
-        const QImage back = decode(defaultAvatarBase64(big));
-        QCOMPARE(back.size(), QSize(256, 128));
+        // Red at the corners, opaque; white on the crown's middle point and on its band.
+        const QColor corner = owner.pixelColor(2, 2);
+        QVERIFY(corner.red() > 120 && corner.green() < 60 && corner.blue() < 60);
+        QCOMPARE(corner.alpha(), 255);
+        QCOMPARE(owner.pixelColor(128, 100), QColor(Qt::white));
+        QCOMPARE(owner.pixelColor(128, 190), QColor(Qt::white));
+    }
 
-        QVERIFY(defaultAvatarBase64(dir.filePath("missing.png")).isEmpty());
+    void onlyTheFormerDefaultIsTakenForIt() {
+        QVERIFY(!isFormerDefaultAvatar(ownerAvatarBase64()));
+        QVERIFY(!isFormerDefaultAvatar(QString()));
 
-        const QString jpeg = dir.filePath("photo.jpg");
-        QVERIFY(pattern(20, 20).save(jpeg, "JPEG"));
-        QVERIFY(defaultAvatarBase64(jpeg).isEmpty());
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        QVERIFY(pattern(256, 256).save(&buffer, "PNG"));
+        QVERIFY(!isFormerDefaultAvatar(QString::fromLatin1(bytes.toBase64())));
+        QCOMPARE(pictureFingerprint(QString::fromLatin1(bytes.toBase64())).size(), 256);
     }
 };
 

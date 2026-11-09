@@ -25,6 +25,7 @@ namespace {
         r.permissions = 0;
         r.hoist = false;
         r.mentionable = false;
+        r.selfAssignable = false;
         return r;
     }
 
@@ -62,6 +63,7 @@ RoleService::RoleService(UserDatabase& db) : db_(db) {
 void RoleService::load() {
     roles_.clear();
     userRoles_.clear();
+    holders_.clear();
     overwrites_.clear();
     ownSets_.clear();
     timeouts_.clear();
@@ -71,7 +73,7 @@ void RoleService::load() {
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
 
-    if (!q.exec(QStringLiteral("SELECT role_id, name, color, position, permissions, hoist, mentionable, is_divider FROM roles")))
+    if (!q.exec(QStringLiteral("SELECT role_id, name, color, position, permissions, hoist, mentionable, is_divider, self_assignable FROM roles")))
         throw std::runtime_error("RoleService: cannot read roles: " + q.lastError().text().toStdString());
 
     while (q.next()) {
@@ -83,6 +85,7 @@ void RoleService::load() {
         r.permissions = q.value(4).toULongLong() & kAllPermissions;
         r.hoist       = q.value(5).toBool();
         r.mentionable = q.value(6).toBool();
+        r.selfAssignable = q.value(8).toBool() && !r.isBuiltin();
         if (q.value(7).toBool() && !r.isBuiltin()) r = asDivider(r);
         if (r.isEveryone()) r.position = kEveryonePosition;
         if (r.isOwner()) { r.position = kOwnerPosition; r.permissions = kAllPermissions; }
@@ -102,6 +105,7 @@ void RoleService::load() {
         if (!roles_.contains(role) || roles_.value(role).divider) continue;
         if (role == kOwnerRoleId) { owner_ = user; continue; }
         userRoles_[user].append(role);
+        holderAddedLocked(role);
     }
 
     if (!q.exec(QStringLiteral("SELECT target_id, target_kind, role_id, allow_bits, deny_bits FROM permission_overwrites")))
@@ -276,6 +280,59 @@ RoleDef RoleService::topRole(uint64_t userId) const {
     return model::topRole(sortedLocked(), userRoles_.value(userId), ownsLocked(userId));
 }
 
+bool RoleService::overwritesEverydayLocked(quint64 roleId) const {
+    for (const QVector<Overwrite>& set : overwrites_)
+        for (const Overwrite& w : set)
+            if (!w.member && w.id == roleId && !everydayOnly(w.allow)) return false;
+    return true;
+}
+
+bool RoleService::pickable(quint64 roleId) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto it = roles_.constFind(roleId);
+    if (it == roles_.constEnd() || it->isBuiltin() || it->divider || !it->selfAssignable) return false;
+    if (!everydayOnly(it->permissions)) return false;
+
+    // Read before the walk: a change that lands meanwhile moves it on, and the next ask builds again.
+    const uint64_t at = rolesGeneration_.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> guard(everydayMutex_);
+    if (everydayAt_ != at) {
+        beyondEveryday_.clear();
+        for (const QVector<Overwrite>& set : overwrites_)
+            for (const Overwrite& w : set)
+                if (!w.member && !everydayOnly(w.allow)) beyondEveryday_.insert(w.id);
+        everydayAt_ = at;
+    }
+    return !beyondEveryday_.contains(roleId);
+}
+
+QHash<quint64, int> RoleService::holderCounts(const QVector<quint64>& roleIds) const {
+    QHash<quint64, int> counts;
+
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    for (quint64 id : roleIds) counts.insert(id, holders_.value(id, 0));
+    return counts;
+}
+
+bool RoleService::exemptFromAnActiveLock(quint64 roleId, qint64 nowMs) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    for (const ChannelModeration& m : moderation_)
+        if (m.lockActive(nowMs) && m.exempt.contains(roleId)) return true;
+    return false;
+}
+
+void RoleService::holderAddedLocked(quint64 role) {
+    ++holders_[role];
+}
+
+void RoleService::holdersDroppedLocked(const QVector<quint64>& held) {
+    for (quint64 role : held) {
+        const auto it = holders_.find(role);
+        if (it == holders_.end()) continue;
+        if (--*it <= 0) holders_.erase(it);
+    }
+}
+
 bool RoleService::canTarget(uint64_t actorId, uint64_t targetId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     const auto& sorted = sortedLocked();
@@ -407,6 +464,7 @@ QString RoleService::createRole(const RoleDef& def, quint64* newId) {
     r.id = generateSnowflake();
     r.position = 0;   // renumbered to 1 below, pushing the rest up
     r.permissions &= kAllPermissions;
+    r.selfAssignable = false;   // a choice made on the role once it is there, by someone who sees what it allows
 
     {
         auto guard = db_.acquire();
@@ -490,6 +548,7 @@ QString RoleService::createRoles(const QVector<RoleDef>& defs, QVector<quint64>*
             r.id = generateSnowflake();
             r.position = top + 1 + made.size();
             r.permissions &= kAllPermissions;
+            r.selfAssignable = false;   // an imported role is never one members may pick until the owner says so
 
             q.bindValue(":id", u64(r.id));
             q.bindValue(":name", r.name);
@@ -563,19 +622,26 @@ QString RoleService::updateRole(const RoleDef& def, const RoleDef* expected) {
         r.permissions = def.permissions;
         r.hoist = def.hoist;
         r.mentionable = def.mentionable;
+
+        // Members may pick it only while it allows everyday things alone. Asked for, that is checked here;
+        // kept, it goes by itself when the role gains more.
+        const bool fits = everydayOnly(r.permissions) && overwritesEverydayLocked(r.id);
+        if (def.selfAssignable && !it->selfAssignable && !fits) return QStringLiteral("NOT_EVERYDAY");
+        r.selfAssignable = def.selfAssignable && fits;
     }
 
     {
         auto guard = db_.acquire();
         QSqlQuery q(guard.db());
         q.prepare(QStringLiteral(
-            "UPDATE roles SET name = :name, color = :color, permissions = :perms, hoist = :hoist, mentionable = :mentionable "
-            "WHERE role_id = :id"));
+            "UPDATE roles SET name = :name, color = :color, permissions = :perms, hoist = :hoist, mentionable = :mentionable, "
+            "self_assignable = :pick WHERE role_id = :id"));
         q.bindValue(":name", r.name);
         q.bindValue(":color", r.color);
         q.bindValue(":perms", u64(r.permissions));
         q.bindValue(":hoist", r.hoist ? 1 : 0);
         q.bindValue(":mentionable", r.mentionable ? 1 : 0);
+        q.bindValue(":pick", r.selfAssignable ? 1 : 0);
         q.bindValue(":id", u64(r.id));
         if (!q.exec()) {
             qWarning() << "updateRole failed:" << q.lastError().text();
@@ -615,6 +681,7 @@ QString RoleService::deleteRole(quint64 id) {
     lock.apply([&] {
         roles_ = std::move(next);
         for (auto& held : userRoles_) held.removeAll(id);
+        holders_.remove(id);
         for (auto& m : moderation_) m.exempt.removeAll(id);
         for (auto& list : overwrites_)
             list.erase(std::remove_if(list.begin(), list.end(), [id](const Overwrite& w) { return !w.member && w.id == id; }), list.end());
@@ -679,6 +746,7 @@ QString RoleService::toDivider(quint64 id, const QString& name, QVector<uint64_t
 
     lock.apply([&] {
         roles_.insert(id, r);
+        holders_.remove(id);
         for (auto& m : moderation_) m.exempt.removeAll(id);
 
         for (auto held = userRoles_.begin(); held != userRoles_.end();) {
@@ -745,7 +813,10 @@ QString RoleService::assign(uint64_t userId, quint64 roleId, std::optional<uint6
         }
     }
 
-    lock.apply([&] { userRoles_[userId].append(roleId); });
+    lock.apply([&] {
+        userRoles_[userId].append(roleId);
+        holderAddedLocked(roleId);
+    });
     return {};
 }
 
@@ -776,9 +847,71 @@ QString RoleService::unassign(uint64_t userId, quint64 roleId, std::optional<uin
     lock.apply([&] {
         auto held = userRoles_.find(userId);
         if (held != userRoles_.end()) {
-            held->removeAll(roleId);
+            if (held->removeAll(roleId) > 0) holdersDroppedLocked({ roleId });
             if (held->isEmpty()) userRoles_.erase(held);
         }
+    });
+    return {};
+}
+
+QString RoleService::swapRoles(uint64_t userId, const QVector<quint64>& drop, std::optional<quint64> add, std::optional<uint64_t> checkedAt) {
+    WriteLock lock(*this);
+    lock.onlyHolder(userId);
+
+    if (checkedAt && generation_.load(std::memory_order_acquire) != *checkedAt) return QStringLiteral("ROLE_CHANGED");
+
+    // Every role, before anything is written.
+    QVector<quint64> named = drop;
+    if (add) named.append(*add);
+    for (quint64 roleId : std::as_const(named)) {
+        const auto it = roles_.constFind(roleId);
+        if (it == roles_.constEnd()) return QStringLiteral("ROLE_NOT_FOUND");
+        if (it->isBuiltin()) return QStringLiteral("BUILTIN");
+        if (it->divider) return QStringLiteral("DIVIDER");
+    }
+
+    const QVector<quint64> held = userRoles_.value(userId);
+    QVector<quint64> taking;
+    for (quint64 roleId : drop)
+        if (held.contains(roleId) && !taking.contains(roleId)) taking.append(roleId);
+    const bool giving = add && !held.contains(*add);
+    if (taking.isEmpty() && !giving) return {};
+
+    {
+        auto guard = db_.acquire();
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+
+        QSqlQuery q(db);
+        bool ok = true;
+        for (quint64 roleId : std::as_const(taking)) {
+            q.prepare(QStringLiteral("DELETE FROM user_roles WHERE user_id = :u AND role_id = :r"));
+            q.bindValue(":u", u64(userId));
+            q.bindValue(":r", u64(roleId));
+            ok = ok && q.exec();
+        }
+        if (ok && giving) {
+            q.prepare(QStringLiteral("INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (:u, :r)"));
+            q.bindValue(":u", u64(userId));
+            q.bindValue(":r", u64(*add));
+            ok = q.exec();
+        }
+        if (!ok || !db.commit()) {
+            qWarning() << "swap roles failed:" << q.lastError().text();
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
+    }
+
+    lock.apply([&] {
+        QVector<quint64>& mine = userRoles_[userId];
+        for (quint64 roleId : std::as_const(taking)) mine.removeAll(roleId);
+        holdersDroppedLocked(taking);
+        if (giving) {
+            mine.append(*add);
+            holderAddedLocked(*add);
+        }
+        if (mine.isEmpty()) userRoles_.remove(userId);
     });
     return {};
 }
@@ -862,7 +995,8 @@ bool RoleService::writeCopyLocked(QSqlDatabase& db, uint64_t channelId, uint64_t
 }
 
 QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool category, const Overwrite& overwrite,
-                                  bool memberExists) {
+                                  bool memberExists, bool* pickDropped) {
+    if (pickDropped) *pickDropped = false;
     Overwrite w = overwrite;
     w.allow &= kChannelPermissions;
     w.deny  &= kChannelPermissions;
@@ -891,12 +1025,21 @@ QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool c
         if (members >= kMaxMemberOverwrites) return QStringLiteral("TOO_MANY_OVERWRITES");
     }
 
+    // A role members may pick, allowed more here than everyday things: they may pick it no more.
+    const bool dropPick = !w.member && roles_.value(w.id).selfAssignable && !everydayOnly(w.allow);
+
     {
         auto guard = db_.acquire();
         QSqlDatabase& db = guard.db();
         if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
 
-        const bool written = (!copying || writeCopyLocked(db, targetId, categoryId)) && writeEntry(db, targetId, category, w);
+        bool written = (!copying || writeCopyLocked(db, targetId, categoryId)) && writeEntry(db, targetId, category, w);
+        if (written && dropPick) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral("UPDATE roles SET self_assignable = 0 WHERE role_id = :id"));
+            q.bindValue(":id", u64(w.id));
+            written = q.exec();
+        }
         if (!written || !db.commit()) {
             db.rollback();
             return QStringLiteral("SERVER_ERROR");
@@ -908,7 +1051,12 @@ QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool c
         if (copying) ownSets_.insert(targetId);
         overwrites_.insert(targetKey(targetId, category), after);
         if (w.member || copying) recountMembersLocked();
+        if (dropPick) {
+            roles_[w.id].selfAssignable = false;
+            resortLocked();
+        }
     });
+    if (pickDropped) *pickDropped = dropPick;
     return {};
 }
 
@@ -1125,6 +1273,7 @@ void RoleService::forgetUser(uint64_t userId) {
     if (!ownsLocked(userId)) lock.onlyHolder(userId);
 
     lock.apply([&] {
+        holdersDroppedLocked(userRoles_.value(userId));
         userRoles_.remove(userId);
         timeouts_.remove(userId);
         if (ownsLocked(userId)) owner_ = 0;

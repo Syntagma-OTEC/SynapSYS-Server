@@ -84,6 +84,9 @@ namespace synapsys::controller {
         /** @brief MAGIC_REFLEX_PICK: a pick from a dropdown of roles under a reflex's post, by anyone it allows. */
         void handlePick(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief MAGIC_REFLEX_CHANNEL_TAKEOVER: a channel a reflex made, handed to the administrators for good. */
+        void handleTakeOver(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief MAGIC_REFLEX_FORM_ANSWER and MAGIC_REFLEX_FORM_CANCEL: from whom a reflex asked. */
         void handleForm(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool answered);
 

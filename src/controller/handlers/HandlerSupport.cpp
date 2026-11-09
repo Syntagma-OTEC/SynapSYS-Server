@@ -1,4 +1,6 @@
 #include "HandlerSupport.h"
+
+#include <unordered_set>
 #include "../CallService.h"
 #include "../PresenceController.h"
 #include "../reflexes/ReflexEngine.h"
@@ -68,6 +70,9 @@ namespace synapsys::controller {
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
 
+        // A private thread holds nothing for whoever is not let in: it is not there for them.
+        if (!ctx.messageController.letsIn(userId, id)) return 0;
+
         // Nobody sends, pins or moves messages where a channel holds none. A
         // thread has no permissions of its own: its channel's hold there.
         // And nobody writes before agreeing to the rules.
@@ -79,6 +84,12 @@ namespace synapsys::controller {
 
     bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {
         return model::hasPermission(channelPermissions(ctx, userId, channelId), wanted);
+    }
+
+    QJsonObject withThread(QJsonObject details, const model::Thread& thread) {
+        if (thread.isPrivate) details["private"] = true;
+        else details["thread"] = thread.name;
+        return details;
     }
 
     void decorateWithRoles(ServerContext& ctx, model::User& user) {
@@ -322,6 +333,34 @@ namespace synapsys::controller {
                 if (const auto it = states.constFind(msg.id().toULongLong()); it != states.constEnd()) msg.setCard(*it);
         }
 
+        // Replies in a question and answer forum's posts: their votes, and whether the viewer gave one.
+        // Whether a thread is one is asked once for each.
+        QHash<uint64_t, bool> answering;
+        std::vector<uint64_t> answerIds;
+        for (const auto& msg : messages) {
+            if (msg.deleted() || !msg.kind().isEmpty()) continue;
+            const uint64_t thread = msg.channelId().toULongLong();
+            auto known = answering.constFind(thread);
+            if (known == answering.constEnd()) {
+                bool qa = false;
+                if (ctx.messageController.parentOf(thread) != 0 && ctx.messageController.channelType(thread) == model::ChannelType::Forum)
+                    if (const auto post = ctx.messageController.forumPostByThread(thread))
+                        qa = ctx.messageController.forumQa(post->channelId);
+                known = answering.insert(thread, qa);
+            }
+            if (*known) answerIds.push_back(msg.id().toULongLong());
+        }
+        if (!answerIds.empty()) {
+            const auto votes = ctx.messageController.forumVotes(answerIds, viewer);
+            const std::unordered_set<uint64_t> answers(answerIds.begin(), answerIds.end());
+            for (auto& msg : messages) {
+                const uint64_t id = msg.id().toULongLong();
+                if (!answers.count(id)) continue;
+                const auto v = votes.value(id);
+                msg.setAnswer(QJsonObject{ {"votes", v.votes}, {"voted", v.mine} });
+            }
+        }
+
         QHash<uint64_t, model::User> authors = ctx.userDatabase.getUsersByIds(authorIds);
         QHash<uint64_t, QString> topRoles;
 
@@ -469,6 +508,24 @@ namespace synapsys::controller {
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0) return {};
         return ctx.roles.lockedOut(userId, ctx.messageController.permissionsFrom(id)) ? QStringLiteral("CHANNEL_LOCKED") : QString();
+    }
+
+    const char* threadWriteRefusal(ServerContext& ctx, uint64_t channel, quint64 perms) {
+        if (channel == 0 || ctx.messageController.parentOf(channel) == 0) return nullptr;
+
+        if (ctx.messageController.channelType(channel) == model::ChannelType::Forum) {
+            if (model::hasPermission(perms, model::ManageForumPosts)) return nullptr;
+            const auto post = ctx.messageController.forumPostByThread(channel);
+            return post && post->state.locked ? "POST_LOCKED" : nullptr;
+        }
+
+        const auto thread = ctx.messageController.thread(channel);
+        if (!thread || (!thread->archived && !thread->locked)) return nullptr;
+        if (thread->archived) return "THREAD_ARCHIVED";
+
+        // Locked: only whoever manages threads of its kind, as a private one's own permission says.
+        const model::Permission manage = thread->isPrivate ? model::ManagePrivateThreads : model::ManagePublicThreads;
+        return model::hasPermission(perms, manage) ? nullptr : "THREAD_LOCKED";
     }
 
     int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms) {

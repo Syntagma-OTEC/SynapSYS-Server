@@ -192,6 +192,7 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
     r.recipient = getU64(v, "recipient");
     r.messageId = getU64(v, "messageId");
     r.reflexId  = getU64(v, "reflex");
+    r.albumId   = getU64(v, "album");
 
     if (auto e = v["scope"]; e && e.type() == bsoncxx::type::k_string)
         r.dm = std::string(e.get_string().value) == "dm";
@@ -255,6 +256,20 @@ bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t own
         return true;
     } catch (const std::exception& e) {
         qWarning() << "Binding attachments to message" << messageId << "failed:" << e.what();
+        return false;
+    }
+}
+
+bool AttachmentDatabase::rebindMessage(uint64_t from, uint64_t to) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    try {
+        db[kFiles].update_many(make_document(kvp("messageId", asB64(from))).view(),
+                               make_document(kvp("$set", make_document(kvp("messageId", asB64(to))))).view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Moving the files of" << from << "to message" << to << "failed:" << e.what();
         return false;
     }
 }
@@ -462,6 +477,83 @@ QVector<uint64_t> AttachmentDatabase::channelsShowing(const QString& id) {
         qWarning() << "Reading where attachment" << id << "is shown failed:" << e.what();
     }
     return out;
+}
+
+bool AttachmentDatabase::bindToAlbum(const QString& id, uint64_t owner, uint64_t albumId) {
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    try {
+        // Only an upload nothing has claimed: the filter is the check, as in bindToMessage().
+        auto result = db[kFiles].update_one(
+            make_document(kvp("_id", id.toStdString()), kvp("owner", asB64(owner)), kvp("scope", "channel"),
+                          kvp("messageId", make_document(kvp("$exists", false))), kvp("reflex", make_document(kvp("$exists", false))),
+                          kvp("album", make_document(kvp("$exists", false)))).view(),
+            make_document(kvp("$set", make_document(kvp("album", asB64(albumId)))),
+                          kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+        if (!result || result->matched_count() != 1) return false;
+
+        db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
+                                make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Binding a cover to album" << albumId << "failed:" << e.what();
+        return false;
+    }
+}
+
+void AttachmentDatabase::removeForAlbums(const QVector<uint64_t>& albumIds) {
+    if (albumIds.isEmpty()) return;
+
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    bsoncxx::builder::basic::array albums;
+    for (uint64_t id : albumIds) albums.append(asB64(id));
+    QVector<QString> ids;
+    for (const auto& doc : db[kFiles].find(make_document(kvp("album", make_document(kvp("$in", albums)))).view()))
+        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+            ids.append(QString::fromStdString(std::string(e.get_string().value)));
+    if (ids.isEmpty()) return;
+    db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+    db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+}
+
+int AttachmentDatabase::countOfMessage(uint64_t messageId, const QVector<QString>& ids, uint64_t owner) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+
+    try {
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("messageId", asB64(messageId)));
+        if (!ids.isEmpty()) {
+            filter.append(kvp("_id", make_document(kvp("$in", idArray(ids)))));
+            filter.append(kvp("owner", asB64(owner)));
+        }
+        return static_cast<int>(coll.count_documents(filter.view()));
+    } catch (const std::exception& e) {
+        qWarning() << "Counting the files of message" << messageId << "failed:" << e.what();
+        return -1;
+    }
+}
+
+int AttachmentDatabase::removeOwnedOfMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId) {
+    if (ids.isEmpty()) return 0;
+
+    auto entry = pool_->acquire();
+    auto db = (*entry)[dbName_];
+
+    // Only what the message holds and its owner uploaded: nothing of anyone else's, nothing elsewhere.
+    QVector<QString> found;
+    const auto filter = make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(owner)),
+                                      kvp("messageId", asB64(messageId)));
+    for (const auto& doc : db[kFiles].find(filter.view()))
+        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+            found.append(QString::fromStdString(std::string(e.get_string().value)));
+    if (found.isEmpty()) return 0;
+    db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(found))))).view());
+    db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(found))))).view());
+    return static_cast<int>(found.size());
 }
 
 void AttachmentDatabase::remove(const QString& id) {

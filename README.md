@@ -189,7 +189,7 @@ keys:
   <API key>: <API secret>
 room:
   empty_timeout: 300
-  max_participants: 100
+  max_participants: 250
 logging:
   level: info
 ```

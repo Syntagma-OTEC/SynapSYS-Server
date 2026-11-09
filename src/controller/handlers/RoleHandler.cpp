@@ -31,6 +31,7 @@ namespace {
         if (obj.contains("permissions")) base.permissions = obj["permissions"].toString().toULongLong() & kAllPermissions;
         if (obj.contains("hoist"))       base.hoist       = obj["hoist"].toBool();
         if (obj.contains("mentionable")) base.mentionable = obj["mentionable"].toBool();
+        if (obj.contains("selfAssignable")) base.selfAssignable = obj["selfAssignable"].toBool();
         return base;
     }
 }
@@ -157,8 +158,14 @@ void RoleHandler::handleManage(const std::string& message, SocketType clientSock
         // Permissions being added, not ones the role already had.
         if (!canGrant(actorPerms, def.permissions & ~existing->permissions)) return refuse("CANNOT_GRANT");
 
+        if (obj.contains("selfAssignable") && !obj["selfAssignable"].isBool()) return refuse("INVALID_FORMAT");
         result = ctx.roles.updateRole(def, &*existing);
         touched = roleId;
+
+        // Whether members may pick it now: as asked, or no longer because it was given more.
+        const auto stored = ctx.roles.role(roleId);
+        const bool picks = stored && stored->selfAssignable;
+        if (result.isEmpty() && picks != existing->selfAssignable) auditDetails["selfAssignable"] = picks;
 
         // What changed, each as from and to; nothing at all, no entry.
         if (def.name != existing->name)
@@ -264,6 +271,13 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
 
     const QJsonObject obj = parse(message);
     const QString name = obj.value("name").toString();
+
+    // What lets reflexes make channels is the owner's alone: it is a way to add channels without holding Manage Channels.
+    if (name.startsWith(QLatin1String("reflexChannel")) && !ctx.roles.isOwner(actorId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
     // A whole number, said as one: 50.5 and "50" are not.
     const QJsonValue given = obj.value("value");
     const double asked = given.toDouble(-1);

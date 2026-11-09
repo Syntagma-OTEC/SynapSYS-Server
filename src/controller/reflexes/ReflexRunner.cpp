@@ -102,7 +102,7 @@ namespace synapsys::controller {
             {"options", options}, {"optionMembers", members}, {"invocationName", invocationName},
             {"invocationArgs", invocationArgs}, {"message", QString::number(messageId)}, {"messageText", messageText},
             {"extra", valuesJson(extra)}, {"pressed", pressed}, {"postChannel", QString::number(postChannelId)},
-            {"postMessage", QString::number(postMessageId)} };
+            {"postMessage", QString::number(postMessageId)}, {"item", QString::number(itemId)}, {"itemColumn", itemColumn} };
     }
 
     ReflexEngine::Event ReflexEngine::Event::fromJson(const QJsonObject& o) {
@@ -127,6 +127,8 @@ namespace synapsys::controller {
         e.invocationArgs = o.value("invocationArgs").toString();
         e.messageId = o.value("message").toString().toULongLong();
         e.messageText = o.value("messageText").toString();
+        e.itemId = o.value("item").toString().toULongLong();
+        e.itemColumn = o.value("itemColumn").toString().left(model::lists::kMaxIdChars);
         return e;
     }
 
@@ -243,6 +245,7 @@ namespace synapsys::controller {
         rx::detail::Reader reader;
         reader.catalog = &catalog;
         reader.inButton = r.event.pressed;
+        reader.madeChannel = r.made != 0;
         for (int i = 1; r.event.extra.contains(QStringLiteral("form.%1").arg(i)); ++i) reader.formQuestions = i;
         if (r.event.extra.contains(QStringLiteral("form.answers"))) reader.formQuestions = std::max(reader.formQuestions, 0);
         const QSet<QString> allowed = reader.keys(r.def);
@@ -308,6 +311,9 @@ namespace synapsys::controller {
     void ReflexEngine::run(uint64_t id, const Event& event) {
         if (pausedAll_) return;
 
+        // What happens in a channel a reflex made, or in a thread of one, never sets that reflex off: no loops.
+        if (event.channelId != 0 && ctx_.messageController.reflexOf(ctx_.messageController.permissionsFrom(event.channelId)) == id) return;
+
         Run r;
         r.id = id;
         r.event = event;
@@ -328,6 +334,9 @@ namespace synapsys::controller {
             || (event.channelId != 0 && !r.def.channels.isEmpty() && rx::hasPlace(r.def.trigger) && r.def.trigger != rx::Trigger::Command
                 && !r.def.channels.contains(ctx_.messageController.permissionsFrom(event.channelId))))
             return;
+
+        // Inside a private thread its saver is not let into, nothing happens: what is said there is not theirs to act on.
+        if (event.channelId != 0 && !ctx_.messageController.letsIn(r.saver, event.channelId)) return;
 
         QJsonObject args;
         bool skip = false;
@@ -515,13 +524,27 @@ namespace synapsys::controller {
 
         switch (step.kind) {
             case rx::StepKind::Post: {
-                const QJsonObject where{ {"channel", QString::number(step.channel)} };
-                if (!ctx_.messageController.channelExists(step.channel)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
+                // By id, or the channel the run is in or made.
+                const uint64_t target = step.place.isEmpty() ? step.channel : placeChannel(step, r);
+                const QJsonObject where{ {"channel", QString::number(target)} };
 
-                // As the saver may write there now. A lock that keeps them out passes, like a time-out.
-                const quint64 perms = channelPermissions(ctx_, r.saver, QString::number(step.channel));
+                // A test run has made nothing: its words are shown, nowhere.
+                if (r.dry && target == kDryMade) {
+                    const auto shown = (step.card || !step.media.empty()) && step.text.isEmpty() && step.choices.isEmpty() ? std::optional<QString>(QString()) : words();
+                    if (!shown) return fail(QStringLiteral("TEXT_EMPTY"));
+                    note("post", QJsonObject{ {"into", "new"} }, *shown);
+                    return Flow::Go;
+                }
+                if (target == 0 || !ctx_.messageController.channelExists(target)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
+
+                // As the saver may write there now. A lock that keeps them out passes, like a time-out. A channel this
+                // reflex made is closed to everyone but its member: there the saver is judged by what they hold
+                // server-wide, which is what let them make it.
+                const bool own = target == r.made || ctx_.messageController.reflexOf(target) == r.id;
+                const quint64 perms = own ? ctx_.roles.serverPermissions(r.saver) | ViewChannel
+                                          : channelPermissions(ctx_, r.saver, QString::number(target));
                 if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
-                    if (ctx_.roles.lockedOut(r.saver, ctx_.messageController.permissionsFrom(step.channel)))
+                    if (ctx_.roles.lockedOut(r.saver, ctx_.messageController.permissionsFrom(target)))
                         return fail(QStringLiteral("CHANNEL_LOCKED"), where);
                     QJsonObject args = where;
                     args["permission"] = permissionKey(SendMessages);
@@ -532,6 +555,8 @@ namespace synapsys::controller {
                     args["permission"] = permissionKey(AttachFiles);
                     return stopFor(QStringLiteral("SAVER_LOST"), args);
                 }
+                // A thread a moderator closed takes no post from a reflex either: this run only.
+                if (!own && threadWriteRefusal(ctx_, target, perms)) return fail(QStringLiteral("CANNOT_POST"), where);
 
                 // A card may say everything in its title and fields.
                 const bool look = step.card || !step.buttons.empty() || step.menu;
@@ -544,7 +569,7 @@ namespace synapsys::controller {
                     note("post", args, *text);
                     return Flow::Go;
                 }
-                if (look ? !postLook(r, step, step.channel, *text, false) : !post(step.channel, *text, false))
+                if (look ? !postLook(r, step, target, *text, false) : !post(target, *text, false))
                     return fail(QStringLiteral("POST_FAILED"), where);
                 return Flow::Go;
             }
@@ -607,7 +632,7 @@ namespace synapsys::controller {
                     return Flow::Go;
                 }
                 if (channel == 0 || !hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)
-                    || (!step.media.empty() && !hasPermission(perms, AttachFiles)))
+                    || (!step.media.empty() && !hasPermission(perms, AttachFiles)) || threadWriteRefusal(ctx_, channel, perms))
                     return fail(QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(channel)} });
                 if (r.dry) {
                     QJsonObject args{ {"channel", QString::number(channel)} };
@@ -731,7 +756,8 @@ namespace synapsys::controller {
                 r.waitStep = pathOf(r.position);
                 const QJsonObject event = r.event.toJson();
                 const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", event}, {"position", pathOf(r.position)},
-                                        {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)} };
+                                        {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)},
+                                        {"made", QString::number(r.made)} };
                 MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
                 row.people = peopleOf(event);
                 row.v = 2;
@@ -907,6 +933,8 @@ namespace synapsys::controller {
         }
 
         r.values = valuesFor(r.event);
+        r.made = data.value("made").toString().toULongLong();
+        restoreMade(r);
         execute(r, position);
     }
 

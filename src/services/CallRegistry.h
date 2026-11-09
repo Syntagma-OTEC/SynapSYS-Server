@@ -32,8 +32,8 @@ namespace synapsys::services {
      */
     class CallRegistry {
     public:
-        /** @brief Most people in one call. */
-        static constexpr int kMaxMembers = 99;
+        /** @brief Most people in one call: a stage room's audience of 200 and the speakers on top. */
+        static constexpr int kMaxMembers = 250;
 
         /** @brief How long after its ticket a join is accepted, in milliseconds: the ticket's minute and a minute more. */
         static constexpr qint64 kTicketGraceMs = 120 * 1000;
@@ -85,6 +85,12 @@ namespace synapsys::services {
             bool camera = false;            ///< Showing their camera (streaming channels).
             QString title;                  ///< Their stream's title; may be empty.
             qint64 liveSinceMs = 0;         ///< When they went live; 0 while they are not.
+
+            // In a stage room. Every change of room clears these.
+            bool onStage = false;           ///< Heard by the room; off it, the audience only listens.
+            bool stageByRole = false;       ///< On stage for a speaker role they hold, not brought up by a moderator.
+            bool keptDown = false;          ///< Sent or gone down: not taken up by their role again until they come back.
+            qint64 handSinceMs = 0;         ///< When they raised a hand; 0 for none.
 
             bool live() const { return screen || camera; }
         };
@@ -168,14 +174,37 @@ namespace synapsys::services {
          */
         uint64_t setStream(uint64_t userId, bool screen, bool camera, const QString& title, qint64 nowMs);
 
+        /**
+         * @brief Puts someone on a stage or takes them off it; either way their hand comes down.
+         * @param byRole Up for a speaker role they hold; ignored going down.
+         * @param keptDown Going down: whether their role takes them up again before they leave the room.
+         * @return Their call, 0 when they are in none.
+         */
+        uint64_t setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown);
+
+        /**
+         * @brief Puts someone on the stage of room @p roomId unless it holds @p maxSpeakers already; the count and the seat
+         *        are one step, so concurrent callers cannot overfill it.
+         * @param bypass Takes a seat even on a full stage (the owner).
+         * @return false when someone is not in that room of that call, or the stage is full; they are then unchanged.
+         */
+        bool trySetStage(uint64_t userId, uint64_t channelId, uint64_t roomId, int maxSpeakers, bool byRole, bool bypass);
+
+        /** @brief Raises or lowers someone's hand. @return Their call, 0 when they are in none. */
+        uint64_t setHand(uint64_t userId, qint64 sinceMs);
+
+        /** @return How many are on the stage of a room. */
+        int stageCount(uint64_t channelId, uint64_t roomId) const;
+
         /** @return How many in @p channelId's call show a screen or a camera. */
         int liveCount(uint64_t channelId) const;
 
         /**
          * @brief Moves @p userId into room @p roomId of their call, @p channelId.
          * @param limit The room's people limit; 0 for none. Someone moved by a moderator passes 0.
+         * @param audienceOnly Count only those not on a stage against @p limit (a stage room's limit is its audience's).
          */
-        Move move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit);
+        Move move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit, bool audienceOnly = false);
 
         /** @return How many are in room @p roomId of @p channelId's call. */
         int roomSize(uint64_t channelId, uint64_t roomId) const;
@@ -219,6 +248,12 @@ namespace synapsys::services {
         void forget(uint64_t userId);
 
     private:
+        /** @brief What a change of room ends: their place on a stage and their hand. */
+        static void clearStage(Member& m);
+
+        /** @brief Someone's entry in their call; null when they are in none. Caller holds mutex_. */
+        Member* memberLocked(uint64_t userId);
+
         struct Ticket {
             uint64_t channelId = 0;
             qint64 issuedMs = 0;

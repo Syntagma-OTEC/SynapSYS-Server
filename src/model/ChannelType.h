@@ -38,6 +38,7 @@ namespace synapsys::model {
         Rules,         ///< The server's rules.
         Voice,         ///< Talking; later.
         Streaming,     ///< Screens and cameras, with voice and a chat beside them.
+        Roles,         ///< Roles members pick for themselves, in groups; no messages.
     };
 
     /** @return Every kind, in the order they are offered. */
@@ -45,7 +46,7 @@ namespace synapsys::model {
         static const QVector<ChannelType> all = {
             ChannelType::Text, ChannelType::Announcements, ChannelType::Forum, ChannelType::List,
             ChannelType::Docs, ChannelType::Media, ChannelType::Calendar, ChannelType::Scheduling,
-            ChannelType::Rules, ChannelType::Voice, ChannelType::Streaming,
+            ChannelType::Rules, ChannelType::Roles, ChannelType::Voice, ChannelType::Streaming,
         };
         return all;
     }
@@ -64,6 +65,7 @@ namespace synapsys::model {
             case ChannelType::Rules:         return QStringLiteral("rules");
             case ChannelType::Voice:         return QStringLiteral("voice");
             case ChannelType::Streaming:     return QStringLiteral("streaming");
+            case ChannelType::Roles:         return QStringLiteral("roles");
         }
         return QStringLiteral("text");
     }
@@ -88,7 +90,7 @@ namespace synapsys::model {
         return t == ChannelType::Text || t == ChannelType::Announcements || t == ChannelType::Forum
             || t == ChannelType::List || t == ChannelType::Docs || t == ChannelType::Media || t == ChannelType::Calendar
             || t == ChannelType::Scheduling
-            || t == ChannelType::Rules || t == ChannelType::Voice || t == ChannelType::Streaming;
+            || t == ChannelType::Rules || t == ChannelType::Roles || t == ChannelType::Voice || t == ChannelType::Streaming;
     }
 
     /**
@@ -158,20 +160,23 @@ namespace synapsys::model {
      * what it allows is already spelled out bit by bit in what a channel's
      * permissions are worked out to, and the rest of that stays.
      *
-     * A docs channel keeps attaching: its pages carry files. A list keeps
+     * A docs channel keeps attaching, its pages carry files, and sending:
+     * commenting on a page and suggesting a change to it. A list keeps
      * all but pinning: its items' comments are threads of its, which take
-     * what any thread takes, and voting is sending. A calendar and a
-     * scheduling channel keep sending: answering an event, and saying when
-     * one is free, are what it is there.
+     * what any thread takes, and voting is sending. A calendar keeps sending,
+     * moderating and attaching, as a list does: an event's discussion is a
+     * thread of it, and a moderator must be able to clear it up. A scheduling
+     * channel keeps sending: saying when one is free is what it is there.
      */
     inline quint64 permissionsIn(ChannelType t, quint64 held) {
         held &= ~(kCallPermissions & ~callPermissionsIn(t));
         if (holdsMessages(t)) return held;
 
         quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
-        if (t == ChannelType::Docs) messaging &= ~AttachFiles;
+        if (t == ChannelType::Docs) messaging &= ~(AttachFiles | SendMessages);
         if (t == ChannelType::List) messaging = PinMessages;
-        if (t == ChannelType::Calendar || t == ChannelType::Scheduling) messaging &= ~SendMessages;
+        if (t == ChannelType::Calendar) messaging = PinMessages | MentionEveryone;
+        if (t == ChannelType::Scheduling) messaging &= ~SendMessages;
 
         return held & ~(messaging | Administrator);
     }

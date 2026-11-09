@@ -77,8 +77,12 @@ ClientController::ClientController(
     threads_(context),
     cards_(context),
     rules_(context),
+    roleMenus_(context),
+    watch_(context),
     forum_(context),
     docs_(context),
+    postSchedule_(context),
+    postAcks_(context),
     lists_(context),
     media_(context),
     calls_(context),
@@ -267,6 +271,10 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_THREAD_RENAME:           return MAGIC_THREAD_RENAME_RESPONSE;
         case MAGIC_THREAD_DELETE:           return MAGIC_THREAD_DELETE_RESPONSE;
         case MAGIC_THREAD_FOLLOW:           return MAGIC_THREAD_FOLLOW_RESPONSE;
+        case MAGIC_THREAD_LOCK:             return MAGIC_THREAD_LOCK_RESPONSE;
+        case MAGIC_THREAD_ARCHIVE:          return MAGIC_THREAD_ARCHIVE_RESPONSE;
+        case MAGIC_THREAD_TO_FORUM:         return MAGIC_THREAD_TO_FORUM_RESPONSE;
+        case MAGIC_THREAD_AUDIENCE:         return MAGIC_THREAD_AUDIENCE_RESPONSE;
         case MAGIC_CARD_CREATE:             return MAGIC_CARD_CREATE_RESPONSE;
         case MAGIC_CARD_VOTE:               return MAGIC_CARD_VOTE_RESPONSE;
         case MAGIC_CARD_CLOSE:              return MAGIC_CARD_CLOSE_RESPONSE;
@@ -279,6 +287,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_POST_ARCHIVE:            return MAGIC_POST_ARCHIVE_RESPONSE;
         case MAGIC_FORUM_LIST:              return MAGIC_FORUM_LIST_RESPONSE;
         case MAGIC_MEDIA_LIST:              return MAGIC_MEDIA_LIST_RESPONSE;
+        case MAGIC_MEDIA_ALBUMS:            return MAGIC_MEDIA_ALBUMS_RESPONSE;
+        case MAGIC_MEDIA_ALBUM:             return MAGIC_MEDIA_ALBUM_RESPONSE;
+        case MAGIC_MEDIA_ALBUM_EDIT:        return MAGIC_MEDIA_ALBUM_EDIT_RESPONSE;
         case MAGIC_CALL_TICKET:             return MAGIC_CALL_TICKET_RESPONSE;
         case MAGIC_CALL_JOINED:             return MAGIC_CALL_JOINED_RESPONSE;
         case MAGIC_CALL_LEAVE:              return MAGIC_CALL_LEAVE_RESPONSE;
@@ -301,6 +312,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_EVENT_DELETE:            return MAGIC_EVENT_DELETE_RESPONSE;
         case MAGIC_EVENT_RSVP:              return MAGIC_EVENT_RSVP_RESPONSE;
         case MAGIC_EVENT_ANSWERS:           return MAGIC_EVENT_ANSWERS_RESPONSE;
+        case MAGIC_EVENT_THREAD:            return MAGIC_EVENT_THREAD_RESPONSE;
         case MAGIC_SCHED_GET:               return MAGIC_SCHED_GET_RESPONSE;
         case MAGIC_SCHED_CREATE:            return MAGIC_SCHED_CREATE_RESPONSE;
         case MAGIC_SCHED_ANSWER:            return MAGIC_SCHED_ANSWER_RESPONSE;
@@ -334,6 +346,17 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_VALUE_SET:             return MAGIC_REFLEX_VALUE_SET_RESPONSE;
         case MAGIC_REFLEX_BUTTON:                return MAGIC_REFLEX_BUTTON_RESPONSE;
         case MAGIC_REFLEX_PICK:                  return MAGIC_REFLEX_PICK_RESPONSE;
+        case MAGIC_REFLEX_CHANNEL_TAKEOVER:      return MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE;
+        case MAGIC_CALL_HAND:                    return MAGIC_CALL_HAND_RESPONSE;
+        case MAGIC_ROLEMENU_GET:                 return MAGIC_ROLEMENU_GET_RESPONSE;
+        case MAGIC_ROLEMENU_SAVE:                return MAGIC_ROLEMENU_SAVE_RESPONSE;
+        case MAGIC_ROLEMENU_PICK:                return MAGIC_ROLEMENU_PICK_RESPONSE;
+        case MAGIC_WATCH_START:                  return MAGIC_WATCH_START_RESPONSE;
+        case MAGIC_WATCH_CONTROL:                return MAGIC_WATCH_CONTROL_RESPONSE;
+        case MAGIC_WATCH_SETTINGS:               return MAGIC_WATCH_SETTINGS_RESPONSE;
+        case MAGIC_WATCH_STATUS:                 return MAGIC_WATCH_STATUS_RESPONSE;
+        case MAGIC_WATCH_STOP:                   return MAGIC_WATCH_STOP_RESPONSE;
+        case MAGIC_WATCH_GET:                    return MAGIC_WATCH_GET_RESPONSE;
         case MAGIC_REFLEX_FORM_ANSWER:           return MAGIC_REFLEX_FORM_ANSWER_RESPONSE;
         case MAGIC_REFLEX_FORM_CANCEL:           return MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
         case MAGIC_FORUM_POST:              return MAGIC_FORUM_POST_RESPONSE;
@@ -341,6 +364,11 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_FORUM_TAGS:              return MAGIC_FORUM_TAGS_RESPONSE;
         case MAGIC_FORUM_SETTINGS_GET:      return MAGIC_FORUM_SETTINGS_GET_RESPONSE;
         case MAGIC_FORUM_SETTINGS_SAVE:     return MAGIC_FORUM_SETTINGS_SAVE_RESPONSE;
+        case MAGIC_FORUM_VOTE:              return MAGIC_FORUM_VOTE_RESPONSE;
+        case MAGIC_FORUM_LOCK:              return MAGIC_FORUM_LOCK_RESPONSE;
+        case MAGIC_FORUM_DUPLICATE:         return MAGIC_FORUM_DUPLICATE_RESPONSE;
+        case MAGIC_FORUM_MERGE:             return MAGIC_FORUM_MERGE_RESPONSE;
+        case MAGIC_FORUM_SIMILAR:           return MAGIC_FORUM_SIMILAR_RESPONSE;
         case MAGIC_DOCS_LIST:               return MAGIC_DOCS_LIST_RESPONSE;
         case MAGIC_DOCS_PAGE:               return MAGIC_DOCS_PAGE_RESPONSE;
         case MAGIC_DOCS_CREATE:             return MAGIC_DOCS_CREATE_RESPONSE;
@@ -351,6 +379,21 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DOCS_VERSION:            return MAGIC_DOCS_VERSION_RESPONSE;
         case MAGIC_DOCS_RESTORE:            return MAGIC_DOCS_RESTORE_RESPONSE;
         case MAGIC_DOCS_DELETE:             return MAGIC_DOCS_DELETE_RESPONSE;
+        case MAGIC_DOCS_ACCESS:             return MAGIC_DOCS_ACCESS_RESPONSE;
+        case MAGIC_DOCS_TEMPLATES:          return MAGIC_DOCS_TEMPLATES_RESPONSE;
+        case MAGIC_DOCS_TEMPLATE_SAVE:      return MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE;
+        case MAGIC_DOCS_TEMPLATE_DELETE:    return MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE;
+        case MAGIC_POST_SCHEDULE:           return MAGIC_POST_SCHEDULE_RESPONSE;
+        case MAGIC_POST_SCHEDULED:          return MAGIC_POST_SCHEDULED_RESPONSE;
+        case MAGIC_POST_SCHEDULE_CANCEL:    return MAGIC_POST_SCHEDULE_CANCEL_RESPONSE;
+        case MAGIC_POST_ACK:                return MAGIC_POST_ACK_RESPONSE;
+        case MAGIC_POST_ACKS:               return MAGIC_POST_ACKS_RESPONSE;
+        case MAGIC_POST_REMIND:             return MAGIC_POST_REMIND_RESPONSE;
+        case MAGIC_DOCS_COMMENTS:           return MAGIC_DOCS_COMMENTS_RESPONSE;
+        case MAGIC_DOCS_COMMENT_ADD:        return MAGIC_DOCS_COMMENT_ADD_RESPONSE;
+        case MAGIC_DOCS_COMMENT_RESOLVE:    return MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE;
+        case MAGIC_DOCS_COMMENT_DELETE:     return MAGIC_DOCS_COMMENT_DELETE_RESPONSE;
+        case MAGIC_DOCS_SUGGESTION_SETTLE:  return MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE;
         case MAGIC_LIST_GET:                return MAGIC_LIST_GET_RESPONSE;
         case MAGIC_LIST_ITEM:               return MAGIC_LIST_ITEM_RESPONSE;
         case MAGIC_LIST_CREATE:             return MAGIC_LIST_CREATE_RESPONSE;
@@ -361,6 +404,10 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_LIST_DELETE:             return MAGIC_LIST_DELETE_RESPONSE;
         case MAGIC_LIST_THREAD:             return MAGIC_LIST_THREAD_RESPONSE;
         case MAGIC_LIST_SETTINGS_SAVE:      return MAGIC_LIST_SETTINGS_SAVE_RESPONSE;
+        case MAGIC_LIST_TEMPLATES:          return MAGIC_LIST_TEMPLATES_RESPONSE;
+        case MAGIC_LIST_TEMPLATE_SAVE:      return MAGIC_LIST_TEMPLATE_SAVE_RESPONSE;
+        case MAGIC_LIST_TEMPLATE_DELETE:    return MAGIC_LIST_TEMPLATE_DELETE_RESPONSE;
+        case MAGIC_LIST_TEMPLATE_APPLY:     return MAGIC_LIST_TEMPLATE_APPLY_RESPONSE;
         default:                            return 0;
     }
 }
@@ -462,7 +509,14 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_THREAD_RENAME:
         case MAGIC_THREAD_DELETE:
         case MAGIC_THREAD_FOLLOW:
+        case MAGIC_THREAD_LOCK:
+        case MAGIC_THREAD_ARCHIVE:
+        case MAGIC_THREAD_TO_FORUM:
             return 4 * KiB;
+
+        // A private thread's people: a hundred ids and five roles.
+        case MAGIC_THREAD_AUDIENCE:
+            return 8 * KiB;
 
         // A card: its sealed words, a message's worth at most, beside its shape.
         case MAGIC_CARD_CREATE:
@@ -484,27 +538,58 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_RULES_SAVE:
             return 512 * KiB;
 
+        // A Roles channel's page: twenty groups, a hundred roles with a line each, escaped at their longest.
+        case MAGIC_ROLEMENU_SAVE:
+            return 128 * KiB;
+
+        // A channel id, or that and a role; one word for a hand.
+        case MAGIC_ROLEMENU_GET:
+        case MAGIC_ROLEMENU_PICK:
+        case MAGIC_CALL_HAND:
+            return 4 * KiB;
+
+        // Watch together: a channel, an item and a position or a word.
+        case MAGIC_WATCH_START:
+        case MAGIC_WATCH_CONTROL:
+        case MAGIC_WATCH_SETTINGS:
+        case MAGIC_WATCH_STATUS:
+        case MAGIC_WATCH_STOP:
+        case MAGIC_WATCH_GET:
+            return 4 * KiB;
+
         // Nothing, a version, or a channel id.
         case MAGIC_RULES_GET:
         case MAGIC_RULES_AGREE:
         case MAGIC_POST_ARCHIVE:
             return 4 * KiB;
 
-        // A forum, an order, a tag and a few words; a post and a reply; a post and five tags.
+        // A forum, an order, a tag and a few words; a post and a reply; a post and five tags;
+        // a reply and a vote; a post and another; a forum and a title being typed.
         case MAGIC_FORUM_LIST:
         case MAGIC_FORUM_POST:
         case MAGIC_FORUM_SOLVE:
         case MAGIC_FORUM_TAGS:
         case MAGIC_FORUM_SETTINGS_GET:
+        case MAGIC_FORUM_VOTE:
+        case MAGIC_FORUM_LOCK:
+        case MAGIC_FORUM_DUPLICATE:
+        case MAGIC_FORUM_MERGE:
+        case MAGIC_FORUM_SIMILAR:
             return 4 * KiB;
 
         // A forum's sealed guidelines and tag names, at their longest, and its tag ids.
         case MAGIC_FORUM_SETTINGS_SAVE:
             return 128 * KiB;
 
-        // A media channel, a kind and an item.
+        // A media channel, a kind and an item; an album.
         case MAGIC_MEDIA_LIST:
+        case MAGIC_MEDIA_ALBUMS:
+        case MAGIC_MEDIA_ALBUM:
             return 4 * KiB;
+
+        // An album's sealed name and up to its whole list of items.
+        case MAGIC_MEDIA_ALBUM_EDIT:
+            return 16 * KiB;
 
         // A channel, an account, an action and two flags at most.
         case MAGIC_CALL_TICKET:
@@ -532,6 +617,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_EVENT_GET:
         case MAGIC_EVENT_DELETE:
         case MAGIC_EVENT_ANSWERS:
+        case MAGIC_EVENT_THREAD:
             return 4 * KiB;
 
         // An event's sealed title and words at their longest, and its questions' shape.
@@ -595,6 +681,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_REFLEX_VALUE_SET:
         case MAGIC_REFLEX_BUTTON:
         case MAGIC_REFLEX_PICK:
+        case MAGIC_REFLEX_CHANNEL_TAKEOVER:
         case MAGIC_REFLEX_FORM_CANCEL:
             return 4 * KiB;
 
@@ -611,12 +698,36 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_DOCS_VERSION:
         case MAGIC_DOCS_RESTORE:
         case MAGIC_DOCS_DELETE:
+        case MAGIC_DOCS_TEMPLATES:
+        case MAGIC_DOCS_TEMPLATE_DELETE:
+        case MAGIC_DOCS_COMMENTS:
+        case MAGIC_POST_SCHEDULED:
+        case MAGIC_POST_SCHEDULE_CANCEL:
+        case MAGIC_POST_ACK:
+        case MAGIC_POST_ACKS:
+        case MAGIC_POST_REMIND:
+        case MAGIC_DOCS_COMMENT_RESOLVE:
+        case MAGIC_DOCS_COMMENT_DELETE:
+        case MAGIC_DOCS_SUGGESTION_SETTLE:
             return 4 * KiB;
+
+        // A post's copies, each sealed as a message at its longest, with their covers and roles.
+        case MAGIC_POST_SCHEDULE:
+            return 320 * KiB;
+
+        // A comment: its sealed words, quote and new text, and its place.
+        case MAGIC_DOCS_COMMENT_ADD:
+            return 32 * KiB;
+
+        // A page's rows: twenty-five roles, each an id and two numbers.
+        case MAGIC_DOCS_ACCESS:
+            return 8 * KiB;
 
         // A page's sealed title and words at their longest, four bytes a character at
         // worst, and the ids of its new files.
         case MAGIC_DOCS_CREATE:
         case MAGIC_DOCS_SAVE:
+        case MAGIC_DOCS_TEMPLATE_SAVE:
             return 1536 * KiB;
 
         // Ids, a column, an index, a flag, a thread's name.
@@ -627,7 +738,17 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_LIST_VOTE:
         case MAGIC_LIST_DELETE:
         case MAGIC_LIST_THREAD:
+        case MAGIC_LIST_TEMPLATES:
+        case MAGIC_LIST_TEMPLATE_DELETE:
             return 4 * KiB;
+
+        // A template, model::lists::kMaxTemplateChars of it at four bytes a character at worst.
+        case MAGIC_LIST_TEMPLATE_SAVE:
+            return 80 * KiB;
+
+        // A list's sealed settings and the sample items of a template, each sealed.
+        case MAGIC_LIST_TEMPLATE_APPLY:
+            return 1024 * KiB;
 
         // An item's sealed title and words at their longest, four bytes a character at worst, and its fields.
         case MAGIC_LIST_CREATE:
@@ -951,6 +1072,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_THREAD_RENAME:          threads_.handleRename(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_THREAD_DELETE:          threads_.handleDelete(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_THREAD_FOLLOW:          threads_.handleFollow(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_THREAD_LOCK:            threads_.handleMark(messageStr, socket, client, secureLayer.get(), false);           break;
+        case MAGIC_THREAD_ARCHIVE:         threads_.handleMark(messageStr, socket, client, secureLayer.get(), true);            break;
+        case MAGIC_THREAD_TO_FORUM:        threads_.handleToForum(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_THREAD_AUDIENCE:        threads_.handleAudience(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_CARD_CREATE:            cards_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CARD_VOTE:              cards_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_CARD_CLOSE:             cards_.handleClose(messageStr, socket, client, secureLayer.get());                    break;
@@ -963,6 +1088,9 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_POST_ARCHIVE:           rules_.handleArchive(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_FORUM_LIST:             forum_.handleList(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_MEDIA_LIST:             media_.handleList(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_MEDIA_ALBUMS:           media_.handleAlbums(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_MEDIA_ALBUM:            media_.handleAlbum(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_MEDIA_ALBUM_EDIT:       media_.handleAlbumEdit(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_CALL_TICKET:            calls_.handleTicket(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_JOINED:            calls_.handleJoined(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_LEAVE:             calls_.handleLeave(messageStr, socket, client, secureLayer.get());                    break;
@@ -978,6 +1106,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CALL_VOICE:             calls_.handleVoice(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_CALL_STREAM:            calls_.handleStream(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_DM_TICKET:         calls_.handleDmTicket(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_CALL_HAND:              calls_.handleHand(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;
@@ -985,6 +1114,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_EVENT_DELETE:           events_.handleDelete(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_EVENT_RSVP:             events_.handleRsvp(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_ANSWERS:          events_.handleAnswers(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_EVENT_THREAD:           events_.handleThread(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_SCHED_GET:              scheduling_.handleGet(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_SCHED_CREATE:           scheduling_.handleCreate(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_SCHED_ANSWER:           scheduling_.handleAnswer(messageStr, socket, client, secureLayer.get());              break;
@@ -1018,6 +1148,16 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REFLEX_VALUE_SET:            reflexes_.handleValueSet(messageStr, socket, client, secureLayer.get());        break;
         case MAGIC_REFLEX_BUTTON:               reflexes_.handleButton(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_REFLEX_PICK:                 reflexes_.handlePick(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_REFLEX_CHANNEL_TAKEOVER:     reflexes_.handleTakeOver(messageStr, socket, client, secureLayer.get());        break;
+        case MAGIC_ROLEMENU_GET:                roleMenus_.handleGet(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_ROLEMENU_SAVE:               roleMenus_.handleSave(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_ROLEMENU_PICK:               roleMenus_.handlePick(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_WATCH_START:                 watch_.handleStart(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_WATCH_CONTROL:               watch_.handleControl(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_WATCH_SETTINGS:              watch_.handleSettings(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_WATCH_STATUS:                watch_.handleStatus(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_WATCH_STOP:                  watch_.handleStop(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_WATCH_GET:                   watch_.handleGet(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_REFLEX_FORM_ANSWER:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), true);      break;
         case MAGIC_REFLEX_FORM_CANCEL:          reflexes_.handleForm(messageStr, socket, client, secureLayer.get(), false);     break;
         case MAGIC_FORUM_POST:             forum_.handlePost(messageStr, socket, client, secureLayer.get());                     break;
@@ -1025,6 +1165,17 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_FORUM_TAGS:             forum_.handleTags(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_FORUM_SETTINGS_GET:     forum_.handleSettingsGet(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_FORUM_SETTINGS_SAVE:    forum_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_FORUM_VOTE:             forum_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_FORUM_LOCK:             forum_.handleLock(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_FORUM_DUPLICATE:        forum_.handleDuplicate(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_FORUM_MERGE:            forum_.handleMerge(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_FORUM_SIMILAR:          forum_.handleSimilar(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_POST_SCHEDULE:          postSchedule_.handleSchedule(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_POST_SCHEDULED:         postSchedule_.handleScheduled(messageStr, socket, client, secureLayer.get());         break;
+        case MAGIC_POST_SCHEDULE_CANCEL:   postSchedule_.handleCancel(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_POST_ACK:               postAcks_.handleAck(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_POST_ACKS:              postAcks_.handleAcks(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_POST_REMIND:            postAcks_.handleRemind(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_DOCS_LIST:              docs_.handleList(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_PAGE:              docs_.handlePage(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_DOCS_CREATE:            docs_.handleCreate(messageStr, socket, client, secureLayer.get());                    break;
@@ -1035,6 +1186,15 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_DOCS_VERSION:           docs_.handleVersion(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DOCS_RESTORE:           docs_.handleRestore(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_DOCS_DELETE:            docs_.handleDelete(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_DOCS_ACCESS:            docs_.handleAccess(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_DOCS_TEMPLATES:         docs_.handleTemplates(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_DOCS_TEMPLATE_SAVE:     docs_.handleTemplateSave(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_DOCS_TEMPLATE_DELETE:   docs_.handleTemplateDelete(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_DOCS_COMMENTS:          docs_.handleComments(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_DOCS_COMMENT_ADD:       docs_.handleCommentAdd(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_DOCS_COMMENT_RESOLVE:   docs_.handleCommentResolve(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_DOCS_COMMENT_DELETE:    docs_.handleCommentDelete(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_DOCS_SUGGESTION_SETTLE: docs_.handleSuggestionSettle(messageStr, socket, client, secureLayer.get());          break;
         case MAGIC_LIST_GET:               lists_.handleGet(messageStr, socket, client, secureLayer.get());                      break;
         case MAGIC_LIST_ITEM:              lists_.handleItem(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_LIST_CREATE:            lists_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
@@ -1045,6 +1205,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_LIST_DELETE:            lists_.handleDelete(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_LIST_THREAD:            lists_.handleThread(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_LIST_SETTINGS_SAVE:     lists_.handleSettingsSave(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_LIST_TEMPLATES:         lists_.handleTemplates(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_LIST_TEMPLATE_SAVE:     lists_.handleTemplateSave(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_LIST_TEMPLATE_DELETE:   lists_.handleTemplateDelete(messageStr, socket, client, secureLayer.get());           break;
+        case MAGIC_LIST_TEMPLATE_APPLY:    lists_.handleTemplateApply(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_EXPRESSION_ADD:         roleHandler_.handleExpressionAdd(messageStr, socket, client, secureLayer.get());      break;
         case MAGIC_EXPRESSION_RENAME:      roleHandler_.handleExpressionRename(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;

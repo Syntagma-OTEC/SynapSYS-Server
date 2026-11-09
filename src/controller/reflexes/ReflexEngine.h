@@ -139,6 +139,24 @@ namespace synapsys::controller {
         /** @brief A person gave a member a role, or took one; never a reflex. */
         void roleChanged(uint64_t userId, quint64 roleId, bool given);
 
+        /**
+         * @brief A member picked a role for themselves in a Roles channel, or dropped one.
+         *
+         * Besides roleChanged(), which every role change is: this is for
+         * reflexes that listen to the page itself.
+         */
+        void rolePicked(uint64_t userId, quint64 roleId, uint64_t channelId, bool picked);
+
+        /**
+         * @brief A member added a list item, moved one to another column, or moved one into the last column.
+         *
+         * Only what members do by hand: an item a reflex makes or moves sets nothing off, so no reflex can feed itself.
+         */
+        void listItem(model::reflex::Trigger trigger, uint64_t userId, uint64_t channelId, uint64_t itemId, const QString& column);
+
+        /** @brief A post set for later went out, as its author: its title is read off the handler's thread. */
+        void postPublished(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
+
         /** @brief A member wrote a message in a channel: its words are read off the handler's thread, and only if a reflex listens there. */
         void messagePosted(uint64_t authorId, uint64_t channelId, uint64_t messageId, const QString& sealedContent);
 
@@ -199,6 +217,12 @@ namespace synapsys::controller {
 
         /** @return Empty when deleted; else NOT_FOUND. */
         QString remove(uint64_t actorId, uint64_t id);
+
+        /**
+         * @brief Hands a channel a reflex made to the administrators for good: no reflex may delete or lock it after.
+         * @return Empty when done; else NOT_FOUND (no such channel, or none a reflex holds) or FORBIDDEN (no Manage Channels there).
+         */
+        QString takeOver(uint64_t actorId, uint64_t channelId);
 
         /**
          * @brief Switches a reflex on or off. Switching one on lifts its pause, and is checked as a save is:
@@ -323,6 +347,8 @@ namespace synapsys::controller {
             bool pressed = false;            ///< A button's press: the actor pressed it.
             uint64_t postChannelId = 0;      ///< A press: where the post is.
             uint64_t postMessageId = 0;      ///< A press: the post.
+            uint64_t itemId = 0;             ///< A list item added, moved or done.
+            QString itemColumn;              ///< The column it went into, by id.
 
             QJsonObject toJson() const;
             static Event fromJson(const QJsonObject& o);
@@ -510,6 +536,40 @@ namespace synapsys::controller {
         // --- ReflexActions.cpp ---
         Flow runMore(const model::reflex::Step& step, Run& run, int depth);
 
+        // --- ReflexChannels.cpp: the channels reflexes make, and the ones they close ---
+
+        /** @brief A channel a reflex made: who it was made for, and when it closes by itself. Kept in the Made rows. */
+        struct Made {
+            uint64_t channel = 0;
+            uint64_t reflex = 0;
+            uint64_t member = 0;       ///< Whom it was made for.
+            qint64 at = 0;
+            int idleDays = 0;          ///< It closes after so many days without a message; 0 for never.
+            qint64 deleteAt = 0;       ///< A close step set a time; 0 for none.
+        };
+
+        /** @return A Made as its stored row says. */
+        Made madeFrom(const services::MessageDatabase::ReflexRow& row) const;
+
+        Flow runCreateChannel(const model::reflex::Step& step, Run& run);
+        Flow runDeleteChannel(const model::reflex::Step& step, Run& run);
+
+        /** @return The channel a step names by where the run is ("here") or by what it made ("new"); 0 when there is none. */
+        uint64_t placeChannel(const model::reflex::Step& step, const Run& run) const;
+
+        /** @brief Puts a run's made channel back among its values, for one that waited. */
+        void restoreMade(Run& run) const;
+
+        std::optional<Made> madeRow(uint64_t channelId) const;
+        void saveMade(const Made& made);
+
+        /** @brief Closes a channel a reflex made, as @p actorId: gone with what was said in it. @return Whether it went. */
+        bool closeMade(const Made& made, uint64_t actorId, const QString& why);
+
+        /** @brief Every minute: closes what is due or has been quiet too long, and forgets rows of channels that are gone. */
+        void armMadeSweep();
+        void sweepMade();
+
         /** @return A post as kept, in either shape; nullopt when there is none. */
         std::optional<Posted> readPost(uint64_t messageId) const;
 
@@ -613,6 +673,8 @@ namespace synapsys::controller {
         std::mutex persistMutex_;                               ///< Around writing a reflex's record.
         std::mutex indexMutex_;                                 ///< Around building the message index.
         std::mutex manageMutex_;                                ///< Around saving, switching or deleting a reflex, or a saved value.
+        std::mutex madeMutex_;                                  ///< Around making a channel: the caps are counted and the row kept under it.
+        QHash<uint64_t, qint64> lastMade_;                      ///< Member → when a reflex last made a channel for them.
         std::mutex memberUsesMutex_;                            ///< Around the runs below; taken inside mutex_, takes nothing.
         QHash<uint64_t, std::deque<qint64>> memberUses_;        ///< Member → runs they set off in the last minute, any reflex.
         int memberUsesKept_ = 0;                                ///< How many were left after the last prune.

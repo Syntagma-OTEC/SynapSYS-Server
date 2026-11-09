@@ -158,6 +158,12 @@ namespace synapsys::controller {
                                  SocketType clientSocket, SecureLayer* secureLayer);
 
     private:
+        /** @return The channel a thread's messages may be found through for @p userId: none for a private one they are not in. */
+        uint64_t readableParent(uint64_t userId, uint64_t channel);
+
+        /** @brief Tells a sender which of the people their message in a private thread mentions are not let in, so were not reached. */
+        void tellUnreached(SocketType clientSocket, SecureLayer* secureLayer, uint64_t threadId, const QString& sealedContent);
+
         /**
          * @brief Applies a batch of set_slowmode and set_lock operations, and nothing else.
          *
@@ -171,10 +177,11 @@ namespace synapsys::controller {
          * @brief Sends a page of what the search index found, as handleSearch() and handleInbox() answer.
          * @param magic The response's magic.
          * @param where Where the asker may read: anything found elsewhere since is left out.
+         * @param reminders The inbox's reminders of posts to confirm, each {message, at}: counted in the total.
          */
         void sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
                        const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
-                       uint64_t userId);
+                       uint64_t userId, const QJsonArray& reminders = QJsonArray());
 
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;

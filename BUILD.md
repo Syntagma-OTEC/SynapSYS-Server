@@ -219,8 +219,7 @@ synapsys-server-1.0.0-linux-x86_64/
 ├── SynapSYS-Server
 ├── env.example
 ├── assets/
-│   ├── icon.png
-│   └── user.png
+│   └── icon.png
 ├── README.md              every .env setting, console commands, roles
 ├── SECURITY.md
 ├── LICENSE, ADDITIONAL_TERMS.md, TRADEMARKS.md, THIRD_PARTY_LICENSES.md

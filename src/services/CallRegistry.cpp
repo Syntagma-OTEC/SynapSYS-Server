@@ -172,7 +172,7 @@ void CallRegistry::setGrants(uint64_t userId, quint8 sources, bool canSubscribe)
         }
 }
 
-CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit) {
+CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit, bool audienceOnly) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (callOf_.value(userId, 0) != channelId) return Move::NotInCall;
 
@@ -181,13 +181,14 @@ CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint6
     int there = 0;
     for (Member& m : call.members) {
         if (m.userId == userId) who = &m;
-        else if (m.roomId == roomId) ++there;
+        else if (m.roomId == roomId && !(audienceOnly && m.onStage)) ++there;
     }
     if (!who) return Move::NotInCall;
     if (who->roomId == roomId) return Move::AlreadyThere;
     if (limit > 0 && there >= limit) return Move::Full;
 
     who->roomId = roomId;
+    clearStage(*who);
     return Move::Moved;
 }
 
@@ -208,6 +209,7 @@ std::vector<uint64_t> CallRegistry::emptyRoom(uint64_t channelId, uint64_t roomI
     for (Member& m : it->members) {
         if (m.roomId != roomId) continue;
         m.roomId = 0;
+        clearStage(m);
         moved.push_back(m.userId);
     }
     return moved;
@@ -239,12 +241,17 @@ std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint
     // Who hears whom: a broadcast reaches the whole call, a whisper its
     // targets alone, anything else the speaker's own room. A whisper skips
     // whoever blocked the whisperer or was blocked by them, without a word.
+    // Routes sit in a vector by member position, made whole before any
+    // reference is taken: a hash that grows moves its values, and the speaker's
+    // own route would dangle.
     std::vector<Member>& members = it->members;
-    QHash<uint64_t, Route> routes;
-    for (const Member& speaker : members) {
-        Route& own = routes[speaker.userId];
-        for (const Member& listener : members) {
-            if (listener.userId == speaker.userId) continue;
+    std::vector<Route> routes(members.size());
+    for (size_t s = 0; s < members.size(); ++s) {
+        const Member& speaker = members[s];
+        Route& own = routes[s];
+        for (size_t l = 0; l < members.size(); ++l) {
+            const Member& listener = members[l];
+            if (l == s || listener.userId == speaker.userId) continue;
 
             bool hears = false;
             switch (speaker.talk) {
@@ -256,7 +263,7 @@ std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint
                 default:              hears = listener.roomId == speaker.roomId; break;
             }
 
-            Route& theirs = routes[listener.userId];
+            Route& theirs = routes[l];
             if (hears) {
                 own.audience.push_back(listener.userId);
                 theirs.sources.push_back(speaker.userId);
@@ -266,8 +273,9 @@ std::vector<std::pair<uint64_t, CallRegistry::Route>> CallRegistry::reroute(uint
         }
     }
 
-    for (Member& m : members) {
-        Route route = routes.value(m.userId);
+    for (size_t i = 0; i < members.size(); ++i) {
+        Member& m = members[i];
+        Route route = std::move(routes[i]);
         for (std::vector<uint64_t>* list : { &route.audience, &route.sources, &route.whisperers, &route.priority })
             std::sort(list->begin(), list->end());
 
@@ -328,4 +336,71 @@ void CallRegistry::forget(uint64_t userId) {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     tickets_.remove(userId);
+}
+
+void CallRegistry::clearStage(Member& m) {
+    m.onStage = false;
+    m.stageByRole = false;
+    m.keptDown = false;
+    m.handSinceMs = 0;
+}
+
+CallRegistry::Member* CallRegistry::memberLocked(uint64_t userId) {
+    const uint64_t channelId = callOf_.value(userId, 0);
+    if (channelId == 0) return nullptr;
+    for (Member& m : calls_[channelId].members)
+        if (m.userId == userId) return &m;
+    return nullptr;
+}
+
+uint64_t CallRegistry::setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Member* m = memberLocked(userId);
+    if (!m) return 0;
+
+    m->onStage = onStage;
+    m->stageByRole = onStage && byRole;
+    m->keptDown = !onStage && keptDown;
+    m->handSinceMs = 0;
+    return callOf_.value(userId, 0);
+}
+
+bool CallRegistry::trySetStage(uint64_t userId, uint64_t channelId, uint64_t roomId, int maxSpeakers, bool byRole, bool bypass) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (callOf_.value(userId, 0) != channelId) return false;
+
+    const auto it = calls_.find(channelId);
+    if (it == calls_.end()) return false;
+
+    Member* who = nullptr;
+    int up = 0;
+    for (Member& m : it->members) {
+        if (m.userId == userId) who = &m;
+        else if (m.roomId == roomId && m.onStage) ++up;
+    }
+    if (!who || who->roomId != roomId) return false;
+    if (!bypass && !who->onStage && up >= maxSpeakers) return false;
+
+    who->onStage = true;
+    who->stageByRole = byRole;
+    who->keptDown = false;
+    who->handSinceMs = 0;
+    return true;
+}
+
+uint64_t CallRegistry::setHand(uint64_t userId, qint64 sinceMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Member* m = memberLocked(userId);
+    if (!m) return 0;
+
+    m->handSinceMs = sinceMs;
+    return callOf_.value(userId, 0);
+}
+
+int CallRegistry::stageCount(uint64_t channelId, uint64_t roomId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = calls_.constFind(channelId);
+    if (it == calls_.cend()) return 0;
+    return static_cast<int>(std::count_if(it->members.cbegin(), it->members.cend(),
+                                          [roomId](const Member& m) { return m.roomId == roomId && m.onStage; }));
 }

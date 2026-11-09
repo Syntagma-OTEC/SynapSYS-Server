@@ -10,6 +10,7 @@
 
 #include "../handlers/HandlerSupport.h"
 #include "../../model/AuditEntry.h"
+#include "../../model/Post.h"
 #include "../../model/ServerContext.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/SecretBuffer.h"
@@ -261,6 +262,29 @@ namespace synapsys::controller {
             event.extra.insert(QStringLiteral("trigger.count"), rx::Value{ QString::number(count), {}, {}, count, {} });
         }
         if (def->trigger == rx::Trigger::JoinWave) event.extra.insert(QStringLiteral("trigger.joined"), tester);
+        if (def->trigger == rx::Trigger::RolePicked || def->trigger == rx::Trigger::RoleDropped) {
+            // The role it listens for, or any: a test of one listening to every role names none.
+            const auto role = ctx_.roles.role(def->triggerRole);
+            event.extra.insert(QStringLiteral("role.name"), rx::Value{ role ? rx::escapeValue(role->name) : QStringLiteral("…"), {}, {}, {}, {} });
+            if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
+        }
+        if (def->trigger == rx::Trigger::PostPublished) {
+            // A post as the tester names it, in a channel it listens to.
+            const QString title = pretend.value("text").toString().simplified().left(model::posts::kMaxTitleChars);
+            event.extra.insert(QStringLiteral("post.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : rx::escapeValue(title), {}, {}, {}, {} });
+            if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
+            event.extra.insert(QStringLiteral("post.channel"), rx::Value{ event.channelId != 0
+                ? rx::escapeValue(ctx_.messageController.itemName(event.channelId, false)) : QStringLiteral("…"), {}, {}, {}, {} });
+        }
+        if (rx::isListTrigger(def->trigger)) {
+            // An item as the tester names it, in the list it listens to; nothing is moved by a test.
+            const QString title = pretend.value("text").toString().simplified().left(model::lists::kMaxTitleChars);
+            event.extra.insert(QStringLiteral("item.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : rx::escapeValue(title), {}, {}, {}, {} });
+            event.extra.insert(QStringLiteral("item.column"), rx::Value{ def->triggerColumn.isEmpty() ? QStringLiteral("…") : def->triggerColumn, {}, {}, {}, {} });
+            if (event.channelId == 0 && !def->channels.isEmpty()) event.channelId = def->channels.first();
+            event.extra.insert(QStringLiteral("item.list"), rx::Value{ event.channelId != 0
+                ? rx::escapeValue(ctx_.messageController.itemName(event.channelId, false)) : QStringLiteral("…"), {}, {}, {}, {} });
+        }
         if (def->trigger == rx::Trigger::EventSoon) {
             const QString title = pretend.value("text").toString().simplified().left(150);
             event.extra.insert(QStringLiteral("event.title"), rx::Value{ title.isEmpty() ? QStringLiteral("…") : title, {}, {}, {}, {} });

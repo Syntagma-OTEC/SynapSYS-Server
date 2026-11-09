@@ -50,6 +50,7 @@ namespace synapsys::services {
         int      chunkCount = 0;  ///< How many chunks it is stored in.
         uint64_t messageId = 0;   ///< The channel message it belongs to, 0 until sent.
         uint64_t reflexId = 0;    ///< The reflex whose posts show it; 0 for any other file.
+        uint64_t albumId = 0;     ///< The media album whose cover it is; 0 for any other file.
         QDateTime expiresAt;      ///< When it goes if nothing keeps it; invalid once kept.
     };
 
@@ -134,6 +135,12 @@ namespace synapsys::services {
         bool bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
 
         /**
+         * @brief Moves what is bound to @p from over to @p to: a scheduled post's files to the message it becomes.
+         * @return false if the write failed.
+         */
+        bool rebindMessage(uint64_t from, uint64_t to);
+
+        /**
          * @brief Whether every id is one a reflex may show: already its own, or one of the saver's unsent channel uploads.
          * @param ids The blobs its definition names.
          * @param saver Who is saving it.
@@ -206,6 +213,26 @@ namespace synapsys::services {
          * @return How many attachments went.
          */
         int removeForMessages(const QVector<uint64_t>& messageIds);
+
+        /**
+         * @brief Gives one of the owner's unsent channel uploads to a media album, as its cover, so it no longer expires.
+         * @return false if it was not this owner's unsent channel upload.
+         */
+        bool bindToAlbum(const QString& id, uint64_t owner, uint64_t albumId);
+
+        /** @brief Deletes the covers of these albums. */
+        void removeForAlbums(const QVector<uint64_t>& albumIds);
+
+        /**
+         * @brief How many files message @p messageId holds; with @p ids, only those among them that @p owner uploaded for it.
+         */
+        int countOfMessage(uint64_t messageId, const QVector<QString>& ids = {}, uint64_t owner = 0);
+
+        /**
+         * @brief Deletes the owner's files among @p ids that belong to message @p messageId: what an edit of theirs let go of.
+         * @return How many went.
+         */
+        int removeOwnedOfMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
 
         /**
          * @brief Deletes one attachment and its chunks.

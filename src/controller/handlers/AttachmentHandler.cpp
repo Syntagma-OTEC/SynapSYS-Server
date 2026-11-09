@@ -2,6 +2,7 @@
 
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/MediaAlbums.h"
 #include "../../utils/dotenv.h"
 
 #include <QDateTime>
@@ -39,6 +40,8 @@ namespace {
     /** @brief How long a reflex file a connection was let fetch stays let, and how many it remembers. */
     constexpr qint64 kReflexAllowedMs = 30 * 1000;
     constexpr int kRememberedReflexFiles = 64;
+    constexpr qint64 kPageAllowedMs = 10 * 1000;
+    constexpr int kRememberedPageFiles = 64;
 
     /** @brief How long an upload may go without a chunk before it is dropped. */
     constexpr qint64 kUploadIdleMs = 120 * 1000;
@@ -345,12 +348,32 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
             if (reflexAllowed_.size() >= kRememberedReflexFiles) reflexAllowed_.clear();
             reflexAllowed_.insert(id, now + kReflexAllowedMs);
         }
+    } else if (record->albumId != 0) {
+        // An album's cover: wherever its album is seen.
+        const auto album = ctx.mediaAlbums ? ctx.mediaAlbums->album(record->albumId) : std::nullopt;
+        allowed = album && ctx.messageController.canView(userId, album->channelId);
     } else if (record->messageId != 0) {
         // A channel file goes only where the channel goes: its message's, or its page's.
         uint64_t channel = ctx.messageController.getChannelIdForMessage(QString::number(record->messageId)).toULongLong();
-        if (channel == 0) channel = ctx.messageController.docPageChannel(record->messageId);
+        const bool onPage = channel == 0;
+        if (onPage) channel = ctx.messageController.docPageChannel(record->messageId);
 
         allowed = channel != 0 && ctx.messageController.canView(userId, channel);
+
+        // A page's file, only for whoever may read the page: one hidden from them hides its files too.
+        // Asked once for a short while, not for each chunk of a file: the tree it takes is the channel's, without titles.
+        if (allowed && onPage) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            allowed = pageAllowed_.value(id, 0) > now;
+            if (!allowed) {
+                allowed = ctx.messageController.docRights(channel, userId, ctx.messageController.docPages(channel, false))
+                              .value(record->messageId).read;
+                if (allowed) {
+                    if (pageAllowed_.size() >= kRememberedPageFiles) pageAllowed_.clear();
+                    pageAllowed_.insert(id, now + kPageAllowedMs);
+                }
+            }
+        }
     }
     if (!allowed) return refuse();
 

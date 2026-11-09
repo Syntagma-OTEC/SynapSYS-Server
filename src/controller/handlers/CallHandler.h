@@ -46,10 +46,19 @@ namespace synapsys::controller {
          */
         void handleDmTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief Raises or lowers one's hand in a stage room, or leaves its stage. */
+        void handleHand(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief The longest stream title, in characters. */
         static constexpr int kMaxStreamTitle = 64;
 
     private:
+        /**
+         * @brief Brings someone onto a stage, sends them down, or lowers their hand; the caller checked who may.
+         * @return Empty when done, UNCHANGED when it already was so, or why not.
+         */
+        QString moderateStage(uint64_t channel, uint64_t target, const QString& action);
+
         ServerContext& ctx;
     };
 

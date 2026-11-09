@@ -80,6 +80,30 @@ namespace synapsys::services {
          */
         QVector<quint64> rolesOf(uint64_t userId) const;
 
+        /**
+         * @brief Whether members may pick a role for themselves now.
+         *
+         * Flagged self-assignable, and still allowing only everyday things,
+         * on itself and in every overwrite. Asked at each pick: the flag is
+         * dropped when a role gains more, and this holds even if it was not.
+         *
+         * @param roleId The role.
+         */
+        bool pickable(quint64 roleId) const;
+
+        /**
+         * @brief How many accounts hold each of some roles; kept as roles are given and taken, not counted per call.
+         * @param roleIds The roles.
+         * @return Each role's count; a role nobody holds, 0.
+         */
+        QHash<quint64, int> holderCounts(const QVector<quint64>& roleIds) const;
+
+        /**
+         * @return Whether an active lock somewhere leaves its channel open to @p roleId, so that holding the role would
+         *         get past it. Looks only at the channels that have a lock or a slow mode set.
+         */
+        bool exemptFromAnActiveLock(quint64 roleId, qint64 nowMs) const;
+
         /** @return The owner's user id, or 0 while there is none. */
         uint64_t ownerId() const;
 
@@ -275,7 +299,12 @@ namespace synapsys::services {
          * @param expected The role as the caller read it and checked the
          *        change against; refused when its permissions or position
          *        have moved on since. Nothing for no check.
-         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, BUILTIN, SERVER_ERROR.
+         * A role made self-assignable must allow only everyday things, on
+         * itself and in every overwrite; one that was and now allows more
+         * stops being so.
+         *
+         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, NAME_TAKEN, INVALID_NAME, INVALID_PERMISSIONS, NOT_EVERYDAY,
+         *         BUILTIN, SERVER_ERROR.
          */
         QString updateRole(const model::RoleDef& def, const model::RoleDef* expected = nullptr);
 
@@ -318,6 +347,18 @@ namespace synapsys::services {
         QString assign(uint64_t userId, quint64 roleId, std::optional<uint64_t> checkedAt = std::nullopt);
 
         /**
+         * @brief Takes some roles from a user and gives them one, as one change: all of it or none of it.
+         *
+         * For a pick that swaps a role: the old ones go and the new one comes in one write, so a change by anyone else
+         * in between cannot leave them with neither.
+         * @param drop Roles to take; one not held is skipped.
+         * @param add The role to give, if any; already held is not an error.
+         * @param checkedAt As for assign().
+         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, BUILTIN, DIVIDER, SERVER_ERROR. Nothing changed on an error.
+         */
+        QString swapRoles(uint64_t userId, const QVector<quint64>& drop, std::optional<quint64> add, std::optional<uint64_t> checkedAt = std::nullopt);
+
+        /**
          * @brief Takes a role away from a user.
          * @param userId The account.
          * @param roleId The role; never the owner role, @everyone or a divider.
@@ -347,10 +388,12 @@ namespace synapsys::services {
          * @param category true for a category.
          * @param overwrite The role or member and its allow and deny bits; both empty clears it.
          * @param memberExists Whether the account a member overwrite names is there; the caller looked it up.
+         * @param pickDropped Set when the role it names was self-assignable and this allows it more than everyday
+         *        things: members may pick it no more, in the same transaction.
          * @return Empty, or ROLE_NOT_FOUND, DIVIDER, USER_NOT_FOUND, TOO_MANY_OVERWRITES, SERVER_ERROR.
          */
         QString setOverwrite(uint64_t targetId, uint64_t categoryId, bool category, const model::Overwrite& overwrite,
-                             bool memberExists = false);
+                             bool memberExists = false, bool* pickDropped = nullptr);
 
         /**
          * @brief Removes what a target says about one role or member.
@@ -562,8 +605,17 @@ namespace synapsys::services {
         /** @brief Writes one entry, or deletes it when it allows and denies nothing. Inside the caller's transaction. */
         static bool writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const model::Overwrite& entry);
 
+        /** @brief Counts @p role one holder more. Caller holds mutex_ exclusively. */
+        void holderAddedLocked(quint64 role);
+
+        /** @brief Counts each of @p held one holder fewer. Caller holds mutex_ exclusively. */
+        void holdersDroppedLocked(const QVector<quint64>& held);
+
         /** @brief Indexes the member overwrites again, after any change to them. Caller holds mutex_ exclusively. */
         void recountMembersLocked();
+
+        /** @brief Whether every overwrite that names a role allows it only everyday things. Caller holds a lock. */
+        bool overwritesEverydayLocked(quint64 roleId) const;
 
         /** @brief Every role sorted highest first: kept, not sorted per call. Caller holds a lock. */
         const QVector<model::RoleDef>& sortedLocked() const { return sorted_; }
@@ -609,6 +661,16 @@ namespace synapsys::services {
          * under a reader.
          */
         std::mutex writeMutex_;
+
+        /**
+         * @brief The roles an overwrite allows more than everyday things, rebuilt when the roles' generation moved.
+         *
+         * pickable() is asked per role on every page view and pick; without this each ask walked every overwrite set.
+         * Lock order: mutex_ (shared), then everydayMutex_.
+         */
+        mutable std::mutex everydayMutex_;
+        mutable uint64_t everydayAt_ = ~uint64_t(0);
+        mutable QSet<quint64> beyondEveryday_;
 
         /** @brief See generation(). */
         std::atomic<uint64_t> generation_{0};
@@ -671,6 +733,7 @@ namespace synapsys::services {
         QHash<quint64, model::RoleDef>          roles_;
         QVector<model::RoleDef>                 sorted_;     ///< roles_, highest first: every permission check reads it.
         QHash<uint64_t, QVector<quint64>>       userRoles_;
+        QHash<quint64, int>                     holders_;      ///< Role to how many accounts hold it: userRoles_ counted, kept as it changes.
         QHash<quint64, QVector<model::Overwrite>> overwrites_;  ///< By targetKey(); roles and members alike.
         QSet<uint64_t>                          ownSets_;      ///< Channels holding a set of their own; every other one is synced.
         QHash<uint64_t, QVector<MemberEntry>>   memberEntries_; ///< Per account, the entries about them, in target order.

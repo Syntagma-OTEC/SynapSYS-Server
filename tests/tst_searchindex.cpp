@@ -341,6 +341,25 @@ private slots:
         QVERIFY(!last->more);
     }
 
+    void aWideQueryTakesAWholeResultListInOnePass() {
+        std::vector<SearchIndex::Entry> entries;
+        for (uint64_t i = 1; i <= 300; ++i) entries.push_back(entry(i, kGeneral, kAlice, QStringLiteral("ping %1").arg(i)));
+        auto index = built(entries);
+
+        // Ordinarily a hundred at most, whatever is asked for.
+        SearchIndex::Query q = everywhere(QStringLiteral("ping"));
+        q.limit = 500;
+        QCOMPARE(static_cast<int>(index->search(q)->ids.size()), 100);
+
+        // Wide, all of them at once, newest first, and nothing more to ask for.
+        q.wide = true;
+        const auto all = index->search(q);
+        QCOMPARE(static_cast<int>(all->ids.size()), 300);
+        QCOMPARE(all->ids.front(), uint64_t{300});
+        QCOMPARE(all->ids.back(), uint64_t{1});
+        QVERIFY(!all->more);
+    }
+
     void changesAreFollowed() {
         auto index = built({
             entry(1, kGeneral, kAlice, QStringLiteral("old words")),

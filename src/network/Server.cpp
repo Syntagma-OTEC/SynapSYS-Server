@@ -1,4 +1,5 @@
 #include "Server.h"
+#include "../controller/handlers/WatchHandler.h"
 
 #include <unistd.h>
 
@@ -10,6 +11,7 @@
 #include "src/utils/LoginCredential.h"
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/handlers/PostScheduleHandler.h"
 #include "src/controller/reflexes/ReflexEngine.h"
 #include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"
@@ -121,6 +123,8 @@ int Server::run(QCoreApplication& app) {
 
     try {
         roles_ = std::make_unique<synapsys::services::RoleService>(userDatabase_);
+        roleMenus_ = std::make_unique<synapsys::services::RoleMenus>(userDatabase_);
+        mediaAlbums_ = std::make_unique<synapsys::services::MediaAlbums>(userDatabase_);
     } catch (const std::exception& e) {
         std::cerr << "Failed to load roles: " << e.what() << "\n";
         return -1;
@@ -155,6 +159,9 @@ int Server::run(QCoreApplication& app) {
         std::cerr << "Failed to bootstrap the owner account: " << e.what() << "\n";
         return -1;
     }
+
+    // Once: the picture every account used to be given goes; the owner's becomes the crown.
+    userDatabase_.replaceFormerDefaultAvatars(roles_->ownerId(), ownerAvatarBase64());
 
     if (roles_->ownerId() == 0) {
         // Only if the owner role was taken from everyone from the console.
@@ -337,6 +344,15 @@ int Server::run(QCoreApplication& app) {
         *roles_
     });
     messageController_->setRoles(*roles_);
+    messageController_->setRoleMenus(*roleMenus_);
+    serverContext_->roleMenus = roleMenus_.get();
+    messageController_->setMediaAlbums(*mediaAlbums_);
+    serverContext_->mediaAlbums = mediaAlbums_.get();
+    watchSessions_ = std::make_unique<synapsys::services::WatchSessions>();
+    serverContext_->watchSessions = watchSessions_.get();
+    messageController_->setMediaItemsGone([ctx = &*serverContext_](const std::vector<uint64_t>& ids) {
+        synapsys::controller::watch::itemsGone(*ctx, ids);
+    });
 
     presenceController_ = new PresenceController(*serverContext_);
     serverContext_->presence = presenceController_;
@@ -344,6 +360,7 @@ int Server::run(QCoreApplication& app) {
     // What ends by itself: time-outs, locks and the invite pause that were in
     // force when the server stopped, and those that ended meanwhile, at once.
     synapsys::controller::scheduleModerationTimers(*serverContext_);
+    synapsys::controller::scheduleWaitingPosts(*serverContext_);
 
     // The reflexes, and the roles they gave for a while that are still to be taken back.
     reflexes_ = std::make_unique<synapsys::controller::ReflexEngine>(*serverContext_);
@@ -515,13 +532,14 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
     for (unsigned char b : rawId) accountId += QString("%1").arg(b, 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
 
-    const QString defaultPfp = defaultAvatarBase64("assets/user.png");
+    // The owner's own picture: the accent red, a white crown on it.
+    const QString ownerPicture = ownerAvatarBase64();
 
     User owner(
         static_cast<qint64>(generateSnowflake()),
         QStringLiteral("admin"),
         accountId,
-        defaultPfp,
+        ownerPicture,
         QString::fromStdString(argon2),
         QString(),
         QDateTime::currentDateTime(),

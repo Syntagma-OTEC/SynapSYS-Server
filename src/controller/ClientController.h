@@ -42,6 +42,8 @@
 #include "handlers/ThreadHandler.h"
 #include "handlers/CardHandler.h"
 #include "handlers/DocsHandler.h"
+#include "handlers/PostAckHandler.h"
+#include "handlers/PostScheduleHandler.h"
 #include "handlers/ForumHandler.h"
 #include "handlers/ListsHandler.h"
 #include "handlers/MediaHandler.h"
@@ -51,6 +53,8 @@
 #include "handlers/TemplateHandler.h"
 #include "handlers/ReflexHandler.h"
 #include "handlers/RulesHandler.h"
+#include "handlers/RoleMenuHandler.h"
+#include "handlers/WatchHandler.h"
 
 #include <QByteArray>
 #include <QString>
@@ -358,8 +362,12 @@ private:
     ThreadHandler threads_;
     CardHandler cards_;
     RulesHandler rules_;
+    RoleMenuHandler roleMenus_;
+    WatchHandler watch_;
     ForumHandler forum_;
     DocsHandler docs_;
+    PostScheduleHandler postSchedule_;
+    PostAckHandler postAcks_;
     ListsHandler lists_;
     MediaHandler media_;
     CallHandler calls_;

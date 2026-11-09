@@ -8,6 +8,7 @@
 
 #include "Forward.h"
 
+#include <algorithm>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -213,11 +214,24 @@ namespace synapsys::model {
         /** @brief Stamps it as a forward; see forward(). */
         void setForward(const QJsonObject& stamp) { forward_ = stamp; }
 
+        /**
+         * @brief What a copy made when a thread became a forum post says about it: {files} it left in the
+         *        thread, and on the post {channelId, threadId, by} it came from. Empty for anything else.
+         */
+        const QJsonObject& moved() const { return moved_; }
+        void setMoved(const QJsonObject& moved) { moved_ = moved; }
+
         /** @return A card's state as the server sent it for whoever asked; empty for anything else. */
         const QJsonObject& card() const { return card_; }
 
         /** @param card A card's state; see card(). */
         void setCard(const QJsonObject& card) { card_ = card; }
+
+        /** @return A reply of a question and answer post: {votes, voted} as the server sent it for whoever asked; empty otherwise. */
+        const QJsonObject& answer() const { return answer_; }
+
+        /** @param answer A reply's votes; see answer(). */
+        void setAnswer(const QJsonObject& answer) { answer_ = answer; }
 
         /** @return For a notice, the message it is about; for a media item, what it is (model/Media.h); empty otherwise. */
         QString target() const { return target_; }
@@ -332,7 +346,9 @@ namespace synapsys::model {
                 obj["target"] = target_;
             }
             if (!card_.isEmpty()) obj["card"] = card_;
+            if (!answer_.isEmpty()) obj["answer"] = answer_;
             if (!forward_.isEmpty()) obj["forward"] = forward_;
+            if (!moved_.isEmpty()) obj["moved"] = moved_;
             if (!reflexId_.isEmpty())
                 obj["reflex"] = QJsonObject{ {"id", reflexId_}, {"name", personaName_}, {"picture", personaPicture_} };
             if (invokerId_ != 0)
@@ -412,9 +428,23 @@ namespace synapsys::model {
             if (obj["card"].isObject() && (msg.kind_ == QLatin1String("poll") || msg.kind_ == QLatin1String("form")
                                            || msg.kind_ == QLatin1String("forum")))
                 msg.card_ = obj["card"].toObject();
+            // A reply's votes, kept to what they say.
+            if (obj["answer"].isObject() && msg.kind_.isEmpty()) {
+                const QJsonObject a = obj["answer"].toObject();
+                msg.answer_ = QJsonObject{ {"votes", std::max(0, a["votes"].toInt())}, {"voted", a["voted"].toBool()} };
+            }
             if (const quint64 thread = obj["threadId"].toString().toULongLong(); thread != 0)
                 msg.threadId_ = QString::number(thread);
             if (const auto from = forward::fromStamp(obj["forward"])) msg.forward_ = forward::stamp(*from);
+            if (obj["moved"].isObject()) {
+                // Only what a copy carries: how many files it left behind, and where the post came from.
+                const QJsonObject m = obj["moved"].toObject();
+                QJsonObject kept;
+                if (const int files = m["files"].toInt(); files > 0) kept["files"] = std::min(files, 1000);
+                for (const char* key : { "channelId", "threadId", "by" })
+                    if (const quint64 id = m[key].toString().toULongLong(); id != 0) kept[QLatin1String(key)] = QString::number(id);
+                msg.moved_ = kept;
+            }
 
             // Only on the author no account has: a person's message never passes for a reflex's.
             if (msg.userId_ == kReflexAuthorId && obj["reflex"].isObject()) {
@@ -510,12 +540,14 @@ namespace synapsys::model {
 
         /** @brief See card(). Never stored with the message: the server adds it as it sends. */
         QJsonObject card_;
+        QJsonObject answer_;
 
         /** @brief See reactions(). */
         QVector<Reaction> reactions_;
 
         /** @brief See forward(). */
         QJsonObject forward_;
+        QJsonObject moved_;
 
         /** @brief See threadId(). */
         QString threadId_;

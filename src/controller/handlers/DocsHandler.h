@@ -7,13 +7,18 @@
  * create posts there writes, moves and restores pages, one writer at a time
  * per page; new files take Attach Files as well. A page is deleted, with the
  * pages inside it, by its creator or by whoever manages messages there.
+ * Readers who may send messages comment on a page and suggest changes to it;
+ * its editors settle the suggestions.
  */
 
 #pragma once
 
 #include "../../model/ServerContext.h"
 
+#include "../../model/Docs.h"
+
 #include <string>
+#include <vector>
 
 using synapsys::model::ServerContext;
 using synapsys::model::Client;
@@ -58,7 +63,41 @@ namespace synapsys::controller {
         /** @brief Deletes a page and what is inside it. */
         void handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief MAGIC_DOCS_ACCESS: sets a page's own access rows, with Manage Channels. */
+        void handleAccess(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_TEMPLATES: a channel's templates, for whoever may write pages. */
+        void handleTemplates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_TEMPLATE_SAVE: keeps a template, with Manage Channels. */
+        void handleTemplateSave(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_TEMPLATE_DELETE: removes a template, with Manage Channels. */
+        void handleTemplateDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENTS: a page's comments and suggestions, for whoever reads it. */
+        void handleComments(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENT_ADD: a new thread, suggestion or reply, from a reader with Send Messages. */
+        void handleCommentAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENT_RESOLVE: resolves a thread or opens it again, by its author or the page's editors. */
+        void handleCommentResolve(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_COMMENT_DELETE: removes a comment, by its author or whoever manages pages and outranks them. */
+        void handleCommentDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief MAGIC_DOCS_SUGGESTION_SETTLE: accepts or rejects a suggestion, by the page's editors. */
+        void handleSuggestionSettle(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
+        /**
+         * @return What @p userId may do with @p pageId of @p channel: none of it for a page not there.
+         * @param pagesOut Set to the channel's pages, for whoever needs them again.
+         */
+        model::docs::Rights rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
+                                     std::vector<model::docs::PageInfo>* pagesOut = nullptr);
+
         ServerContext& ctx;
     };
 }

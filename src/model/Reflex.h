@@ -17,7 +17,10 @@
 #pragma once
 
 #include "Card.h"
+#include "ChannelType.h"
+#include "Lists.h"
 #include "Role.h"
+#include "Thread.h"
 
 #include <QDate>
 #include <QJsonDocument>
@@ -209,6 +212,38 @@ namespace synapsys::model::reflex {
     /** @brief A thread's name. */
     inline constexpr int kMaxThreadName = 100;
 
+    /** @brief What a Create channel step may say: the name it is made under, the roles let in, how many stay open per member, how long quiet. */
+    inline constexpr int kMaxChannelName = 60;
+    inline constexpr int kMaxChannelRoles = 5;
+    inline constexpr int kMaxOpenPerMember = 5;
+    inline constexpr int kMaxIdleDays = 90;
+
+    /** @brief The longest a Delete channel step waits, in minutes. */
+    inline constexpr int kMaxCloseMinutes = 30 * 24 * 60;
+
+    /**
+     * @return What a reflex hands a member of a channel of kind @p type it makes: see it, say something, attach, and make the
+     *         kind's own items; a call's channels let them in, and a voice one lets them speak. Never a Manage permission,
+     *         never Administrator. What the saver must hold themselves, where it is made.
+     */
+    inline quint64 channelGrant(ChannelType type) {
+        quint64 bits = ViewChannel | SendMessages | AttachFiles | createPermission(type);
+        if (type == ChannelType::Voice) bits |= Connect | Speak;
+        if (type == ChannelType::Streaming) bits |= Connect;
+        return permissionsIn(type, bits);
+    }
+
+    /** @brief The server's settings that rule channels made by reflexes; the owner alone may change them. */
+    inline const QString kChannelsOnSetting = QStringLiteral("reflexChannels");
+    inline const QString kChannelsServerSetting = QStringLiteral("reflexChannelsServer");
+    inline const QString kChannelsPerReflexSetting = QStringLiteral("reflexChannelsPerReflex");
+    inline const QString kChannelWaitSetting = QStringLiteral("reflexChannelWait");
+
+    /** @brief The server's own caps on channels made by reflexes: what the owner may set, and where it starts. */
+    inline constexpr int kDefaultChannelsPerReflex = 50;
+    inline constexpr int kDefaultChannelsPerServer = 200;
+    inline constexpr int kDefaultChannelWaitSeconds = 30;
+
     /** @brief The tones a card may have. */
     inline const QStringList& cardColors() {
         static const QStringList colors{ QStringLiteral("accent"), QStringLiteral("teal"), QStringLiteral("amber"),
@@ -219,12 +254,14 @@ namespace synapsys::model::reflex {
 
     /** @brief What sets a reflex off. */
     enum class Trigger { MemberJoin, MemberLeave, RoleGiven, RoleTaken, Command, MessageAction, MemberAction,
-                         Schedule, Message, Reaction, Flood, Mentions, NewLinks, JoinWave, EventSoon };
+                         Schedule, Message, Reaction, Flood, Mentions, NewLinks, JoinWave, EventSoon, RolePicked, RoleDropped,
+                         ListItemAdded, ListItemMoved, ListItemDone, PostPublished };
 
     /** @brief What one step does. */
     enum class StepKind { Post, GiveRole, TakeRole, Reply, If, Wait, ChangeValue, AddLine, Timeout,
                           AskForm, Mark, SlowMode, Lock, PauseInvites, Delete,
-                          CreateThread, CreatePoll, CreateEvent, CreateListItem, CreateForumPost };
+                          CreateThread, CreatePoll, CreateEvent, CreateListItem, CreateForumPost,
+                          CreateChannel, DeleteChannel, MoveListItem, LockThread, ArchiveThread };
 
     /** @brief Whose runs a cooldown spaces out. */
     enum class Cooldown { None, PerMember, Overall };
@@ -379,11 +416,19 @@ namespace synapsys::model::reflex {
 
         bool on = true;                 ///< Lock: lock rather than unlock. Poll: several may be picked.
         QVector<quint64> channels;      ///< Slow mode, lock: where; empty for every chat channel.
-        QVector<quint64> roles;         ///< Lock: who may still post.
+        QVector<quint64> roles;         ///< Lock: who may still post. Private thread: the roles let in.
+        bool privately = false;         ///< Thread: private, seen by the saver, its roles and maybe the member.
+        bool withMember = true;         ///< Private thread: the member it is about is put in it.
         int minutes = 0;                ///< Slow mode, lock, invite pause: for how long. Event: starts in. Poll: closes in.
         int duration = 0;               ///< Event: how long, in minutes.
         QString what;                   ///< Delete: "message" or "recent".
         int count = 0;                  ///< Delete recent: how many.
+
+        QString place;                  ///< Post, lock, delete channel: "here" (where it happened) or "new" (made by an earlier step), in place of ids.
+        QString channelType;            ///< Create channel: the kind's key, never "rules".
+        int perMember = 1;              ///< Create channel: the most it keeps open for one member.
+        int idleDays = 0;               ///< Create channel: it closes by itself after so many quiet days; 0 for never.
+        QString column;                 ///< Move a list item: the column of the trigger's list it goes to.
     };
 
     /** @brief A reflex as defined; who saved it, and its state, live beside it. */
@@ -392,6 +437,7 @@ namespace synapsys::model::reflex {
         QString persona;
         Trigger trigger = Trigger::MemberJoin;
         quint64 triggerRole = 0;        ///< Role given or taken: which.
+        QString triggerColumn;          ///< List item moved: only into this column of its one list; empty for any.
         Cooldown cooldown = Cooldown::None;
         int cooldownSeconds = 0;
 
@@ -441,6 +487,11 @@ namespace synapsys::model::reflex {
         return t != Trigger::Schedule && t != Trigger::JoinWave && t != Trigger::EventSoon;
     }
 
+    /** @return Whether a list item is what it is about: added to a list, moved, or done. */
+    inline bool isListTrigger(Trigger t) {
+        return t == Trigger::ListItemAdded || t == Trigger::ListItemMoved || t == Trigger::ListItemDone;
+    }
+
     /** @return Whether it happened in a channel, which a reply goes to and a condition can ask about. */
     inline bool hasPlace(Trigger t) {
         return t == Trigger::Command || t == Trigger::MessageAction || t == Trigger::Message || t == Trigger::Reaction
@@ -472,6 +523,12 @@ namespace synapsys::model::reflex {
             case Trigger::NewLinks:      return QStringLiteral("new_links");
             case Trigger::JoinWave:      return QStringLiteral("join_wave");
             case Trigger::EventSoon:     return QStringLiteral("event_soon");
+            case Trigger::RolePicked:    return QStringLiteral("role_picked");
+            case Trigger::RoleDropped:   return QStringLiteral("role_dropped");
+            case Trigger::ListItemAdded: return QStringLiteral("list_item_added");
+            case Trigger::ListItemMoved: return QStringLiteral("list_item_moved");
+            case Trigger::ListItemDone:  return QStringLiteral("list_item_done");
+            case Trigger::PostPublished: return QStringLiteral("post_published");
         }
         return {};
     }
@@ -480,7 +537,8 @@ namespace synapsys::model::reflex {
         for (Trigger t : { Trigger::MemberJoin, Trigger::MemberLeave, Trigger::RoleGiven, Trigger::RoleTaken,
                            Trigger::Command, Trigger::MessageAction, Trigger::MemberAction, Trigger::Schedule,
                            Trigger::Message, Trigger::Reaction, Trigger::Flood, Trigger::Mentions, Trigger::NewLinks,
-                           Trigger::JoinWave, Trigger::EventSoon })
+                           Trigger::JoinWave, Trigger::EventSoon, Trigger::RolePicked, Trigger::RoleDropped,
+                           Trigger::ListItemAdded, Trigger::ListItemMoved, Trigger::ListItemDone, Trigger::PostPublished })
             if (triggerKey(t) == key) return t;
         return std::nullopt;
     }
@@ -507,6 +565,11 @@ namespace synapsys::model::reflex {
             case StepKind::CreateEvent:     return QStringLiteral("create_event");
             case StepKind::CreateListItem:  return QStringLiteral("create_list_item");
             case StepKind::CreateForumPost: return QStringLiteral("create_forum_post");
+            case StepKind::CreateChannel:   return QStringLiteral("create_channel");
+            case StepKind::DeleteChannel:   return QStringLiteral("delete_channel");
+            case StepKind::MoveListItem:    return QStringLiteral("move_list_item");
+            case StepKind::LockThread:      return QStringLiteral("lock_thread");
+            case StepKind::ArchiveThread:   return QStringLiteral("archive_thread");
         }
         return {};
     }
@@ -516,7 +579,8 @@ namespace synapsys::model::reflex {
                             StepKind::Wait, StepKind::ChangeValue, StepKind::AddLine, StepKind::Timeout,
                             StepKind::AskForm, StepKind::Mark, StepKind::SlowMode, StepKind::Lock, StepKind::PauseInvites,
                             StepKind::Delete, StepKind::CreateThread, StepKind::CreatePoll, StepKind::CreateEvent,
-                            StepKind::CreateListItem, StepKind::CreateForumPost })
+                            StepKind::CreateListItem, StepKind::CreateForumPost, StepKind::CreateChannel,
+                            StepKind::DeleteChannel, StepKind::MoveListItem, StepKind::LockThread, StepKind::ArchiveThread })
             if (stepKey(k) == key) return k;
         return std::nullopt;
     }
@@ -639,6 +703,9 @@ namespace synapsys::model::reflex {
         if (d.trigger == Trigger::JoinWave) keys << QStringLiteral("trigger.joined");
         if (d.trigger == Trigger::EventSoon)
             keys << QStringLiteral("event.title") << QStringLiteral("event.start") << QStringLiteral("event.going");
+        if (d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped) keys << QStringLiteral("role.name");
+        if (isListTrigger(d.trigger)) keys << QStringLiteral("item.title") << QStringLiteral("item.column") << QStringLiteral("item.list");
+        if (d.trigger == Trigger::PostPublished) keys << QStringLiteral("post.title") << QStringLiteral("post.channel");
 
         if (d.trigger == Trigger::Command) {
             for (const Option& o : d.options) {
@@ -946,6 +1013,7 @@ namespace synapsys::model::reflex {
             bool inButton = false;              ///< Reading a button's steps: whoever pressed it is the user.
             bool again = false;                 ///< That button may be pressed again: nothing it runs decides the post.
             int formQuestions = -1;             ///< Questions of the forms read so far, the most; -1 before any.
+            bool madeChannel = false;           ///< A Create channel step was read before this one: the channel it made has values.
 
             bool refuse(const char* why, const QString& at) {
                 error = QString::fromLatin1(why);
@@ -981,6 +1049,7 @@ namespace synapsys::model::reflex {
                                 if (v.number) out << QStringLiteral("user.rank.") + v.key;
                             }
                 }
+                if (madeChannel && !inButton) out << QStringLiteral("new.channel") << QStringLiteral("new.name");
                 if (formQuestions >= 0) {
                     out << QStringLiteral("form.answers");
                     for (int i = 1; i <= formQuestions; ++i) out << QStringLiteral("form.%1").arg(i);
@@ -1360,6 +1429,19 @@ namespace synapsys::model::reflex {
             return true;
         }
 
+        /**
+         * @brief A channel named by where the run is, not by an id: "here", where it happened, or "new", the one an earlier
+         *        Create channel step made. Neither is a value a member typed: both are the run's own.
+         */
+        inline bool readPlace(const QJsonValue& v, const Definition& d, Step& step, Reader& r, const QString& at) {
+            const QString place = v.toString();
+            const bool ok = v.isString() && ((place == QLatin1String("here") && r.place(d))
+                                             || (place == QLatin1String("new") && r.madeChannel && !r.inButton));
+            if (!ok) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".into"));
+            step.place = place;
+            return true;
+        }
+
         /** @brief The steps added with buttons and forms: moderation, and the other kinds of channel. */
         inline bool readMore(const QJsonObject& s, const Definition& d, Step& step, Reader& r, const QString& at, int depth) {
             Q_UNUSED(depth);
@@ -1390,12 +1472,18 @@ namespace synapsys::model::reflex {
                 }
 
                 case StepKind::Lock: {
-                    if (!onlyKeys(s, { "kind", "locked", "channels", "minutes", "roles" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!onlyKeys(s, { "kind", "locked", "channels", "into", "minutes", "roles" })) return r.refuse("UNKNOWN_FIELD", at);
                     if (s.contains("locked") && !s["locked"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".locked"));
                     step.on = s["locked"].toBool(true);
-                    const auto channels = idsOf(s["channels"], kMaxListed);
-                    if (!channels || channels->isEmpty()) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channels"));
-                    step.channels = *channels;
+
+                    // Channels by id, or the one it happened in or made: a lock of the one it made may last until lifted.
+                    if (s.contains("into")) {
+                        if (s.contains("channels") || !readPlace(s["into"], d, step, r, at)) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".into"));
+                    } else {
+                        const auto channels = idsOf(s["channels"], kMaxListed);
+                        if (!channels || channels->isEmpty()) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channels"));
+                        step.channels = *channels;
+                    }
                     if (!step.on) {
                         if (s.contains("minutes") || s.contains("roles")) return r.refuse("UNKNOWN_FIELD", at);
                         return true;
@@ -1403,7 +1491,7 @@ namespace synapsys::model::reflex {
                     const auto roles = s.contains("roles") ? idsOf(s["roles"], model::kLockMaxExempt) : QVector<quint64>();
                     if (!roles) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
                     step.roles = *roles;
-                    return readMinutes(s, step, kMinModerationMinutes, kMaxModerationMinutes, r, at);
+                    return readMinutes(s, step, step.place.isEmpty() ? kMinModerationMinutes : 0, kMaxModerationMinutes, r, at);
                 }
 
                 case StepKind::PauseInvites:
@@ -1428,14 +1516,31 @@ namespace synapsys::model::reflex {
                     return true;
                 }
 
-                case StepKind::CreateThread:
+                case StepKind::CreateThread: {
                     // On the message it is about, or new in a channel.
-                    if (!onlyKeys(s, { "kind", "channel", "title", "text" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!onlyKeys(s, { "kind", "channel", "title", "text", "private", "roles", "member" })) return r.refuse("UNKNOWN_FIELD", at);
                     step.channel = s.contains("channel") ? idOf(s["channel"]) : 0;
                     if (s.contains("channel") ? step.channel == 0 : !hasMessage(d.trigger))
                         return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     if (!readTemplate(s["title"], step.title, kMaxThreadName, false, d, r, at + QStringLiteral(".title"))) return false;
-                    return !s.contains("text") || readTemplate(s["text"], step.text, kMaxTextLength, true, d, r, at + QStringLiteral(".text"));
+                    if (s.contains("text") && !readTemplate(s["text"], step.text, kMaxTextLength, true, d, r, at + QStringLiteral(".text")))
+                        return false;
+
+                    // Private: its roles, and the member it is about unless told not to, when there is one.
+                    if (s.contains("private") && !s["private"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".private"));
+                    step.privately = s["private"].toBool();
+                    if (!step.privately) {
+                        if (s.contains("roles") || s.contains("member")) return r.refuse("UNKNOWN_FIELD", at);
+                        return true;
+                    }
+                    const auto roles = s.contains("roles") ? idsOf(s["roles"], model::kMaxPrivateThreadRoles) : QVector<quint64>();
+                    if (!roles || roles->contains(model::kEveryoneRoleId)) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
+                    step.roles = *roles;
+                    if (s.contains("member") && !s["member"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".member"));
+                    step.withMember = s.contains("member") ? s["member"].toBool() : hasMember(d.trigger);
+                    if (step.withMember && !hasMember(d.trigger)) return r.refuse("INVALID_STEP", at + QStringLiteral(".member"));
+                    return true;
+                }
 
                 case StepKind::CreatePoll: {
                     if (!onlyKeys(s, { "kind", "channel", "title", "choices", "multiple", "closesIn" })) return r.refuse("UNKNOWN_FIELD", at);
@@ -1485,6 +1590,62 @@ namespace synapsys::model::reflex {
                     if (!readTemplate(s["title"], step.title, kMaxThreadName, false, d, r, at + QStringLiteral(".title"))) return false;
                     return readTemplate(s["text"], step.text, kMaxTextLength, false, d, r, at + QStringLiteral(".text"));
 
+                case StepKind::CreateChannel: {
+                    if (!onlyKeys(s, { "kind", "name", "category", "type", "target", "roles", "perMember", "idleDays" }))
+                        return r.refuse("UNKNOWN_FIELD", at);
+
+                    // For someone: the member it is about, or whoever pressed. Where it goes and what kind are fixed here,
+                    // never taken from anything a member typed.
+                    if (!r.user(d)) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
+                    step.channel = idOf(s["category"]);
+                    if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".category"));
+                    const auto kind = channelTypeFromKey(s["type"].toString());
+                    if (!kind || *kind == ChannelType::Rules) return r.refuse("INVALID_STEP", at + QStringLiteral(".type"));
+                    step.channelType = s["type"].toString();
+                    step.target = s["target"].toString(r.inButton ? QStringLiteral("user") : QStringLiteral("member"));
+                    if (!r.isSubject(step.target, d) || step.target.startsWith(QLatin1String("option.")))
+                        return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
+                    const auto roles = s.contains("roles") ? idsOf(s["roles"], kMaxChannelRoles) : QVector<quint64>();
+                    if (!roles) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
+                    step.roles = *roles;
+                    const auto each = intIn(s.contains("perMember") ? s["perMember"] : QJsonValue(1), 1, kMaxOpenPerMember);
+                    const auto idle = intIn(s.contains("idleDays") ? s["idleDays"] : QJsonValue(0), 0, kMaxIdleDays);
+                    if (!each) return r.refuse("INVALID_AMOUNT", at + QStringLiteral(".perMember"));
+                    if (!idle) return r.refuse("INVALID_DURATION", at + QStringLiteral(".idleDays"));
+                    step.perMember = static_cast<int>(*each);
+                    step.idleDays = static_cast<int>(*idle);
+                    if (!readTemplate(s["name"], step.title, kMaxChannelName, false, d, r, at + QStringLiteral(".name"))) return false;
+                    r.madeChannel = true;
+                    return true;
+                }
+
+                case StepKind::DeleteChannel: {
+                    // Only a channel a reflex made: the one it happened in, or the one it made. The server holds to that again when it runs.
+                    if (!onlyKeys(s, { "kind", "into", "minutes" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!readPlace(s["into"], d, step, r, at)) return false;
+                    return !s.contains("minutes") || readMinutes(s, step, 0, kMaxCloseMinutes, r, at);
+                }
+
+                case StepKind::LockThread:
+                case StepKind::ArchiveThread: {
+                    // The thread it happened in: locked or archived, or opened again. Whether it is a thread is seen when it runs.
+                    const char* flag = step.kind == StepKind::LockThread ? "locked" : "archived";
+                    if (!onlyKeys(s, { "kind", flag })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!r.place(d) || r.inButton) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
+                    if (s.contains(QLatin1String(flag)) && !s[QLatin1String(flag)].isBool())
+                        return r.refuse("INVALID_STEP", at + QLatin1Char('.') + QLatin1String(flag));
+                    step.on = s[QLatin1String(flag)].toBool(true);
+                    return true;
+                }
+
+                case StepKind::MoveListItem:
+                    // The item that set it off, within its one list: a column that list has, checked when it is saved and run.
+                    if (!onlyKeys(s, { "kind", "column" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!isListTrigger(d.trigger) || d.channels.size() != 1) return r.refuse("INVALID_STEP", at + QStringLiteral(".kind"));
+                    step.column = s["column"].toString();
+                    if (!lists::isId(step.column)) return r.refuse("INVALID_COLUMN", at + QStringLiteral(".column"));
+                    return true;
+
                 default:
                     break;
             }
@@ -1501,11 +1662,15 @@ namespace synapsys::model::reflex {
 
             switch (step.kind) {
                 case StepKind::Post:
-                    if (!onlyKeys(s, { "kind", "channel", "text", "choices", "pings", "style", "title", "fields", "color",
+                    if (!onlyKeys(s, { "kind", "channel", "into", "text", "choices", "pings", "style", "title", "fields", "color",
                                        "footer", "progress", "buttons", "menu", "media" }))
                         return r.refuse("UNKNOWN_FIELD", at);
-                    step.channel = idOf(s["channel"]);
-                    if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
+                    if (s.contains("into")) {
+                        if (s.contains("channel") || !readPlace(s["into"], d, step, r, at)) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".into"));
+                    } else {
+                        step.channel = idOf(s["channel"]);
+                        if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
+                    }
                     return readLook(s, d, step, r, at, depth);
 
                 case StepKind::Reply: {
@@ -1813,6 +1978,51 @@ namespace synapsys::model::reflex {
                 d.triggerRole = idOf(t["role"]);
                 if (d.triggerRole == 0) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.role")); return fail(); }
                 break;
+
+            case Trigger::RolePicked:
+            case Trigger::RoleDropped: {
+                // In a Roles channel, by the member themselves: one role or any, in some Roles channels or any.
+                if (!onlyKeys(t, { "kind", "role", "channels", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
+                if (t.contains("role")) {
+                    d.triggerRole = idOf(t["role"]);
+                    if (d.triggerRole == 0) { r.refuse("INVALID_ROLE", QStringLiteral("trigger.role")); return fail(); }
+                }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                break;
+            }
+
+            case Trigger::PostPublished: {
+                // A post that waited, gone out: in some announcement channels or any.
+                if (!onlyKeys(t, { "kind", "channels", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                break;
+            }
+
+            case Trigger::ListItemAdded:
+            case Trigger::ListItemMoved:
+            case Trigger::ListItemDone: {
+                // In some lists or any; one moved into a column only of one list, whose columns it names.
+                const bool moved = d.trigger == Trigger::ListItemMoved;
+                if (moved ? !onlyKeys(t, { "kind", "channels", "column", "cooldown" }) : !onlyKeys(t, { "kind", "channels", "cooldown" })) {
+                    r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger"));
+                    return fail();
+                }
+                const auto channels = t.contains("channels") ? idsOf(t["channels"], kMaxListed) : QVector<quint64>();
+                if (!channels) { r.refuse("INVALID_CHANNEL", QStringLiteral("trigger.channels")); return fail(); }
+                d.channels = *channels;
+                if (moved && t.contains("column")) {
+                    d.triggerColumn = t["column"].toString();
+                    if (!lists::isId(d.triggerColumn) || d.channels.size() != 1) {
+                        r.refuse("INVALID_COLUMN", QStringLiteral("trigger.column"));
+                        return fail();
+                    }
+                }
+                break;
+            }
 
             case Trigger::Schedule: {
                 // When, and in which time zone: no cooldown, it runs when it is time.
@@ -2176,7 +2386,8 @@ namespace synapsys::model::reflex {
 
         switch (s.kind) {
             case StepKind::Post:
-                o["channel"] = QString::number(s.channel);
+                if (!s.place.isEmpty()) o["into"] = s.place;
+                else o["channel"] = QString::number(s.channel);
                 words();
                 look();
                 break;
@@ -2235,7 +2446,8 @@ namespace synapsys::model::reflex {
                 break;
             case StepKind::Lock:
                 o["locked"] = s.on;
-                o["channels"] = ids(s.channels);
+                if (!s.place.isEmpty()) o["into"] = s.place;
+                else o["channels"] = ids(s.channels);
                 if (s.on) {
                     o["minutes"] = s.minutes;
                     o["roles"] = ids(s.roles);
@@ -2255,6 +2467,13 @@ namespace synapsys::model::reflex {
                 if (s.channel != 0) o["channel"] = QString::number(s.channel);
                 o["title"] = s.title;
                 if (!s.text.isEmpty()) o["text"] = s.text;
+                if (s.privately) {
+                    QJsonArray roles;
+                    for (quint64 role : s.roles) roles.append(QString::number(role));
+                    o["private"] = true;
+                    o["roles"] = roles;
+                    o["member"] = s.withMember;
+                }
                 break;
             case StepKind::CreatePoll:
                 o["channel"] = QString::number(s.channel);
@@ -2277,6 +2496,28 @@ namespace synapsys::model::reflex {
                 o["channel"] = QString::number(s.channel);
                 o["title"] = s.title;
                 o["text"] = s.text;
+                break;
+            case StepKind::CreateChannel:
+                o["name"] = s.title;
+                o["category"] = QString::number(s.channel);
+                o["type"] = s.channelType;
+                o["target"] = s.target;
+                o["roles"] = ids(s.roles);
+                o["perMember"] = s.perMember;
+                o["idleDays"] = s.idleDays;
+                break;
+            case StepKind::DeleteChannel:
+                o["into"] = s.place;
+                o["minutes"] = s.minutes;
+                break;
+            case StepKind::MoveListItem:
+                o["column"] = s.column;
+                break;
+            case StepKind::LockThread:
+                o["locked"] = s.on;
+                break;
+            case StepKind::ArchiveThread:
+                o["archived"] = s.on;
                 break;
         }
         return o;
@@ -2348,8 +2589,10 @@ namespace synapsys::model::reflex {
             trigger["emoji"] = QJsonArray::fromStringList(d.emoji);
         }
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::NewLinks
-            || d.trigger == Trigger::EventSoon)
+            || d.trigger == Trigger::EventSoon || d.trigger == Trigger::RolePicked || d.trigger == Trigger::RoleDropped
+            || isListTrigger(d.trigger) || d.trigger == Trigger::PostPublished)
             trigger["channels"] = ids(d.channels);
+        if (d.trigger == Trigger::ListItemMoved && !d.triggerColumn.isEmpty()) trigger["column"] = d.triggerColumn;
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::Mentions || d.trigger == Trigger::JoinWave) trigger["count"] = d.count;
         if (d.trigger == Trigger::Flood || d.trigger == Trigger::NewLinks || d.trigger == Trigger::JoinWave)
             trigger["seconds"] = d.windowSeconds;

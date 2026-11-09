@@ -613,8 +613,7 @@ namespace {
     void auditThreadsTaken(ServerContext& ctx, uint64_t actor, const std::vector<model::Thread>& threads) {
         for (const model::Thread& t : threads)
             recordAudit(ctx, actor, model::audit::ThreadDelete, model::AuditTarget::Channel, t.channelId,
-                        { {"name", ctx.messageController.itemName(t.channelId, false)}, {"thread", t.name},
-                          {"messages", t.messageCount} });
+                        withThread({ {"name", ctx.messageController.itemName(t.channelId, false)}, {"messages", t.messageCount} }, t));
     }
 }
 
@@ -690,6 +689,13 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         // client can say until when; anything else is just forbidden.
         const QString held = hasPermission(perms, ViewChannel) ? interactionRefusal(ctx, authorId, channelId) : QString();
         secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", held.isEmpty() ? QStringLiteral("FORBIDDEN") : held}});
+        return;
+    }
+
+    // A forum post locked, or closed as a duplicate; any other thread archived, or locked: the same gate for every
+    // creator of messages in a thread.
+    if (const char* closed = threadWriteRefusal(ctx, channelNumber, perms)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", closed}});
         return;
     }
 
@@ -829,11 +835,54 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
+    // A post that asks its readers to confirm: who presses Got it is kept from now on.
+    if (post && obj.value("confirm").toBool()) ctx.messageController.createPostAck(made, channelId.toULongLong(), authorId);
+
+    // In a private thread, a mention of somebody not let in reaches nobody: the sender is told whom.
+    if (!topLevel && !forwarding && ctx.messageController.isPrivateThread(channelNumber))
+        tellUnreached(clientSocket, secureLayer, channelNumber, content);
+
     // What reflexes listen for: a chat message in a channel of its own, not a post, an item, a forward or a thread's.
     const uint64_t where = channelId.toULongLong();
     if (ctx.reflexes && !post && !mediaKind && !forwarding && ctx.messageController.channelExists(where)
         && model::takesChat(ctx.messageController.channelType(where)))
         ctx.reflexes->messagePosted(authorId, where, made, content);
+}
+
+uint64_t ChatHandler::readableParent(uint64_t userId, uint64_t channel) {
+    const uint64_t parent = ctx.messageController.parentOf(channel);
+    return parent != 0 && ctx.messageController.letsIn(userId, channel) ? parent : 0;
+}
+
+void ChatHandler::tellUnreached(SocketType clientSocket, SecureLayer* secureLayer, uint64_t threadId, const QString& sealedContent) {
+    static const QRegularExpression mention(QStringLiteral("<@([0-9]{1,20})>"));
+    static constexpr size_t kMostTold = 20;
+    const QString plain = opened(ctx, threadId, sealedContent);
+
+    std::vector<uint64_t> named;
+    for (auto it = mention.globalMatch(plain); it.hasNext() && named.size() < kMostTold;) {
+        const uint64_t id = it.next().captured(1).toULongLong();
+        if (id != 0 && std::find(named.begin(), named.end(), id) == named.end()) named.push_back(id);
+    }
+    if (named.empty()) return;
+
+    // Those not reached, looked up together from memory: one lookup, not one query for each name.
+    const QSet<uint64_t> reached = ctx.messageController.whoSees(named, threadId);
+    QSet<uint64_t> notReached;
+    for (uint64_t id : named)
+        if (!reached.contains(id)) notReached.insert(id);
+    if (notReached.isEmpty()) return;
+
+    const QHash<uint64_t, User> known = ctx.userDatabase.getUsersByIds(notReached);
+    QJsonArray missed;
+    for (uint64_t id : named) {
+        const auto it = known.constFind(id);
+        if (it != known.constEnd() && it->isActive() && notReached.contains(id)) missed.append(QString::number(id));
+    }
+    if (missed.isEmpty()) return;
+
+    secureLayer->sendSecure(clientSocket, MAGIC_THREAD_UPDATE, 0,
+                            {{"op", "unreached"}, {"threadId", QString::number(threadId)}, {"userIds", missed}});
 }
 
 void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -962,6 +1011,9 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
                 ? !ctx.messageController.itemName(id, true).isEmpty() && ctx.messageController.showsCategory(actorId, id)
                 : ctx.messageController.channelExists(id) && ctx.messageController.parentOf(id) == 0;
             if (!there) return refuse(QStringLiteral("FORBIDDEN"));
+
+            // A channel a reflex made has the permissions the reflex gave it, until it is taken over.
+            if (!category && ctx.messageController.reflexOf(id) != 0) return refuse(QStringLiteral("REFLEX_CHANNEL"));
         }
 
         // What applies there now, and what the actor holds with it; somewhere
@@ -1315,8 +1367,11 @@ void ChatHandler::handleChannelViewers(const std::string& message, SocketType cl
 
     // Every account the member list can show; one answer per channel, shared
     // by everyone asking until the roles, the channels or the accounts change.
+    // A private thread's is worked out each time: who is in it changes on its own.
     const uint64_t membersAt = ctx.userDatabase.membersGeneration();
-    QJsonObject answer = ctx.messageController.channelViewers(channel, membersAt, [this] { return ctx.userDatabase.memberIds(); });
+    QJsonObject answer = ctx.messageController.isPrivateThread(channel)
+        ? ctx.messageController.privateThreadViewers(channel, ctx.userDatabase.memberIds())
+        : ctx.messageController.channelViewers(channel, membersAt, [this] { return ctx.userDatabase.memberIds(); });
     answer["status"] = "success";
     answer["channelId"] = channelId;
 
@@ -1432,10 +1487,63 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
         }
     }
 
+    // A media item's own pictures, changed with it: a cover uploaded for it now, the one it had let go of.
+    // At most two of each; the new ones the editor's unsent uploads, the old ones theirs and this item's.
+    QVector<QString> adding, dropping;
+    auto attachmentIds = [](const QJsonValue& v, QVector<QString>& out) {
+        if (v.isUndefined()) return true;
+        if (!v.isArray() || v.toArray().size() > 2) return false;
+        for (const QJsonValue& x : v.toArray()) {
+            if (!AttachmentHandler::isAttachmentId(x.toString())) return false;
+            if (!out.contains(x.toString())) out.append(x.toString());
+        }
+        return true;
+    };
+    if (!attachmentIds(obj.value("attachments"), adding) || !attachmentIds(obj.value("dropAttachments"), dropping)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+    if ((!adding.isEmpty() || !dropping.isEmpty()) && kind != QLatin1String("media")) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    if (!adding.isEmpty() && !ctx.messageController.attachments().areUnsentChannelUploads(adding, requesterUserId)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+        return;
+    }
+
+    // An item keeps the files its kind carries, as posting makes it: what it has, less what is let go, plus what is
+    // added, must still be within them. Counted before anything is written.
+    if (!adding.isEmpty() || !dropping.isEmpty()) {
+        const std::vector<Message> stored = ctx.messageController.returnMessagesByIds({ messageId.toLongLong() });
+        const auto itemKind = stored.empty() ? std::nullopt : model::media::kindFromKey(stored.front().target());
+        const int have = ctx.messageController.attachments().countOfMessage(messageId.toULongLong());
+        const int letGo = dropping.isEmpty() ? 0
+            : ctx.messageController.attachments().countOfMessage(messageId.toULongLong(), dropping, requesterUserId);
+        if (!itemKind || have < 0 || letGo < 0) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+            return;
+        }
+        const auto [least, most] = model::media::fileCount(*itemKind);
+        const int after = have - letGo + static_cast<int>(adding.size());
+        if (after < least || after > most) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+            return;
+        }
+    }
+
+    // The new files are taken first, all or none: one that someone else took meanwhile refuses the whole edit.
+    if (!adding.isEmpty() && !ctx.messageController.attachments().bindToMessage(adding, requesterUserId, messageId.toULongLong())) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+        return;
+    }
     if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
+        // The files taken for it go again, so a failed edit leaves nothing bound to the item.
+        if (!adding.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(adding, requesterUserId, messageId.toULongLong());
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
         return;
     }
+    if (!dropping.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(dropping, requesterUserId, messageId.toULongLong());
 
     QJsonObject broadcast;
     broadcast["messageId"]  = messageId;
@@ -1841,7 +1949,7 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
     } else {
         for (uint64_t channel : ctx.messageController.topLevelChannels())
             if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
-        query.parentOf = [this](uint64_t channel) { return ctx.messageController.parentOf(channel); };
+        query.parentOf = [this, userId](uint64_t channel) { return readableParent(userId, channel); };
     }
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
@@ -1923,7 +2031,7 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
     for (uint64_t channel : ctx.messageController.topLevelChannels())
         if (!skip.count(channel) && ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
     query.notChannels = skip;
-    query.parentOf = [this](uint64_t channel) { return ctx.messageController.parentOf(channel); };
+    query.parentOf = [this, userId](uint64_t channel) { return readableParent(userId, channel); };
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
     const auto found = index.search(query);
@@ -1932,12 +2040,30 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
         return;
     }
 
-    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query, userId);
+    // Reminders of posts not yet confirmed, on the first page and newest first: counted with what is new.
+    QJsonArray reminders;
+    if (query.olderThan == 0) {
+        const auto kept = ctx.messageController.postReminders(userId, query.afterMs, search::kPageSize);
+        QVector<int64_t> ids;
+        for (const auto& r : kept)
+            if (!skip.count(r.channelId) && ctx.messageController.canView(userId, r.channelId)) ids.append(static_cast<int64_t>(r.messageId));
+        std::vector<Message> posts;
+        for (Message& m : ctx.messageController.returnMessagesByIds(ids))
+            if (!m.deleted()) posts.push_back(std::move(m));
+        const QJsonArray shown = messagesToJson(ctx, posts, userId);
+        for (const QJsonValue& v : shown) {
+            const QString id = v.toObject().value("id").toString();
+            for (const auto& r : kept)
+                if (QString::number(r.messageId) == id) reminders.append(QJsonObject{ {"message", v}, {"at", static_cast<double>(r.atMs)} });
+        }
+    }
+
+    sendFound(clientSocket, secureLayer, MAGIC_INBOX_RESPONSE, requestId, *found, query, userId, reminders);
 }
 
 void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, quint32 magic, int requestId,
                             const services::SearchIndex::Result& found, const services::SearchIndex::Query& where,
-                            uint64_t userId) {
+                            uint64_t userId, const QJsonArray& reminders) {
     // In the order found; any deleted between the query and now are left out.
     QVector<int64_t> ids;
     for (uint64_t id : found.ids) ids.append(static_cast<int64_t>(id));
@@ -1964,14 +2090,16 @@ void ChatHandler::sendFound(SocketType clientSocket, SecureLayer* secureLayer, q
         if (const auto t = ctx.messageController.thread(channel)) threads[m.channelId()] = t->toJson();
     }
 
-    secureLayer->sendSecure(clientSocket, magic, 0, {
+    QJsonObject answer{
         {"requestId", requestId},
         {"status", "success"},
-        {"total", static_cast<double>(found.total)},
+        {"total", static_cast<double>(found.total + static_cast<size_t>(reminders.size()))},
         {"more", found.more},
         {"messages", messagesToJson(ctx, messages, userId)},
         {"threads", threads}
-    });
+    };
+    if (!reminders.isEmpty()) answer["reminders"] = reminders;
+    secureLayer->sendSecure(clientSocket, magic, 0, answer);
 }
 
 void ChatHandler::handleMessageBulkDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -2107,6 +2235,12 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     const uint64_t target = targetChannelId.toULongLong();
     if (ctx.messageController.parentOf(target) == 0 && !model::takesChat(ctx.messageController.channelType(target))) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
+    // Nor into a thread that is archived, or locked to whoever does not manage it: a move is a write there too.
+    if (const char* closed = threadWriteRefusal(ctx, target, channelPermissions(ctx, requesterUserId, targetChannelId))) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", closed}});
         return;
     }
 

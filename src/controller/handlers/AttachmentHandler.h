@@ -186,6 +186,9 @@ namespace synapsys::controller {
          */
         QHash<QString, qint64> reflexAllowed_;
 
+        /** @brief Page files this connection was let fetch lately, and until when: a chunk at a time, but rights asked once. */
+        QHash<QString, qint64> pageAllowed_;
+
         /** @brief Bytes announced per user across every connection, and its lock. */
         static QHash<uint64_t, qint64> announcedByUser_;
         static std::mutex announcedMutex_;

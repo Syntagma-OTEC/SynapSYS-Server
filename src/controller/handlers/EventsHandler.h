@@ -49,6 +49,9 @@ namespace synapsys::controller {
         /** @brief What everyone answered about one occurrence, a page at a time, for its organiser and Manage Events. */
         void handleAnswers(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief An event's discussion: its thread, started by the first who asks and may write in its calendar. */
+        void handleThread(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
     private:
         ServerContext& ctx;
     };

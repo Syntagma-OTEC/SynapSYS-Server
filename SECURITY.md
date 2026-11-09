@@ -98,8 +98,10 @@ Messages in channels are **not** end-to-end encrypted.
 - Channel messages are stored server-side in MongoDB, sealed at rest with
   XChaCha20-Poly1305 under a key derived from the server's data key, which
   exists on disk only wrapped under the operator's passphrase. The same goes
-  for forum posts, docs and their versions, list items, events, rules, cards
-  and their answers, scheduling answers, thread names and reflexes. What the
+  for forum posts, docs and their versions, comments and suggestions, list
+  items, saved page and list templates, scheduled announcements, events,
+  rules, cards and their answers, scheduling answers, thread names and
+  reflexes. What the
   database uses to find and order things stays readable to it: ids, times,
   kinds, channel and category names. Attachments were encrypted on the
   sender's device already, under keys that travel inside the sealed message.
@@ -118,6 +120,67 @@ cannot be checked by anyone but the two people in it, so it only ever says it
 came "from a direct message"; the client warns before one goes into a channel,
 since that copies it out of the end-to-end encrypted conversation and the
 server can read it from then on. A forward pings nobody.
+
+**A forum's votes stay counts.** In a forum set to questions and answers,
+anyone who may write there can vote a reply up, once, and never their own;
+the server keeps who voted for which answer, so that a vote counts once and
+can be taken back, and tells everyone else only how many. Only the post's
+author or someone with Manage forum posts accepts an answer. Whoever manages
+a forum's posts, and outranks their author, can lock a post (no new replies
+but from those who manage its posts; reactions and votes stay), close it as a
+duplicate of another post of the same forum, or merge it into another of the
+same forum: its replies move with their authors and times, encoded again
+under the other post's thread, its followers follow that one, and it is
+deleted. Each of these is in the audit log. Similar questions, offered while
+a new post's title is typed, are looked up in the search index the server
+keeps anyway: the title is matched and forgotten, never stored or logged,
+and the answer names at most five posts of that forum the person can see.
+
+**Docs pages can be narrowed, never widened.** Whoever manages a docs channel
+(Manage Channels there) can say for each page which roles may read it and
+which may edit it. A page's rows hold for the pages below it too, and only
+ever take away what the channel allows. The server checks them on every read
+and write: a page someone may not read is left out of the page tree, and so
+are its versions, comments, files, the links to it and every change to it.
+Moving a page out from under rows that keep people out takes Manage Channels
+too, since it would let them in. Holders of Manage Channels see every page.
+Anyone who may read a page and send messages in the channel may comment on it
+or suggest a change; only those who may edit it accept a suggestion, which
+saves the page anew. A page holds at most 100 open and 100 resolved
+discussions of 50 replies each, and 2 MiB of comment text.
+
+**Announcements can wait, and ask for a "Got it".** A scheduled announcement
+waits on the server, sealed, until its time: at most 20 per channel and 5 per
+author, up to a year ahead. When the time comes, the server checks again that
+its author may still post there. Its author sees and edits it; those with
+Manage Announcements see it and may cancel it, which is in the audit log. A
+post that asks readers to confirm keeps who pressed "Got it": everyone sees how
+many have; its author, while they may still post announcements there, and
+those with Manage Announcements see who has not, and may remind them, once
+every 12 hours for each post and at most 20 times in 12 hours in all.
+
+**Threads can be locked, archived and kept private.** Manage threads (given
+by an upgrade to every role that had Manage Messages) locks, archives,
+renames and deletes threads; a thread's starter may lock or archive their
+own, and only a manager undoes what a manager did. Nobody but managers
+writes in a locked thread, and nobody in an archived one: messages, polls and
+forms alike. A thread may become a forum post: the server seals a copy of its
+messages under the forum's key, and its files stay where they were.
+A private thread is seen only by its starter, the roles and members they let
+in, and holders of Manage private threads (given by an upgrade to every role
+that had Manage Channels); Manage Messages and Manage threads alone do not open
+it, Administrator does. Everyone else learns only that a message started a
+private thread: never its name, messages, people or activity, which search,
+the inbox, thread lists, the member list and every push leave out. A mention
+of someone not let in notifies nobody, and only its writer is told. A member
+keeps at most 20 active private threads in a channel. The audit log records
+what moderators do to a private thread without its name. Like a private
+channel, a private thread is private from members, not from the operator.
+
+**A channel can be private from its first moment.** Made from a category's
+"+" in the channel list, a private channel and who may see it go in one
+request, which the server checks and applies as a whole: it is never public,
+not even for a moment.
 
 **In plain terms: the operator of a SynapSYS server can read every channel
 message on it, and cannot read any direct message.** If you are self-hosting,
@@ -240,6 +303,32 @@ set it (the owner and Administrators excepted), and someone ranked lower
 adding to it does not take it over. A room kept to roles stays closed to all
 but those who manage rooms once every one of its roles is deleted, also after a
 restart, until a manager saves it again.
+
+**A stage's audience cannot be heard.** In a voice room set to Stage, the
+server gives a microphone only to the people on its stage; everyone else in
+the room gets no right to send sound from LiveKit, so a modified client has
+no microphone to open. Its speakers are holders of the room's speaker roles
+(with Speak) and whoever a moderator brings up; a moderator is anyone with
+Mute members there, who could already silence anyone. Someone brought up
+starts muted. Going down, leaving the room, or losing Speak or the speaker
+role takes the microphone away at once. The audience cannot whisper,
+broadcast or take priority; a raised hand is only a request, one every five
+seconds at most, and sends no sound. A stage holds 1 to 8 speakers and an
+audience of up to 200; a call holds at most 250 people. Every stage change a
+moderator makes is in the audit log.
+
+**Watch together never sends a video through the server or the call.** In a
+streaming channel's call, someone with Share screen picks a video from a media
+channel they see; the server checks that it is one, keeps only which item it
+is, where it is and whether it plays, and tells everyone in the call. Each of
+them is given the item only if they see its channel too, and fetches and
+decrypts their own copy as from that channel; whoever does not see it is told
+there is a video, not what it is, and listens in the call only. Nothing is
+fetched, decoded or played on a viewer's device until they press Watch. Only
+those in the call take part, only its host steers (and, if the host allows, pauses for
+everyone), and the session ends when the host stops it, leaves the call, or the
+item is deleted. A moderator stopping someone else's session is in the audit
+log.
 
 **The device guards a call's keys and pictures.** The keys of a call are
 wiped from memory when it ends; a DM call's key is only ever the caller's,
@@ -443,6 +532,25 @@ nothing decrypted is written to disk. Files in an ephemeral conversation are
 kept sealed in a folder emptied at every login and logout, their keys only in
 memory.
 
+**Sounds**, in a message or a media channel, are files like these, and the
+server cannot see inside them either, so the client does the checking. A sound is handed to the
+decoder only if its own first bytes are one of the formats sounds are played
+in (Ogg with Opus or Vorbis, FLAC, MP3, WAV with plain samples, M4A); a
+playlist or anything else is refused whatever it is called, and the name the
+decoder is told is chosen from those bytes, never the sender's. An ID3 tag at
+either end of the file is cut off before the decoder sees it, nothing a file
+says about itself is shown, and any picture track it claims is turned off, so
+a cover inside it is never decoded; a sound's cover is a separate picture its
+uploader added. The sender's client runs the same checks before sending: in a
+message, a file that fails them goes as an ordinary file to save, never as a
+sound; in a media channel it is not sent. Like a video, a sound is decoded
+only once you press play, straight from the sealed file, and nothing is sent
+to the server while you listen. An album's name is sealed under the channel's
+key like an item's title; the server knows which items it holds and what kind
+each is, so it can count them, and takes only the channel's own items, from
+whoever may add them; changing somebody else's album needs Manage media and is
+in the audit log.
+
 **Profile pictures and banners** are public to the server, like the rest of a
 profile, and every member's client draws them. A still one is decoded by the
 server, PNG only and under strict limits, and stored as a PNG the server made
@@ -589,6 +697,43 @@ beside the key file records that it is done. Keep it with the key file, as
 `sealed-text-v2`. A pause, the members a run names and whether a post was
 answered are not sealed this way.
 
+**Channels reflexes make are the owner's to allow, and closed to everyone else.**
+A reflex may make a channel for a member and close it again, which is a way
+round Manage Channels unless it is fenced. It is, by the server, at every run:
+
+- *Off until the owner turns it on.* Only the owner can switch on "Let reflexes
+  create channels", and only they can change its caps; an Administrator cannot.
+  Turning it off stops new channels; existing ones stay.
+- *Its own channels only.* Every channel a reflex makes is recorded with the
+  reflex that made it. Only that reflex may close it, whatever a hand-edited
+  definition says: any other channel is refused, and the run is ended without
+  pausing the reflex. Until the administrators **take it over**, which is
+  final and in the audit log, the channel's permissions are the reflex's and
+  every edit of them is refused.
+- *Fixed when written.* The category and the kind of channel are chosen when the
+  reflex is saved, never from anything a member typed, and a rules channel is
+  never made. The name is built from a template and cleaned: lower case,
+  letters, digits and single dashes, so a member's name can carry no mention,
+  no space and no mark; a name taken gets a number.
+- *A short list of rights.* The member it is for and the named roles get
+  View, Send, Attach and the kind's own "create" right (Connect, and Speak in
+  voice channels), nothing from the Manage group, never Administrator.
+  @everyone is denied View, so the channel is private. The saver must hold
+  every right it hands out in that category, and Manage Channels, checked when
+  it is saved and again at every run; if lost, the reflex pauses itself.
+  A channel is never left open to everyone: if it cannot be closed to them the
+  moment it is made, it is taken back.
+- *Capped.* One open per member by default (at most five), 50 per reflex, 200
+  for the server and 30 seconds between two made for one member; the owner may
+  set these, within limits, and the server's own limit on channels still
+  applies. A member refused is told privately and no reflex pauses because of
+  them.
+- *No loops, no chains.* What happens in a channel a reflex made never sets that
+  reflex off, and no run in such a channel can make another channel.
+- *Everything is in the audit log:* each channel made, closed, locked and taken
+  over, with the reflex and, for the ones made, the member. A channel can close
+  by itself after quiet days or a delay; that too is logged, as the reflex's.
+
 **Protection keeps working under load.** Flood, mention and new-link guards
 are never paused by the reflexes' run limit: runs past it are dropped
 instead. A reflex kept to channels also watches their threads, and its
@@ -596,6 +741,33 @@ commands work there. The key the tagged rows are made with is held in
 locked memory and wiped when the server stops. When an account is erased,
 the text it gave reflex commands goes from the replies, and its pending
 timed steps go too.
+
+## Roles channels
+
+A Roles channel is a page of groups of roles members pick for themselves. Each
+pick changes the member's own roles, so the server treats it as a role change
+and checks every one; a modified client can take no role it was not offered.
+
+- *Only everyday roles.* A role can be flagged "Members can pick this role" by
+  someone with Manage Roles who outranks it, and only while it allows
+  everyday things alone (view, send, attach, connect, speak, share), on itself
+  and in every channel overwrite that names it. Administrator never. When the
+  role is later given anything more, on itself or in an overwrite, the flag is
+  dropped in the same change, and members keep the role they already picked.
+- *No rank.* A picked role counts for nothing in the hierarchy: holding one
+  never puts a member out of a moderator's reach, however high it sits.
+- *Checked at every pick.* The role is on this page and still qualifies, the
+  member can see the channel, has agreed to the current rules and is not
+  timed out, the group's limit holds (pick one replaces the old pick; up to N
+  refuses the next one), and no active channel lock is open to the role, so a
+  pick can never get anyone past a lock.
+- *Who edits.* A page is saved by someone with Manage Channels in the channel
+  and Manage Roles, and a role new to the page must be one they could give by
+  hand. Up to 20 groups and 100 roles a page; a role in one group of a page.
+  Imported roles are never flagged.
+- *Bounded and logged.* Thirty picks a minute per member. Picks and drops are in
+  the audit log under their own filter, left out of the whole log so they do
+  not bury the rest; saving a page is logged with the channels.
 
 ## What the server keeps
 
@@ -616,6 +788,15 @@ is what the software does, not a promise about any particular server.
 | Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
+| A media channel's album: its sealed name, who made it, its cover (one of its items, a picture of the channel, or a picture uploaded for it, whose file is the album's own and whose token is sealed) and the items it holds in order, each with its kind | Until deleted, or the channel is. A deleted item leaves every album, and stops being a cover; an uploaded cover goes when it is replaced or the album goes | Showing albums. Visible to everyone who can see the channel; the name and an uploaded cover only to those who hold its key |
+| A forum answer's votes: how many, and the accounts that gave them | Until the reply, its post or the forum is deleted; an account deleted without its metadata is taken off them | Counting each vote once and letting it be taken back. Others are shown only the count |
+| A docs page's access rows (which roles may read and edit it) and the ids of the pages it links to | Until changed, or the page is deleted | Deciding who may read and edit it, and showing which pages link to it, to those who may read both |
+| A docs comment or suggestion: its sealed text, the passage it is about, its author and time, whether it is resolved and by whom | Until deleted, or its page is. A page keeps its newest 100 resolved discussions | Showing them beside the page, to those who may read it |
+| A saved page template of a docs channel, or a saved list template: sealed, with who made it | Until deleted, or its channel is | Starting pages and lists from them. At most 20 page templates per channel; 20 list templates per server, 5 per person |
+| A scheduled announcement: the sealed post, its author, its channels and when it goes out | Until it goes out or is cancelled, or its author or channel is deleted | Publishing it on time. Seen by its author and those who manage the channel's announcements |
+| Who pressed "Got it" on a post that asks for it, and when its readers were last reminded; a reminder waiting in someone's inbox | As long as the post; a reminder until "Got it" or 30 days | Counting confirmations and reminding those who have not. Others see only the count |
+| A private thread's roles and members, besides its starter | Until changed, or the thread is deleted | Deciding who sees it. Shown only to those in it |
+| A Roles channel's page: its description, its groups and each group's rule, the roles in them and the line under each; and which roles members may pick | Until changed, or the channel is deleted. A deleted role goes from every page | Showing the page and checking picks. Visible to everyone who can see the channel; whether a role may be picked, to every account |
 | Server settings changed from the app, such as how many pins a channel may hold | Until changed again | Limits that outlast a restart. Every account is told the values |
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
 | Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
@@ -783,7 +964,7 @@ server's user alone. Delete it once the owner has logged in.
   | Delete my messages | Delete my metadata | Your channel messages |
   |---|---|---|
   | no | no | Stay under your account's id, shown as Deleted User |
-  | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go, and nothing else names you either: who pinned a message, started or followed a thread, marked a forum answer, changed the rules, timed someone out, locked a channel, paused invites, or set off, pressed or was named by a reflex |
+  | no | yes | Stay with no author at all, shown as Deleted User; markers of messages you deleted earlier go, and nothing else names you either: who pinned a message, started or followed a thread, marked a forum answer, voted for one, changed the rules, timed someone out, locked a channel, paused invites, or set off, pressed or was named by a reflex |
   | yes | no | Go, with their files. In soft-delete mode a marker of each stays: your account's id, the channel and the time. A forum post or media item someone else replied under stays, with its replies, shown as Deleted User |
   | yes | yes | Go entirely, markers included |
 

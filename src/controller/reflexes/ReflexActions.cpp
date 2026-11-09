@@ -816,6 +816,17 @@ namespace synapsys::controller {
         const auto mayIn = [&](uint64_t channel, Permission permission) -> std::optional<Flow> {
             const QJsonObject where{ {"channel", QString::number(channel)} };
             if (!ctx_.messageController.channelExists(channel)) return haltRun(r, QStringLiteral("CHANNEL_GONE"), where);
+
+            // A channel this reflex made is closed to everyone but the member it is for: the saver is judged there by
+            // what they hold server-wide, which is what let them make it.
+            const bool own = channel == r.made || ctx_.messageController.reflexOf(channel) == r.id;
+            if (own) {
+                if (hasPermission(ctx_.roles.serverPermissions(r.saver), permission)) return std::nullopt;
+                QJsonObject args = where;
+                args["permission"] = permissionKey(permission);
+                return haltRun(r, QStringLiteral("SAVER_LOST"), args);
+            }
+
             const quint64 perms = channelPermissions(ctx_, r.saver, QString::number(channel));
             if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, permission)) {
                 // A lock that keeps the saver out for now fails this run only, as it does a post.
@@ -879,7 +890,7 @@ namespace synapsys::controller {
                 const QJsonObject event = r.event.toJson();
                 const QJsonObject data{ {"definition", rx::toJson(r.def)}, {"event", event}, {"position", pathOf(r.position)},
                                         {"taken", r.taken}, {"startedMs", static_cast<double>(r.startedMs)}, {"form", step.form},
-                                        {"asked", QString::number(whom)} };
+                                        {"asked", QString::number(whom)}, {"made", QString::number(r.made)} };
                 MessageDatabase::ReflexRow row{ r.runId, r.id, r.dueMs, sealRow(data, r.runId) };
                 row.people = peopleOf(event, whom);
                 row.v = 2;
@@ -968,18 +979,30 @@ namespace synapsys::controller {
             }
 
             case rx::StepKind::Lock: {
-                for (quint64 channel : step.channels) {
+                // By id, or the channel the run is in or made.
+                QVector<quint64> lockChannels = step.channels;
+                if (!step.place.isEmpty()) {
+                    const uint64_t named = placeChannel(step, r);
+                    if (named == 0) return failRun(r, QStringLiteral("CHANNEL_GONE"));
+                    if (r.dry && named == kDryMade) {
+                        noteRun(r, step.on ? "lock" : "unlock", QJsonObject{ {"minutes", step.minutes}, {"channels", 1} });
+                        return Flow::Go;
+                    }
+                    lockChannels = { named };
+                }
+
+                for (quint64 channel : lockChannels) {
                     if (const auto stop = mayIn(channel, ManageChannels)) return *stop;
                     if (ctx_.messageController.parentOf(channel) != 0)
                         return failRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(channel)} });
                 }
                 if (r.dry) {
                     noteRun(r, step.on ? "lock" : "unlock", QJsonObject{ {"minutes", step.minutes},
-                                                                         {"channels", static_cast<int>(step.channels.size())} });
+                                                                         {"channels", static_cast<int>(lockChannels.size())} });
                     return Flow::Go;
                 }
 
-                for (quint64 channel : step.channels) {
+                for (quint64 channel : lockChannels) {
                     const QString name = ctx_.messageController.itemName(channel, false);
                     if (!step.on) {
                         if (const QString result = ctx_.roles.setLock(channel, false, 0, r.saver, {}); !result.isEmpty())
@@ -990,14 +1013,14 @@ namespace synapsys::controller {
                         continue;
                     }
 
-                    // A lock already set to last longer, or until lifted by hand, is left as it is.
-                    const qint64 until = nowMs() + static_cast<qint64>(step.minutes) * 60 * 1000;
+                    // A lock already set to last longer, or until lifted by hand, is left as it is. No minutes, by place: until lifted.
+                    const qint64 until = step.minutes == 0 ? 0 : nowMs() + static_cast<qint64>(step.minutes) * 60 * 1000;
                     if (const auto held = ctx_.roles.moderation(channel);
-                        held.lockActive(nowMs()) && (held.lockUntilMs == 0 || held.lockUntilMs >= until))
+                        held.lockActive(nowMs()) && (held.lockUntilMs == 0 || (until != 0 && held.lockUntilMs >= until)))
                         continue;
                     if (const QString result = ctx_.roles.setLock(channel, true, until, r.saver, step.roles); !result.isEmpty())
                         return failRun(r, result, QJsonObject{ {"channel", QString::number(channel)} });
-                    scheduleLockEnd(ctx_, channel, until);
+                    if (until != 0) scheduleLockEnd(ctx_, channel, until);
 
                     QJsonArray exempt;
                     for (quint64 role : step.roles) {
@@ -1099,6 +1122,12 @@ namespace synapsys::controller {
                 return Flow::Go;
             }
 
+            case rx::StepKind::CreateChannel:
+                return runCreateChannel(step, r);
+
+            case rx::StepKind::DeleteChannel:
+                return runDeleteChannel(step, r);
+
             case rx::StepKind::CreateThread: {
                 // On the message it is about, or a new one in a channel that holds messages.
                 const uint64_t starter = step.channel == 0 ? r.event.messageId : 0;
@@ -1110,13 +1139,27 @@ namespace synapsys::controller {
                     return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(channel)} });
                 const QString name = cleanName(filled(step.title)).left(rx::kMaxThreadName);
                 if (name.isEmpty()) return failRun(r, QStringLiteral("TEXT_EMPTY"));
+
+                // Private: in a chat channel, as one who manages private threads there; its roles still there,
+                // and the member it is about put in it.
+                MessageDatabase::ThreadAudience audience{ r.saver, {}, {} };
+                if (step.privately) {
+                    if (!takesChat(type)) return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(channel)} });
+                    if (const auto stop = mayIn(channel, ManagePrivateThreads)) return *stop;
+                    for (quint64 role : step.roles)
+                        if (ctx_.roles.role(role)) audience.roles.append(role);
+                    // The member it is about; a message's, its author.
+                    const uint64_t member = r.event.memberId != 0 ? r.event.memberId : r.event.actorId;
+                    if (step.withMember && member != 0 && member != r.saver) audience.members.append(member);
+                }
+
                 if (r.dry) {
                     noteRun(r, "create_thread", QJsonObject{ {"channel", QString::number(channel)} }, name);
                     return Flow::Go;
                 }
 
                 Thread made;
-                switch (ctx_.messageController.createThread(channel, name, starter, r.saver, &made)) {
+                switch (ctx_.messageController.createThread(channel, name, starter, r.saver, &made, step.privately ? &audience : nullptr)) {
                     case MessageDatabase::ThreadStart::NoStarter: return failRun(r, QStringLiteral("MESSAGE_NOT_FOUND"));
                     case MessageDatabase::ThreadStart::Taken:     return failRun(r, QStringLiteral("THREAD_EXISTS"));
                     case MessageDatabase::ThreadStart::Full:      return failRun(r, QStringLiteral("THREAD_LIMIT"));
@@ -1204,6 +1247,59 @@ namespace synapsys::controller {
 
                 // The calendars are looked at again, for an event soon that may watch this one.
                 if (!record.info.byReflex) eventsChanged();
+                return Flow::Go;
+            }
+
+            case rx::StepKind::LockThread:
+            case rx::StepKind::ArchiveThread: {
+                // The thread it happened in, of a channel that is not a forum, as one who manages threads there.
+                const bool archive = step.kind == rx::StepKind::ArchiveThread;
+                const uint64_t thread = r.event.channelId;
+                const uint64_t parent = thread != 0 ? ctx_.messageController.parentOf(thread) : 0;
+                if (parent == 0) return failRun(r, QStringLiteral("NOT_A_THREAD"));
+                if (ctx_.messageController.channelType(parent) == ChannelType::Forum)
+                    return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(parent)} });
+                const Permission manages = ctx_.messageController.isPrivateThread(thread) ? ManagePrivateThreads : ManagePublicThreads;
+                if (const auto stop = mayIn(parent, manages)) return *stop;
+                const auto now = ctx_.messageController.thread(thread);
+                if (!now) return failRun(r, QStringLiteral("NOT_A_THREAD"));
+                const char* what = archive ? (step.on ? "archive_thread" : "unarchive_thread") : (step.on ? "lock_thread" : "unlock_thread");
+                if (r.dry) {
+                    noteRun(r, what, QJsonObject{ {"channel", QString::number(parent)} }, now->name);
+                    return Flow::Go;
+                }
+
+                // A thread that became a forum post stays locked.
+                if (!archive && !step.on && now->movedToPost != 0) return Flow::Go;
+                const bool done = archive ? ctx_.messageController.setThreadArchive(thread, step.on, true)
+                                          : ctx_.messageController.setThreadLock(thread, step.on, true);
+                if (!done) return failRun(r, QStringLiteral("NOT_A_THREAD"));
+                recordAudit(ctx_, r.saver, archive ? (step.on ? audit::ThreadArchive : audit::ThreadUnarchive)
+                                                   : (step.on ? audit::ThreadLock : audit::ThreadUnlock),
+                            AuditTarget::Channel, parent,
+                            withThread({ {"name", ctx_.messageController.itemName(parent, false)}, {"reflex", r.reflexJson} }, *now));
+                return Flow::Go;
+            }
+
+            case rx::StepKind::MoveListItem: {
+                // The item that set it off, in its list, to a column that list still has: at its end.
+                const uint64_t list = r.event.channelId;
+                if (!topOfType(ctx_, list, ChannelType::List))
+                    return haltRun(r, QStringLiteral("CHANNEL_GONE"), QJsonObject{ {"channel", QString::number(list)} });
+                if (const auto stop = mayIn(list, ManageListItems)) return *stop;
+                if (!ctx_.messageController.listColumns(list).contains(step.column))
+                    return failRun(r, QStringLiteral("COLUMN_NOT_FOUND"), QJsonObject{ {"channel", QString::number(list)} });
+                if (r.dry) {
+                    noteRun(r, "move_list_item", QJsonObject{ {"channel", QString::number(list)}, {"column", step.column} });
+                    return Flow::Go;
+                }
+
+                const auto item = r.event.itemId != 0 ? ctx_.messageController.listItem(r.event.itemId, false, 0) : std::nullopt;
+                if (!item || item->channelId != list) return failRun(r, QStringLiteral("NOT_FOUND"));
+                if (item->info.column == step.column) return Flow::Go;
+                if (ctx_.messageController.moveListItem(r.event.itemId, step.column, lists::kMaxItems, r.saver)
+                    != MessageController::ListResult::Done)
+                    return failRun(r, QStringLiteral("NOT_FOUND"));
                 return Flow::Go;
             }
 

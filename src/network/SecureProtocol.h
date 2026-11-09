@@ -189,17 +189,29 @@
 // in by whoever may do so in the channel, its messages sent and read with the
 // channel frames under the thread's id. The channel tree carries, per channel,
 // the threads its list shows ("threads").
-#define MAGIC_THREAD_CREATE              0x000E0001  // client -> server, Send Messages: {channelId, name, messageId?}
+#define MAGIC_THREAD_CREATE              0x000E0001  // client -> server, Send Messages: {channelId, name, messageId?, private?, roles?, members?}
+                                                     //   PRIVATE_THREAD_LIMIT: 20 active private threads per member per channel (protocol 47)
 #define MAGIC_THREAD_CREATE_RESPONSE     0x100E0001  // server -> client, {status, thread} or {error}
 #define MAGIC_THREAD_LIST                0x000E0002  // client -> server, {channelId, offset?} or {channelId, ids: [threadId, ...] (1..50)}
 #define MAGIC_THREAD_LIST_RESPONSE       0x100E0002  // server -> client, {status, channelId, offset, threads, more}, {status, channelId, byId: true, threads} or {error}
-#define MAGIC_THREAD_RENAME              0x000E0003  // client -> server, its starter or Manage Messages: {threadId, name}
+#define MAGIC_THREAD_RENAME              0x000E0003  // client -> server, its starter or Manage public threads: {threadId, name}
 #define MAGIC_THREAD_RENAME_RESPONSE     0x100E0003  // server -> client, {status, threadId} or {error}
-#define MAGIC_THREAD_DELETE              0x000E0004  // client -> server, Manage Messages: {threadId}
+#define MAGIC_THREAD_DELETE              0x000E0004  // client -> server, Manage public threads: {threadId}
 #define MAGIC_THREAD_DELETE_RESPONSE     0x100E0004  // server -> client, {status, threadId} or {error}
 #define MAGIC_THREAD_FOLLOW              0x000E0005  // client -> server, {threadId, on}
 #define MAGIC_THREAD_FOLLOW_RESPONSE     0x100E0005  // server -> client, {status, thread} or {error}
+#define MAGIC_THREAD_LOCK                0x000E0006  // client -> server, its starter or Manage public threads (a manager's lock: only them): {threadId, on}
+#define MAGIC_THREAD_LOCK_RESPONSE       0x100E0006  // server -> client, {status, threadId} or {threadId, error}
+#define MAGIC_THREAD_ARCHIVE             0x000E0007  // client -> server, as LOCK: {threadId, on}; archived, nobody writes in it
+#define MAGIC_THREAD_ARCHIVE_RESPONSE    0x100E0007  // server -> client, {status, threadId} or {threadId, error}
+#define MAGIC_THREAD_TO_FORUM            0x000E0008  // client -> server, Manage public threads, and Create forum posts in the forum: {threadId, forumId, tags}
+#define MAGIC_THREAD_TO_FORUM_RESPONSE   0x100E0008  // server -> client, {status, threadId, forumId, postId} or {threadId, error}: NOTHING_TO_MOVE, TOO_LONG, ALREADY_MOVED, TAG_UNKNOWN, TAGS_REQUIRED, PRIVATE_THREAD
+#define MAGIC_THREAD_AUDIENCE            0x000E0009  // client -> server, a private thread's starter or Manage private threads: {threadId, roles, members}; one put in it by name: {threadId, leave: true}
+#define MAGIC_THREAD_AUDIENCE_RESPONSE   0x100E0009  // server -> client, {status, threadId} or {threadId, error}: ROLE_NOT_FOUND, USER_NOT_FOUND
 #define MAGIC_THREAD_UPDATE              0x200E0001  // server -> clients that see the channel, {op, thread} or {op: "deleted", threadId, channelId}
+                                                     // A private thread goes to those let in; "created" from a message also goes, as {id, channelId,
+                                                     // starterMessageId, private, hidden}, to the channel's other viewers; "removed" (hidden as well)
+                                                     // to those no longer let in; "unreached" {threadId, userIds} to a sender whose mentions it did not reach.
 
 // --- Polls and forms (0x0F) -----------------------------------------------------
 // A card is a message of kind "poll" or "form" (see model/Card.h): its words
@@ -240,7 +252,22 @@
 #define MAGIC_RULES_AGREE_RESPONSE       0x10100003  // server -> client, {status, version} or {error}
 #define MAGIC_POST_ARCHIVE               0x00100004  // client -> server, View Channel: {channelId}
 #define MAGIC_POST_ARCHIVE_RESPONSE      0x10100004  // server -> client, {status, channelId, months: [{month: "yyyy-MM", count, firstId}], posters: [roleId]} or {error}
+#define MAGIC_POST_SCHEDULE              0x00100005  // client -> server, Create Posts in each: {groupId? (an edit), publishAt (ms), posts: [{channelId, content, attachments?, mentionRoles?, confirm?}]}
+#define MAGIC_POST_SCHEDULE_RESPONSE     0x10100005  // server -> client, {status, groupId} or {error}
+#define MAGIC_POST_SCHEDULED             0x00100006  // client -> server, View Channel: {channelId, groupId?}: its own waiting posts, every one for Manage Posts; with groupId every copy of one of its own
+#define MAGIC_POST_SCHEDULED_RESPONSE    0x10100006  // server -> client, {status, channelId, posts: [ScheduledPost + channels: [channelId]]} or {channelId, error}
+#define MAGIC_POST_SCHEDULE_CANCEL       0x00100007  // client -> server, its author or Manage Posts in every channel: {groupId}
+#define MAGIC_POST_SCHEDULE_CANCEL_RESPONSE 0x10100007 // server -> client, {status, groupId} or {groupId, error}
+#define MAGIC_POST_ACK                   0x00100008  // client -> server, View Channel: {messageId}: Got it, on a post that asks for it
+#define MAGIC_POST_ACK_RESPONSE          0x10100008  // server -> client, {status, messageId, count} or {messageId, error}
+#define MAGIC_POST_ACKS                  0x00100009  // client -> server, View Channel: {messageId}: how many got it, and who has not for its author or Manage Posts
+#define MAGIC_POST_ACKS_RESPONSE         0x10100009  // server -> client, {status, messageId, channelId, count, total, mine, missing? [userId], remindedAt?} or {messageId, error}
+#define MAGIC_POST_REMIND                0x0010000A  // client -> server, its author or Manage Posts: {messageId}: once every 12 h
+#define MAGIC_POST_REMIND_RESPONSE       0x1010000A  // server -> client, {status, messageId, reminded} or {messageId, error, retryAfterSeconds?}
 #define MAGIC_RULES_UPDATE               0x20100001  // server -> all clients, {channelId, version, requiredVersion} (channelId "0" once there are none)
+#define MAGIC_POST_SCHEDULED_UPDATE      0x20100002  // server -> who may post or manage posts there, {channelId}; to the author alone {channelId, failed, reason} when one could not go out
+#define MAGIC_POST_ACK_UPDATE            0x20100003  // server -> those who see the channel, {channelId, messageId, count}
+#define MAGIC_POST_REMINDER              0x20100004  // server -> a member reminded, {channelId, messageId, authorId, content}: a post they have not pressed Got it on
 
 // --- Forums (0x11) ---------------------------------------------------------------
 // A forum post is MAGIC_CHAT_SEND with kind "forum" at the top of a forum
@@ -251,8 +278,9 @@
 // following. A forum post's message carries "card": its state (model/Forum.h
 // PostState). Replies are messages in its thread. The forum's guidelines and
 // tag names are sealed under its key; tags are known to the server by id.
-#define MAGIC_FORUM_LIST                 0x00110001  // client -> server, View Channel: {channelId, sort: activity|newest|unanswered, tag?, query?, offset?}
-#define MAGIC_FORUM_LIST_RESPONSE        0x10110001  // server -> client, {status, channelId, sort, tag, query, offset, posts: [message], more, total, solved} or {channelId, error}
+#define MAGIC_FORUM_LIST                 0x00110001  // client -> server, View Channel: {channelId, sort: activity|newest|unanswered, tag?, query?, offset?, for?: "pick"}
+#define MAGIC_FORUM_LIST_RESPONSE        0x10110001  // server -> client, {status, channelId, sort, tag, query, offset, posts: [message], more, total, solved, for?} or {channelId, error}
+                                                     //   "for" is said back only as "pick": a picker's page, never the list's (protocol 47)
 #define MAGIC_FORUM_POST                 0x00110002  // client -> server, View Channel: {postId}
 #define MAGIC_FORUM_POST_RESPONSE        0x10110002  // server -> client, {status, post: message, thread: Thread, participants: [userId]} or {postId, error}
 #define MAGIC_FORUM_SOLVE                0x00110003  // client -> server, its author or Manage Messages: {postId, solutionId} ("0" reopens)
@@ -260,11 +288,22 @@
 #define MAGIC_FORUM_TAGS                 0x00110004  // client -> server, its author or Manage Messages: {postId, tags: [tagId]}
 #define MAGIC_FORUM_TAGS_RESPONSE        0x10110004  // server -> client, {status, postId} or {postId, error}
 #define MAGIC_FORUM_SETTINGS_GET         0x00110005  // client -> server, View Channel: {channelId}
-#define MAGIC_FORUM_SETTINGS_GET_RESPONSE 0x10110005 // server -> client, {status, channelId, content ("" for none), tagIds, posts, solved} or {channelId, error}
-#define MAGIC_FORUM_SETTINGS_SAVE        0x00110006  // client -> server, Manage Channels: {channelId, content, tagIds}
+#define MAGIC_FORUM_SETTINGS_GET_RESPONSE 0x10110005 // server -> client, {status, channelId, content ("" for none), tagIds, qa, posts, solved} or {channelId, error}
+#define MAGIC_FORUM_SETTINGS_SAVE        0x00110006  // client -> server, Manage Channels: {channelId, content, tagIds, qa}
 #define MAGIC_FORUM_SETTINGS_SAVE_RESPONSE 0x10110006 // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_FORUM_VOTE                 0x00110007  // client -> server, Send Messages, question and answer forums: {replyId, on}
+#define MAGIC_FORUM_VOTE_RESPONSE        0x10110007  // server -> client, {status, replyId, votes, voted} or {replyId, error}
+#define MAGIC_FORUM_LOCK                 0x00110008  // client -> server, Manage Forum Posts: {postId, locked}
+#define MAGIC_FORUM_LOCK_RESPONSE        0x10110008  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_DUPLICATE            0x00110009  // client -> server, Manage Forum Posts: {postId, originalId ("0" reopens)}
+#define MAGIC_FORUM_DUPLICATE_RESPONSE   0x10110009  // server -> client, {status, postId} or {postId, error}
+#define MAGIC_FORUM_MERGE                0x0011000A  // client -> server, Manage Forum Posts: {postId, intoId}
+#define MAGIC_FORUM_MERGE_RESPONSE       0x1011000A  // server -> client, {status, postId, intoId, moved} or {postId, error}
+#define MAGIC_FORUM_SIMILAR              0x0011000B  // client -> server, View Channel: {channelId, title} (8..200 characters, never kept)
+#define MAGIC_FORUM_SIMILAR_RESPONSE     0x1011000B  // server -> client, {status, channelId, title, posts: [message] (at most 5)} or {channelId, error}
 #define MAGIC_FORUM_UPDATE               0x20110001  // server -> those who see the forum, {channelId, postId, card: PostState}
 #define MAGIC_FORUM_SETTINGS_UPDATE      0x20110002  // server -> those who see the forum, {channelId}: ask again
+#define MAGIC_FORUM_VOTES                0x20110003  // server -> those who see the forum, {channelId, postId, replyId, votes}
 
 // --- Docs (0x12) -------------------------------------------------------------------
 // A docs channel's pages, in a tree (model/Docs.h). Titles and words are
@@ -293,9 +332,30 @@
 #define MAGIC_DOCS_RESTORE_RESPONSE      0x10120009  // server -> client, {status, pageId, version} or {pageId, error}
 #define MAGIC_DOCS_DELETE                0x0012000A  // client -> server, its creator or Manage Messages: {pageId}
 #define MAGIC_DOCS_DELETE_RESPONSE       0x1012000A  // server -> client, {status, pageId, removed} or {pageId, error}
+#define MAGIC_DOCS_ACCESS                0x0012000B  // client -> server, Manage Channels: {pageId, rows: [AccessRow]}: the page's own rows, all of them
+#define MAGIC_DOCS_ACCESS_RESPONSE       0x1012000B  // server -> client, {status, pageId} or {pageId, error}
+#define MAGIC_DOCS_TEMPLATES             0x0012000C  // client -> server, Create Pages: {channelId}
+#define MAGIC_DOCS_TEMPLATES_RESPONSE    0x1012000C  // server -> client, {status, channelId, templates: [Template]} or {channelId, error}
+#define MAGIC_DOCS_TEMPLATE_SAVE         0x0012000D  // client -> server, Manage Channels: {channelId, title, content}, both sealed
+#define MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE 0x1012000D // server -> client, {status, channelId, templateId} or {channelId, error}
+#define MAGIC_DOCS_TEMPLATE_DELETE       0x0012000E  // client -> server, Manage Channels: {templateId}
+#define MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE 0x1012000E // server -> client, {status, templateId} or {templateId, error}
+#define MAGIC_DOCS_COMMENTS              0x0012000F  // client -> server, page readers: {pageId, after?}: after a page's last thread id ("0" from the start)
+#define MAGIC_DOCS_COMMENTS_RESPONSE     0x1012000F  // server -> client, {status, pageId, comments: [Comment], more, after} or {pageId, error}
+                                                     //   whole threads, at most half a frame per answer; COMMENT_LIMIT also past 2 MiB a page (protocol 47)
+#define MAGIC_DOCS_COMMENT_ADD           0x00120010  // client -> server, page readers with Send Messages: {pageId, threadId ("0" for new), kind, content (sealed)}
+#define MAGIC_DOCS_COMMENT_ADD_RESPONSE  0x10120010  // server -> client, {status, pageId, commentId} or {pageId, error}
+#define MAGIC_DOCS_COMMENT_RESOLVE       0x00120011  // client -> server, the thread's author or the page's editors: {commentId, resolved}
+#define MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE 0x10120011 // server -> client, {status, commentId} or {commentId, error}
+#define MAGIC_DOCS_COMMENT_DELETE        0x00120012  // client -> server, its author or Manage Pages: {commentId}
+#define MAGIC_DOCS_COMMENT_DELETE_RESPONSE 0x10120012 // server -> client, {status, commentId} or {commentId, error}
+#define MAGIC_DOCS_SUGGESTION_SETTLE     0x00120013  // client -> server, the page's editors: {commentId, accepted}; accepting saves the page first
+#define MAGIC_DOCS_SUGGESTION_SETTLE_RESPONSE 0x10120013 // server -> client, {status, commentId} or {commentId, error}
 #define MAGIC_DOCS_UPDATE                0x20120001  // server -> those who see the channel, {channelId, change, ...}:
                                                      //   "created"/"saved": page: PageInfo; "moved": places: [{id, parentId, position}];
-                                                     //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy
+                                                     //   "deleted": pageIds; "locked"/"unlocked": pageId, lockedBy;
+                                                     //   "access": nothing, read the tree again. Pages are sent only to
+                                                     //   whoever may read them (model::docs::rightsFor()).
 
 // --- Lists (0x13) ------------------------------------------------------------------
 // A list channel's items in its columns (model/Lists.h). An item's title is
@@ -310,9 +370,9 @@
 #define MAGIC_LIST_GET_RESPONSE          0x10130001  // server -> client, {status, channelId, settings ("" for none), columnIds, labelIds, items: [ItemInfo]} or {channelId, error}
 #define MAGIC_LIST_ITEM                  0x00130002  // client -> server, View Channel: {itemId}
 #define MAGIC_LIST_ITEM_RESPONSE         0x10130002  // server -> client, {status, channelId, item: ItemInfo, content, activity: [Activity]} or {itemId, error}
-#define MAGIC_LIST_CREATE                0x00130003  // client -> server, Create Posts: {channelId, column, title, content, checks: [bool], label?, assignee?, due?}
+#define MAGIC_LIST_CREATE                0x00130003  // client -> server, Create Posts: {channelId, column, title, content, checks: [bool], label?, assignee?, due?, repeat? (with due)}
 #define MAGIC_LIST_CREATE_RESPONSE       0x10130003  // server -> client, {status, channelId, itemId} or {channelId, error}
-#define MAGIC_LIST_EDIT                  0x00130004  // client -> server: {itemId, title?, content? and checks?, label? ("" none), assignee? ("0" none), due? ("" none), threadName?}
+#define MAGIC_LIST_EDIT                  0x00130004  // client -> server: {itemId, title?, content? and checks?, label? ("" none), assignee? ("0" none), due? ("" none), repeat? (0 none), threadName?}
 #define MAGIC_LIST_EDIT_RESPONSE         0x10130004  // server -> client, {status, itemId} or {itemId, error}
 #define MAGIC_LIST_MOVE                  0x00130005  // client -> server: {itemId, column, index}
 #define MAGIC_LIST_MOVE_RESPONSE         0x10130005  // server -> client, {status, itemId} or {itemId, error}
@@ -326,6 +386,14 @@
 #define MAGIC_LIST_THREAD_RESPONSE       0x10130009  // server -> client, {status, itemId, threadId} or {itemId, error}
 #define MAGIC_LIST_SETTINGS_SAVE         0x0013000A  // client -> server, Manage Channels: {channelId, content, columnIds, labelIds}
 #define MAGIC_LIST_SETTINGS_SAVE_RESPONSE 0x1013000A // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_LIST_TEMPLATES             0x0013000B  // client -> server, Manage Channels there: {channelId}
+#define MAGIC_LIST_TEMPLATES_RESPONSE    0x1013000B  // server -> client, {status, channelId, templates: [{id, template, createdBy}]} or {channelId, error}
+#define MAGIC_LIST_TEMPLATE_SAVE         0x0013000C  // client -> server, Manage Channels there: {channelId, template}: kept for the whole server
+#define MAGIC_LIST_TEMPLATE_SAVE_RESPONSE 0x1013000C // server -> client, {status, templateId} or {channelId, error}
+#define MAGIC_LIST_TEMPLATE_DELETE       0x0013000D  // client -> server, Manage Channels there, its maker or server-wide: {channelId, templateId}
+#define MAGIC_LIST_TEMPLATE_DELETE_RESPONSE 0x1013000D // server -> client, {status, templateId} or {templateId, error}
+#define MAGIC_LIST_TEMPLATE_APPLY        0x0013000E  // client -> server, Manage Channels and Create List Items: {channelId, content, columnIds, labelIds, items: [{column, label?, title, content, checks}]}
+#define MAGIC_LIST_TEMPLATE_APPLY_RESPONSE 0x1013000E // server -> client, {status, channelId} or {channelId, error}
 #define MAGIC_LIST_UPDATE                0x20130001  // server -> those who see the list, {channelId, change, ...}:
                                                      //   "item": item: ItemInfo without "voted"; "deleted": itemId;
                                                      //   "moved": places: [{id, column, position}]; "vote": itemId, votes, userId, on;
@@ -342,8 +410,8 @@
 #define MAGIC_EVENT_LIST                 0x00150001  // client -> server, View Channel: {channelId, from, to} (at most 62 days)
 #define MAGIC_EVENT_LIST_RESPONSE        0x10150001  // server -> client, {status, channelId, from, to, events: [EventInfo], rsvps: [{eventId, occurrence, going, maybe, cant}], mine: [{eventId, occurrence, status}]} or {channelId, error}
 #define MAGIC_EVENT_GET                  0x00150002  // client -> server, View Channel: {eventId, occurrence}
-#define MAGIC_EVENT_GET_RESPONSE         0x10150002  // server -> client, {status, event: EventInfo, content, occurrence, going: [userId], maybe: [userId], cant: [userId], counts: {going, maybe, cant}, mine?: {status, answers}, mayReadAnswers} or {eventId, error}
-#define MAGIC_EVENT_CREATE               0x00150003  // client -> server, Create Events: {channelId, title, content, start, end, allDay, repeat, until?, zone, colour, placeChannelId?, spec?}
+#define MAGIC_EVENT_GET_RESPONSE         0x10150002  // server -> client, {status, event: EventInfo, content, occurrence, going: [userId], maybe: [userId], cant: [userId], counts: {going, maybe, cant}, mine?: {status, answers}, mayReadAnswers, threadReplies?} or {eventId, error}
+#define MAGIC_EVENT_CREATE               0x00150003  // client -> server, Create Events: {channelId, title, content, start, end, allDay, repeat, until?, zone, colour, placeChannelId?, placeRoomId? (a permanent room of that voice channel), spec?}
 #define MAGIC_EVENT_CREATE_RESPONSE      0x10150003  // server -> client, {status, channelId, eventId} or {channelId, error}
 #define MAGIC_EVENT_EDIT                 0x00150004  // client -> server, its organiser or Manage Events: {eventId, and what CREATE takes but channelId}
 #define MAGIC_EVENT_EDIT_RESPONSE        0x10150004  // server -> client, {status, eventId} or {eventId, error}
@@ -353,6 +421,8 @@
 #define MAGIC_EVENT_RSVP_RESPONSE        0x10150006  // server -> client, {status, eventId, occurrence} or {eventId, error}
 #define MAGIC_EVENT_ANSWERS              0x00150007  // client -> server, its organiser or Manage Events: {eventId, occurrence, offset?}
 #define MAGIC_EVENT_ANSWERS_RESPONSE     0x10150007  // server -> client, {status, eventId, occurrence, offset, responses: [{userId, status, answers, at}], total} or {eventId, error}
+#define MAGIC_EVENT_THREAD               0x00150008  // client -> server, View Channel (Send Messages to start it): {eventId, name}: its discussion, made if need be
+#define MAGIC_EVENT_THREAD_RESPONSE      0x10150008  // server -> client, {status, eventId, threadId} or {eventId, error}
 #define MAGIC_EVENT_UPDATE               0x20150001  // server -> those who see the calendar, {channelId, change, ...}:
                                                      //   "event": event: EventInfo; "deleted": eventId;
                                                      //   "rsvp": eventId, occurrence, going, maybe, cant, userId, status
@@ -482,17 +552,64 @@
 // and View Channel of the calendar. Errors: FORBIDDEN, CHANNEL_NOT_FOUND, INVALID_FORMAT, RATE_LIMITED.
 #define MAGIC_REFLEX_EVENTS              0x0018001C  // client -> server, {channelId, ids?: [eventId]}
 #define MAGIC_REFLEX_EVENTS_RESPONSE     0x1018001C  // server -> client, {status, channelId, events: [{id, title, start, end, allDay, repeat, until, zone}], more?, missing?: [eventId]} or {channelId, error}
+// Protocol 31: channels reflexes make. Two steps, create_channel and delete_channel; a post or a lock may name the channel
+// the run is in ("here") or the one it made ("new") with "into". A channel a reflex made is private to those it was made for,
+// carries the reflex's id in the channel tree for those who manage channels ("reflex"), and has its permissions set by the
+// reflex until it is taken over: permission edits on it are refused with REFLEX_CHANNEL. TAKEOVER hands it to the
+// administrators for good (Manage Channels, and the channel seen): no reflex may then delete or lock it. Errors: FORBIDDEN,
+// NOT_FOUND (also for a channel not seen), INVALID_FORMAT, RATE_LIMITED. The server settings reflexChannels (0 or 1, off),
+// reflexChannelsServer (200), reflexChannelsPerReflex (50) and reflexChannelWait (30 s) may be changed by the owner alone.
+// A private reply of a refused run carries notice (CHANNELS_OFF, ALREADY_OPEN, TOO_FAST, CHANNEL_LIMIT, NO_CHAIN) and, for
+// ALREADY_OPEN, the open channel's id in channel.
+#define MAGIC_REFLEX_CHANNEL_TAKEOVER    0x0018001D  // client -> server, {channelId}
+#define MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE 0x1018001D // server -> client, {status, channelId} or {channelId, error}
 // Protocol 16: a menu action's icon (trigger.icon, a name from a fixed list; ACTIONS items carry it).
 
 // --- Media (0x14) ------------------------------------------------------------
-// A media channel's pictures, videos and links (model/Media.h). An item is
+// A media channel's pictures, videos, sounds and links (model/Media.h). An item is
 // MAGIC_CHAT_SEND with kind "media" at the top of a media channel, with Create
-// Posts: {content, channelId, kind, media: picture|video|link, attachments}.
+// Posts: {content, channelId, kind, media: picture|video|audio|link, attachments}.
 // Its content is sealed; what it is, the message's target, is not. New,
 // edited, deleted and reacted-to items reach those who see the channel as any
 // message does; an item's comments are a thread started from it.
-#define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|link, before?}
-#define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more} or {channelId, error}
+#define MAGIC_MEDIA_LIST                 0x00140001  // client -> server, View Channel: {channelId, filter: all|picture|video|audio|link, before?, ref?}
+#define MAGIC_MEDIA_LIST_RESPONSE        0x10140001  // server -> client, {status, channelId, filter, before, items: [message], more, ref?} or {channelId, error, ref?}
+// Protocol 34: sounds (media: audio, the file and an optional cover) and albums. An album's
+// name is sealed under the channel's key; what it holds, by item id and kind, is not. Making
+// one needs Create media; changing or deleting it, being its maker or Manage media (audited
+// when not its maker). 100 albums a channel, 200 items each; a deleted item leaves them all.
+#define MAGIC_MEDIA_ALBUMS               0x00140002  // client -> server, View Channel: {channelId}
+#define MAGIC_MEDIA_ALBUMS_RESPONSE      0x10140002  // server -> client, {status, channelId, albums: [{id, name, makerId, coverId, count, counts: {picture, video, audio, link}}], mayCreate} or {channelId, error}
+#define MAGIC_MEDIA_ALBUM                0x00140003  // client -> server, View Channel: {albumId}
+#define MAGIC_MEDIA_ALBUM_RESPONSE       0x10140003  // server -> client, {status, album: {id, channelId, name, makerId, coverId, items: [id]}, items: [message], mayEdit} or {albumId, error}
+#define MAGIC_MEDIA_ALBUM_EDIT           0x00140004  // client -> server, {op: create, channelId, name, itemIds? (sounds only)} | {op: rename, albumId, name} | {op: cover, albumId, itemId ("0" none) | attachmentId, picture}
+                                                     //   | {op: add, albumId, itemIds (sounds only)} | {op: remove, albumId, itemId} | {op: move, albumId, itemId, to} | {op: delete, albumId}
+#define MAGIC_MEDIA_ALBUM_EDIT_RESPONSE  0x10140004  // server -> client, {status, op, albumId} or {op, albumId?, error}
+#define MAGIC_MEDIA_ALBUM_UPDATE         0x10140005  // server -> client, to those who see the channel: {channelId, albumId, gone?}: ask again
+
+// --- Watch together (0x1B) -----------------------------------------------------
+// Protocol 35: a video from a media channel, played in step in a streaming channel's call.
+// The server keeps {item, position, playing, host} and relays changes; every viewer downloads
+// and decrypts its own copy, so no video goes through it. Starting one needs Share screen in
+// the streaming channel and View there and in the media channel; only those in the call take
+// part. One session a channel; it ends when its host stops it, leaves the call, or the item
+// is deleted. Positions are the server's, with its time, so clients correct their drift.
+#define MAGIC_WATCH_START                0x001B0001  // client -> server, in the call: {channelId, sourceChannelId, itemId, durationMs}: the host picks, or picks another
+#define MAGIC_WATCH_START_RESPONSE       0x101B0001  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_CONTROL              0x001B0002  // client -> server, {channelId, action: play|pause|seek, positionMs?}: the host; play and pause by anyone while everyonePause
+#define MAGIC_WATCH_CONTROL_RESPONSE     0x101B0002  // server -> client, {status, channelId, action} or {channelId, action, error}
+#define MAGIC_WATCH_SETTINGS             0x001B0003  // client -> server, {channelId, everyonePause}: the host
+#define MAGIC_WATCH_SETTINGS_RESPONSE    0x101B0003  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_STATUS               0x001B0004  // client -> server, {channelId, load: loading|ready|failed, percent}: how far one's own copy is
+#define MAGIC_WATCH_STATUS_RESPONSE      0x101B0004  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_STOP                 0x001B0005  // client -> server, {channelId}: the host, or a moderator (Mute members there; audited)
+#define MAGIC_WATCH_STOP_RESPONSE        0x101B0005  // server -> client, {status, channelId} or {channelId, error}
+#define MAGIC_WATCH_GET                  0x001B0006  // client -> server, {channelId}: the session there, as MAGIC_WATCH_STATE has it
+#define MAGIC_WATCH_GET_RESPONSE         0x101B0006  // server -> client, {status, ...state} or {channelId, error}
+#define MAGIC_WATCH_STATE                0x201B0001  // server -> the call's members, {channelId, active, itemId, sourceChannelId, hostId, positionMs, atMs, serverNowMs,
+                                                     //   playing, everyonePause, durationMs, viewers: {userId: {load, percent}}, mayView, item?: message}; the item only to those who see its channel
+                                                     //   protocol 47: itemId and sourceChannelId only with mayView; a change of viewers' loading alone is
+                                                     //   {channelId, viewers, viewersOnly: true}
 
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
@@ -568,15 +685,31 @@
 #define MAGIC_CALL_STREAM                0x0019000E  // client -> server, {screen, camera, title?}: what one shows; both false ends it
 #define MAGIC_CALL_STREAM_RESPONSE       0x1019000E  // server -> client, {status, screen, camera, title} or {error}
 #define MAGIC_CALL_DM_TICKET             0x0019000F  // client -> server, {peerId}: a ticket for the call room of a DM conversation
+// Protocol 33: stage rooms. A room save takes {stage, speakerRoles, maxSpeakers, hands} (a stage's limit is its audience,
+// 1-200); rooms carry them; members carry {stage, stageRole, hand}; moderate takes stage_up, stage_down, lower_hand (Mute members).
+#define MAGIC_CALL_HAND                  0x00190010  // client -> server, {action: raise|lower|leave}: in a stage room, one's own hand, or off its stage (protocol 33)
+#define MAGIC_CALL_HAND_RESPONSE         0x10190010  // server -> client, {status, action} or {action, error}
 #define MAGIC_CALL_DM_TICKET_RESPONSE    0x1019000F  // server -> client, {status, peerId, url, token, expiresAt, tlsPins?} or {peerId, error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
+                                                     //   protocol 47: a member's fields only when not their default (false, 0, empty; voice true)
 #define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
 #define MAGIC_CALL_ENDED                 0x20190003  // server -> whom it took out, {channelId, reason: disconnected|permissions|channel}
 #define MAGIC_CALL_ROOMS_UPDATE          0x20190004  // server -> the channel's viewers, {channelId, settings, rooms}
 #define MAGIC_CALL_ROUTE                 0x20190005  // server -> a call's member, {channelId, audience, sources, whisperers, priority}
 
+// --- Roles channels (0x1A, protocol 32) ----------------------------------------
+// A Roles channel holds no messages: a page of groups of self-assignable roles. RoleDef carries selfAssignable;
+// role manage update takes {selfAssignable} (Manage Roles, everyday permissions only: NOT_EVERYDAY).
+#define MAGIC_ROLEMENU_GET               0x001A0001  // client -> server, View Channel: {channelId}
+#define MAGIC_ROLEMENU_GET_RESPONSE      0x101A0001  // server -> client, {status, channelId, title?, description, groups: [{name, mode: one|many|upto, max?, roles: [{id, about?}]}], counts: {roleId: n}, mayPick, canEdit} or {channelId, error}
+#define MAGIC_ROLEMENU_SAVE              0x001A0002  // client -> server, Manage Channels there and Manage Roles: {channelId, title?, description, groups}
+#define MAGIC_ROLEMENU_SAVE_RESPONSE     0x101A0002  // server -> client, {status, channelId} or {channelId, error, roleId?}
+#define MAGIC_ROLEMENU_PICK              0x001A0003  // client -> server, {channelId, roleId, on}: a member picks or drops a role for themselves
+#define MAGIC_ROLEMENU_PICK_RESPONSE     0x101A0003  // server -> client, {status, channelId, roleId, on, dropped: [roleId]} or {channelId, roleId, error}
+#define MAGIC_ROLEMENU_UPDATE            0x201A0001  // server -> the channel's viewers, {channelId, counts?}: counts after a pick, none after a save (ask again)
+
 // --- Message edit/delete (0xCC) --------------------------------------------------
-#define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server
+#define MAGIC_MSG_EDIT                   0x00CC0001  // client -> server, {messageId, channelId, content, attachments?, dropAttachments?}: a media item's own pictures
 #define MAGIC_MSG_DELETE                 0x00CC0002  // client -> server
 #define MAGIC_MSG_EDIT_BROADCAST         0x20CC0001  // server -> clients
 #define MAGIC_MSG_DELETE_BROADCAST       0x20CC0002  // server -> clients
@@ -597,7 +730,7 @@
 #define MAGIC_SEARCH                     0x00CC0008  // client -> server, {requestId, text?, channelIds?, authorIds?, mentionIds?, has?, pinned?, after?, before?, olderThan?}
 #define MAGIC_SEARCH_RESPONSE            0x10CC0008  // server -> client, {requestId, status, total, messages, more, threads} or {requestId, error, progress?}
 #define MAGIC_INBOX                      0x00CC000A  // client -> server, {requestId, pings, skipChannelIds?, olderThan?, after?}: messages that ping the asker
-#define MAGIC_INBOX_RESPONSE             0x10CC000A  // server -> client, as MAGIC_SEARCH_RESPONSE
+#define MAGIC_INBOX_RESPONSE             0x10CC000A  // server -> client, as MAGIC_SEARCH_RESPONSE; the first page adds reminders: [{message, at}]
 
 // --- Recovery: seed phrase flow (0xAA) ---------------------------------------------
 #define MAGIC_RECOVERY_REQUEST           0x00AA0001  // client requests challenge by account ID
@@ -682,7 +815,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 30;
+    constexpr quint8 kProtocolVersion = 47;
 
     /**
      * @brief Largest body a frame may declare.

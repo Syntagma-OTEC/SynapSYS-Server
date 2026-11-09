@@ -60,6 +60,9 @@ namespace synapsys::model::events {
     /** @brief How many of each answer an event's details name, the rest counted. */
     inline constexpr int kMaxNamed = 200;
 
+    /** @brief How long before an event starts its place may be joined from it. */
+    inline constexpr qint64 kJoinEarlyMs = 10ll * 60 * 1000;
+
     /** @brief How often an event comes round. */
     enum class Repeat { None, Daily, Weekly, Biweekly, Monthly };
 
@@ -120,6 +123,8 @@ namespace synapsys::model::events {
         QString zone;               ///< Where it repeats from.
         int     colour = 1;
         quint64 placeChannelId = 0; ///< A channel it happens in; 0 for none.
+        quint64 placeRoomId = 0;    ///< One of that voice channel's permanent rooms; 0 for its lobby or none.
+        quint64 threadId = 0;       ///< Its discussion, once somebody started it; 0 for none yet.
         quint64 organizerId = 0;
         QJsonObject spec;           ///< Its questions' shape (model/Card.h FormSpec); empty for none.
         qint64  createdAtMs = 0;
@@ -133,6 +138,8 @@ namespace synapsys::model::events {
                            {"createdAt", createdAtMs}, {"updatedAt", updatedAtMs} };
             if (untilMs > 0) o["until"] = untilMs;
             if (placeChannelId != 0) o["placeChannelId"] = QString::number(placeChannelId);
+            if (placeRoomId != 0) o["placeRoomId"] = QString::number(placeRoomId);
+            if (threadId != 0) o["threadId"] = QString::number(threadId);
             if (!spec.isEmpty()) o["spec"] = spec;
             return o;
         }
@@ -150,6 +157,8 @@ namespace synapsys::model::events {
             e.zone = o["zone"].toString().left(kMaxZoneChars);
             e.colour = std::clamp(o["colour"].toInt(1), 0, lists::kColours - 1);
             e.placeChannelId = o["placeChannelId"].toString().toULongLong();
+            e.placeRoomId = e.placeChannelId != 0 ? o["placeRoomId"].toString().toULongLong() : 0;
+            e.threadId = o["threadId"].toString().toULongLong();
             e.organizerId = o["organizerId"].toString().toULongLong();
             e.spec = o["spec"].toObject();
             e.createdAtMs = o["createdAt"].toInteger();

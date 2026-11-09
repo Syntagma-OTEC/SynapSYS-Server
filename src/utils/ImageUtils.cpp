@@ -9,19 +9,14 @@
 #include <png.h>
 
 #include <QByteArray>
-#include <QFile>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <iterator>
 #include <vector>
 
 namespace {
-    /** @brief Longest edge the operator's own default avatar may have. */
-    constexpr int kMaxAssetEdge = 4096;
-
-    /** @brief Largest default avatar file read from disk. */
-    constexpr qint64 kMaxAssetBytes = 32 * 1024 * 1024;
-
     /** @brief A decoded picture: 8-bit RGBA, not premultiplied, rows packed. */
     struct Picture {
         int width = 0;
@@ -236,11 +231,124 @@ bool normalizeExpressionBase64(const QString& base64In, int edge, QString& base6
                         edge, edge, base64Out);
 }
 
-QString defaultAvatarBase64(const QString& path) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxAssetBytes) return {};
+namespace {
+    /** @brief A point of the owner's crown, on a 256-pixel square. */
+    struct Point {
+        float x;
+        float y;
+    };
 
-    QString base64;
-    return normalizePng(file.readAll(), kMaxAssetEdge, kAvatarStoredEdge, kAvatarStoredEdge, base64)
-        ? base64 : QString();
+    /** @brief The crown's body: a band's top edge, three points between two dips. */
+    constexpr Point kCrown[] = {
+        { 66, 170 }, { 54, 98 }, { 98, 132 }, { 128, 82 }, { 158, 132 }, { 202, 98 }, { 190, 170 },
+    };
+
+    /** @brief Its three points' balls: their centres, and how round. */
+    constexpr Point kBalls[] = { { 54, 90 }, { 128, 72 }, { 202, 90 } };
+    constexpr float kBallRadius = 11;
+
+    /** @brief The band under it: left, top, right, bottom, and its corners. */
+    constexpr float kBand[] = { 66, 180, 190, 202 };
+    constexpr float kBandCorner = 5;
+
+    /** @return Whether @p p lies in the polygon of @p n points, by the even-odd rule. */
+    bool inside(const Point* poly, int n, float x, float y) {
+        bool in = false;
+        for (int i = 0, j = n - 1; i < n; j = i++) {
+            if ((poly[i].y > y) != (poly[j].y > y)
+                && x < (poly[j].x - poly[i].x) * (y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x)
+                in = !in;
+        }
+        return in;
+    }
+
+    /** @return Whether (@p x, @p y) is on the crown, its balls or its band, all on a 256-pixel square. */
+    bool onCrown(float x, float y) {
+        if (inside(kCrown, static_cast<int>(std::size(kCrown)), x, y)) return true;
+
+        for (const Point& b : kBalls)
+            if ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y) <= kBallRadius * kBallRadius) return true;
+
+        // The band, its corners rounded.
+        const float cx = std::clamp(x, kBand[0] + kBandCorner, kBand[2] - kBandCorner);
+        const float cy = std::clamp(y, kBand[1] + kBandCorner, kBand[3] - kBandCorner);
+        return x >= kBand[0] && x <= kBand[2] && y >= kBand[1] && y <= kBand[3]
+            && (x - cx) * (x - cx) + (y - cy) * (y - cy) <= kBandCorner * kBandCorner;
+    }
+
+    /** @brief How finely each pixel is sampled, across and down, for the crown's edges. */
+    constexpr int kSamples = 4;
+
+    /**
+     * @brief The picture every account was once given, as eight by eight: grey and alpha, each two hex digits.
+     *        Made from the old assets/user.png through this file's own shrinking, so a copy stored at any size
+     *        and compressed by any libpng comes to nearly the same.
+     */
+    constexpr const char* kFormerDefault =
+        "18ff1bff28ff28ff29ff29ff1bff18ff1aff29ff1cff24ff24ff1cff2aff1aff26ff1cff29ffe0ffdfff28ff1cff27ff27ff1cff2effeaffe9ff2cff1cff"
+        "27ff27ff1cff38ffa3ffa2ff37ff1cff27ff27ff1effd6fff1fff1ffd4ff1dff27ff1bff2effbcfff1fff1ffbaff2dff1bff18ff1bff27ff38ff37ff27ff1bff18ff";
+
+    /** @brief How far, on average over every grey and alpha, a picture may be from it and still be it. */
+    constexpr int kFormerDefaultSlack = 6;
+}
+
+QString ownerAvatarBase64() {
+    // The client theme's accent, a little lighter at the top: the colour of the owner's role.
+    constexpr int kTop[] = { 0xa3, 0x18, 0x1d };
+    constexpr int kBottom[] = { 0x8c, 0x14, 0x18 };
+
+    Picture picture;
+    picture.width = kAvatarStoredEdge;
+    picture.height = kAvatarStoredEdge;
+    picture.rgba.assign(static_cast<size_t>(kAvatarStoredEdge) * kAvatarStoredEdge * 4, 0);
+
+    const float scale = 256.0f / static_cast<float>(kAvatarStoredEdge);
+    for (int y = 0; y < kAvatarStoredEdge; ++y) {
+        const float t = static_cast<float>(y) / static_cast<float>(kAvatarStoredEdge - 1);
+        float red[3];
+        for (int c = 0; c < 3; ++c) red[c] = kTop[c] + (kBottom[c] - kTop[c]) * t;
+
+        for (int x = 0; x < kAvatarStoredEdge; ++x) {
+            // How much of the pixel the crown covers, sampled on a grid within it.
+            int covered = 0;
+            for (int sy = 0; sy < kSamples; ++sy)
+                for (int sx = 0; sx < kSamples; ++sx)
+                    covered += onCrown((x + (sx + 0.5f) / kSamples) * scale, (y + (sy + 0.5f) / kSamples) * scale) ? 1 : 0;
+            const float white = static_cast<float>(covered) / (kSamples * kSamples);
+
+            unsigned char* p = picture.rgba.data() + (static_cast<size_t>(y) * kAvatarStoredEdge + x) * 4;
+            for (int c = 0; c < 3; ++c) p[c] = static_cast<unsigned char>(std::lround(red[c] + (255.0f - red[c]) * white));
+            p[3] = 255;
+        }
+    }
+
+    QByteArray encoded;
+    return encodePng(picture, encoded) ? QString::fromLatin1(encoded.toBase64()) : QString();
+}
+
+QString pictureFingerprint(const QString& base64) {
+    Picture picture;
+    if (!decodePng(QByteArray::fromBase64(base64.toLatin1()), kMaxAvatarSourceEdge, picture)) return {};
+
+    const Picture small = shrinkToFit(std::move(picture), 8, 8);
+    if (small.width != 8 || small.height != 8) return {};
+
+    QByteArray out;
+    for (int i = 0; i < 64; ++i) {
+        const unsigned char* p = small.rgba.data() + static_cast<size_t>(i) * 4;
+        out.append(static_cast<char>((p[0] * 299 + p[1] * 587 + p[2] * 114) / 1000));
+        out.append(static_cast<char>(p[3]));
+    }
+    return QString::fromLatin1(out.toHex());
+}
+
+bool isFormerDefaultAvatar(const QString& base64) {
+    const QByteArray seen = QByteArray::fromHex(pictureFingerprint(base64).toLatin1());
+    const QByteArray known = QByteArray::fromHex(QByteArray(kFormerDefault));
+    if (seen.size() != known.size() || known.isEmpty()) return false;
+
+    int apart = 0;
+    for (qsizetype i = 0; i < seen.size(); ++i)
+        apart += std::abs(static_cast<unsigned char>(seen[i]) - static_cast<unsigned char>(known[i]));
+    return apart <= kFormerDefaultSlack * seen.size();
 }

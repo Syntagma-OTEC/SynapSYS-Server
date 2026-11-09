@@ -314,6 +314,27 @@ void ReflexHandler::handlePick(const std::string& message, SocketType clientSock
     secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_PICK_RESPONSE, 0, {{"status", "success"}, {"messageId", QString::number(messageId)}});
 }
 
+void ReflexHandler::handleTakeOver(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE)) return;
+    const uint64_t actor = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actor), clientSocket, secureLayer, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE)) return;
+
+    // A channel, by its id; the engine decides whether they may and whether it is one a reflex holds.
+    const QJsonObject obj = parsed(message);
+    const uint64_t channelId = idFrom(obj.value("channelId"));
+    if (!ctx.reflexes || channelId == 0) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
+        return;
+    }
+
+    const QString error = ctx.reflexes->takeOver(actor, channelId);
+    if (!error.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE, 1, {{"error", error}, {"channelId", QString::number(channelId)}});
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channelId)}});
+}
+
 void ReflexHandler::handleForm(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool answered) {
     const quint32 answer = answered ? MAGIC_REFLEX_FORM_ANSWER_RESPONSE : MAGIC_REFLEX_FORM_CANCEL_RESPONSE;
     if (!requireLogin(ctx, clientSocket, secureLayer, answer)) return;

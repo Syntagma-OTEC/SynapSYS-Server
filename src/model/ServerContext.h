@@ -19,6 +19,7 @@ using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;
 
 namespace synapsys::controller { class PresenceController; class ReflexEngine; class CallService; }
+namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; }
 
 namespace synapsys::model {
     /**
@@ -50,5 +51,8 @@ namespace synapsys::model {
         controller::PresenceController* presence = nullptr;
         controller::ReflexEngine* reflexes = nullptr;   ///< Set once at startup, before any connection; see ReflexEngine.
         controller::CallService* calls = nullptr;       ///< Set once at startup, before any connection; see CallService.
+        services::RoleMenus* roleMenus = nullptr;       ///< The Roles channels' pages; set once at startup, before any connection.
+        services::MediaAlbums* mediaAlbums = nullptr;   ///< The media channels' albums; set once at startup, before any connection.
+        services::WatchSessions* watchSessions = nullptr; ///< Watch together in streaming channels; set once at startup, before any connection.
     };
 }

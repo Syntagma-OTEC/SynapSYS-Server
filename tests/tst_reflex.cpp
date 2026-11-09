@@ -85,6 +85,28 @@ private slots:
         QCOMPARE(toJson(*round), toJson(*d));
     }
 
+    void aPickListensForOneRoleOrAnyInSomeRolesChannels() {
+        QJsonObject o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_picked"} };
+        QString error, where;
+        auto d = parse(o, error, where);
+        QVERIFY2(d, qPrintable(error + QLatin1Char(' ') + where));
+        QCOMPARE(d->trigger, Trigger::RolePicked);
+        QCOMPARE(d->triggerRole, quint64(0));
+        QVERIFY(d->channels.isEmpty());
+        QVERIFY(valueKeysFor(*d).contains(QStringLiteral("role.name")));
+        QVERIFY(valueKeysFor(*d).contains(QStringLiteral("member.mention")));
+
+        o["trigger"] = QJsonObject{ {"kind", "role_dropped"}, {"role", "12"}, {"channels", QJsonArray{ "40", "41" }} };
+        d = parse(o, error, where);
+        QVERIFY2(d, qPrintable(error));
+        QCOMPARE(d->triggerRole, quint64(12));
+        QCOMPARE(d->channels, (QVector<quint64>{ 40, 41 }));
+        const auto round = parse(toJson(*d), error, where);
+        QVERIFY(round);
+        QCOMPARE(toJson(*round), toJson(*d));
+    }
+
     void refusesWhatIsNotExactlyAsExpected_data() {
         QTest::addColumn<QJsonObject>("reflex");
         QTest::addColumn<QString>("error");
@@ -104,6 +126,18 @@ private slots:
         o = welcome();
         o["trigger"] = QJsonObject{ {"kind", "member_join"}, {"role", "5"} };
         QTest::newRow("role on a join") << o << "UNKNOWN_FIELD";
+
+        o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_picked"}, {"role", "0"} };
+        QTest::newRow("pick of no role") << o << "INVALID_ROLE";
+
+        o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_dropped"}, {"channels", "7"} };
+        QTest::newRow("picks in a channel not listed") << o << "INVALID_CHANNEL";
+
+        o = welcome();
+        o["trigger"] = QJsonObject{ {"kind", "role_picked"}, {"words", QJsonArray{ "x" }} };
+        QTest::newRow("words on a pick") << o << "UNKNOWN_FIELD";
 
         o = welcome();
         o["trigger"] = QJsonObject{ {"kind", "member_join"}, {"cooldown", QJsonObject{ {"per", "member"}, {"seconds", kMinCooldownSeconds - 1} }} };
@@ -801,6 +835,101 @@ private slots:
                                               {"closesIn", 1234} } };
         QVERIFY(!parse(o, error, where));
         QCOMPARE(error, QStringLiteral("INVALID_DURATION"));
+    }
+
+    void stepsThatMakeAndCloseChannelsAreFixedWhenSaved() {
+        QString error, where, again, at;
+        const auto refused = [](const QJsonObject& o, const QString& expected) {
+            QString why, place;
+            const bool read = parse(o, why, place).has_value();
+            if (read || why != expected) qWarning() << "expected" << expected << "got" << why << place;
+            return !read && why == expected;
+        };
+
+        // A command makes a channel for whoever used it, tells them where, and puts the way to close it in the new one.
+        const QJsonObject create{ {"kind", "create_channel"}, {"name", "ticket-{member.name}"}, {"category", "7"}, {"type", "text"},
+                                  {"roles", QJsonArray{ "30" }}, {"perMember", 1}, {"idleDays", 7} };
+        const QJsonObject closeIt{
+            {"kind", "post"}, {"into", "new"}, {"text", "Hi {member.mention}, this is {new.channel}"},
+            {"buttons", QJsonArray{ QJsonObject{ {"label", "Close"}, {"steps", QJsonArray{
+                QJsonObject{ {"kind", "lock"}, {"into", "here"}, {"roles", QJsonArray{ "30" }}, {"minutes", 0} },
+                QJsonObject{ {"kind", "delete_channel"}, {"into", "here"}, {"minutes", 4320} } }} } }} };
+        QJsonObject o{
+            {"name", "Ticket"}, {"persona", "Helpdesk"},
+            {"trigger", QJsonObject{ {"kind", "command"}, {"name", "ticket"}, {"description", "Open a ticket"}, {"roles", QJsonArray{ "1" }} }},
+            {"steps", QJsonArray{ create, closeIt, QJsonObject{ {"kind", "reply"}, {"text", "Opened: {new.channel}"} } }} };
+        const auto read = parse(o, error, where);
+        QVERIFY2(read, qPrintable(error + " " + where));
+        QCOMPARE(toJson(*parse(toJson(*read), again, at)), toJson(*read));
+        QCOMPARE(read->steps[0].channelType, QStringLiteral("text"));
+        QCOMPARE(read->steps[1].place, QStringLiteral("new"));
+
+        // Where and what kind are fixed here: a category is needed, and a rules channel is never made.
+        QJsonObject bad = create;
+        bad.remove("category");
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "INVALID_CHANNEL"));
+        bad = create;
+        bad["type"] = "rules";
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "INVALID_STEP"));
+        bad["type"] = "nonsense";
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "INVALID_STEP"));
+
+        // Its limits.
+        bad = create;
+        bad["perMember"] = 6;
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "INVALID_AMOUNT"));
+        bad = create;
+        bad["idleDays"] = 91;
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "INVALID_DURATION"));
+        bad = create;
+        bad["roles"] = QJsonArray{ "1", "2", "3", "4", "5", "6" };
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "INVALID_ROLE"));
+        bad = create;
+        bad["name"] = QString(61, QLatin1Char('x'));
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "INVALID_TEXT"));
+        bad = create;
+        bad["extra"] = 1;
+        o["steps"] = QJsonArray{ bad };
+        QVERIFY(refused(o, "UNKNOWN_FIELD"));
+
+        // For someone: nothing set off by a schedule makes one for nobody.
+        o["trigger"] = QJsonObject{ {"kind", "schedule"}, {"every", "day"}, {"time", "09:00"}, {"zone", "Europe/Berlin"} };
+        o["steps"] = QJsonArray{ create };
+        QVERIFY(refused(o, "INVALID_STEP"));
+
+        // "new" is only a channel an earlier step made; "here" only where it happened; a channel is never named by a value.
+        o["trigger"] = QJsonObject{ {"kind", "command"}, {"name", "ticket"}, {"description", "Open"}, {"roles", QJsonArray{ "1" }} };
+        o["steps"] = QJsonArray{ closeIt };
+        QVERIFY(refused(o, "INVALID_CHANNEL"));
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "delete_channel"}, {"into", "new"} } };
+        QVERIFY(refused(o, "INVALID_CHANNEL"));
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "delete_channel"}, {"into", "{member.name}"} } };
+        QVERIFY(refused(o, "INVALID_CHANNEL"));
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "delete_channel"}, {"channel", "5"} } };
+        QVERIFY(refused(o, "UNKNOWN_FIELD"));
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "delete_channel"}, {"into", "here"}, {"minutes", 43201} } };
+        QVERIFY(refused(o, "INVALID_DURATION"));
+        o["trigger"] = QJsonObject{ {"kind", "member_join"} };
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "delete_channel"}, {"into", "here"} } };
+        QVERIFY(refused(o, "INVALID_CHANNEL"));
+
+        // A post names a channel by id or by place, never both; a lock the same.
+        o["trigger"] = QJsonObject{ {"kind", "command"}, {"name", "ticket"}, {"description", "Open"}, {"roles", QJsonArray{ "1" }} };
+        o["steps"] = QJsonArray{ create, QJsonObject{ {"kind", "post"}, {"channel", "4"}, {"into", "new"}, {"text", "x"} } };
+        QVERIFY(refused(o, "INVALID_CHANNEL"));
+        o["steps"] = QJsonArray{ create, QJsonObject{ {"kind", "lock"}, {"channels", QJsonArray{ "4" }}, {"into", "new"} } };
+        QVERIFY(refused(o, "INVALID_CHANNEL"));
+
+        // What a made channel's values say is only there after the step that makes it.
+        o["steps"] = QJsonArray{ QJsonObject{ {"kind", "reply"}, {"text", "Opened: {new.channel}"} }, create };
+        QVERIFY(!parse(o, error, where));
     }
 
     void buttonsWaitForNothingAndAgainDecidesNothing() {

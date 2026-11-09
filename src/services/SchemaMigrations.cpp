@@ -559,6 +559,211 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                33,
+                "roles channels",
+                {
+                    // Members may pick the role in a Roles channel. Only ever
+                    // set for a role that allows everyday things alone.
+                    R"SQL(
+                        ALTER TABLE roles
+                            ADD COLUMN IF NOT EXISTS self_assignable TINYINT(1) NOT NULL DEFAULT 0
+                    )SQL",
+                    // A Roles channel's page: what it says above its groups.
+                    // Removed with the channel; its groups and roles with it.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS role_menus (
+                            channel_id   BIGINT UNSIGNED NOT NULL,
+                            description  VARCHAR(300)    NOT NULL DEFAULT '',
+                            PRIMARY KEY (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // Its groups, in order: mode 0 pick one, 1 pick many, 2 up to max_picks.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS role_menu_groups (
+                            channel_id  BIGINT UNSIGNED NOT NULL,
+                            position    INT             NOT NULL,
+                            name        VARCHAR(64)     NOT NULL,
+                            mode        TINYINT         NOT NULL DEFAULT 1,
+                            max_picks   INT             NOT NULL DEFAULT 0,
+                            PRIMARY KEY (channel_id, position),
+                            CONSTRAINT fk_role_menu_groups_menu
+                                FOREIGN KEY (channel_id) REFERENCES role_menus(channel_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                    // The roles in each group. A role sits in one group of a
+                    // channel at most, and goes from every page when deleted.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS role_menu_roles (
+                            channel_id  BIGINT UNSIGNED NOT NULL,
+                            role_id     BIGINT UNSIGNED NOT NULL,
+                            group_pos   INT             NOT NULL,
+                            position    INT             NOT NULL,
+                            about       VARCHAR(100)    NOT NULL DEFAULT '',
+                            PRIMARY KEY (channel_id, role_id),
+                            CONSTRAINT fk_role_menu_roles_group
+                                FOREIGN KEY (channel_id, group_pos) REFERENCES role_menu_groups(channel_id, position) ON DELETE CASCADE,
+                            CONSTRAINT fk_role_menu_roles_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
+            {
+                34,
+                "roles channel titles",
+                {
+                    // A Roles channel's heading, for a server with more than
+                    // one; empty for the app's own.
+                    R"SQL(
+                        ALTER TABLE role_menus
+                            ADD COLUMN IF NOT EXISTS title VARCHAR(64) NOT NULL DEFAULT ''
+                    )SQL",
+                }
+            },
+
+            {
+                35,
+                "stage rooms",
+                {
+                    // A voice room may be a stage: speakers and an audience
+                    // that listens. Its people limit is then the audience's.
+                    R"SQL(
+                        ALTER TABLE voice_rooms
+                            ADD COLUMN IF NOT EXISTS stage        TINYINT(1) NOT NULL DEFAULT 0,
+                            ADD COLUMN IF NOT EXISTS max_speakers INT        NOT NULL DEFAULT 6,
+                            ADD COLUMN IF NOT EXISTS raise_hands  TINYINT(1) NOT NULL DEFAULT 1
+                    )SQL",
+                    // The roles that go straight on a stage. Go with the room and with the role.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS voice_room_speakers (
+                            room_id  BIGINT UNSIGNED NOT NULL,
+                            role_id  BIGINT UNSIGNED NOT NULL,
+                            PRIMARY KEY (room_id, role_id),
+                            CONSTRAINT fk_voice_room_speakers_room
+                                FOREIGN KEY (room_id) REFERENCES voice_rooms(room_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_voice_room_speakers_role
+                                FOREIGN KEY (role_id) REFERENCES roles(role_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
+            {
+                36,
+                "media albums",
+                {
+                    // A media channel's albums: a name sealed under the
+                    // channel's key, who made it, and the item that is its
+                    // cover (0 for its first ones). Removed with the channel.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS media_albums (
+                            album_id    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                            channel_id  BIGINT UNSIGNED NOT NULL,
+                            name        VARCHAR(1024)   NOT NULL,
+                            maker_id    BIGINT UNSIGNED NOT NULL,
+                            cover_item  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            updated_at  BIGINT          NOT NULL DEFAULT 0,
+                            PRIMARY KEY (album_id),
+                            KEY idx_media_albums_channel (channel_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_bin
+                    )SQL",
+                    // What each holds, in order, and what kind each item is:
+                    // 0 picture, 1 video, 2 sound, 3 link. Go with the album.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS media_album_items (
+                            album_id  BIGINT UNSIGNED NOT NULL,
+                            item_id   BIGINT UNSIGNED NOT NULL,
+                            position  INT             NOT NULL,
+                            kind      TINYINT         NOT NULL DEFAULT 0,
+                            PRIMARY KEY (album_id, item_id),
+                            KEY idx_media_album_items_item (item_id),
+                            CONSTRAINT fk_media_album_items_album
+                                FOREIGN KEY (album_id) REFERENCES media_albums(album_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
+            {
+                37,
+                "media album covers of their own",
+                {
+                    // A picture uploaded as an album's cover: its token sealed
+                    // under the channel's key, and its file, the album's own.
+                    R"SQL(
+                        ALTER TABLE media_albums
+                        ADD COLUMN IF NOT EXISTS cover_picture VARCHAR(2048) NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS cover_blob    VARCHAR(32)   NOT NULL DEFAULT ''
+                    )SQL",
+                }
+            },
+
+            {
+                38,
+                "media albums hold sounds only",
+                {
+                    // An album is a list of tracks: what else albums held
+                    // leaves them. The items themselves stay in their gallery.
+                    R"SQL(
+                        DELETE FROM media_album_items WHERE kind <> 2
+                    )SQL",
+                }
+            },
+
+            {
+                39,
+                "manage public threads",
+                {
+                    // Moderating threads leaves Manage Messages (bit 20) for
+                    // Manage public threads (bit 47): whoever could do it keeps
+                    // it, on roles and in overwrites alike. OR-ing is safe to repeat.
+                    R"SQL(
+                        UPDATE roles
+                        SET permissions = permissions | 140737488355328
+                        WHERE permissions & 1048576
+                    )SQL",
+                    R"SQL(
+                        UPDATE permission_overwrites
+                        SET allow_bits = allow_bits | IF(allow_bits & 1048576, 140737488355328, 0),
+                            deny_bits = deny_bits | IF(deny_bits & 1048576, 140737488355328, 0)
+                    )SQL",
+                    R"SQL(
+                        UPDATE member_overwrites
+                        SET allow_bits = allow_bits | IF(allow_bits & 1048576, 140737488355328, 0),
+                            deny_bits = deny_bits | IF(deny_bits & 1048576, 140737488355328, 0)
+                    )SQL",
+                }
+            },
+
+            {
+                40,
+                "manage private threads",
+                {
+                    // Private threads were planned to be seen by whoever
+                    // manages channels (bit 2): those roles get Manage private
+                    // threads (bit 48). Overwrites never held Manage Channels.
+                    R"SQL(
+                        UPDATE roles
+                        SET permissions = permissions | 281474976710656
+                        WHERE permissions & 4
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

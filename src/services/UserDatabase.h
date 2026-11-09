@@ -55,6 +55,7 @@ namespace synapsys::services {
         std::optional<QString> displayName;  ///< The new display name, if the request carried one; empty clears it.
         QString banner;               ///< The normalised banner, base64; empty for no change.
         bool clearBanner = false;     ///< true to remove the banner.
+        bool clearAvatar = false;     ///< true to remove the picture: the client makes one of the initial.
     };
 
     /**
@@ -845,6 +846,18 @@ namespace synapsys::services {
          */
         bool addServerSetting(const QString& name, const QString& value);
 
+        /**
+         * @brief Once for a database: the picture every account was once given goes from every account
+         *        still holding it, the owner's becoming @p ownerPicture.
+         *
+         * Nobody is given a picture any more; the client makes one of their
+         * initial. Each picture held is read once by its hash, and recognised
+         * by its pixels, not its bytes. Marked done in server_settings.
+         *
+         * @return How many accounts changed; -1 when it was done before, or on error.
+         */
+        int replaceFormerDefaultAvatars(uint64_t ownerId, const QString& ownerPicture);
+
         /** @brief What writing an emoji or sticker came to. */
         enum class ExpressionWrite { Done, NameTaken, NotFound, Failed };
 
@@ -1030,6 +1043,12 @@ namespace synapsys::services {
          * @return false if it could not be written.
          */
         bool appendAuditEntry(const model::AuditEntry& entry);
+
+        /**
+         * @brief Rewrites the action and details of an entry already kept; its id, actor and target stay.
+         * @return false if no such entry is there (pruned meanwhile) or it could not be written.
+         */
+        bool updateAuditEntry(uint64_t entryId, const QString& action, const QJsonObject& details);
 
         /**
          * @brief Reads entries, newest first.

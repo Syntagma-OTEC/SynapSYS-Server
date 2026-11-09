@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <queue>
 #include <unordered_set>
 
@@ -430,7 +431,7 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
     if (!ready()) return std::nullopt;
     Result result;
     if (query.channels.empty()) return result;
-    const int limit = std::clamp(query.limit, 1, 100);
+    const int limit = std::clamp(query.limit, 1, query.wide ? kMaxWideLimit : 100);
 
     std::shared_lock lock(mutex_);
     const size_t universe = docs_.size();
@@ -543,6 +544,83 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
     while (!page.empty()) { result.ids.push_back(page.top()); page.pop(); }
     std::reverse(result.ids.begin(), result.ids.end());
     return result;
+}
+
+std::optional<std::vector<uint64_t>> SearchIndex::similar(const QString& text, uint64_t channel, int limit) const {
+    if (!ready()) return std::nullopt;
+    std::vector<uint64_t> out;
+    limit = std::clamp(limit, 1, 25);
+
+    // Each word once, at most so many.
+    QVector<search::Term> terms;
+    QSet<QString> seen;
+    for (const search::Term& t : search::terms(text)) {
+        if (seen.contains(t.word)) continue;
+        seen.insert(t.word);
+        terms.append(t);
+        if (terms.size() >= kMaxSimilarWords) break;
+    }
+    if (terms.isEmpty()) return out;
+
+    std::shared_lock lock(mutex_);
+    const double universe = static_cast<double>(docs_.size()) + 1.0;
+
+    struct Score {
+        double weight = 0;
+        int words = 0;
+    };
+    std::unordered_map<uint32_t, Score> scores;
+    int counted = 0;
+    for (qsizetype i = 0; i < terms.size(); ++i) {
+        const std::string word = terms[i].word.toStdString();
+
+        // The word itself; the last, unless quoted, also as the start of longer ones.
+        std::vector<const std::vector<uint32_t>*> lists;
+        size_t entries = 0;
+        if (i + 1 < terms.size() || terms[i].exact) {
+            if (const auto it = postings_.find(word); it != postings_.end()) {
+                lists.push_back(&it->second);
+                entries = it->second.size();
+            }
+        } else {
+            for (auto it = postings_.lower_bound(word);
+                 it != postings_.end() && it->first.compare(0, word.size(), word) == 0; ++it) {
+                if (lists.size() >= kMaxPrefixWords) break;
+                entries += it->second.size();
+                lists.push_back(&it->second);
+            }
+        }
+        // Found nowhere, or nearly everywhere: it tells nothing apart.
+        if (lists.empty() || entries > kMaxSimilarPostings) continue;
+        ++counted;
+
+        const double weight = std::log(universe / (static_cast<double>(entries) + 1.0)) + 1.0;
+        std::unordered_set<uint32_t> once;
+        for (const std::vector<uint32_t>* list : lists)
+            for (uint32_t n : *list) {
+                const Doc& d = docs_[n];
+                if (!d.alive || d.channelId != channel || !once.insert(n).second) continue;
+                Score& s = scores[n];
+                s.weight += weight;
+                ++s.words;
+            }
+    }
+
+    // Two words in common at least, or the one there is.
+    const int needed = std::min(2, counted);
+    std::vector<std::pair<double, uint32_t>> ranked;
+    for (const auto& [n, s] : scores)
+        if (s.words >= needed && needed > 0) ranked.push_back({ s.weight, n });
+    std::sort(ranked.begin(), ranked.end(), [this](const auto& a, const auto& b) {
+        if (a.first != b.first) return a.first > b.first;
+        return docs_[a.second].id > docs_[b.second].id;
+    });
+
+    for (const auto& [weight, n] : ranked) {
+        out.push_back(docs_[n].id);
+        if (static_cast<int>(out.size()) >= limit) break;
+    }
+    return out;
 }
 
 int64_t SearchIndex::size() const {

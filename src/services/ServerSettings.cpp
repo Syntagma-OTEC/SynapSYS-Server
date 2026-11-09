@@ -2,6 +2,7 @@
 
 #include "UserDatabase.h"
 #include "../model/Expressions.h"
+#include "../model/Reflex.h"
 #include "../utils/dotenv.h"
 
 #include <algorithm>
@@ -14,6 +15,12 @@ const QVector<ServerSettings::Spec>& ServerSettings::specs() {
         { model::expressions::kMaxStillEmojiSetting,    0, 500, 50, "MAX_EMOJI" },
         { model::expressions::kMaxAnimatedEmojiSetting, 0, 500, 50, "MAX_ANIMATED_EMOJI" },
         { model::expressions::kMaxStickersSetting,      0, 500, 30, "MAX_STICKERS" },
+
+        // Channels reflexes make: off until the owner turns it on, and capped. The owner alone changes these.
+        { model::reflex::kChannelsOnSetting,        0, 1,    0,  "REFLEX_CHANNELS" },
+        { model::reflex::kChannelsServerSetting,    1, 2000, model::reflex::kDefaultChannelsPerServer, "REFLEX_CHANNELS_SERVER" },
+        { model::reflex::kChannelsPerReflexSetting, 1, 500,  model::reflex::kDefaultChannelsPerReflex, "REFLEX_CHANNELS_PER_REFLEX" },
+        { model::reflex::kChannelWaitSetting,       5, 3600, model::reflex::kDefaultChannelWaitSeconds, "REFLEX_CHANNEL_WAIT" },
     };
     return all;
 }

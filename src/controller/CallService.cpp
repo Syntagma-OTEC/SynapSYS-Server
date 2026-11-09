@@ -1,4 +1,5 @@
 #include "CallService.h"
+#include "handlers/WatchHandler.h"
 
 #include "handlers/HandlerSupport.h"
 #include "../model/ChannelType.h"
@@ -63,7 +64,14 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
 
     while (q.next()) roomRoles[q.value(0).toULongLong()].append(q.value(1).toULongLong());
 
-    if (!q.exec(QStringLiteral("SELECT room_id, channel_id, name, people_limit, ptt_only, position, created_by, roles_gone FROM voice_rooms")))
+    QHash<uint64_t, QVector<quint64>> speakerRoles;
+    if (!q.exec(QStringLiteral("SELECT room_id, role_id FROM voice_room_speakers")))
+        throw std::runtime_error("Calls: cannot read voice_room_speakers: " + q.lastError().text().toStdString());
+
+    while (q.next()) speakerRoles[q.value(0).toULongLong()].append(q.value(1).toULongLong());
+
+    if (!q.exec(QStringLiteral("SELECT room_id, channel_id, name, people_limit, ptt_only, position, created_by, roles_gone, "
+                               "stage, max_speakers, raise_hands FROM voice_rooms")))
         throw std::runtime_error("Calls: cannot read voice_rooms: " + q.lastError().text().toStdString());
 
     while (q.next()) {
@@ -77,6 +85,10 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
         room.createdBy = q.value(6).toULongLong();
         room.rolesGone = q.value(7).toBool();
         room.roles = roomRoles.value(room.id);
+        room.stage = q.value(8).toBool();
+        room.maxSpeakers = q.value(9).toInt();
+        room.hands = q.value(10).toBool();
+        room.speakerRoles = speakerRoles.value(room.id);
         if (VoiceRooms::checkRoom(room).isEmpty()) rooms_->put(room);
     }
 }
@@ -113,8 +125,9 @@ quint8 CallService::grantsFor(uint64_t userId, uint64_t channelId, quint64 perms
     if (mod.muted) return 0;
 
     // Only what they asked for: a stream is granted when it starts (setStream()), never with the ticket.
+    // On a stage room's floor nobody is heard: only its speakers get a microphone.
     quint8 sources = 0;
-    if (wants.voice && hasPermission(perms, Speak)) sources |= LiveKit::Microphone;
+    if (wants.voice && hasPermission(perms, Speak) && !inAudience(userId, channelId)) sources |= LiveKit::Microphone;
     if (ctx_.messageController.channelType(channelId) == ChannelType::Streaming) {
         if (wants.screen && hasPermission(perms, ShareScreen)) sources |= LiveKit::ScreenShare;
         if (wants.camera && hasPermission(perms, Camera)) sources |= LiveKit::CameraVideo;
@@ -180,21 +193,26 @@ QJsonArray CallService::membersJson(uint64_t channelId) const {
     QJsonArray out;
     for (const CallRegistry::Member& m : registry_->members(channelId)) {
         const CallRegistry::Moderation mod = registry_->moderation(m.userId);
-        out.append(QJsonObject{
-            { "id", QString::number(m.userId) },
-            { "muted", m.muted },
-            { "deafened", m.deafened },
-            { "serverMuted", mod.muted },
-            { "serverDeafened", mod.deafened },
-            { "room", QString::number(m.roomId) },
-            { "broadcasting", m.talk == CallRegistry::Talk::Broadcast },
-            { "priority", m.talk == CallRegistry::Talk::Priority },
-            { "voice", m.voice },
-            { "screen", m.screen },
-            { "camera", m.camera },
-            { "title", m.title },
-            { "liveSince", m.liveSinceMs },
-        });
+        // Only what differs from the default a reader takes (false, 0, empty; voice on): the list goes to everyone
+        // who sees the channel on every change, and with a full call most of each entry would say nothing.
+        QJsonObject o{ { "id", QString::number(m.userId) } };
+        const auto flag = [&o](const char* key, bool on) { if (on) o[QLatin1String(key)] = true; };
+        flag("muted", m.muted);
+        flag("deafened", m.deafened);
+        flag("serverMuted", mod.muted);
+        flag("serverDeafened", mod.deafened);
+        if (m.roomId != 0) o["room"] = QString::number(m.roomId);
+        flag("broadcasting", m.talk == CallRegistry::Talk::Broadcast);
+        flag("priority", m.talk == CallRegistry::Talk::Priority);
+        if (!m.voice) o["voice"] = false;
+        flag("screen", m.screen);
+        flag("camera", m.camera);
+        if (!m.title.isEmpty()) o["title"] = m.title;
+        if (m.liveSinceMs != 0) o["liveSince"] = m.liveSinceMs;
+        flag("stage", m.onStage);
+        flag("stageRole", m.stageByRole);
+        if (m.handSinceMs != 0) o["hand"] = m.handSinceMs;
+        out.append(o);
     }
     return out;
 }
@@ -288,7 +306,7 @@ QJsonObject CallService::roomsJson(uint64_t channelId) const {
     for (const VoiceRooms::Room& r : rooms_->rooms(channelId)) {
         QJsonArray roles;
         for (quint64 role : r.roles) roles.append(QString::number(role));
-        rooms.append(QJsonObject{
+        QJsonObject room{
             { "id", QString::number(r.id) },
             { "name", r.name },
             { "limit", r.limit },
@@ -296,7 +314,16 @@ QJsonObject CallService::roomsJson(uint64_t channelId) const {
             { "pttOnly", r.pushToTalkOnly },
             { "temporary", r.temporary },
             { "createdBy", QString::number(r.createdBy) },
-        });
+        };
+        if (r.stage) {
+            QJsonArray speakers;
+            for (quint64 role : r.speakerRoles) speakers.append(QString::number(role));
+            room["stage"] = true;
+            room["speakerRoles"] = speakers;
+            room["maxSpeakers"] = r.maxSpeakers;
+            room["hands"] = r.hands;
+        }
+        rooms.append(room);
     }
 
     return {
@@ -354,16 +381,19 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
 
         QSqlQuery q(db);
         q.prepare(isNew
-            ? QStringLiteral("INSERT INTO voice_rooms (room_id, channel_id, name, people_limit, ptt_only, position, created_by, roles_gone) "
-                             "VALUES (:id, :c, :n, :l, :p, :pos, :by, :gone)")
-            : QStringLiteral("UPDATE voice_rooms SET name = :n, people_limit = :l, ptt_only = :p, roles_gone = :gone "
-                             "WHERE room_id = :id AND channel_id = :c"));
+            ? QStringLiteral("INSERT INTO voice_rooms (room_id, channel_id, name, people_limit, ptt_only, position, created_by, roles_gone, "
+                             "stage, max_speakers, raise_hands) VALUES (:id, :c, :n, :l, :p, :pos, :by, :gone, :st, :ms, :h)")
+            : QStringLiteral("UPDATE voice_rooms SET name = :n, people_limit = :l, ptt_only = :p, roles_gone = :gone, "
+                             "stage = :st, max_speakers = :ms, raise_hands = :h WHERE room_id = :id AND channel_id = :c"));
         q.bindValue(":id", QVariant::fromValue<quint64>(room.id));
         q.bindValue(":c", QVariant::fromValue<quint64>(room.channelId));
         q.bindValue(":n", room.name);
         q.bindValue(":l", room.limit);
         q.bindValue(":p", room.pushToTalkOnly ? 1 : 0);
         q.bindValue(":gone", room.rolesGone ? 1 : 0);
+        q.bindValue(":st", room.stage ? 1 : 0);
+        q.bindValue(":ms", room.maxSpeakers);
+        q.bindValue(":h", room.hands ? 1 : 0);
         if (isNew) {
             q.bindValue(":pos", room.position);
             q.bindValue(":by", QVariant::fromValue<quint64>(room.createdBy));
@@ -378,6 +408,19 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
         for (quint64 role : room.roles) {
             QSqlQuery add(db);
             add.prepare(QStringLiteral("INSERT INTO voice_room_roles (room_id, role_id) VALUES (:id, :r)"));
+            add.bindValue(":id", QVariant::fromValue<quint64>(room.id));
+            add.bindValue(":r", QVariant::fromValue<quint64>(role));
+            ok = ok && add.exec();
+        }
+
+        // The roles that go straight on its stage, likewise replaced whole.
+        QSqlQuery dropSpeakers(db);
+        dropSpeakers.prepare(QStringLiteral("DELETE FROM voice_room_speakers WHERE room_id = :id"));
+        dropSpeakers.bindValue(":id", QVariant::fromValue<quint64>(room.id));
+        ok = ok && dropSpeakers.exec();
+        for (quint64 role : room.speakerRoles) {
+            QSqlQuery add(db);
+            add.prepare(QStringLiteral("INSERT INTO voice_room_speakers (room_id, role_id) VALUES (:id, :r)"));
             add.bindValue(":id", QVariant::fromValue<quint64>(room.id));
             add.bindValue(":r", QVariant::fromValue<quint64>(role));
             ok = ok && add.exec();
@@ -413,8 +456,8 @@ QString CallService::deleteRoom(uint64_t channelId, uint64_t roomId) {
         rooms_->remove(channelId, roomId);
     }
 
-    // Nobody stays in a room that is gone, nor whispers to it.
-    registry_->emptyRoom(channelId, roomId);
+    // Nobody stays in a room that is gone, nor whispers to it; off a stage's floor, the lobby gives back their microphone.
+    for (uint64_t moved : registry_->emptyRoom(channelId, roomId)) refreshGrants(moved);
     announce(channelId);
     announceRooms(channelId);
     return {};
@@ -461,8 +504,11 @@ void CallService::sendKey(uint64_t channelId, const CallRegistry::Key& key, cons
     sendToUsers(ctx_, MAGIC_CALL_KEY, bodies);
 }
 
-void CallService::afterDeparture(const CallRegistry::Departure& left) {
+void CallService::afterDeparture(const CallRegistry::Departure& left, uint64_t userId) {
     if (left.channelId == 0) return;
+
+    // Out of its Watch together too: the host leaving ends it.
+    watch::departed(ctx_, left.channelId, userId);
 
     if (!left.remaining.empty()) sendKey(left.channelId, left.key, left.remaining);
     announce(left.channelId);
@@ -479,7 +525,7 @@ uint64_t CallService::takeOut(uint64_t userId, SocketType onlySocket, const QStr
     if (!reason.isEmpty())
         sendToUser(ctx_, userId, MAGIC_CALL_ENDED, { { "channelId", QString::number(left.channelId) }, { "reason", reason } });
 
-    afterDeparture(left);
+    afterDeparture(left, userId);
     return left.channelId;
 }
 
@@ -519,6 +565,48 @@ QString CallService::setModeration(uint64_t userId, const CallRegistry::Moderati
     return {};
 }
 
+bool CallService::inAudience(uint64_t userId, uint64_t channelId) const {
+    const std::optional<CallRegistry::Member> m = registry_->member(userId);
+    if (!m || m->roomId == 0 || m->onStage) return false;
+    const std::optional<VoiceRooms::Room> room = rooms_->room(channelId, m->roomId);
+    return room && room->stage;
+}
+
+bool CallService::isSpeakerOf(uint64_t userId, const VoiceRooms::Room& room, quint64 perms) const {
+    if (!hasPermission(perms, Speak)) return false;
+    if (ctx_.roles.isOwner(userId)) return true;
+
+    const QVector<quint64> held = ctx_.roles.rolesOf(userId);
+    return std::any_of(room.speakerRoles.cbegin(), room.speakerRoles.cend(), [&held](quint64 r) { return held.contains(r); });
+}
+
+bool CallService::settleStage(uint64_t userId, uint64_t channelId, const CallRegistry::Member& m, quint64 perms) {
+    const std::optional<VoiceRooms::Room> room = m.roomId == 0 ? std::nullopt : rooms_->room(channelId, m.roomId);
+
+    // Out of a stage room, nothing of one stays.
+    if (!room || !room->stage) {
+        if (!m.onStage && m.handSinceMs == 0) return false;
+        registry_->setStage(userId, false, false, false);
+        return true;
+    }
+
+    // A speaker role, with Speak, is a seat on the stage: taken while one is free, unless they went down since coming in.
+    // The owner is a speaker of every stage, whatever its roles, and has a seat even on a full one: no setting changes that.
+    const bool owner = ctx_.roles.isOwner(userId);
+    const bool byRole = isSpeakerOf(userId, *room, perms);
+
+    if (m.onStage) {
+        // Without Speak nobody stays up; without the role, nobody who was up for it.
+        if (!hasPermission(perms, Speak) || (m.stageByRole && !byRole)) {
+            registry_->setStage(userId, false, false, false);
+            return true;
+        }
+        return false;
+    }
+    if (byRole && !m.keptDown && registry_->trySetStage(userId, channelId, room->id, room->maxSpeakers, true, owner)) return true;
+    return false;
+}
+
 CallService::GrantRefresh CallService::refreshGrants(uint64_t userId) {
     GrantRefresh result;
     std::optional<CallRegistry::Member> m = registry_->member(userId);
@@ -527,12 +615,17 @@ CallService::GrantRefresh CallService::refreshGrants(uint64_t userId) {
 
     // What they show and may no longer: a lost permission, or a moderator's mute.
     const quint64 perms = channelPermissions(ctx_, userId, QString::number(channelId));
+    if (settleStage(userId, channelId, *m, perms)) {
+        result.changed = true;
+        m = registry_->member(userId);
+        if (!m) return result;
+    }
     const bool muted = registry_->moderation(userId).muted;
     const bool screen = m->screen && !muted && hasPermission(perms, ShareScreen);
     const bool camera = m->camera && !muted && hasPermission(perms, Camera);
     const bool trimmed = screen != m->screen || camera != m->camera;
     if (trimmed) registry_->setStream(userId, screen, camera, m->title, QDateTime::currentMSecsSinceEpoch());
-    result.changed = trimmed;
+    result.changed = result.changed || trimmed;
 
     bool canSubscribe = true;
     const quint8 sources = grantsFor(userId, channelId, perms, canSubscribe, { m->voice, screen, camera });
@@ -550,6 +643,35 @@ CallService::GrantRefresh CallService::refreshGrants(uint64_t userId) {
     result.told = false;
     retryGrantsSoon(userId);
     return result;
+}
+
+void CallService::refreshGrantsLater(std::vector<uint64_t> userIds, uint64_t channelId) {
+    if (userIds.empty() || stopping_.load()) return;
+
+    // The sweep's wait on workers covers this too, so nothing runs on what stop() takes away.
+    leaving_.fetch_add(1);
+    QThreadPool::globalInstance()->start([this, userIds = std::move(userIds), channelId] {
+        for (uint64_t userId : userIds) {
+            if (stopping_.load()) break;
+            refreshGrants(userId);
+        }
+        if (!stopping_.load()) announce(channelId);
+        leaving_.fetch_sub(1);
+    });
+}
+
+bool CallService::allowStageFlip(uint64_t roomId) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    std::lock_guard<std::mutex> lock(flipMutex_);
+
+    // Entries older than the wait are of no use: the table is as big as the switches of the last few seconds.
+    for (auto it = stageFlips_.begin(); it != stageFlips_.end();)
+        it = now - it.value() >= kStageFlipMs ? stageFlips_.erase(it) : std::next(it);
+
+    if (stageFlips_.contains(roomId)) return false;
+    stageFlips_.insert(roomId, now);
+    return true;
 }
 
 void CallService::retryGrantsSoon(uint64_t userId) {
@@ -710,15 +832,16 @@ void CallService::sweep() {
                 const std::optional<VoiceRooms::Room> room = rooms_->room(channelId, m.roomId);
                 if (!room || !mayEnter(m.userId, *room, perms)) {
                     registry_->move(m.userId, channelId, 0, 0);
+                    refreshGrants(m.userId);
                     changed = true;
                 }
             }
 
-            // A talk mode no longer theirs ends.
+            // A talk mode no longer theirs ends; nobody in a stage's audience has any.
             const Permission needs = m.talk == CallRegistry::Talk::Broadcast ? Broadcast
                                    : m.talk == CallRegistry::Talk::Whisper   ? Whisper
                                    : PrioritySpeaker;
-            if (m.talk != CallRegistry::Talk::Normal && !hasPermission(perms, needs)) {
+            if (m.talk != CallRegistry::Talk::Normal && (!hasPermission(perms, needs) || inAudience(m.userId, channelId))) {
                 registry_->setTalk(m.userId, CallRegistry::Talk::Normal, {}, {});
                 changed = true;
             }

@@ -191,6 +191,9 @@ void AuditHandler::handleRequest(const std::string& message, SocketType clientSo
         query.actions = { action };
     }
 
+    // The whole log leaves out what members picked for themselves; its own filter shows it.
+    if (group.isEmpty() && action.isEmpty()) query.actions = auditActionsShownByDefault();
+
     bool more = false;
     const std::vector<AuditEntry> entries = ctx.userDatabase.auditEntries(query, &more);
 
