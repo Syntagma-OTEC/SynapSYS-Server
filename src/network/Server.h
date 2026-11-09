@@ -41,7 +41,6 @@ using synapsys::services::InviteCodeService;
 using synapsys::services::RateLimiter;
 using synapsys::model::ServerServices;
 using synapsys::model::ServerContext;
-using synapsys::network::ServerIcon;
 
 /**
  * @class Server
@@ -177,7 +176,8 @@ private:
     std::unique_ptr<synapsys::controller::ReflexEngine> reflexes_;
     std::unique_ptr<synapsys::controller::CallService> calls_;
 
-    std::unique_ptr<ServerIcon> serverIcon_;
+    std::unique_ptr<synapsys::services::ServerProfile> serverProfile_;
+    std::unique_ptr<RateLimiter> profileLimiter_;
 
     // Built once, after the members above exist: bundles everything
     // long-lived so downstream constructors (ClientTask, ClientController,

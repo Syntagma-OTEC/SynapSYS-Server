@@ -437,6 +437,9 @@ private:
 
     /** @brief Whether the full answer (with the icon) has gone out on this connection. */
     bool serverInfoSent_ = false;
+
+    /** @brief The server's profile as this connection signed it; its picture goes with the answer. */
+    std::shared_ptr<const synapsys::services::ServerProfile::Snapshot> profile_;
 };
 
 } // namespace synapsys::controller

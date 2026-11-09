@@ -83,6 +83,19 @@ namespace synapsys::controller {
         void handleSettingsUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
+         * @brief Changes the server's name, message of the day or picture, for its owner alone.
+         *
+         * The name and the line are cleaned and bounded; a picture is replaced
+         * by one the server makes (see UploadedPicture.h), a GIF only with its
+         * still first frame, which is what is shown before anyone signs in.
+         * Saved, logged, and sent to everyone online. Ten saves an hour.
+         */
+        void handleServerProfileUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief Sends the server's animated picture, by its hash, to someone logged in. */
+        void handleServerPictureRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /**
          * @brief Adds an emoji or a sticker, for those who may manage them.
          *
          * Its picture is replaced by one the server makes: a PNG re-encoded

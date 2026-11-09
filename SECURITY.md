@@ -1199,6 +1199,20 @@ man-in-the-middled by someone who does not hold that key. The signature, the
 key and the server's name come inside the encrypted connection, and the
 client sends nothing but the question for them until it has checked them.
 
+The name, the message of the day and the picture are the server's profile,
+which its owner, and only its owner, can change from the app (Server settings
+› Server profile). Each connection signs and sends one snapshot of it, so the
+picture a client is sent always matches the hash it checked. A profile save
+changes neither the identity key nor anything a client pinned: clients take
+the new name and picture at their next handshake. The name and the line are
+cleaned like role and channel names (one line, no format characters) and
+bounded (40 and 200 characters); a picture is replaced by one the server makes
+(a PNG re-encoded from a strict decode, at most 256 KiB, or a GIF rebuilt
+without decoding a frame, at most 1 MiB). Before sign-in only the still
+picture is sent; a GIF goes, by its hash, only to members who are signed in.
+Saves are limited to ten an hour (SERVER_PROFILE_RATE_LIMIT) and recorded in
+the audit log.
+
 Every login credential is bound to that key. **A server whose identity key is
 replaced cannot check any password made under the old one**: its users get
 back in with a backup code or their recovery phrase, which set a new password

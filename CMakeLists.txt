@@ -108,7 +108,7 @@ target_link_libraries(SynapSYS-Server PRIVATE
 #
 # These ship as package data relative to the install prefix (see the
 # install() rules below), and are loaded from disk at runtime by path (see
-# ServerIcon.h's SERVER_ICON_PATH). The packaged env.example points
+# ServerProfile.cpp's SERVER_ICON_PATH). The packaged env.example points
 # SERVER_ICON_PATH at the installed copy. For local (non-packaged) builds
 # we still copy them next to the binary so `cmake --build` +
 # `./SynapSYS-Server` keeps working out of the box.

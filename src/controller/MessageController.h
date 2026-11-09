@@ -288,6 +288,14 @@ namespace synapsys::controller {
             broadcastPayload(QJsonObject{ {"limits", limits} }, MAGIC_SETTINGS_CHANGED);
         }
 
+        /**
+         * @brief Tells everyone logged in the server's profile, after its owner saved it.
+         * @param profile {name, motd, icon (base64 still), animated (hash hex)}.
+         */
+        void broadcastServerProfile(const QJsonObject& profile) {
+            broadcastPayload(profile, MAGIC_SERVER_PROFILE_CHANGED);
+        }
+
         /** @brief Tells everyone logged in what the server's emoji and stickers are now. */
         void broadcastExpressions(const QJsonArray& expressions) {
             broadcastPayload(QJsonObject{ {"expressions", expressions} }, MAGIC_EXPRESSIONS_CHANGED);

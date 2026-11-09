@@ -7,6 +7,7 @@
 #include "../../utils/CoreUtils.h"
 #include "../../utils/GifSanitizer.h"
 #include "../../utils/ImageUtils.h"
+#include "UploadedPicture.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -300,6 +301,106 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
 
     secureLayer->sendSecure(clientSocket, MAGIC_SETTINGS_UPDATE_RESPONSE, 0,
                             {{"status", "success"}, {"settings", ctx.services.settings.describe()}});
+}
+
+void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    constexpr quint32 kAnswer = MAGIC_SERVER_PROFILE_UPDATE_RESPONSE;
+    if (!requireLogin(ctx, clientSocket, secureLayer, kAnswer)) return;
+
+    // How the server presents itself to everyone, before they have signed in too: the owner's alone.
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!ctx.roles.isOwner(actorId)) {
+        secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+    if (!requestBudget(ctx.services.profileLimiter, QString::number(actorId), clientSocket, secureLayer, kAnswer)) return;
+
+    const QJsonObject obj = parse(message);
+    const auto refuse = [&](const char* error) { secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", error}}); };
+    for (const char* key : { "name", "motd", "picture", "still" })
+        if (obj.contains(QLatin1String(key)) && !obj.value(QLatin1String(key)).isString()) return refuse("INVALID_FORMAT");
+
+    const auto now = ctx.services.profile.current();
+    using services::ServerProfile;
+
+    // One line each, nothing invisible in them, within bounds.
+    QString name = now->name;
+    if (obj.contains("name")) {
+        name = cleanName(obj.value("name").toString());
+        if (name.size() < ServerProfile::kMinName || name.size() > ServerProfile::kMaxName) return refuse("NAME_INVALID");
+    }
+    QString motd = now->motd;
+    if (obj.contains("motd")) {
+        motd = cleanName(obj.value("motd").toString());
+        if (motd.size() > ServerProfile::kMaxMotd) return refuse("MOTD_TOO_LONG");
+    }
+
+    // The picture: kept, taken away (""), or a new one made by the server: a still PNG, or a GIF with its first frame.
+    QByteArray icon = now->icon;
+    QByteArray animated = now->animated;
+    if (obj.contains("picture")) {
+        QString upload = obj.value("picture").toString();
+        if (upload.isEmpty()) {
+            icon.clear();
+            animated.clear();
+        } else {
+            bool isGif = false;
+            const picture::Result made = picture::normalize(upload, picture::avatar(), &isGif);
+            if (made != picture::Result::Ok) return refuse(made == picture::Result::TooLarge ? "PICTURE_TOO_LARGE" : "PICTURE_INVALID");
+
+            QString still = isGif ? obj.value("still").toString() : upload;
+            if (isGif) {
+                // Its still frame is what is sent before sign-in: a PNG the server makes, like any still picture.
+                bool stillIsGif = false;
+                if (still.isEmpty()) return refuse("PICTURE_INVALID");
+                const picture::Result stillMade = picture::normalize(still, picture::avatar(), &stillIsGif);
+                if (stillMade != picture::Result::Ok || stillIsGif)
+                    return refuse(stillMade == picture::Result::TooLarge ? "PICTURE_TOO_LARGE" : "PICTURE_INVALID");
+            }
+
+            icon = QByteArray::fromBase64(still.toLatin1());
+            animated = isGif ? QByteArray::fromBase64(upload.toLatin1()) : QByteArray();
+            if (icon.size() > ServerProfile::kMaxIconBytes) return refuse("PICTURE_TOO_LARGE");
+        }
+    }
+
+    const bool nameChanged = name != now->name;
+    const bool motdChanged = motd != now->motd;
+    const bool pictureChanged = icon != now->icon || animated != now->animated;
+    if (nameChanged || motdChanged || pictureChanged) {
+        if (!ctx.services.profile.store(name, motd, icon, animated)) return refuse("ACTION_FAILED");
+
+        QJsonObject details;
+        if (nameChanged) {
+            details["from"] = now->name;
+            details["to"] = name;
+        }
+        if (motdChanged) details["motd"] = true;
+        if (pictureChanged) details["picture"] = icon.isEmpty() ? QStringLiteral("removed") : QStringLiteral("set");
+        recordAudit(ctx, actorId, audit::SettingsServerProfile, AuditTarget::None, 0, details);
+
+        // Everyone online at once, the still picture with it: the animated one is asked for by its hash.
+        const auto saved = ctx.services.profile.current();
+        ctx.messageController.broadcastServerProfile({ {"name", saved->name}, {"motd", saved->motd},
+                                                       {"icon", saved->iconBase64}, {"animated", saved->animatedHash} });
+    }
+
+    secureLayer->sendSecure(clientSocket, kAnswer, 0, {{"status", "success"}});
+}
+
+void RoleHandler::handleServerPictureRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    constexpr quint32 kAnswer = MAGIC_SERVER_PICTURE_RESPONSE;
+    if (!requireLogin(ctx, clientSocket, secureLayer, kAnswer)) return;
+    if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, kAnswer)) return;
+
+    // Only the picture there is now: a hash from before a save gets nothing.
+    const QString hash = parse(message).value("hash").toString();
+    const auto now = ctx.services.profile.current();
+    if (hash.isEmpty() || now->animated.isEmpty() || hash != now->animatedHash) {
+        secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "NOT_FOUND"}, {"hash", hash.left(128)}});
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, kAnswer, 0, {{"hash", hash}, {"gif", QString::fromLatin1(now->animated.toBase64())}});
 }
 
 void RoleHandler::handleInviteCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

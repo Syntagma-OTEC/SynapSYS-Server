@@ -136,9 +136,10 @@ folder. What it needs from the system besides MariaDB and MongoDB:
 | `SECOND_APOPTOSIS_FILE` | `second-apoptosis` beside `SERVER_KEY_FILE` | The Argon2id hash of the console's Second Apoptosis code, set with `/second-apoptosis`. Mode 600, like the key file. |
 | `SECOND_APOPTOSIS_DROP` | `off` | `on` makes Second Apoptosis also drop both databases (every MySQL table, the MongoDB database as a whole) once the key is destroyed, instead of leaving them sealed. Removes the readable leftovers (ids, times, names) along with the sealed data, at the cost of never being able to read them again, even with `server.key` restored from a backup. An invalid value refuses to start, like `SYNAPSYS_APOPTOSIS`. See SECURITY.md. |
 | `CONSOLE_LOCK_MINUTES` | `15` | The console locks itself after this many minutes without a key, `1` to `1440`; the passphrase unlocks it. |
-| `SERVER_NAME` | `Unnamed Server` | Shown to clients during handshake |
-| `SERVER_ICON_PATH` | `assets/icon.png` | Sent to clients; keep it small |
-| `MOTD` | `Welcome!` | Shown under the server's name after login |
+| `SERVER_NAME` | `Unnamed Server` | The server's name, shown to clients during the handshake. Only until the owner saves a profile in Server settings › Server profile; from then on the saved one is used and this line is not read. |
+| `SERVER_ICON_PATH` | `assets/icon.png` | The server's picture, at most 256 KiB, sent to clients during the handshake. Only until the owner saves a profile, as above. |
+| `MOTD` | `Welcome!` | Shown under the server's name after login. Only until the owner saves a profile, as above. |
+| `SERVER_PROFILE_RATE_LIMIT` | `10` | Saves of the server profile (name, message of the day, picture) per hour, each sent to everyone online. |
 | `KLIPY_API_KEY` | empty | GIF search via KLIPY; empty turns it off. Get one at klipy.com/developers |
 | `KLIPY_CONTENT_FILTER` | `medium` | `off`, `low`, `medium` or `high` |
 | `KLIPY_LOCALE` | empty | Regional results, e.g. `de_DE`; empty for KLIPY's default |

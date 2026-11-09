@@ -172,6 +172,11 @@
 #define MAGIC_SETTINGS_UPDATE            0x000C0002  // client -> server, administrators: {name, value}
 #define MAGIC_SETTINGS_UPDATE_RESPONSE   0x100C0002  // server -> client, {status, settings} or {error}
 #define MAGIC_SETTINGS_CHANGED           0x200C0002  // server -> all clients, {limits: {name: value}}
+#define MAGIC_SERVER_PROFILE_UPDATE          0x000C0003  // client -> server, owner: {name?, motd?, picture? ("" removes), still? (with a GIF)}
+#define MAGIC_SERVER_PROFILE_UPDATE_RESPONSE 0x100C0003  // server -> client, {status} or {error}
+#define MAGIC_SERVER_PROFILE_CHANGED         0x200C0003  // server -> all clients, {name, motd, icon, animated (hash hex or "")}
+#define MAGIC_SERVER_PICTURE_REQUEST         0x000C0004  // client -> server, logged in: {hash}
+#define MAGIC_SERVER_PICTURE_RESPONSE        0x100C0004  // server -> client, {hash, gif} or {error}
 
 // --- Server emoji and stickers (0x0D) ----------------------------------------
 // Everyone gets the list at login and again on every change; the pictures
@@ -815,7 +820,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 47;
+    constexpr quint8 kProtocolVersion = 48;
 
     /**
      * @brief Largest body a frame may declare.
