@@ -511,6 +511,11 @@ SYNAPSYS_MONGO_OPTIONS_END
             t.movedToChannel = getU64(moved.get_document().view(), "channelId");
             t.movedToPost = getU64(moved.get_document().view(), "postId");
         }
+        t.isPrivate = getBool(doc, "private");
+        if (t.isPrivate) {
+            t.roles = getU64Array(doc, "roles");
+            t.members = getU64Array(doc, "members");
+        }
         return t;
     }
 }
@@ -2094,12 +2099,17 @@ QHash<uint64_t, MessageDatabase::ChannelPlace> MessageDatabase::channelPlaces() 
         for (const auto& doc : db["channels"].find({}))
             out.insert(getU64(doc, "_id"), { getU64(doc, "categoryId"), model::storedChannelType(getStr(doc, "type")), 0 });
 
-        // A thread is where its channel is, and is what its channel is.
+        // A thread is where its channel is, and is what its channel is; a private one also knows who is in it.
         for (const auto& doc : db["threads"].find({})) {
             const uint64_t parent = getU64(doc, "channelId");
             const auto it = out.constFind(parent);
             if (it == out.constEnd() || it->parent != 0) continue;
-            out.insert(getU64(doc, "_id"), { it->category, it->type, parent });
+
+            std::shared_ptr<const ThreadAudience> audience;
+            if (getBool(doc, "private"))
+                audience = std::make_shared<const ThreadAudience>(ThreadAudience{ getU64(doc, "createdBy"), getU64Array(doc, "roles"),
+                                                                                  getU64Array(doc, "members") });
+            out.insert(getU64(doc, "_id"), { it->category, it->type, parent, std::move(audience) });
         }
         return out;
     });
@@ -2172,7 +2182,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 }
 
 MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId,
-                                                           uint64_t by, model::Thread* made) {
+                                                           uint64_t by, model::Thread* made, const ThreadAudience* audience) {
     return withDb(*pool_, dbName(), [&](auto db) -> ThreadStart {
         // Counted first: two at the same moment can overshoot by one, which
         // is a thread too many, not a way past the ceiling.
@@ -2209,6 +2219,15 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
         bsoncxx::builder::basic::array followers;
         followers.append(asB64(by));
         doc.append(kvp("followers", followers));
+
+        if (audience) {
+            bsoncxx::builder::basic::array roles, members;
+            for (quint64 role : audience->roles) roles.append(asB64(role));
+            for (quint64 member : audience->members) members.append(asB64(member));
+            doc.append(kvp("private", true));
+            doc.append(kvp("roles", roles));
+            doc.append(kvp("members", members));
+        }
 
         if (!db["threads"].insert_one(doc.view())) {
             if (starterMessageId != 0)
@@ -2415,6 +2434,26 @@ std::optional<synapsys::model::Thread> MessageDatabase::deleteThread(uint64_t id
                                       make_document(kvp("$unset", make_document(kvp("threadId", "")))).view());
         return t;
     });
+}
+
+std::optional<synapsys::model::Thread> MessageDatabase::setThreadAudience(uint64_t id, const QVector<quint64>& roles,
+                                                                         const QVector<quint64>& members,
+                                                                         const QVector<quint64>& unfollow) {
+    const bool found = withCollection(*pool_, dbName(), "threads", [&](auto coll) {
+        bsoncxx::builder::basic::array inRoles, inMembers, gone;
+        for (quint64 role : roles) inRoles.append(asB64(role));
+        for (quint64 member : members) inMembers.append(asB64(member));
+        for (quint64 user : unfollow) gone.append(asB64(user));
+
+        // Only a private one: a thread anyone there sees never gets a list of who.
+        const auto filter = make_document(kvp("_id", asB64(id)), kvp("private", true));
+        const auto result = coll.update_one(filter.view(), make_document(
+            kvp("$set", make_document(kvp("roles", inRoles), kvp("members", inMembers))),
+            kvp("$pull", make_document(kvp("followers", make_document(kvp("$in", gone)))))).view());
+        return result && result->matched_count() > 0;
+    });
+    if (!found) return std::nullopt;
+    return thread(id);
 }
 
 std::optional<synapsys::model::Thread> MessageDatabase::setFollowing(uint64_t id, uint64_t userId, bool on) {

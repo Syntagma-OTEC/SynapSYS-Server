@@ -242,6 +242,12 @@ namespace synapsys::controller {
     void recordAudit(ServerContext& ctx, uint64_t actorId, const QString& action, model::AuditTarget kind,
                uint64_t targetId, const QJsonObject& details = {});
 
+    /**
+     * @return @p details naming @p thread for the audit log: its name, or for a private one only that it was
+     *         private, whose name is for those let in, not for every reader of the log.
+     */
+    QJsonObject withThread(QJsonObject details, const model::Thread& thread);
+
     /** @brief Longest channel message content accepted, in UTF-16 units. */
     /**
      * @brief Whether a string is a login credential as the client makes them.

@@ -144,6 +144,8 @@ namespace synapsys::model {
         inline const QString ThreadUnarchive = QStringLiteral("thread.unarchive");
         /// A thread copied into a forum post, which it now points to, locked.
         inline const QString ThreadToForum   = QStringLiteral("thread.to_forum");
+        /// A private thread's roles and people changed by a moderator: how many came and went.
+        inline const QString ThreadAudience  = QStringLiteral("thread.audience");
         inline const QString OverwriteSet    = QStringLiteral("overwrite.set");
         inline const QString OverwriteClear  = QStringLiteral("overwrite.clear");
         inline const QString OverwriteSync   = QStringLiteral("overwrite.sync");
@@ -230,7 +232,7 @@ namespace synapsys::model {
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
             ChannelRules, ChannelForum, ChannelList, ChannelListTemplateApply, ListTemplateSave, ListTemplateDelete, ChannelSlowMode, ChannelLock, ChannelUnlock, ChannelTakeOver, ChannelRolesPage, ThreadRename, ThreadDelete,
-            ThreadLock, ThreadUnlock, ThreadArchive, ThreadUnarchive, ThreadToForum,
+            ThreadLock, ThreadUnlock, ThreadArchive, ThreadUnarchive, ThreadToForum, ThreadAudience,
             ChannelVoiceSettings, ChannelRoomCreate, ChannelRoomUpdate, ChannelRoomDelete,
             OverwriteSet, OverwriteClear, OverwriteSync, OverwriteDetach,
             InviteCreate, InviteRevoke, InvitePause, InviteResume,

@@ -158,6 +158,12 @@ namespace synapsys::controller {
                                  SocketType clientSocket, SecureLayer* secureLayer);
 
     private:
+        /** @return The channel a thread's messages may be found through for @p userId: none for a private one they are not in. */
+        uint64_t readableParent(uint64_t userId, uint64_t channel);
+
+        /** @brief Tells a sender which of the people their message in a private thread mentions are not let in, so were not reached. */
+        void tellUnreached(SocketType clientSocket, SecureLayer* secureLayer, uint64_t threadId, const QString& sealedContent);
+
         /**
          * @brief Applies a batch of set_slowmode and set_lock operations, and nothing else.
          *

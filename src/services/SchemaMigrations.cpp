@@ -749,6 +749,21 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                40,
+                "manage private threads",
+                {
+                    // Private threads were planned to be seen by whoever
+                    // manages channels (bit 2): those roles get Manage private
+                    // threads (bit 48). Overwrites never held Manage Channels.
+                    R"SQL(
+                        UPDATE roles
+                        SET permissions = permissions | 281474976710656
+                        WHERE permissions & 4
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

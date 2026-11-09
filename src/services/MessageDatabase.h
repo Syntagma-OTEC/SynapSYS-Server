@@ -473,11 +473,19 @@ namespace synapsys::services {
          */
         bool channelExists(uint64_t channelId);
 
+        /** @brief Who is in a private thread, besides whoever manages private threads where it is. */
+        struct ThreadAudience {
+            uint64_t         starter = 0;
+            QVector<quint64> roles;
+            QVector<quint64> members;
+        };
+
         /** @brief Where a channel is and what kind it is, for checks that must not read Mongo. */
         struct ChannelPlace {
             uint64_t          category = 0;
             model::ChannelType type = model::ChannelType::Text;
             uint64_t          parent = 0; ///< For a thread, its channel; 0 for a channel.
+            std::shared_ptr<const ThreadAudience> audience; ///< For a private thread, who is in it; null for any other.
         };
 
         /**
@@ -503,9 +511,10 @@ namespace synapsys::services {
          * @param starterMessageId The message it starts from; 0 for none.
          * @param by Who starts it, its first follower.
          * @param made Set to the thread, when it was started.
+         * @param audience For a private thread, its roles and people, already checked; null for one anyone there sees.
          */
         ThreadStart createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId, uint64_t by,
-                                 model::Thread* made);
+                                 model::Thread* made, const ThreadAudience* audience = nullptr);
 
         /** @return The thread with @p id, its messages counted. */
         std::optional<model::Thread> thread(uint64_t id);
@@ -542,6 +551,14 @@ namespace synapsys::services {
 
         /** @brief Notes the forum post a thread became, and locks it as a manager's. @return false if it is gone. */
         bool setThreadMoved(uint64_t id, uint64_t forumId, uint64_t postId);
+
+        /**
+         * @brief Puts these roles and people in a private thread, in place of those it had.
+         * @param unfollow Who no longer follows it: those taken out by name.
+         * @return The thread after, if it is there and private.
+         */
+        std::optional<model::Thread> setThreadAudience(uint64_t id, const QVector<quint64>& roles, const QVector<quint64>& members,
+                                                       const QVector<quint64>& unfollow);
 
         /**
          * @brief Deletes a thread, freeing the message it started from; its messages are the caller's to delete.

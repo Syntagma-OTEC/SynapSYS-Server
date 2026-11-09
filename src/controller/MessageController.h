@@ -348,6 +348,19 @@ namespace synapsys::controller {
         QSet<uint64_t> whoSees(const std::vector<uint64_t>& userIds, uint64_t channelId) { return viewersAmong(userIds, channelId); }
 
         /**
+         * @return Whether @p userId is let into @p channelId when it is a private thread: its starter, put in it by
+         *         name or by a role, or managing private threads where it is. Always for anything else. Whether
+         *         they see its channel is not asked.
+         */
+        bool letsIn(uint64_t userId, uint64_t channelId);
+
+        /** @return Whether @p userId is let into @p thread, as letsIn() but from the thread as read. */
+        bool letsIn(uint64_t userId, const model::Thread& thread);
+
+        /** @return Whether @p channelId is a private thread. */
+        bool isPrivateThread(uint64_t channelId);
+
+        /**
          * @brief Who sees a channel, as MAGIC_CHANNEL_VIEWERS_RESPONSE tells it: everyone, or the shorter list.
          *
          * Worked out once and kept until the roles, the channels or the
@@ -461,7 +474,17 @@ namespace synapsys::controller {
 
         /** @brief Starts a thread; see MessageDatabase::createThread(). Known to every check from then on. */
         services::MessageDatabase::ThreadStart createThread(uint64_t channelId, const QString& name, uint64_t starterMessageId,
-                                                            uint64_t by, model::Thread* made);
+                                                            uint64_t by, model::Thread* made,
+                                                            const services::MessageDatabase::ThreadAudience* audience = nullptr);
+
+        /**
+         * @brief Puts these roles and people in a private thread, in place of those it had; whoever was taken out
+         *        by name stops following it. Those let in now are told it whole; those no longer let in, that it
+         *        is gone for them.
+         * @return The thread after; none if it is gone or not private.
+         */
+        std::optional<model::Thread> setThreadAudience(const model::Thread& before, const QVector<quint64>& roles,
+                                                       const QVector<quint64>& members);
 
         /** @return The thread with @p id. */
         std::optional<model::Thread> thread(uint64_t id) { return msgDb.thread(id); }
@@ -531,6 +554,9 @@ namespace synapsys::controller {
 
         /** @brief Tells whoever saw its channel that a thread is gone. */
         void broadcastThreadDeleted(uint64_t id, uint64_t channelId);
+
+        /** @brief The answer to who sees a private thread: those of @p memberIds let in. */
+        QJsonObject privateThreadViewers(uint64_t threadId, const std::vector<uint64_t>& memberIds);
 
         // --- Forums (model/Forum.h) ---
 
@@ -1361,6 +1387,13 @@ namespace synapsys::controller {
 
         /** @brief Whether @p userId sees channel @p from, in category @p category, worked out now. */
         bool seesNow(uint64_t userId, uint64_t from, uint64_t category);
+
+        /** @return Whether @p userId is in @p audience, a private thread's of channel @p parent, or manages private threads there. */
+        bool admits(uint64_t userId, const services::MessageDatabase::ThreadAudience& audience, uint64_t parent, uint64_t category);
+
+        /** @return A private thread's audience, with its channel and that channel's category; null for anything else. */
+        std::shared_ptr<const services::MessageDatabase::ThreadAudience> audienceOf(uint64_t channelId, uint64_t* parent = nullptr,
+                                                                                   uint64_t* category = nullptr);
 
         /**
          * @brief Notes what was worked out, unless anything it depends on changed since.

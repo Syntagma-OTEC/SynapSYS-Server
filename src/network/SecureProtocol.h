@@ -189,7 +189,7 @@
 // in by whoever may do so in the channel, its messages sent and read with the
 // channel frames under the thread's id. The channel tree carries, per channel,
 // the threads its list shows ("threads").
-#define MAGIC_THREAD_CREATE              0x000E0001  // client -> server, Send Messages: {channelId, name, messageId?}
+#define MAGIC_THREAD_CREATE              0x000E0001  // client -> server, Send Messages: {channelId, name, messageId?, private?, roles?, members?}
 #define MAGIC_THREAD_CREATE_RESPONSE     0x100E0001  // server -> client, {status, thread} or {error}
 #define MAGIC_THREAD_LIST                0x000E0002  // client -> server, {channelId, offset?} or {channelId, ids: [threadId, ...] (1..50)}
 #define MAGIC_THREAD_LIST_RESPONSE       0x100E0002  // server -> client, {status, channelId, offset, threads, more}, {status, channelId, byId: true, threads} or {error}
@@ -204,8 +204,13 @@
 #define MAGIC_THREAD_ARCHIVE             0x000E0007  // client -> server, as LOCK: {threadId, on}; archived, nobody writes in it
 #define MAGIC_THREAD_ARCHIVE_RESPONSE    0x100E0007  // server -> client, {status, threadId} or {threadId, error}
 #define MAGIC_THREAD_TO_FORUM            0x000E0008  // client -> server, Manage public threads, and Create forum posts in the forum: {threadId, forumId, tags}
-#define MAGIC_THREAD_TO_FORUM_RESPONSE   0x100E0008  // server -> client, {status, threadId, forumId, postId} or {threadId, error}: NOTHING_TO_MOVE, TOO_LONG, ALREADY_MOVED, TAG_UNKNOWN, TAGS_REQUIRED
+#define MAGIC_THREAD_TO_FORUM_RESPONSE   0x100E0008  // server -> client, {status, threadId, forumId, postId} or {threadId, error}: NOTHING_TO_MOVE, TOO_LONG, ALREADY_MOVED, TAG_UNKNOWN, TAGS_REQUIRED, PRIVATE_THREAD
+#define MAGIC_THREAD_AUDIENCE            0x000E0009  // client -> server, a private thread's starter or Manage private threads: {threadId, roles, members}; one put in it by name: {threadId, leave: true}
+#define MAGIC_THREAD_AUDIENCE_RESPONSE   0x100E0009  // server -> client, {status, threadId} or {threadId, error}: ROLE_NOT_FOUND, USER_NOT_FOUND
 #define MAGIC_THREAD_UPDATE              0x200E0001  // server -> clients that see the channel, {op, thread} or {op: "deleted", threadId, channelId}
+                                                     // A private thread goes to those let in; "created" from a message also goes, as {id, channelId,
+                                                     // starterMessageId, private, hidden}, to the channel's other viewers; "removed" (hidden as well)
+                                                     // to those no longer let in; "unreached" {threadId, userIds} to a sender whose mentions it did not reach.
 
 // --- Polls and forms (0x0F) -----------------------------------------------------
 // A card is a message of kind "poll" or "form" (see model/Card.h): its words
@@ -804,7 +809,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 45;
+    constexpr quint8 kProtocolVersion = 46;
 
     /**
      * @brief Largest body a frame may declare.

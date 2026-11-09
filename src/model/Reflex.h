@@ -20,6 +20,7 @@
 #include "ChannelType.h"
 #include "Lists.h"
 #include "Role.h"
+#include "Thread.h"
 
 #include <QDate>
 #include <QJsonDocument>
@@ -415,7 +416,9 @@ namespace synapsys::model::reflex {
 
         bool on = true;                 ///< Lock: lock rather than unlock. Poll: several may be picked.
         QVector<quint64> channels;      ///< Slow mode, lock: where; empty for every chat channel.
-        QVector<quint64> roles;         ///< Lock: who may still post.
+        QVector<quint64> roles;         ///< Lock: who may still post. Private thread: the roles let in.
+        bool privately = false;         ///< Thread: private, seen by the saver, its roles and maybe the member.
+        bool withMember = true;         ///< Private thread: the member it is about is put in it.
         int minutes = 0;                ///< Slow mode, lock, invite pause: for how long. Event: starts in. Poll: closes in.
         int duration = 0;               ///< Event: how long, in minutes.
         QString what;                   ///< Delete: "message" or "recent".
@@ -1513,14 +1516,31 @@ namespace synapsys::model::reflex {
                     return true;
                 }
 
-                case StepKind::CreateThread:
+                case StepKind::CreateThread: {
                     // On the message it is about, or new in a channel.
-                    if (!onlyKeys(s, { "kind", "channel", "title", "text" })) return r.refuse("UNKNOWN_FIELD", at);
+                    if (!onlyKeys(s, { "kind", "channel", "title", "text", "private", "roles", "member" })) return r.refuse("UNKNOWN_FIELD", at);
                     step.channel = s.contains("channel") ? idOf(s["channel"]) : 0;
                     if (s.contains("channel") ? step.channel == 0 : !hasMessage(d.trigger))
                         return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     if (!readTemplate(s["title"], step.title, kMaxThreadName, false, d, r, at + QStringLiteral(".title"))) return false;
-                    return !s.contains("text") || readTemplate(s["text"], step.text, kMaxTextLength, true, d, r, at + QStringLiteral(".text"));
+                    if (s.contains("text") && !readTemplate(s["text"], step.text, kMaxTextLength, true, d, r, at + QStringLiteral(".text")))
+                        return false;
+
+                    // Private: its roles, and the member it is about unless told not to, when there is one.
+                    if (s.contains("private") && !s["private"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".private"));
+                    step.privately = s["private"].toBool();
+                    if (!step.privately) {
+                        if (s.contains("roles") || s.contains("member")) return r.refuse("UNKNOWN_FIELD", at);
+                        return true;
+                    }
+                    const auto roles = s.contains("roles") ? idsOf(s["roles"], model::kMaxPrivateThreadRoles) : QVector<quint64>();
+                    if (!roles || roles->contains(model::kEveryoneRoleId)) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
+                    step.roles = *roles;
+                    if (s.contains("member") && !s["member"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".member"));
+                    step.withMember = s.contains("member") ? s["member"].toBool() : hasMember(d.trigger);
+                    if (step.withMember && !hasMember(d.trigger)) return r.refuse("INVALID_STEP", at + QStringLiteral(".member"));
+                    return true;
+                }
 
                 case StepKind::CreatePoll: {
                     if (!onlyKeys(s, { "kind", "channel", "title", "choices", "multiple", "closesIn" })) return r.refuse("UNKNOWN_FIELD", at);
@@ -2447,6 +2467,13 @@ namespace synapsys::model::reflex {
                 if (s.channel != 0) o["channel"] = QString::number(s.channel);
                 o["title"] = s.title;
                 if (!s.text.isEmpty()) o["text"] = s.text;
+                if (s.privately) {
+                    QJsonArray roles;
+                    for (quint64 role : s.roles) roles.append(QString::number(role));
+                    o["private"] = true;
+                    o["roles"] = roles;
+                    o["member"] = s.withMember;
+                }
                 break;
             case StepKind::CreatePoll:
                 o["channel"] = QString::number(s.channel);

@@ -335,6 +335,9 @@ namespace synapsys::controller {
                 && !r.def.channels.contains(ctx_.messageController.permissionsFrom(event.channelId))))
             return;
 
+        // Inside a private thread its saver is not let into, nothing happens: what is said there is not theirs to act on.
+        if (event.channelId != 0 && !ctx_.messageController.letsIn(r.saver, event.channelId)) return;
+
         QJsonObject args;
         bool skip = false;
         if (const QString refusal = saverRefusal(r.saver, args, skip); !refusal.isEmpty()) {

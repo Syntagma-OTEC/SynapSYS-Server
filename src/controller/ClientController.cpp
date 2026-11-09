@@ -274,6 +274,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_THREAD_LOCK:             return MAGIC_THREAD_LOCK_RESPONSE;
         case MAGIC_THREAD_ARCHIVE:          return MAGIC_THREAD_ARCHIVE_RESPONSE;
         case MAGIC_THREAD_TO_FORUM:         return MAGIC_THREAD_TO_FORUM_RESPONSE;
+        case MAGIC_THREAD_AUDIENCE:         return MAGIC_THREAD_AUDIENCE_RESPONSE;
         case MAGIC_CARD_CREATE:             return MAGIC_CARD_CREATE_RESPONSE;
         case MAGIC_CARD_VOTE:               return MAGIC_CARD_VOTE_RESPONSE;
         case MAGIC_CARD_CLOSE:              return MAGIC_CARD_CLOSE_RESPONSE;
@@ -512,6 +513,10 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_THREAD_ARCHIVE:
         case MAGIC_THREAD_TO_FORUM:
             return 4 * KiB;
+
+        // A private thread's people: a hundred ids and five roles.
+        case MAGIC_THREAD_AUDIENCE:
+            return 8 * KiB;
 
         // A card: its sealed words, a message's worth at most, beside its shape.
         case MAGIC_CARD_CREATE:
@@ -1070,6 +1075,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_THREAD_LOCK:            threads_.handleMark(messageStr, socket, client, secureLayer.get(), false);           break;
         case MAGIC_THREAD_ARCHIVE:         threads_.handleMark(messageStr, socket, client, secureLayer.get(), true);            break;
         case MAGIC_THREAD_TO_FORUM:        threads_.handleToForum(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_THREAD_AUDIENCE:        threads_.handleAudience(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_CARD_CREATE:            cards_.handleCreate(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CARD_VOTE:              cards_.handleVote(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_CARD_CLOSE:             cards_.handleClose(messageStr, socket, client, secureLayer.get());                    break;

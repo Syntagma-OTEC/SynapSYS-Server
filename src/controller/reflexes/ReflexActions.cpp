@@ -1128,13 +1128,27 @@ namespace synapsys::controller {
                     return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(channel)} });
                 const QString name = cleanName(filled(step.title)).left(rx::kMaxThreadName);
                 if (name.isEmpty()) return failRun(r, QStringLiteral("TEXT_EMPTY"));
+
+                // Private: in a chat channel, as one who manages private threads there; its roles still there,
+                // and the member it is about put in it.
+                MessageDatabase::ThreadAudience audience{ r.saver, {}, {} };
+                if (step.privately) {
+                    if (!takesChat(type)) return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(channel)} });
+                    if (const auto stop = mayIn(channel, ManagePrivateThreads)) return *stop;
+                    for (quint64 role : step.roles)
+                        if (ctx_.roles.role(role)) audience.roles.append(role);
+                    // The member it is about; a message's, its author.
+                    const uint64_t member = r.event.memberId != 0 ? r.event.memberId : r.event.actorId;
+                    if (step.withMember && member != 0 && member != r.saver) audience.members.append(member);
+                }
+
                 if (r.dry) {
                     noteRun(r, "create_thread", QJsonObject{ {"channel", QString::number(channel)} }, name);
                     return Flow::Go;
                 }
 
                 Thread made;
-                switch (ctx_.messageController.createThread(channel, name, starter, r.saver, &made)) {
+                switch (ctx_.messageController.createThread(channel, name, starter, r.saver, &made, step.privately ? &audience : nullptr)) {
                     case MessageDatabase::ThreadStart::NoStarter: return failRun(r, QStringLiteral("MESSAGE_NOT_FOUND"));
                     case MessageDatabase::ThreadStart::Taken:     return failRun(r, QStringLiteral("THREAD_EXISTS"));
                     case MessageDatabase::ThreadStart::Full:      return failRun(r, QStringLiteral("THREAD_LIMIT"));
@@ -1234,7 +1248,8 @@ namespace synapsys::controller {
                 if (parent == 0) return failRun(r, QStringLiteral("NOT_A_THREAD"));
                 if (ctx_.messageController.channelType(parent) == ChannelType::Forum)
                     return failRun(r, QStringLiteral("FORBIDDEN"), QJsonObject{ {"channel", QString::number(parent)} });
-                if (const auto stop = mayIn(parent, ManagePublicThreads)) return *stop;
+                const Permission manages = ctx_.messageController.isPrivateThread(thread) ? ManagePrivateThreads : ManagePublicThreads;
+                if (const auto stop = mayIn(parent, manages)) return *stop;
                 const auto now = ctx_.messageController.thread(thread);
                 if (!now) return failRun(r, QStringLiteral("NOT_A_THREAD"));
                 const char* what = archive ? (step.on ? "archive_thread" : "unarchive_thread") : (step.on ? "lock_thread" : "unlock_thread");
@@ -1251,8 +1266,7 @@ namespace synapsys::controller {
                 recordAudit(ctx_, r.saver, archive ? (step.on ? audit::ThreadArchive : audit::ThreadUnarchive)
                                                    : (step.on ? audit::ThreadLock : audit::ThreadUnlock),
                             AuditTarget::Channel, parent,
-                            QJsonObject{ {"name", ctx_.messageController.itemName(parent, false)}, {"thread", now->name},
-                                         {"reflex", r.reflexJson} });
+                            withThread({ {"name", ctx_.messageController.itemName(parent, false)}, {"reflex", r.reflexJson} }, *now));
                 return Flow::Go;
             }
 

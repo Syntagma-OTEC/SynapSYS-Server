@@ -1344,6 +1344,30 @@ namespace synapsys::controller {
             // An item of the trigger's one list, moved by the reflex as one who manages its items would: to a column it has.
             // A thread it happened in, locked or archived as one who manages threads there would: in each channel it listens
             // in, or anywhere for one that listens everywhere. Checked again where it runs.
+            // A private thread, made as one who manages private threads would: where it is made, or in each channel
+            // it listens in (anywhere for one that listens everywhere), only in a chat channel, with roles there are.
+            // Checked again where it runs.
+            if (s.kind == rx::StepKind::CreateThread && s.privately) {
+                for (quint64 role : s.roles)
+                    if (!ctx_.roles.role(role)) {
+                        details["where"] = at + QStringLiteral(".roles");
+                        return QStringLiteral("ROLE_NOT_FOUND");
+                    }
+                if (s.channel != 0 && !takesChat(ctx_.messageController.channelType(s.channel))) {
+                    details["where"] = at + QStringLiteral(".channel");
+                    details["channel"] = QString::number(s.channel);
+                    return QStringLiteral("CHANNEL_NOT_FOUND");
+                }
+                if (s.channel == 0 && d.channels.isEmpty() && !hasPermission(serverPerms, ManagePrivateThreads)) {
+                    details["where"] = at;
+                    details["permission"] = permissionKey(ManagePrivateThreads);
+                    return QStringLiteral("FORBIDDEN");
+                }
+                const QVector<quint64> where = s.channel != 0 ? QVector<quint64>{ s.channel } : d.channels;
+                for (quint64 channel : where)
+                    if (const QString why = mayIn(channel, ManagePrivateThreads, at); !why.isEmpty()) return why;
+            }
+
             if (s.kind == rx::StepKind::LockThread || s.kind == rx::StepKind::ArchiveThread) {
                 if (d.channels.isEmpty() && !hasPermission(serverPerms, ManagePublicThreads)) {
                     details["where"] = at;

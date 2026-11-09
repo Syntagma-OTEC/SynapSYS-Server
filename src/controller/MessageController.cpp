@@ -227,6 +227,45 @@ bool MessageController::canView(uint64_t userId, uint64_t channelId) {
     return viewersAmong({ userId }, channelId).contains(userId);
 }
 
+std::shared_ptr<const services::MessageDatabase::ThreadAudience> MessageController::audienceOf(uint64_t channelId, uint64_t* parent,
+                                                                                              uint64_t* category) {
+    std::lock_guard<std::mutex> lock(channelCacheMutex_);
+    const auto it = channels_.constFind(channelId);
+    if (it == channels_.constEnd() || !it->audience) return nullptr;
+    if (parent) *parent = it->parent;
+    if (category) *category = it->category;
+    return it->audience;
+}
+
+bool MessageController::admits(uint64_t userId, const services::MessageDatabase::ThreadAudience& audience, uint64_t parent,
+                               uint64_t category) {
+    if (userId == audience.starter || audience.members.contains(userId)) return true;
+    if (!roles_) return false;
+
+    const QVector<quint64> held = roles_->rolesOf(userId);
+    for (quint64 role : audience.roles)
+        if (held.contains(role)) return true;
+
+    // Asked last: it is the dearest to work out, and the rarest reason.
+    return hasPermission(roles_->channelPermissions(userId, parent, category), ManagePrivateThreads);
+}
+
+bool MessageController::letsIn(uint64_t userId, uint64_t channelId) {
+    uint64_t parent = 0, category = 0;
+    const auto audience = audienceOf(channelId, &parent, &category);
+    return !audience || admits(userId, *audience, parent, category);
+}
+
+bool MessageController::letsIn(uint64_t userId, const model::Thread& thread) {
+    if (!thread.isPrivate) return true;
+    const services::MessageDatabase::ThreadAudience audience{ thread.createdBy, thread.roles, thread.members };
+    return admits(userId, audience, thread.channelId, categoryOf(thread.channelId));
+}
+
+bool MessageController::isPrivateThread(uint64_t channelId) {
+    return audienceOf(channelId) != nullptr;
+}
+
 bool MessageController::seesNow(uint64_t userId, uint64_t from, uint64_t category) {
     return hasPermission(roles_->channelPermissions(userId, from, category), ViewChannel);
 }
@@ -899,7 +938,10 @@ QJsonArray MessageController::structureFor(uint64_t userId) {
     for (const QJsonValue& cat : tree)
         for (const QJsonValue& ch : cat.toObject()["channels"].toArray())
             shown.push_back(ch.toObject()["id"].toString().toULongLong());
-    return withThreads(tree, msgDb.threadsShownTo(userId, threadsApart(), shown));
+    std::vector<model::Thread> threads = msgDb.threadsShownTo(userId, threadsApart(), shown);
+    threads.erase(std::remove_if(threads.begin(), threads.end(), [&](const model::Thread& t) { return !letsIn(userId, t); }),
+                  threads.end());
+    return withThreads(tree, threads);
 }
 
 QJsonArray MessageController::filteredTree(const QJsonArray& whole, uint64_t userId) {
@@ -1220,6 +1262,17 @@ QSet<uint64_t> MessageController::viewersAmong(const std::vector<uint64_t>& user
     QSet<uint64_t> yes;
     if (!roles_) return yes;
 
+    // A private thread by whoever sees its channel and is let in; asked of
+    // the few its channel's viewers are, and never remembered: who is in it
+    // changes on its own.
+    uint64_t privateParent = 0, privateCategory = 0;
+    if (const auto audience = audienceOf(channelId, &privateParent, &privateCategory)) {
+        QSet<uint64_t> seeing = viewersAmong(userIds, privateParent);
+        for (auto it = seeing.begin(); it != seeing.end();)
+            it = admits(*it, *audience, privateParent, privateCategory) ? std::next(it) : seeing.erase(it);
+        return seeing;
+    }
+
     // Read before anything is looked up: a change made after this is never
     // answered for by what is remembered with these.
     const uint64_t rolesAt = roles_->rolesGeneration();
@@ -1384,7 +1437,21 @@ void MessageController::pushTreesNow() {
     QHash<uint64_t, std::vector<int>> followed;
     for (int i = 0; i < static_cast<int>(threads.size()); ++i) {
         const model::Thread& thread = threads[static_cast<size_t>(i)];
-        if (thread.lastActivity.isValid() && thread.lastActivity.secsTo(now) <= model::kThreadActiveSeconds) {
+        const bool lately = thread.lastActivity.isValid() && thread.lastActivity.secsTo(now) <= model::kThreadActiveSeconds;
+
+        // A private one is each account's own, as a followed one is: only
+        // those let in get it, and their lists are keyed by it.
+        if (thread.isPrivate) {
+            for (uint64_t user : users) {
+                if (!lately && !thread.followers.contains(user)) continue;
+                if (!letsIn(user, thread)) continue;
+                std::vector<int>& list = followed[user];
+                if (list.empty() || list.back() != i) list.push_back(i);
+            }
+            continue;
+        }
+
+        if (lately) {
             active.push_back(i);
             continue;
         }
@@ -1474,14 +1541,20 @@ uint64_t MessageController::parentOf(uint64_t channelId) {
 }
 
 services::MessageDatabase::ThreadStart MessageController::createThread(uint64_t channelId, const QString& name,
-                                                                       uint64_t starterMessageId, uint64_t by, model::Thread* made) {
+                                                                       uint64_t starterMessageId, uint64_t by, model::Thread* made,
+                                                                       const services::MessageDatabase::ThreadAudience* audience) {
     // Written and entered as one step against reloads; see channelRefreshMutex_.
     std::lock_guard<std::mutex> refresh(channelRefreshMutex_);
-    const auto started = msgDb.createThread(channelId, name, starterMessageId, by, made);
+    const auto started = msgDb.createThread(channelId, name, starterMessageId, by, made, audience);
     if (started == services::MessageDatabase::ThreadStart::Done) {
+        std::shared_ptr<const services::MessageDatabase::ThreadAudience> kept;
+        if (audience)
+            kept = std::make_shared<const services::MessageDatabase::ThreadAudience>(
+                services::MessageDatabase::ThreadAudience{ by, audience->roles, audience->members });
+
         std::lock_guard<std::mutex> lock(channelCacheMutex_);
         const services::MessageDatabase::ChannelPlace parent = channels_.value(channelId);
-        channels_.insert(made->id, { parent.category, parent.type, channelId });
+        channels_.insert(made->id, { parent.category, parent.type, channelId, std::move(kept) });
     }
     return started;
 }
@@ -1507,8 +1580,17 @@ std::optional<model::Thread> MessageController::deleteThread(uint64_t id) {
 
 void MessageController::broadcastThread(const model::Thread& thread, const QString& op, uint64_t actor) {
     // A new thread has one follower, its maker: that list is nothing to fear.
+    // A private one goes to those let in; whoever else sees the message it
+    // started from learns only that a thread is there.
     if (op == QLatin1String("created")) {
-        broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE, thread.channelId);
+        broadcastToChannel(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE, thread.id);
+        if (thread.isPrivate && thread.starterMessageId != 0) {
+            const uint64_t id = thread.id, channel = thread.channelId;
+            broadcastToSome(QJsonObject{ {"op", op}, {"thread", thread.hiddenJson()} }, MAGIC_THREAD_UPDATE,
+                            [this, id, channel](const std::vector<uint64_t>& users) {
+                                return viewersAmong(users, channel).subtract(viewersAmong(users, id));
+                            });
+        }
         return;
     }
 
@@ -1525,16 +1607,66 @@ void MessageController::broadcastThread(const model::Thread& thread, const QStri
         broadcastWhere(QJsonObject{ {"op", op}, {"thread", thread.toJson()} }, MAGIC_THREAD_UPDATE,
                        [actor](uint64_t user) { return user == actor; });
 
-        const uint64_t channel = thread.channelId;
-        broadcastToSome(news, MAGIC_THREAD_UPDATE, [this, channel, actor](const std::vector<uint64_t>& users) {
-            QSet<uint64_t> to = viewersAmong(users, channel);
+        const uint64_t id = thread.id;
+        broadcastToSome(news, MAGIC_THREAD_UPDATE, [this, id, actor](const std::vector<uint64_t>& users) {
+            QSet<uint64_t> to = viewersAmong(users, id);
             to.remove(actor);
             return to;
         });
         return;
     }
 
-    broadcastToChannel(news, MAGIC_THREAD_UPDATE, thread.channelId);
+    // Asked of the thread, not its channel: a private one is told to those let in.
+    broadcastToChannel(news, MAGIC_THREAD_UPDATE, thread.id);
+}
+
+std::optional<model::Thread> MessageController::setThreadAudience(const model::Thread& before, const QVector<quint64>& roles,
+                                                                  const QVector<quint64>& members) {
+    QVector<quint64> unfollow;
+    for (quint64 member : before.members)
+        if (!members.contains(member)) unfollow.append(member);
+
+    // Written and entered as one step against reloads; see channelRefreshMutex_.
+    std::shared_ptr<const services::MessageDatabase::ThreadAudience> was;
+    std::optional<model::Thread> after;
+    {
+        std::lock_guard<std::mutex> refresh(channelRefreshMutex_);
+        after = msgDb.setThreadAudience(before.id, roles, members, unfollow);
+        if (!after) return after;
+
+        std::lock_guard<std::mutex> lock(channelCacheMutex_);
+        const auto it = channels_.find(before.id);
+        if (it == channels_.end()) return std::nullopt;
+        was = it->audience;
+        it->audience = std::make_shared<const services::MessageDatabase::ThreadAudience>(
+            services::MessageDatabase::ThreadAudience{ after->createdBy, after->roles, after->members });
+    }
+
+    // Whoever is let in now gets it whole, followers and all: it is theirs to show.
+    const model::Thread now = *after;
+    broadcastToChannel(QJsonObject{ {"op", "created"}, {"thread", now.toJson()} }, MAGIC_THREAD_UPDATE, now.id);
+
+    // Whoever was let in and is not now loses it, as if it were gone; the
+    // message it started from still says a thread is there.
+    if (was) {
+        const uint64_t id = now.id, channel = now.channelId, category = categoryOf(now.channelId);
+        const QJsonObject gone{ {"op", "removed"}, {"thread", now.hiddenJson()} };
+        broadcastToSome(gone, MAGIC_THREAD_UPDATE, [this, id, channel, category, was](const std::vector<uint64_t>& users) {
+            QSet<uint64_t> to;
+            const QSet<uint64_t> seeing = viewersAmong(users, channel);
+            const QSet<uint64_t> still = viewersAmong(users, id);
+            for (uint64_t user : seeing)
+                if (!still.contains(user) && admits(user, *was, channel, category)) to.insert(user);
+            return to;
+        });
+    }
+    return after;
+}
+
+QJsonObject MessageController::privateThreadViewers(uint64_t threadId, const std::vector<uint64_t>& memberIds) {
+    QJsonArray ids;
+    for (uint64_t user : viewersAmong(memberIds, threadId)) ids.append(QString::number(user));
+    return QJsonObject{ {"viewers", ids} };
 }
 
 bool MessageController::setThreadLock(uint64_t id, bool on, bool byManager) {

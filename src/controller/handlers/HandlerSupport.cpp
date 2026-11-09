@@ -70,6 +70,9 @@ namespace synapsys::controller {
         const uint64_t id = channelId.toULongLong(&ok);
         if (!ok || id == 0 || !ctx.messageController.channelExists(id)) return 0;
 
+        // A private thread holds nothing for whoever is not let in: it is not there for them.
+        if (!ctx.messageController.letsIn(userId, id)) return 0;
+
         // Nobody sends, pins or moves messages where a channel holds none. A
         // thread has no permissions of its own: its channel's hold there.
         // And nobody writes before agreeing to the rules.
@@ -81,6 +84,12 @@ namespace synapsys::controller {
 
     bool hasChannelPermission(ServerContext& ctx, uint64_t userId, const QString& channelId, model::Permission wanted) {
         return model::hasPermission(channelPermissions(ctx, userId, channelId), wanted);
+    }
+
+    QJsonObject withThread(QJsonObject details, const model::Thread& thread) {
+        if (thread.isPrivate) details["private"] = true;
+        else details["thread"] = thread.name;
+        return details;
     }
 
     void decorateWithRoles(ServerContext& ctx, model::User& user) {

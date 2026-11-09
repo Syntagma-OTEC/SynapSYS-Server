@@ -24,6 +24,23 @@ namespace {
         return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
     }
 
+    /** @return Distinct positive ids as given, at most @p most; none when the value is not such a list. */
+    std::optional<QVector<quint64>> idsFrom(const QJsonValue& v, int most) {
+        if (!v.isArray() || v.toArray().size() > most) return std::nullopt;
+        QVector<quint64> ids;
+        for (const QJsonValue& one : v.toArray()) {
+            const uint64_t id = idFrom(one);
+            if (id == 0) return std::nullopt;
+            if (!ids.contains(id)) ids.append(id);
+        }
+        return ids;
+    }
+
+    /** @return Which kind of thread moderating takes: a private one's own permission. */
+    Permission managing(const Thread& thread) {
+        return thread.isPrivate ? ManagePrivateThreads : ManagePublicThreads;
+    }
+
     /** @return A thread's name as given, cleaned, or empty when it is no name. */
     QString threadName(const QJsonValue& v) {
         if (!v.isString()) return {};
@@ -33,6 +50,20 @@ namespace {
 }
 
 ThreadHandler::ThreadHandler(ServerContext& context) : ctx(context) {}
+
+QString ThreadHandler::checkAudience(const QVector<quint64>& roles, const QVector<quint64>& members, uint64_t starter,
+                                     const QVector<quint64>& had) {
+    // Roles there are, never @everyone: a private thread for everyone is a thread.
+    for (quint64 role : roles)
+        if (role == kEveryoneRoleId || !ctx.roles.role(role)) return QStringLiteral("ROLE_NOT_FOUND");
+
+    // Accounts there are, looked up only when new; the starter is in it anyway.
+    for (quint64 member : members) {
+        if (member == starter) return QStringLiteral("INVALID_FORMAT");
+        if (!had.contains(member) && !ctx.userDatabase.userExists(member)) return QStringLiteral("USER_NOT_FOUND");
+    }
+    return {};
+}
 
 void ThreadHandler::handleCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_THREAD_CREATE_RESPONSE)) return;
@@ -45,6 +76,15 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
     const QString name = threadName(obj["name"]);
     const uint64_t starter = obj.contains("messageId") ? idFrom(obj["messageId"]) : 0;
     if (channel == 0 || name.isEmpty() || (obj.contains("messageId") && starter == 0)) { fail("INVALID_FORMAT"); return; }
+
+    // Private: only its starter, the roles and people named, and whoever manages private threads there.
+    const bool isPrivate = obj.value("private").toBool();
+    const auto roles = isPrivate ? idsFrom(obj.value("roles").isUndefined() ? QJsonArray() : obj.value("roles"), kMaxPrivateThreadRoles)
+                                 : QVector<quint64>();
+    const auto members = isPrivate ? idsFrom(obj.value("members").isUndefined() ? QJsonArray() : obj.value("members"),
+                                             kMaxPrivateThreadMembers)
+                                   : QVector<quint64>();
+    if ((obj.contains("private") && !obj.value("private").isBool()) || !roles || !members) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_CREATE_RESPONSE)) return;
@@ -69,6 +109,13 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
         return;
     }
 
+    // Only a conversation of a chat channel may be private: a post's or an item's comments are its readers'.
+    services::MessageDatabase::ThreadAudience audience{ actorId, *roles, *members };
+    if (isPrivate) {
+        if (!takesChat(type)) { fail("FORBIDDEN"); return; }
+        if (const QString why = checkAudience(*roles, *members, actorId, {}); !why.isEmpty()) { fail(why.toLatin1().constData()); return; }
+    }
+
     // A thread is a write under the channel's slow mode, and the last check: the turn is used when taken.
     if (const int wait = takeSlowModeTurn(ctx, actorId, QString::number(channel), perms); wait > 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_THREAD_CREATE_RESPONSE, 1, {{"error", "SLOW_MODE"}, {"retryAfterSeconds", wait}});
@@ -76,7 +123,7 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
     }
 
     Thread made;
-    switch (ctx.messageController.createThread(channel, name, starter, actorId, &made)) {
+    switch (ctx.messageController.createThread(channel, name, starter, actorId, &made, isPrivate ? &audience : nullptr)) {
         case services::MessageDatabase::ThreadStart::NoStarter: fail("MESSAGE_NOT_FOUND"); return;
         case services::MessageDatabase::ThreadStart::Taken:     fail("THREAD_EXISTS");     return;
         case services::MessageDatabase::ThreadStart::Full:      fail("THREAD_LIMIT");      return;
@@ -123,15 +170,19 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
     bool more = false;
     QJsonArray threads;
 
+    // A private thread they are not let into: by id only that it is there, for the message it started
+    // from; in the list, not at all.
     if (!ids.empty()) {
-        for (const Thread& t : ctx.messageController.threadsByIds(channel, ids)) threads.append(t.toJson());
+        for (const Thread& t : ctx.messageController.threadsByIds(channel, ids))
+            threads.append(ctx.messageController.letsIn(userId, t) ? t.toJson() : t.hiddenJson());
         secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 0, {
             {"status", "success"}, {"channelId", QString::number(channel)}, {"byId", true}, {"threads", threads}
         });
         return;
     }
 
-    for (const Thread& t : ctx.messageController.threadsOf(channel, offset, kThreadPageSize, &more)) threads.append(t.toJson());
+    for (const Thread& t : ctx.messageController.threadsOf(channel, offset, kThreadPageSize, &more))
+        if (ctx.messageController.letsIn(userId, t)) threads.append(t.toJson());
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"offset", offset},
         {"threads", threads}, {"more", more}
@@ -152,16 +203,18 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_RENAME_RESPONSE)) return;
 
+    // Asked of the thread, not its channel: a private one is not there for whoever is not let in.
     auto thread = ctx.messageController.thread(id);
-    const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->channelId)) : 0;
+    const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->id)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
-    if (thread->createdBy != actorId && !hasPermission(perms, ManagePublicThreads)) { fail("FORBIDDEN"); return; }
+    const Permission manage = managing(*thread);
+    if (thread->createdBy != actorId && !hasPermission(perms, manage)) { fail("FORBIDDEN"); return; }
 
     // Somebody else's only if the moderator outranks whoever started it, as for their messages.
     if (!mayModerateAuthor(ctx, actorId, thread->createdBy)) { fail("FORBIDDEN"); return; }
 
     // Renaming one's own is writing for everyone to read: not while timed out or locked out.
-    if (thread->createdBy == actorId && !hasPermission(perms, ManagePublicThreads)) {
+    if (thread->createdBy == actorId && !hasPermission(perms, manage)) {
         const QString held = interactionRefusal(ctx, actorId, QString::number(thread->channelId));
         if (!held.isEmpty()) { fail(held.toLatin1().constData()); return; }
     }
@@ -176,7 +229,8 @@ void ThreadHandler::handleRename(const std::string& message, SocketType clientSo
     // Somebody else's, renamed by a moderator, is something to account for.
     if (thread->createdBy != actorId)
         recordAudit(ctx, actorId, audit::ThreadRename, AuditTarget::Channel, thread->channelId,
-                    { {"name", ctx.messageController.itemName(thread->channelId, false)}, {"from", before}, {"to", name} });
+                    thread->isPrivate ? QJsonObject{ {"name", ctx.messageController.itemName(thread->channelId, false)}, {"private", true} }
+                                      : QJsonObject{ {"name", ctx.messageController.itemName(thread->channelId, false)}, {"from", before}, {"to", name} });
 }
 
 void ThreadHandler::handleDelete(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -193,9 +247,9 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_DELETE_RESPONSE)) return;
 
     const auto thread = ctx.messageController.thread(id);
-    const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->channelId)) : 0;
+    const quint64 perms = thread ? channelPermissions(ctx, actorId, QString::number(thread->id)) : 0;
     if (!thread || !hasPermission(perms, ViewChannel)) { fail("THREAD_NOT_FOUND"); return; }
-    if (!hasPermission(perms, ManagePublicThreads)) { fail("FORBIDDEN"); return; }
+    if (!hasPermission(perms, managing(*thread))) { fail("FORBIDDEN"); return; }
 
     // A forum post's replies go with the post, not on their own.
     const ChannelType type = ctx.messageController.channelType(thread->channelId);
@@ -218,8 +272,7 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     ctx.messageController.broadcastThreadDeleted(id, gone->channelId);
 
     recordAudit(ctx, actorId, audit::ThreadDelete, AuditTarget::Channel, gone->channelId,
-                { {"name", ctx.messageController.itemName(gone->channelId, false)}, {"thread", gone->name},
-                  {"messages", thread->messageCount} });
+                withThread({ {"name", ctx.messageController.itemName(gone->channelId, false)}, {"messages", thread->messageCount} }, *gone));
 }
 
 void ThreadHandler::handleFollow(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -236,7 +289,7 @@ void ThreadHandler::handleFollow(const std::string& message, SocketType clientSo
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_FOLLOW_RESPONSE)) return;
 
     const auto thread = ctx.messageController.thread(id);
-    if (!thread || !hasChannelPermission(ctx, actorId, QString::number(thread->channelId), ViewChannel)) {
+    if (!thread || !hasChannelPermission(ctx, actorId, QString::number(thread->id), ViewChannel)) {
         fail("THREAD_NOT_FOUND");
         return;
     }
@@ -264,13 +317,13 @@ namespace {
         ThreadAccess a;
         a.thread = ctx.messageController.thread(id);
         if (!a.thread) return a;
-        a.perms = channelPermissions(ctx, actorId, QString::number(a.thread->channelId));
+        a.perms = channelPermissions(ctx, actorId, QString::number(a.thread->id));
         if (!hasPermission(a.perms, ViewChannel)) {
             a.thread.reset();
             return a;
         }
         a.own = a.thread->createdBy == actorId;
-        a.manager = hasPermission(a.perms, ManagePublicThreads) && mayModerateAuthor(ctx, actorId, a.thread->createdBy);
+        a.manager = hasPermission(a.perms, managing(*a.thread)) && mayModerateAuthor(ctx, actorId, a.thread->createdBy);
         return a;
     }
 }
@@ -319,7 +372,7 @@ void ThreadHandler::handleMark(const std::string& message, SocketType clientSock
     if (!a.own)
         recordAudit(ctx, actorId, archive ? (on ? audit::ThreadArchive : audit::ThreadUnarchive) : (on ? audit::ThreadLock : audit::ThreadUnlock),
                     AuditTarget::Channel, a.thread->channelId,
-                    { {"name", ctx.messageController.itemName(a.thread->channelId, false)}, {"thread", a.thread->name} });
+                    withThread({ {"name", ctx.messageController.itemName(a.thread->channelId, false)} }, *a.thread));
 }
 
 void ThreadHandler::handleToForum(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -340,6 +393,7 @@ void ThreadHandler::handleToForum(const std::string& message, SocketType clientS
     // A thread of somebody they outrank, where they manage threads; never a forum post's replies, nor one moved already.
     const ThreadAccess a = threadAccess(ctx, id, actorId);
     if (!a.thread) { fail("THREAD_NOT_FOUND"); return; }
+    if (a.thread->isPrivate) { fail("PRIVATE_THREAD"); return; }
     if (!a.manager || ctx.messageController.channelType(a.thread->channelId) == ChannelType::Forum) { fail("FORBIDDEN"); return; }
     if (a.thread->movedToPost != 0) { fail("ALREADY_MOVED"); return; }
 
@@ -371,6 +425,66 @@ void ThreadHandler::handleToForum(const std::string& message, SocketType clientS
     recordAudit(ctx, actorId, audit::ThreadToForum, AuditTarget::Channel, a.thread->channelId,
                 { {"name", ctx.messageController.itemName(a.thread->channelId, false)}, {"thread", a.thread->name},
                   {"forum", ctx.messageController.itemName(forum, false)} });
+}
+
+void ThreadHandler::handleAudience(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_THREAD_AUDIENCE_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const uint64_t id = idFrom(obj["threadId"]);
+    auto fail = [&](const char* error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_THREAD_AUDIENCE_RESPONSE, 1, {{"threadId", QString::number(id)}, {"error", error}});
+    };
+
+    // Either leaving it, or who is in it as a whole.
+    const bool leave = obj.value("leave").toBool();
+    const auto roles = leave ? QVector<quint64>() : idsFrom(obj.value("roles"), kMaxPrivateThreadRoles);
+    const auto members = leave ? QVector<quint64>() : idsFrom(obj.value("members"), kMaxPrivateThreadMembers);
+    if (id == 0 || (obj.contains("leave") && !obj.value("leave").isBool()) || !roles || !members) { fail("INVALID_FORMAT"); return; }
+
+    const uint64_t actorId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_THREAD_AUDIENCE_RESPONSE)) return;
+
+    const ThreadAccess a = threadAccess(ctx, id, actorId);
+    if (!a.thread) { fail("THREAD_NOT_FOUND"); return; }
+    if (!a.thread->isPrivate) { fail("FORBIDDEN"); return; }
+
+    // Whoever was put in by name may go; its starter stays.
+    if (leave) {
+        if (!a.thread->members.contains(actorId)) { fail("FORBIDDEN"); return; }
+        QVector<quint64> rest = a.thread->members;
+        rest.removeAll(actorId);
+        if (!ctx.messageController.setThreadAudience(*a.thread, a.thread->roles, rest)) { fail("THREAD_NOT_FOUND"); return; }
+        secureLayer->sendSecure(clientSocket, MAGIC_THREAD_AUDIENCE_RESPONSE, 0, {{"status", "success"}, {"threadId", QString::number(id)}});
+        return;
+    }
+
+    // Its starter, or whoever manages private threads there and outranks them.
+    if (!a.own && !a.manager) { fail("FORBIDDEN"); return; }
+    if (!a.manager) {
+        const QString held = interactionRefusal(ctx, actorId, QString::number(a.thread->channelId));
+        if (!held.isEmpty()) { fail(held.toLatin1().constData()); return; }
+    }
+    if (const QString why = checkAudience(*roles, *members, a.thread->createdBy, a.thread->members); !why.isEmpty()) {
+        fail(why.toLatin1().constData());
+        return;
+    }
+
+    const auto after = ctx.messageController.setThreadAudience(*a.thread, *roles, *members);
+    if (!after) { fail("THREAD_NOT_FOUND"); return; }
+    secureLayer->sendSecure(clientSocket, MAGIC_THREAD_AUDIENCE_RESPONSE, 0, {{"status", "success"}, {"threadId", QString::number(id)}});
+
+    // Somebody else's, changed by a moderator, is something to account for: how many came and went.
+    if (!a.own) {
+        int added = 0, removed = 0;
+        for (quint64 m : *members) added += a.thread->members.contains(m) ? 0 : 1;
+        for (quint64 m : a.thread->members) removed += members->contains(m) ? 0 : 1;
+        for (quint64 r : *roles) added += a.thread->roles.contains(r) ? 0 : 1;
+        for (quint64 r : a.thread->roles) removed += roles->contains(r) ? 0 : 1;
+        recordAudit(ctx, actorId, audit::ThreadAudience, AuditTarget::Channel, a.thread->channelId,
+                    withThread({ {"name", ctx.messageController.itemName(a.thread->channelId, false)}, {"added", added},
+                                 {"removed", removed} }, *a.thread));
+    }
 }
 
 }

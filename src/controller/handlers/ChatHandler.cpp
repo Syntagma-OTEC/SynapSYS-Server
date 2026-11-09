@@ -613,8 +613,7 @@ namespace {
     void auditThreadsTaken(ServerContext& ctx, uint64_t actor, const std::vector<model::Thread>& threads) {
         for (const model::Thread& t : threads)
             recordAudit(ctx, actor, model::audit::ThreadDelete, model::AuditTarget::Channel, t.channelId,
-                        { {"name", ctx.messageController.itemName(t.channelId, false)}, {"thread", t.name},
-                          {"messages", t.messageCount} });
+                        withThread({ {"name", ctx.messageController.itemName(t.channelId, false)}, {"messages", t.messageCount} }, t));
     }
 }
 
@@ -848,11 +847,42 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
     // A post that asks its readers to confirm: who presses Got it is kept from now on.
     if (post && obj.value("confirm").toBool()) ctx.messageController.createPostAck(made, channelId.toULongLong(), authorId);
 
+    // In a private thread, a mention of somebody not let in reaches nobody: the sender is told whom.
+    if (!topLevel && !forwarding && ctx.messageController.isPrivateThread(channelNumber))
+        tellUnreached(clientSocket, secureLayer, channelNumber, content);
+
     // What reflexes listen for: a chat message in a channel of its own, not a post, an item, a forward or a thread's.
     const uint64_t where = channelId.toULongLong();
     if (ctx.reflexes && !post && !mediaKind && !forwarding && ctx.messageController.channelExists(where)
         && model::takesChat(ctx.messageController.channelType(where)))
         ctx.reflexes->messagePosted(authorId, where, made, content);
+}
+
+uint64_t ChatHandler::readableParent(uint64_t userId, uint64_t channel) {
+    const uint64_t parent = ctx.messageController.parentOf(channel);
+    return parent != 0 && ctx.messageController.letsIn(userId, channel) ? parent : 0;
+}
+
+void ChatHandler::tellUnreached(SocketType clientSocket, SecureLayer* secureLayer, uint64_t threadId, const QString& sealedContent) {
+    static const QRegularExpression mention(QStringLiteral("<@([0-9]{1,20})>"));
+    static constexpr size_t kMostTold = 20;
+    const QString plain = opened(ctx, threadId, sealedContent);
+
+    std::vector<uint64_t> named;
+    for (auto it = mention.globalMatch(plain); it.hasNext() && named.size() < kMostTold;) {
+        const uint64_t id = it.next().captured(1).toULongLong();
+        if (id != 0 && std::find(named.begin(), named.end(), id) == named.end()) named.push_back(id);
+    }
+    if (named.empty()) return;
+
+    const QSet<uint64_t> reached = ctx.messageController.whoSees(named, threadId);
+    QJsonArray missed;
+    for (uint64_t id : named)
+        if (!reached.contains(id) && ctx.userDatabase.userExists(id)) missed.append(QString::number(id));
+    if (missed.isEmpty()) return;
+
+    secureLayer->sendSecure(clientSocket, MAGIC_THREAD_UPDATE, 0,
+                            {{"op", "unreached"}, {"threadId", QString::number(threadId)}, {"userIds", missed}});
 }
 
 void ChatHandler::handleChannelUpdates(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -1337,8 +1367,11 @@ void ChatHandler::handleChannelViewers(const std::string& message, SocketType cl
 
     // Every account the member list can show; one answer per channel, shared
     // by everyone asking until the roles, the channels or the accounts change.
+    // A private thread's is worked out each time: who is in it changes on its own.
     const uint64_t membersAt = ctx.userDatabase.membersGeneration();
-    QJsonObject answer = ctx.messageController.channelViewers(channel, membersAt, [this] { return ctx.userDatabase.memberIds(); });
+    QJsonObject answer = ctx.messageController.isPrivateThread(channel)
+        ? ctx.messageController.privateThreadViewers(channel, ctx.userDatabase.memberIds())
+        : ctx.messageController.channelViewers(channel, membersAt, [this] { return ctx.userDatabase.memberIds(); });
     answer["status"] = "success";
     answer["channelId"] = channelId;
 
@@ -1890,7 +1923,7 @@ void ChatHandler::handleSearch(const std::string& message, SocketType clientSock
     } else {
         for (uint64_t channel : ctx.messageController.topLevelChannels())
             if (ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
-        query.parentOf = [this](uint64_t channel) { return ctx.messageController.parentOf(channel); };
+        query.parentOf = [this, userId](uint64_t channel) { return readableParent(userId, channel); };
     }
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
@@ -1972,7 +2005,7 @@ void ChatHandler::handleInbox(const std::string& message, SocketType clientSocke
     for (uint64_t channel : ctx.messageController.topLevelChannels())
         if (!skip.count(channel) && ctx.messageController.canView(userId, channel)) query.channels.insert(channel);
     query.notChannels = skip;
-    query.parentOf = [this](uint64_t channel) { return ctx.messageController.parentOf(channel); };
+    query.parentOf = [this, userId](uint64_t channel) { return readableParent(userId, channel); };
 
     services::SearchIndex& index = ctx.messageController.searchIndex();
     const auto found = index.search(query);
