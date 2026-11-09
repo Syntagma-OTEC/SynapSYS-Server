@@ -50,6 +50,9 @@ namespace synapsys::services {
             QVector<Entry> items;
         };
 
+        /** @brief Most albums one member may have in one channel: the channel's own limit is not one person's to use up. */
+        static constexpr int kMaxPerMaker = 10;
+
         /** @brief Loads every album; throws std::runtime_error when the tables cannot be read. */
         explicit MediaAlbums(UserDatabase& db);
 
@@ -71,7 +74,7 @@ namespace synapsys::services {
         /**
          * @brief Makes an album.
          * @param made Its id, once made.
-         * @return Empty, ALBUM_LIMIT or SERVER_ERROR.
+         * @return Empty, ALBUM_LIMIT (the channel's, or the maker's own, kMaxPerMaker) or SERVER_ERROR.
          */
         QString create(uint64_t channelId, const QString& name, uint64_t makerId, const QVector<Entry>& items, uint64_t* made);
 
@@ -102,6 +105,8 @@ namespace synapsys::services {
         mutable std::shared_mutex mutex_;
         QHash<uint64_t, Album> albums_;
         QHash<uint64_t, QVector<uint64_t>> byItem_;   ///< Item id to the albums holding it.
+        QHash<uint64_t, QVector<uint64_t>> byCover_;  ///< Item id to the albums with it as their cover.
+        QHash<uint64_t, QVector<uint64_t>> byChannel_;  ///< Channel id to its albums.
 
         void index(const Album& album);
         void unindex(const Album& album);

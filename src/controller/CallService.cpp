@@ -193,24 +193,26 @@ QJsonArray CallService::membersJson(uint64_t channelId) const {
     QJsonArray out;
     for (const CallRegistry::Member& m : registry_->members(channelId)) {
         const CallRegistry::Moderation mod = registry_->moderation(m.userId);
-        out.append(QJsonObject{
-            { "id", QString::number(m.userId) },
-            { "muted", m.muted },
-            { "deafened", m.deafened },
-            { "serverMuted", mod.muted },
-            { "serverDeafened", mod.deafened },
-            { "room", QString::number(m.roomId) },
-            { "broadcasting", m.talk == CallRegistry::Talk::Broadcast },
-            { "priority", m.talk == CallRegistry::Talk::Priority },
-            { "voice", m.voice },
-            { "screen", m.screen },
-            { "camera", m.camera },
-            { "title", m.title },
-            { "liveSince", m.liveSinceMs },
-            { "stage", m.onStage },
-            { "stageRole", m.stageByRole },
-            { "hand", m.handSinceMs },
-        });
+        // Only what differs from the default a reader takes (false, 0, empty; voice on): the list goes to everyone
+        // who sees the channel on every change, and with a full call most of each entry would say nothing.
+        QJsonObject o{ { "id", QString::number(m.userId) } };
+        const auto flag = [&o](const char* key, bool on) { if (on) o[QLatin1String(key)] = true; };
+        flag("muted", m.muted);
+        flag("deafened", m.deafened);
+        flag("serverMuted", mod.muted);
+        flag("serverDeafened", mod.deafened);
+        if (m.roomId != 0) o["room"] = QString::number(m.roomId);
+        flag("broadcasting", m.talk == CallRegistry::Talk::Broadcast);
+        flag("priority", m.talk == CallRegistry::Talk::Priority);
+        if (!m.voice) o["voice"] = false;
+        flag("screen", m.screen);
+        flag("camera", m.camera);
+        if (!m.title.isEmpty()) o["title"] = m.title;
+        if (m.liveSinceMs != 0) o["liveSince"] = m.liveSinceMs;
+        flag("stage", m.onStage);
+        flag("stageRole", m.stageByRole);
+        if (m.handSinceMs != 0) o["hand"] = m.handSinceMs;
+        out.append(o);
     }
     return out;
 }
@@ -570,6 +572,14 @@ bool CallService::inAudience(uint64_t userId, uint64_t channelId) const {
     return room && room->stage;
 }
 
+bool CallService::isSpeakerOf(uint64_t userId, const VoiceRooms::Room& room, quint64 perms) const {
+    if (!hasPermission(perms, Speak)) return false;
+    if (ctx_.roles.isOwner(userId)) return true;
+
+    const QVector<quint64> held = ctx_.roles.rolesOf(userId);
+    return std::any_of(room.speakerRoles.cbegin(), room.speakerRoles.cend(), [&held](quint64 r) { return held.contains(r); });
+}
+
 bool CallService::settleStage(uint64_t userId, uint64_t channelId, const CallRegistry::Member& m, quint64 perms) {
     const std::optional<VoiceRooms::Room> room = m.roomId == 0 ? std::nullopt : rooms_->room(channelId, m.roomId);
 
@@ -583,9 +593,7 @@ bool CallService::settleStage(uint64_t userId, uint64_t channelId, const CallReg
     // A speaker role, with Speak, is a seat on the stage: taken while one is free, unless they went down since coming in.
     // The owner is a speaker of every stage, whatever its roles, and has a seat even on a full one: no setting changes that.
     const bool owner = ctx_.roles.isOwner(userId);
-    const QVector<quint64> held = ctx_.roles.rolesOf(userId);
-    const bool byRole = hasPermission(perms, Speak)
-        && (owner || std::any_of(room->speakerRoles.cbegin(), room->speakerRoles.cend(), [&held](quint64 r) { return held.contains(r); }));
+    const bool byRole = isSpeakerOf(userId, *room, perms);
 
     if (m.onStage) {
         // Without Speak nobody stays up; without the role, nobody who was up for it.
@@ -595,10 +603,7 @@ bool CallService::settleStage(uint64_t userId, uint64_t channelId, const CallReg
         }
         return false;
     }
-    if (byRole && !m.keptDown && (owner || registry_->stageCount(channelId, room->id) < room->maxSpeakers)) {
-        registry_->setStage(userId, true, true, false);
-        return true;
-    }
+    if (byRole && !m.keptDown && registry_->trySetStage(userId, channelId, room->id, room->maxSpeakers, true, owner)) return true;
     return false;
 }
 
@@ -638,6 +643,35 @@ CallService::GrantRefresh CallService::refreshGrants(uint64_t userId) {
     result.told = false;
     retryGrantsSoon(userId);
     return result;
+}
+
+void CallService::refreshGrantsLater(std::vector<uint64_t> userIds, uint64_t channelId) {
+    if (userIds.empty() || stopping_.load()) return;
+
+    // The sweep's wait on workers covers this too, so nothing runs on what stop() takes away.
+    leaving_.fetch_add(1);
+    QThreadPool::globalInstance()->start([this, userIds = std::move(userIds), channelId] {
+        for (uint64_t userId : userIds) {
+            if (stopping_.load()) break;
+            refreshGrants(userId);
+        }
+        if (!stopping_.load()) announce(channelId);
+        leaving_.fetch_sub(1);
+    });
+}
+
+bool CallService::allowStageFlip(uint64_t roomId) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    std::lock_guard<std::mutex> lock(flipMutex_);
+
+    // Entries older than the wait are of no use: the table is as big as the switches of the last few seconds.
+    for (auto it = stageFlips_.begin(); it != stageFlips_.end();)
+        it = now - it.value() >= kStageFlipMs ? stageFlips_.erase(it) : std::next(it);
+
+    if (stageFlips_.contains(roomId)) return false;
+    stageFlips_.insert(roomId, now);
+    return true;
 }
 
 void CallService::retryGrantsSoon(uint64_t userId) {

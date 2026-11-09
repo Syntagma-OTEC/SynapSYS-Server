@@ -431,7 +431,7 @@ std::optional<SearchIndex::Result> SearchIndex::search(const Query& query) const
     if (!ready()) return std::nullopt;
     Result result;
     if (query.channels.empty()) return result;
-    const int limit = std::clamp(query.limit, 1, 100);
+    const int limit = std::clamp(query.limit, 1, query.wide ? kMaxWideLimit : 100);
 
     std::shared_lock lock(mutex_);
     const size_t universe = docs_.size();

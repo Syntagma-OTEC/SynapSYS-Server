@@ -1,6 +1,7 @@
 #include "WatchSessions.h"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace synapsys::services {
 
@@ -17,9 +18,13 @@ std::optional<WatchSessions::Session> WatchSessions::session(uint64_t channelId)
     return *it;
 }
 
-void WatchSessions::start(const Session& session) {
+bool WatchSessions::start(const Session& session) {
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = sessions_.constFind(session.channelId);
+    if (it != sessions_.constEnd() && it->hostId != session.hostId) return false;
+
     sessions_.insert(session.channelId, session);
+    return true;
 }
 
 std::optional<WatchSessions::Session> WatchSessions::control(uint64_t channelId, std::optional<bool> playing, qint64 positionMs,
@@ -70,9 +75,13 @@ std::pair<bool, bool> WatchSessions::left(uint64_t channelId, uint64_t userId) {
 
 std::vector<uint64_t> WatchSessions::endShowing(const std::vector<uint64_t>& itemIds) {
     std::vector<uint64_t> ended;
+    if (itemIds.empty()) return ended;
+
+    // Sessions are few and ids may be tens of thousands (an author's purge): look the few up in a set of the many.
+    const std::unordered_set<uint64_t> gone(itemIds.cbegin(), itemIds.cend());
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto it = sessions_.begin(); it != sessions_.end();) {
-        if (std::find(itemIds.cbegin(), itemIds.cend(), it->itemId) == itemIds.cend()) {
+        if (gone.find(it->itemId) == gone.end()) {
             ++it;
             continue;
         }

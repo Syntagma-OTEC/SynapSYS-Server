@@ -109,6 +109,18 @@ private slots:
         for (int i = 0; i <= docs::kMaxAccessRows; ++i) many.append(QJsonObject{ {"roleId", QString::number(100 + i)}, {"read", 2} });
         QVERIFY(!docs::accessFrom(many).has_value());
     }
+
+    void aPageOfCommentsAlwaysFitsOneAnswer() {
+        // The count caps bound how many comments a page keeps, the byte cap how much: all of it, framed with each
+        // comment's own overhead, stays well under a frame (16 MiB) however it is split across answers.
+        QVERIFY(docs::kMaxSealedCommentChars <= 12 * 1024);
+        QVERIFY(docs::kMaxCommentBytesPerPage >= docs::kMaxSealedCommentChars);
+        QVERIFY(docs::kMaxCommentBytesPerPage <= 4 * 1024 * 1024);
+
+        // At the cap, in comments of the longest size, a page keeps 170 or so, not the 10,000 the count caps allow.
+        const int most = docs::kMaxCommentBytesPerPage / docs::kMaxSealedCommentChars;
+        QVERIFY(most < (docs::kMaxOpenThreads + docs::kMaxResolvedThreads + 1) * (docs::kMaxReplies + 1));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestDocsAccess)

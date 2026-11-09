@@ -94,10 +94,23 @@ namespace {
     /** @return The items of @p channel among @p ids, each with its kind; nothing if one of them is not one. */
     std::optional<QVector<services::MediaAlbums::Entry>> itemsOf(ServerContext& ctx, uint64_t channel, const QVector<uint64_t>& ids) {
         QVector<services::MediaAlbums::Entry> out;
+        if (ids.isEmpty()) return out;
+
+        // One read for all of them, as the album page does: up to two hundred sequential finds were one request.
+        QVector<int64_t> wanted;
+        wanted.reserve(ids.size());
+        for (uint64_t id : ids) wanted.append(static_cast<int64_t>(id));
+        QHash<uint64_t, Message> found;
+        for (Message& m : ctx.messageController.returnMessagesByIds(wanted)) {
+            const uint64_t id = m.id().toULongLong();
+            found.insert(id, std::move(m));
+        }
+
         for (uint64_t id : ids) {
-            const std::optional<Message> m = ctx.messageController.message(id);
-            if (!m || m->deleted() || m->channelId().toULongLong() != channel || m->kind() != media::kMedia) return std::nullopt;
-            const auto kind = media::kindFromKey(m->target());
+            const auto it = found.constFind(id);
+            if (it == found.constEnd() || it->deleted() || it->channelId().toULongLong() != channel || it->kind() != media::kMedia)
+                return std::nullopt;
+            const auto kind = media::kindFromKey(it->target());
             if (!kind) return std::nullopt;
             out.append({ id, *kind });
         }
@@ -249,6 +262,9 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
         if (channel == 0 || !acceptableName(name) || (obj.contains("itemIds") && !idsFrom(obj["itemIds"], ids))) return fail("INVALID_FORMAT");
         if (!isMedia(ctx, channel) || !hasChannelPermission(ctx, actorId, QString::number(channel), ViewChannel)) return fail("CHANNEL_NOT_FOUND");
         if (!hasChannelPermission(ctx, actorId, QString::number(channel), CreateMedia)) return fail("FORBIDDEN");
+        if (const QString held = interactionRefusal(ctx, actorId, QString::number(channel)); !held.isEmpty())
+            return fail(held.toLatin1().constData());
+        if (ctx.messageController.mustAgreeToRules(actorId)) return fail("RULES_NOT_AGREED");
 
         const auto items = itemsOf(ctx, channel, ids);
         if (!items) return fail("ITEM_NOT_FOUND");
@@ -264,7 +280,14 @@ void MediaHandler::handleAlbumEdit(const std::string& message, SocketType client
         return fail("ALBUM_NOT_FOUND");
     const QString channelText = QString::number(album->channelId);
     const bool maker = album->makerId == actorId;
-    if (!maker && !hasChannelPermission(ctx, actorId, channelText, ManageMedia)) return fail("FORBIDDEN");
+    const bool manages = hasChannelPermission(ctx, actorId, channelText, ManageMedia);
+    if (!maker && !manages) return fail("FORBIDDEN");
+
+    // The maker's own changes are as bound by a time-out, a lock and the rules as writing is; a manager's are moderation.
+    if (!manages) {
+        if (const QString held = interactionRefusal(ctx, actorId, channelText); !held.isEmpty()) return fail(held.toLatin1().constData());
+        if (ctx.messageController.mustAgreeToRules(actorId)) return fail("RULES_NOT_AGREED");
+    }
 
     // Somebody else's album, changed by a manager: on the record. The name is sealed, so the record has its id.
     auto record = [&](const QString& action) {

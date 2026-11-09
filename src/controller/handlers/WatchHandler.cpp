@@ -14,6 +14,9 @@
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QHash>
+
+#include <mutex>
 
 namespace synapsys::controller {
 
@@ -53,16 +56,24 @@ namespace {
         return "loading";
     }
 
-    /** @brief A session as one member is told it: the item itself only if they see where it is. */
-    QJsonObject stateFor(ServerContext& ctx, uint64_t channelId, const std::optional<WatchSessions::Session>& s, uint64_t viewer) {
+    /** @brief The item of a session as members who see its channel are told it; built once for a push, not for each member. */
+    struct SharedItem {
+        bool built = false;
+        QJsonValue item;
+    };
+
+    /**
+     * @brief A session as one member is told it: the item, its id and its channel only if they see where it is.
+     * @param shared Where the item is kept once built, for the next member of the same push; null to build it here.
+     */
+    QJsonObject stateFor(ServerContext& ctx, uint64_t channelId, const std::optional<WatchSessions::Session>& s, uint64_t viewer,
+                         SharedItem* shared = nullptr) {
         QJsonObject state{ {"channelId", QString::number(channelId)}, {"active", s.has_value()}, {"serverNowMs", now()} };
         if (!s) return state;
 
         QJsonObject viewers;
         for (auto it = s->viewers.constBegin(); it != s->viewers.constEnd(); ++it)
             viewers[QString::number(it.key())] = QJsonObject{ {"load", loadKey(it->load)}, {"percent", it->percent} };
-        state["itemId"] = QString::number(s->itemId);
-        state["sourceChannelId"] = QString::number(s->sourceChannelId);
         state["hostId"] = QString::number(s->hostId);
         state["positionMs"] = static_cast<double>(s->positionMs);
         state["atMs"] = static_cast<double>(s->atMs);
@@ -71,15 +82,31 @@ namespace {
         state["everyonePause"] = s->everyonePause;
         state["viewers"] = viewers;
 
+        // What and where it is, only for someone who sees that channel: the ids of a hidden one are theirs to learn.
         const bool mayView = seesMedia(ctx, viewer, s->sourceChannelId);
         state["mayView"] = mayView;
-        if (mayView) {
+        if (!mayView) return state;
+
+        state["itemId"] = QString::number(s->itemId);
+        state["sourceChannelId"] = QString::number(s->sourceChannelId);
+
+        // A media item holds nothing that is a viewer's own, so one build serves everyone who sees it.
+        SharedItem local;
+        SharedItem& cache = shared ? *shared : local;
+        if (!cache.built) {
+            cache.built = true;
             std::vector<Message> item;
             if (const std::optional<Message> m = ctx.messageController.message(s->itemId); m && !m->deleted()) item.push_back(*m);
             const QJsonArray shown = messagesToJson(ctx, item, viewer);
-            if (!shown.isEmpty()) state["item"] = shown.first();
+            if (!shown.isEmpty()) cache.item = shown.first();
         }
+        if (!cache.item.isUndefined() && !cache.item.isNull()) state["item"] = cache.item;
         return state;
+    }
+
+    /** @return Whether the host of @p s still may show this: Share Screen in the call's channel, and the item's channel in sight. */
+    bool hostStillMay(ServerContext& ctx, const WatchSessions::Session& s) {
+        return hasChannelPermission(ctx, s.hostId, QString::number(s.channelId), ShareScreen) && seesMedia(ctx, s.hostId, s.sourceChannelId);
     }
 
     services::RateLimiter& controlLimiter() {
@@ -95,14 +122,61 @@ namespace {
 
 namespace watch {
 
-void broadcast(ServerContext& ctx, uint64_t channelId) {
+void broadcast(ServerContext& ctx, uint64_t channelId, bool viewersOnly) {
     if (!ctx.calls || !ctx.watchSessions) return;
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channelId);
 
+    const std::vector<services::CallRegistry::Member> members = ctx.calls->registry().members(channelId);
+    if (members.empty()) return;
+
     std::vector<std::pair<uint64_t, QJsonObject>> bodies;
-    for (const services::CallRegistry::Member& m : ctx.calls->registry().members(channelId))
-        bodies.emplace_back(m.userId, stateFor(ctx, channelId, s, m.userId));
-    if (!bodies.empty()) sendToUsers(ctx, MAGIC_WATCH_STATE, bodies);
+    bodies.reserve(members.size());
+
+    // Only who has loaded how much changed: a small push, the same for everyone, nothing else in it.
+    if (viewersOnly && s) {
+        QJsonObject viewers;
+        for (auto it = s->viewers.constBegin(); it != s->viewers.constEnd(); ++it)
+            viewers[QString::number(it.key())] = QJsonObject{ {"load", loadKey(it->load)}, {"percent", it->percent} };
+        const QJsonObject body{ {"channelId", QString::number(channelId)}, {"viewers", viewers}, {"viewersOnly", true} };
+        for (const services::CallRegistry::Member& m : members) bodies.emplace_back(m.userId, body);
+        sendToUsers(ctx, MAGIC_WATCH_STATE, bodies);
+        return;
+    }
+
+    SharedItem shared;
+    for (const services::CallRegistry::Member& m : members) bodies.emplace_back(m.userId, stateFor(ctx, channelId, s, m.userId, &shared));
+    sendToUsers(ctx, MAGIC_WATCH_STATE, bodies);
+}
+
+void viewersChanged(ServerContext& ctx, uint64_t channelId) {
+    // At most one push a second per session: every viewer's progress goes to every viewer, so a whole call
+    // reporting at once would otherwise send each of them as many pushes as there are viewers.
+    static std::mutex mutex;
+    static QHash<uint64_t, std::pair<qint64, bool>> folds;   // channel → when last sent, whether one waits
+    constexpr qint64 kFoldMs = 1000;
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto& fold = folds[channelId];
+        if (fold.second) return;
+        if (now - fold.first < kFoldMs) {
+            fold.second = true;
+            ctx.services.scheduler.at(fold.first + kFoldMs, QStringLiteral("watch-viewers:") + QString::number(channelId), [&ctx, channelId] {
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    folds[channelId] = { QDateTime::currentMSecsSinceEpoch(), false };
+                }
+                broadcast(ctx, channelId, true);
+            });
+            return;
+        }
+        fold.first = now;
+
+        // A channel's entry goes once its session is over; one a second at most stays otherwise.
+        if (folds.size() > 4096) folds.removeIf([now](const auto& it) { return !it.value().second && now - it.value().first > kFoldMs; });
+    }
+    broadcast(ctx, channelId, true);
 }
 
 void departed(ServerContext& ctx, uint64_t channelId, uint64_t userId) {
@@ -161,7 +235,7 @@ void WatchHandler::handleStart(const std::string& message, SocketType clientSock
     s.durationMs = static_cast<qint64>(duration);
     s.atMs = now();
     s.playing = true;
-    ctx.watchSessions->start(s);
+    if (!ctx.watchSessions->start(s)) return fail("SESSION_EXISTS");
 
     secureLayer->sendSecure(clientSocket, MAGIC_WATCH_START_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
     watch::broadcast(ctx, channel);
@@ -185,6 +259,13 @@ void WatchHandler::handleControl(const std::string& message, SocketType clientSo
 
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channel);
     if (!s) return fail("NO_SESSION");
+
+    // Judged now, not as it was at the start: a host who lost Share Screen, or sight of the item's channel, steers no more.
+    if (!hostStillMay(ctx, *s)) {
+        ctx.watchSessions->end(channel);
+        watch::broadcast(ctx, channel);
+        return fail("NO_SESSION");
+    }
 
     // The host steers; with the switch on, anyone watching pauses and plays, but only the host seeks.
     const bool host = s->hostId == userId;
@@ -223,6 +304,11 @@ void WatchHandler::handleSettings(const std::string& message, SocketType clientS
     const std::optional<WatchSessions::Session> s = ctx.watchSessions->session(channel);
     if (!s) return fail("NO_SESSION");
     if (s->hostId != userId) return fail("FORBIDDEN");
+    if (!hostStillMay(ctx, *s)) {
+        ctx.watchSessions->end(channel);
+        watch::broadcast(ctx, channel);
+        return fail("NO_SESSION");
+    }
     ctx.watchSessions->setEveryonePause(channel, obj["everyonePause"].toBool());
 
     secureLayer->sendSecure(clientSocket, MAGIC_WATCH_SETTINGS_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
@@ -258,7 +344,7 @@ void WatchHandler::handleStatus(const std::string& message, SocketType clientSoc
     ctx.watchSessions->setViewer(channel, userId, v);
 
     secureLayer->sendSecure(clientSocket, MAGIC_WATCH_STATUS_RESPONSE, 0, {{"status", "success"}, {"channelId", QString::number(channel)}});
-    if (changed) watch::broadcast(ctx, channel);
+    if (changed) watch::viewersChanged(ctx, channel);
 }
 
 void WatchHandler::handleStop(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

@@ -44,6 +44,8 @@ synapsys_add_test(tst_authutils)          # header-only
 synapsys_add_test(tst_usernamepolicy)     # header-only
 synapsys_add_test(tst_modelbounds)        # header-only
 synapsys_add_test(tst_docsaccess)         # header-only
+synapsys_add_test(tst_keyedmutex)         # header-only
+synapsys_add_test(tst_calendarperms)       # header-only
 synapsys_add_test(tst_listrepeats)        # header-only
 synapsys_add_test(tst_role)             # header-only
 synapsys_add_test(tst_blockset)         # header-only
@@ -67,5 +69,5 @@ synapsys_add_test(tst_reflex ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexM
 synapsys_add_test(tst_reflexcontrol ${CMAKE_SOURCE_DIR}/src/services/ContentCipher.cpp)
 synapsys_add_test(tst_reflexfuzz ${CMAKE_SOURCE_DIR}/src/controller/reflexes/ReflexMatcher.cpp)
 synapsys_add_test(tst_callregistry ${CMAKE_SOURCE_DIR}/src/services/CallRegistry.cpp ${CMAKE_SOURCE_DIR}/src/services/LiveKit.cpp
-        ${CMAKE_SOURCE_DIR}/src/services/VoiceRooms.cpp)
+        ${CMAKE_SOURCE_DIR}/src/services/VoiceRooms.cpp ${CMAKE_SOURCE_DIR}/src/services/WatchSessions.cpp)
 target_link_libraries(tst_callregistry PRIVATE Qt6::Network)

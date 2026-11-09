@@ -18,6 +18,7 @@
 #include "ReflexRun.h"
 #include "ReflexSupport.h"
 
+#include "../CallService.h"
 #include "../handlers/HandlerSupport.h"
 #include "../../model/AuditEntry.h"
 #include "../../model/ChannelType.h"
@@ -82,12 +83,15 @@ namespace synapsys::controller {
     std::optional<ReflexEngine::Made> ReflexEngine::madeRow(uint64_t channelId) const {
         const auto row = ctx_.messageController.reflexStore().reflexRow(Rows::Made, channelId);
         if (!row) return std::nullopt;
+        return madeFrom(*row);
+    }
 
-        const QJsonObject data = openRow(row->data, row->id);
+    ReflexEngine::Made ReflexEngine::madeFrom(const MessageDatabase::ReflexRow& row) const {
+        const QJsonObject data = openRow(row.data, row.id);
         Made made;
-        made.channel = row->id;
-        made.reflex = row->owner;
-        made.at = row->at;
+        made.channel = row.id;
+        made.reflex = row.owner;
+        made.at = row.at;
         made.member = data.value("member").toString().toULongLong();
         made.idleDays = data.value("idleDays").toInt();
         made.deleteAt = static_cast<qint64>(data.value("deleteAt").toDouble());
@@ -155,8 +159,9 @@ namespace synapsys::controller {
             if (!r.dry) return refuse(QStringLiteral("CHANNELS_OFF"));
             noteRun(r, "refused", QJsonObject{ {"reason", "CHANNELS_OFF"} }, QString(), false);
         }
+        // A thread counts as its channel: a message in one under a made channel is a run in that channel.
         const uint64_t place = r.event.postChannelId ? r.event.postChannelId : r.event.channelId;
-        if (place != 0 && ctx_.messageController.reflexOf(place) != 0) return refuse(QStringLiteral("NO_CHAIN"));
+        if (place != 0 && ctx_.messageController.reflexOf(ctx_.messageController.permissionsFrom(place)) != 0) return refuse(QStringLiteral("NO_CHAIN"));
 
         // For someone who is still here.
         const User who = member ? memberOf(member) : User();
@@ -216,7 +221,7 @@ namespace synapsys::controller {
         }
         if (openForMember >= step.perMember) return refuse(QStringLiteral("ALREADY_OPEN"), QJsonObject{ {"channel", QString::number(theirs)} });
         if (ofThisReflex >= perReflexCap || static_cast<int>(all.size()) >= perServerCap
-            || static_cast<int>(ctx_.messageController.allChannels().size()) >= tmpl::kMaxServerChannels)
+            || static_cast<int>(ctx_.messageController.topLevelChannels().size()) >= tmpl::kMaxServerChannels)
             return refuse(QStringLiteral("CHANNEL_LIMIT"));
 
         // Between two for one member: when the last was made, kept only while it can still matter.
@@ -394,30 +399,41 @@ namespace synapsys::controller {
                 continue;
             }
 
-            const auto made = madeRow(channel);
-            if (!made) continue;
+            // Built from the row in hand: one read for the whole sweep, not one more for each row.
+            const Made made = madeFrom(row);
 
             // Quiet for too long, or its time came; closed as the reflex's saver, if the reflex is still on.
-            bool due = made->deleteAt != 0 && made->deleteAt <= now;
-            if (!due && made->idleDays > 0) {
-                const QString newest = ctx_.messageController.returnNewestMessageId(QString::number(channel));
-                const qint64 last = newest.isEmpty() ? 0 : static_cast<qint64>(newest.toULongLong() >> 22);
-                due = std::max(last, made->at) + static_cast<qint64>(made->idleDays) * 24 * 3600 * 1000 <= now;
+            bool due = made.deleteAt != 0 && made.deleteAt <= now;
+            const qint64 idleMs = static_cast<qint64>(made.idleDays) * 24 * 3600 * 1000;
+            if (!due && made.idleDays > 0 && made.at + idleMs <= now) {
+                // Only now, when it could be due at all, is the newest message looked for: in the channel or in one of
+                // its threads, and nothing is quiet while a call is going in it.
+                qint64 last = 0;
+                const auto newestOf = [&](uint64_t id) {
+                    const QString newest = ctx_.messageController.returnNewestMessageId(QString::number(id));
+                    if (!newest.isEmpty()) last = std::max(last, static_cast<qint64>(newest.toULongLong() >> 22));
+                };
+                newestOf(channel);
+                for (uint64_t id : ctx_.messageController.allChannels())
+                    if (ctx_.messageController.parentOf(id) == channel) newestOf(id);
+
+                const bool inCall = ctx_.calls && ctx_.calls->registry().size(channel) > 0;
+                due = !inCall && std::max(last, made.at) + idleMs <= now;
             }
             if (!due) continue;
 
             uint64_t saver = 0;
             {
                 std::shared_lock lock(mutex_);
-                const auto it = entries_.constFind(made->reflex);
+                const auto it = entries_.constFind(made.reflex);
                 if (it != entries_.constEnd() && !it->rec.deleted && it->rec.enabled) saver = it->rec.saver;
             }
             if (saver == 0) continue;
             if (!hasPermission(ctx_.roles.serverPermissions(saver), ManageChannels)) {
-                pause(made->reflex, QStringLiteral("SAVER_LOST"), QJsonObject{ {"permission", permissionKey(ManageChannels)} }, 0);
+                pause(made.reflex, QStringLiteral("SAVER_LOST"), QJsonObject{ {"permission", permissionKey(ManageChannels)} }, 0);
                 continue;
             }
-            closeMade(*made, saver, made->deleteAt != 0 && made->deleteAt <= now ? QStringLiteral("reflex") : QStringLiteral("idle"));
+            closeMade(made, saver, made.deleteAt != 0 && made.deleteAt <= now ? QStringLiteral("reflex") : QStringLiteral("idle"));
         }
     }
 }

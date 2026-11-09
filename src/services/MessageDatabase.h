@@ -265,6 +265,16 @@ namespace synapsys::services {
         QString newestMessageId(const QString& channelIdStr);
 
         /**
+         * @brief Who a read of threads is for: a private thread they are not let into is left out by the read itself,
+         *        before any cap counts, so nobody can crowd the rest out of a list with threads only they see.
+         */
+        struct ThreadViewers {
+            std::vector<uint64_t> users;      ///< The accounts; none for a read that leaves nothing out.
+            std::vector<uint64_t> roles;      ///< Roles any of them holds.
+            std::vector<uint64_t> managedIn;  ///< Channels where any of them manages private threads: all of those are theirs.
+        };
+
+        /**
          * @brief Threads the channel list shows any of some accounts, the most recently active first.
          *
          * The ones active lately and the ones any of them follows, in one
@@ -275,10 +285,12 @@ namespace synapsys::services {
          * @param apartFrom Channels whose threads are kept in their own place, not in the tree.
          * @param onlyIn The channels any of them sees: threads anywhere else are not read, so
          *        channels hidden from all of them cannot crowd out the rest.
+         * @param viewers Whom the private ones are for; see ThreadViewers.
          */
         std::vector<model::Thread> threadsShownToAny(const std::vector<uint64_t>& userIds,
                                                      const std::vector<uint64_t>& apartFrom,
-                                                     const std::vector<uint64_t>& onlyIn);
+                                                     const std::vector<uint64_t>& onlyIn,
+                                                     const ThreadViewers& viewers = {});
 
         /**
          * @brief Fetches messages by id, whatever channel they are in.
@@ -525,8 +537,12 @@ namespace synapsys::services {
         /**
          * @brief A page of a channel's threads, the most recently active first.
          * @param more Set to whether there are more after this page.
+         * @param viewers Whom the private ones are for; see ThreadViewers.
          */
-        std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more);
+        std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more, const ThreadViewers& viewers = {});
+
+        /** @return How many private threads @p userId started in @p channelId that are not archived. */
+        int64_t activePrivateThreadsOf(uint64_t channelId, uint64_t userId);
 
         /** @return Those of @p ids that are threads of @p channelId; at most model::kThreadPageSize are looked for. */
         std::vector<model::Thread> threadsByIds(uint64_t channelId, const std::vector<uint64_t>& ids);
@@ -536,9 +552,10 @@ namespace synapsys::services {
          *         the model::kMaxShownThreads most recently active. Those of the channels in @p apartFrom,
          *         forums whose posts are their threads, are found there instead. Only threads of the
          *         channels in @p onlyIn, the ones the account sees, are read: the cap counts those alone.
+         *         Private threads they are not let into are not read either; see ThreadViewers.
          */
         std::vector<model::Thread> threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom,
-                                                  const std::vector<uint64_t>& onlyIn);
+                                                  const std::vector<uint64_t>& onlyIn, const ThreadViewers& viewers = {});
 
         /** @return Whether a thread with @p id was there to rename. */
         bool renameThread(uint64_t id, const QString& name);
@@ -1059,8 +1076,11 @@ namespace synapsys::services {
             int position = 0;
         };
 
-        /** @return A docs channel's pages without their words, in no particular order. */
-        std::vector<model::docs::PageInfo> docPages(uint64_t channelId);
+        /**
+         * @return A docs channel's pages without their words, in no particular order; without their titles too
+         *         when @p withTitles is false, for rights and tree work, which needs none and spares opening each.
+         */
+        std::vector<model::docs::PageInfo> docPages(uint64_t channelId, bool withTitles = true);
 
         /** @return The page with @p id, its words too if @p withContent; nothing for no page. */
         std::optional<DocPageRecord> docPage(uint64_t id, bool withContent);
@@ -1086,8 +1106,21 @@ namespace synapsys::services {
         /** @return Whether there was such a template, now gone. */
         bool removeDocTemplate(uint64_t id);
 
-        /** @return A page's comments, threads and replies, oldest first, words sealed. */
-        std::vector<model::docs::Comment> docComments(uint64_t pageId);
+        /**
+         * @brief A page's comments, threads and replies, thread by thread, each thread whole, words sealed.
+         * @param afterThread Where to start: the threads started after this one; 0 for the first page.
+         * @param maxBytes    About how much a page of them may be; one thread goes whatever its size.
+         * @param more        Set to whether threads are left past this page.
+         * @param last        Set to the last thread this page holds: where the next one starts.
+         */
+        std::vector<model::docs::Comment> docComments(uint64_t pageId, uint64_t afterThread, qsizetype maxBytes, bool* more,
+                                                      uint64_t* last);
+
+        /** @return How much sealed text a page's comments keep, in characters, from the sizes kept with them. */
+        int64_t docCommentBytes(uint64_t pageId);
+
+        /** @return Who replied in a thread, each once. */
+        std::vector<uint64_t> docReplyAuthors(uint64_t threadId);
 
         /** @return One comment without its words; nothing if there is none. */
         std::optional<model::docs::Comment> docComment(uint64_t id);
@@ -1110,8 +1143,11 @@ namespace synapsys::services {
         /** @brief Removes a reply, or a thread with its replies. @return How many went. */
         int64_t removeDocComment(uint64_t id, bool wholeThread);
 
-        /** @brief Keeps a page's newest @p keep resolved threads, by when they were started; the older go. */
-        void pruneResolvedDocThreads(uint64_t pageId, int keep);
+        /**
+         * @brief Keeps a page's newest @p keep resolved threads, by when they were started; the older go.
+         * @param onlyBy Counts and removes only the threads this account started.
+         */
+        void pruneResolvedDocThreads(uint64_t pageId, int keep, std::optional<uint64_t> onlyBy = std::nullopt);
 
         /** @brief Keeps a new page as its first version. */
         void createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
@@ -1192,8 +1228,11 @@ namespace synapsys::services {
             int position = 0;
         };
 
-        /** @return A list's items without their words or activity, in no particular order. */
-        std::vector<ListItemRecord> listItems(uint64_t channelId);
+        /**
+         * @return A list's items without their words or activity, in no particular order; without their titles too
+         *         when @p withTitles is false, for work that only needs where each sits and counts them.
+         */
+        std::vector<ListItemRecord> listItems(uint64_t channelId, bool withTitles = true);
 
         /** @return The item with @p id, its words and activity too if @p full; nothing for none. */
         std::optional<ListItemRecord> listItem(uint64_t id, bool full);
@@ -1273,10 +1312,10 @@ namespace synapsys::services {
         std::optional<model::posts::ScheduledPost> scheduledPost(uint64_t id);
 
         /** @return How many posts wait in a channel, those of @p notGroup left out. */
-        int64_t scheduledCount(uint64_t channelId, uint64_t notGroup);
+        int64_t scheduledCount(uint64_t channelId, uint64_t notGroup, uint64_t author = 0);
 
         /** @brief Keeps a waiting post, or writes it again over the one with its id. */
-        void saveScheduledPost(const model::posts::ScheduledPost& post);
+        bool saveScheduledPost(const model::posts::ScheduledPost& post, bool mustExist = false);
 
         /** @return The waiting posts removed: by id, by group, in channels, or by an author. */
         bool removeScheduledPost(uint64_t id);

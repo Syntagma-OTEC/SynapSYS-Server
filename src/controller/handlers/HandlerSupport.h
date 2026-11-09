@@ -504,6 +504,19 @@ namespace synapsys::controller {
      */
     QString interactionRefusal(ServerContext& ctx, uint64_t userId, const QString& channelId);
 
+    /**
+     * @brief Why a member may not add a message of any kind to @p channel, a thread: the one gate every creator of
+     *        messages in a thread goes through, so none can write where a moderator closed it.
+     *
+     * A forum post locked, or closed as a duplicate, takes no replies but from whoever manages its posts. Any other
+     * thread archived takes none from anybody; locked, none but from whoever manages that kind of thread (a private
+     * one's own permission).
+     *
+     * @param perms What the member holds in the thread, as channelPermissions() gives it.
+     * @return "POST_LOCKED", "THREAD_ARCHIVED" or "THREAD_LOCKED"; nullptr for a channel that is not a thread, or open.
+     */
+    const char* threadWriteRefusal(ServerContext& ctx, uint64_t channel, quint64 perms);
+
     /** @return "TIMED_OUT" while the account is timed out, else empty. For what is not in a channel. */
     QString timeoutRefusal(ServerContext& ctx, uint64_t userId);
 

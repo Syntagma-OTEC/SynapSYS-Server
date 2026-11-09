@@ -9,11 +9,16 @@
 #include "../../model/RoleMenu.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/RoleMenus.h"
+#include "../../utils/CoreUtils.h"
 
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPair>
+
+#include <mutex>
+#include <optional>
 
 namespace synapsys::controller {
 
@@ -36,12 +41,80 @@ namespace {
 
     /** @return Whether an active lock somewhere leaves its channel open to @p roleId: picking it would get past it. */
     bool exemptFromALock(ServerContext& ctx, quint64 roleId) {
+        return ctx.roles.exemptFromAnActiveLock(roleId, QDateTime::currentMSecsSinceEpoch());
+    }
+
+    /** @brief How long picks of one role by one member are folded into one row of the log, in milliseconds. */
+    constexpr qint64 kFoldPicksMs = 10 * 60 * 1000;
+
+    /** @brief The most folds kept in memory; past it the old ones are forgotten, and the next pick writes a row. */
+    constexpr int kMaxFolds = 20000;
+
+    /** @brief How often a pick is tried again when someone else's role change lands between its checks and its write. */
+    constexpr int kPickTries = 5;
+
+    /** @brief The last log row written for one member and one role. */
+    struct PickFold {
+        uint64_t entryId = 0;
+        qint64 atMs = 0;
+        int count = 0;
+    };
+
+    /**
+     * @brief Records a pick or a drop in the log under picks.
+     *
+     * A member toggling a role over and over would write a row each time, for as long as the log is kept. Picks of the
+     * same role by the same member within kFoldPicksMs are one row: it shows the latest action and how many there were.
+     */
+    void notePick(ServerContext& ctx, uint64_t userId, quint64 roleId, bool picked, uint64_t channel) {
+        static std::mutex mutex;
+        static QHash<QPair<uint64_t, quint64>, PickFold> folds;
+
+        const auto role = ctx.roles.role(roleId);
+        QJsonObject details{ {"role", QJsonObject{ {"id", QString::number(roleId)}, {"name", role ? role->name : QString()} }},
+                             {"channel", QString::number(channel)} };
+        const QString action = picked ? audit::PickAdd : audit::PickDrop;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        for (uint64_t channel : ctx.messageController.allChannels()) {
-            const auto held = ctx.roles.moderation(channel);
-            if (held.lockActive(now) && held.exempt.contains(roleId)) return true;
+        const QPair<uint64_t, quint64> key{ userId, roleId };
+
+        // The table is locked for the lookups only, never across a write. Two picks of one pair at the same moment may
+        // write a row each; the same member is one connection at a time, and a double row costs nothing.
+        std::optional<PickFold> last;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto it = folds.constFind(key);
+            if (it != folds.constEnd() && now - it->atMs < kFoldPicksMs) last = *it;
         }
-        return false;
+        if (last) {
+            details["count"] = last->count + 1;
+            if (ctx.userDatabase.updateAuditEntry(last->entryId, action, details)) {
+                std::lock_guard<std::mutex> lock(mutex);
+                folds.insert(key, PickFold{ last->entryId, now, last->count + 1 });
+                return;
+            }
+        }
+
+        model::AuditEntry entry;
+        entry.id = generateSnowflake();
+        entry.actorId = userId;
+        entry.action = action;
+        entry.targetKind = AuditTarget::User;
+        entry.targetId = userId;
+        entry.details = details;
+        if (!ctx.userDatabase.appendAuditEntry(entry)) {
+            qWarning() << "Audit log: could not record" << action;
+            return;
+        }
+
+        std::lock_guard<std::mutex> lock(mutex);
+
+        // Folds that ran out are forgotten, so the table is as big as the picks of the last few minutes.
+        if (folds.size() >= kMaxFolds) {
+            for (auto old = folds.begin(); old != folds.end();)
+                old = now - old->atMs >= kFoldPicksMs ? folds.erase(old) : std::next(old);
+            if (folds.size() >= kMaxFolds) folds.clear();
+        }
+        folds.insert(key, PickFold{ entry.id, now, 1 });
     }
 
     /** @return The counts of the roles on a page, as JSON. */
@@ -186,50 +259,46 @@ void RoleMenuHandler::handlePick(const std::string& message, SocketType clientSo
     if (ctx.messageController.mustAgreeToRules(userId)) return fail("RULES_NOT_AGREED");
     if (ctx.roles.isTimedOut(userId)) return fail("TIMED_OUT");
 
-    // Read once: everything below is checked against this generation, and the change refused if anything moved.
-    const uint64_t checkedAt = ctx.roles.generation();
-    const RoleMenu menu = ctx.roleMenus->menu(channel);
-    const int g = menu.groupOf(roleId);
-    if (g < 0 || !ctx.roles.role(roleId)) return fail("ROLE_NOT_FOUND");
-
-    const QVector<quint64> held = ctx.roles.rolesOf(userId);
+    // Checked against one generation of the roles, and written only if nothing moved since. Anyone else's role change
+    // moves it, a busy page's picks included, so a refusal for that alone is tried again with everything checked afresh.
     QVector<quint64> dropped;
-    if (on) {
-        if (held.contains(roleId)) return fail("ALREADY_HELD");
+    const auto attempt = [&]() -> QString {
+        dropped.clear();
+        const uint64_t checkedAt = ctx.roles.generation();
+        const RoleMenu menu = ctx.roleMenus->menu(channel);
+        const int g = menu.groupOf(roleId);
+        if (g < 0 || !ctx.roles.role(roleId)) return QStringLiteral("ROLE_NOT_FOUND");
 
-        // Asked now, whatever the flag said when the page was saved; and never one a lock leaves a channel open to.
-        if (!ctx.roles.pickable(roleId)) return fail("NOT_SELF_ASSIGNABLE");
-        if (exemptFromALock(ctx, roleId)) return fail("LOCK_EXEMPT");
+        const QVector<quint64> held = ctx.roles.rolesOf(userId);
+        if (on) {
+            if (held.contains(roleId)) return QStringLiteral("ALREADY_HELD");
 
-        // Pick one: the new pick replaces what was held in the group. Up to N: no more than N.
-        QVector<quint64> inGroup;
-        for (const RoleMenu::Entry& e : menu.groups.at(g).roles)
-            if (held.contains(e.roleId)) inGroup.append(e.roleId);
-        const int limit = menu.limitOf(g);
-        if (limit == 1) {
-            dropped = inGroup;
-        } else if (limit > 1 && inGroup.size() >= limit) {
-            return fail("GROUP_FULL");
+            // Asked now, whatever the flag said when the page was saved; and never one a lock leaves a channel open to.
+            if (!ctx.roles.pickable(roleId)) return QStringLiteral("NOT_SELF_ASSIGNABLE");
+            if (exemptFromALock(ctx, roleId)) return QStringLiteral("LOCK_EXEMPT");
+
+            // Pick one: the new pick replaces what was held in the group. Up to N: no more than N.
+            QVector<quint64> inGroup;
+            for (const RoleMenu::Entry& e : menu.groups.at(g).roles)
+                if (held.contains(e.roleId)) inGroup.append(e.roleId);
+            const int limit = menu.limitOf(g);
+            if (limit == 1) dropped = inGroup;
+            else if (limit > 1 && inGroup.size() >= limit) return QStringLiteral("GROUP_FULL");
+        } else if (!held.contains(roleId)) {
+            return QStringLiteral("NOT_HELD");
         }
-    } else if (!held.contains(roleId)) {
-        return fail("NOT_HELD");
-    }
 
-    // The old one goes first, so the group never holds two for a moment; a refusal there changes nothing.
-    for (quint64 old : std::as_const(dropped)) {
-        if (const QString result = ctx.roles.unassign(userId, old, checkedAt); !result.isEmpty()) {
-            fail(result.toLatin1().constData());
-            return;
-        }
+        // The old one goes and the new one comes as one change: a refusal changes nothing, and nobody is left with neither.
+        return on ? ctx.roles.swapRoles(userId, dropped, roleId, checkedAt)
+                  : ctx.roles.swapRoles(userId, { roleId }, std::nullopt, checkedAt);
+    };
+
+    QString result;
+    for (int tries = 0; tries < kPickTries; ++tries) {
+        result = attempt();
+        if (result != QLatin1String("ROLE_CHANGED")) break;
     }
-    const uint64_t afterDrops = dropped.isEmpty() ? checkedAt : ctx.roles.generation();
-    const QString result = on ? ctx.roles.assign(userId, roleId, afterDrops) : ctx.roles.unassign(userId, roleId, afterDrops);
-    if (!result.isEmpty()) {
-        fail(result.toLatin1().constData());
-        // Whatever was dropped above is gone: their client shows what they hold now.
-        if (!dropped.isEmpty()) syncRolesToLiveClients(ctx, userId);
-        return;
-    }
+    if (!result.isEmpty()) return fail(result.toLatin1().constData());
 
     QJsonArray droppedJson;
     for (quint64 old : std::as_const(dropped)) droppedJson.append(QString::number(old));
@@ -237,15 +306,9 @@ void RoleMenuHandler::handlePick(const std::string& message, SocketType clientSo
                             {{"status", "success"}, {"channelId", QString::number(channel)}, {"roleId", QString::number(roleId)},
                              {"on", on}, {"dropped", droppedJson}});
 
-    // In the log under picks, one entry per role that changed, as a role given by hand would be.
-    const auto note = [&](quint64 id, bool picked) {
-        const auto role = ctx.roles.role(id);
-        recordAudit(ctx, userId, picked ? audit::PickAdd : audit::PickDrop, AuditTarget::User, userId,
-                    { {"role", QJsonObject{ {"id", QString::number(id)}, {"name", role ? role->name : QString()} }},
-                      {"channel", QString::number(channel)} });
-    };
-    for (quint64 old : std::as_const(dropped)) note(old, false);
-    note(roleId, on);
+    // In the log under picks, one entry per role that changed, as a role given by hand would be; repeats fold.
+    for (quint64 old : std::as_const(dropped)) notePick(ctx, userId, old, false, channel);
+    notePick(ctx, userId, roleId, on, channel);
 
     // A picked role is a role like any other to reflexes, and also a pick.
     if (ctx.reflexes) {

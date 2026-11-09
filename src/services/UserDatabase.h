@@ -1045,6 +1045,12 @@ namespace synapsys::services {
         bool appendAuditEntry(const model::AuditEntry& entry);
 
         /**
+         * @brief Rewrites the action and details of an entry already kept; its id, actor and target stay.
+         * @return false if no such entry is there (pruned meanwhile) or it could not be written.
+         */
+        bool updateAuditEntry(uint64_t entryId, const QString& action, const QJsonObject& details);
+
+        /**
          * @brief Reads entries, newest first.
          * @param query Which ones; its limit is clamped to 1-100.
          * @param more Set to whether older ones match as well.

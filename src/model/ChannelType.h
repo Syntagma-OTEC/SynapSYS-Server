@@ -163,9 +163,10 @@ namespace synapsys::model {
      * A docs channel keeps attaching, its pages carry files, and sending:
      * commenting on a page and suggesting a change to it. A list keeps
      * all but pinning: its items' comments are threads of its, which take
-     * what any thread takes, and voting is sending. A calendar and a
-     * scheduling channel keep sending: answering an event, and saying when
-     * one is free, are what it is there.
+     * what any thread takes, and voting is sending. A calendar keeps sending,
+     * moderating and attaching, as a list does: an event's discussion is a
+     * thread of it, and a moderator must be able to clear it up. A scheduling
+     * channel keeps sending: saying when one is free is what it is there.
      */
     inline quint64 permissionsIn(ChannelType t, quint64 held) {
         held &= ~(kCallPermissions & ~callPermissionsIn(t));
@@ -174,7 +175,8 @@ namespace synapsys::model {
         quint64 messaging = SendMessages | AttachFiles | MentionEveryone | ManageMessages | PinMessages;
         if (t == ChannelType::Docs) messaging &= ~(AttachFiles | SendMessages);
         if (t == ChannelType::List) messaging = PinMessages;
-        if (t == ChannelType::Calendar || t == ChannelType::Scheduling) messaging &= ~SendMessages;
+        if (t == ChannelType::Calendar) messaging = PinMessages | MentionEveryone;
+        if (t == ChannelType::Scheduling) messaging &= ~SendMessages;
 
         return held & ~(messaging | Administrator);
     }

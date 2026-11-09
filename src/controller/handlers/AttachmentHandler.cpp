@@ -40,6 +40,8 @@ namespace {
     /** @brief How long a reflex file a connection was let fetch stays let, and how many it remembers. */
     constexpr qint64 kReflexAllowedMs = 30 * 1000;
     constexpr int kRememberedReflexFiles = 64;
+    constexpr qint64 kPageAllowedMs = 10 * 1000;
+    constexpr int kRememberedPageFiles = 64;
 
     /** @brief How long an upload may go without a chunk before it is dropped. */
     constexpr qint64 kUploadIdleMs = 120 * 1000;
@@ -359,9 +361,19 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
         allowed = channel != 0 && ctx.messageController.canView(userId, channel);
 
         // A page's file, only for whoever may read the page: one hidden from them hides its files too.
-        if (allowed && onPage)
-            allowed = ctx.messageController.docRights(channel, userId, ctx.messageController.docPages(channel))
-                          .value(record->messageId).read;
+        // Asked once for a short while, not for each chunk of a file: the tree it takes is the channel's, without titles.
+        if (allowed && onPage) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            allowed = pageAllowed_.value(id, 0) > now;
+            if (!allowed) {
+                allowed = ctx.messageController.docRights(channel, userId, ctx.messageController.docPages(channel, false))
+                              .value(record->messageId).read;
+                if (allowed) {
+                    if (pageAllowed_.size() >= kRememberedPageFiles) pageAllowed_.clear();
+                    pageAllowed_.insert(id, now + kPageAllowedMs);
+                }
+            }
+        }
     }
     if (!allowed) return refuse();
 

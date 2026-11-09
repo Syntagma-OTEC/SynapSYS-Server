@@ -86,7 +86,9 @@ namespace synapsys::model::docs {
     inline constexpr int kMaxCommentChars = 2000;
     inline constexpr int kMaxQuoteChars = 500;
     /** @brief A comment as sealed: its words, quote and new text, in any script, with room to spare. */
-    inline constexpr int kMaxSealedCommentChars = 24 * 1024;
+    inline constexpr int kMaxSealedCommentChars = 12 * 1024;
+    /** @brief All the sealed comment text one page keeps, in characters: a page's comments always fit one answer's pages. */
+    inline constexpr int kMaxCommentBytesPerPage = 2 * 1024 * 1024;
 
     /** @brief What a page's row says of one role: what the page above says, or yes, or no. */
     enum class Grant : int { Inherit = 0, Yes = 1, No = 2 };

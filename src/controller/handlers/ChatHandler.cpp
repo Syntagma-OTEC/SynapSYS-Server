@@ -692,21 +692,12 @@ void ChatHandler::handleChat(const std::string& message, SocketType clientSocket
         return;
     }
 
-    // A forum post locked, or closed as a duplicate: no new replies, but from whoever manages its posts.
-    if (!topLevel && type == model::ChannelType::Forum && !hasPermission(perms, ManageForumPosts))
-        if (const auto locked = ctx.messageController.forumPostByThread(channelNumber); locked && locked->state.locked) {
-            secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "POST_LOCKED"}});
-            return;
-        }
-
-    // Any other thread archived: nobody writes in it. Locked: only whoever manages threads here.
-    if (!topLevel && type != model::ChannelType::Forum)
-        if (const auto thread = ctx.messageController.thread(channelNumber); thread && (thread->archived || thread->locked)) {
-            if (thread->archived || !hasPermission(perms, ManagePublicThreads)) {
-                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", thread->archived ? "THREAD_ARCHIVED" : "THREAD_LOCKED"}});
-                return;
-            }
-        }
+    // A forum post locked, or closed as a duplicate; any other thread archived, or locked: the same gate for every
+    // creator of messages in a thread.
+    if (const char* closed = threadWriteRefusal(ctx, channelNumber, perms)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", closed}});
+        return;
+    }
 
     // An item says what it is, which is all the gallery's filters go by.
     std::optional<model::media::Kind> mediaKind;
@@ -875,10 +866,19 @@ void ChatHandler::tellUnreached(SocketType clientSocket, SecureLayer* secureLaye
     }
     if (named.empty()) return;
 
+    // Those not reached, looked up together from memory: one lookup, not one query for each name.
     const QSet<uint64_t> reached = ctx.messageController.whoSees(named, threadId);
-    QJsonArray missed;
+    QSet<uint64_t> notReached;
     for (uint64_t id : named)
-        if (!reached.contains(id) && ctx.userDatabase.userExists(id)) missed.append(QString::number(id));
+        if (!reached.contains(id)) notReached.insert(id);
+    if (notReached.isEmpty()) return;
+
+    const QHash<uint64_t, User> known = ctx.userDatabase.getUsersByIds(notReached);
+    QJsonArray missed;
+    for (uint64_t id : named) {
+        const auto it = known.constFind(id);
+        if (it != known.constEnd() && it->isActive() && notReached.contains(id)) missed.append(QString::number(id));
+    }
     if (missed.isEmpty()) return;
 
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_UPDATE, 0,
@@ -1512,11 +1512,37 @@ void ChatHandler::handleMessageEdit(const std::string& message, SocketType clien
         return;
     }
 
+    // An item keeps the files its kind carries, as posting makes it: what it has, less what is let go, plus what is
+    // added, must still be within them. Counted before anything is written.
+    if (!adding.isEmpty() || !dropping.isEmpty()) {
+        const std::vector<Message> stored = ctx.messageController.returnMessagesByIds({ messageId.toLongLong() });
+        const auto itemKind = stored.empty() ? std::nullopt : model::media::kindFromKey(stored.front().target());
+        const int have = ctx.messageController.attachments().countOfMessage(messageId.toULongLong());
+        const int letGo = dropping.isEmpty() ? 0
+            : ctx.messageController.attachments().countOfMessage(messageId.toULongLong(), dropping, requesterUserId);
+        if (!itemKind || have < 0 || letGo < 0) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+            return;
+        }
+        const auto [least, most] = model::media::fileCount(*itemKind);
+        const int after = have - letGo + static_cast<int>(adding.size());
+        if (after < least || after > most) {
+            secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+            return;
+        }
+    }
+
+    // The new files are taken first, all or none: one that someone else took meanwhile refuses the whole edit.
+    if (!adding.isEmpty() && !ctx.messageController.attachments().bindToMessage(adding, requesterUserId, messageId.toULongLong())) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "ATTACHMENT_INVALID"}});
+        return;
+    }
     if (!ctx.messageController.editMessage(messageId, newContent, requesterUserId)) {
+        // The files taken for it go again, so a failed edit leaves nothing bound to the item.
+        if (!adding.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(adding, requesterUserId, messageId.toULongLong());
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_EDIT, 1, {{"error", "EDIT_FAILED"}});
         return;
     }
-    if (!adding.isEmpty()) ctx.messageController.attachments().bindToMessage(adding, requesterUserId, messageId.toULongLong());
     if (!dropping.isEmpty()) ctx.messageController.attachments().removeOwnedOfMessage(dropping, requesterUserId, messageId.toULongLong());
 
     QJsonObject broadcast;
@@ -2209,6 +2235,12 @@ void ChatHandler::handleMessageBulkMove(const std::string& message, SocketType c
     const uint64_t target = targetChannelId.toULongLong();
     if (ctx.messageController.parentOf(target) == 0 && !model::takesChat(ctx.messageController.channelType(target))) {
         secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", "FORBIDDEN"}});
+        return;
+    }
+
+    // Nor into a thread that is archived, or locked to whoever does not manage it: a move is a write there too.
+    if (const char* closed = threadWriteRefusal(ctx, target, channelPermissions(ctx, requesterUserId, targetChannelId))) {
+        secureLayer->sendSecure(clientSocket, MAGIC_MSG_BULK_MOVE, 1, {{"error", closed}});
         return;
     }
 

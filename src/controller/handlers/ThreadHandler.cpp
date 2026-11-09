@@ -36,6 +36,9 @@ namespace {
         return ids;
     }
 
+    /** @brief Private threads one member keeps going in one channel: past it a new one is refused, so none crowds out the rest. */
+    constexpr int kMaxActivePrivateThreads = 20;
+
     /** @return Which kind of thread moderating takes: a private one's own permission. */
     Permission managing(const Thread& thread) {
         return thread.isPrivate ? ManagePrivateThreads : ManagePublicThreads;
@@ -57,10 +60,18 @@ QString ThreadHandler::checkAudience(const QVector<quint64>& roles, const QVecto
     for (quint64 role : roles)
         if (role == kEveryoneRoleId || !ctx.roles.role(role)) return QStringLiteral("ROLE_NOT_FOUND");
 
-    // Accounts there are, looked up only when new; the starter is in it anyway.
+    // Accounts there are, looked up only when new, all at once from memory; the starter is in it anyway.
+    QSet<uint64_t> fresh;
     for (quint64 member : members) {
         if (member == starter) return QStringLiteral("INVALID_FORMAT");
-        if (!had.contains(member) && !ctx.userDatabase.userExists(member)) return QStringLiteral("USER_NOT_FOUND");
+        if (!had.contains(member)) fresh.insert(member);
+    }
+    if (fresh.isEmpty()) return {};
+
+    const QHash<uint64_t, User> known = ctx.userDatabase.getUsersByIds(fresh);
+    for (uint64_t member : fresh) {
+        const auto it = known.constFind(member);
+        if (it == known.constEnd() || !it->isActive()) return QStringLiteral("USER_NOT_FOUND");
     }
     return {};
 }
@@ -114,6 +125,7 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
     if (isPrivate) {
         if (!takesChat(type)) { fail("FORBIDDEN"); return; }
         if (const QString why = checkAudience(*roles, *members, actorId, {}); !why.isEmpty()) { fail(why.toLatin1().constData()); return; }
+        if (ctx.messageController.activePrivateThreadsOf(channel, actorId) >= kMaxActivePrivateThreads) { fail("PRIVATE_THREAD_LIMIT"); return; }
     }
 
     // A thread is a write under the channel's slow mode, and the last check: the turn is used when taken.
@@ -181,7 +193,7 @@ void ThreadHandler::handleList(const std::string& message, SocketType clientSock
         return;
     }
 
-    for (const Thread& t : ctx.messageController.threadsOf(channel, offset, kThreadPageSize, &more))
+    for (const Thread& t : ctx.messageController.threadsOf(channel, offset, kThreadPageSize, &more, userId))
         if (ctx.messageController.letsIn(userId, t)) threads.append(t.toJson());
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_LIST_RESPONSE, 0, {
         {"status", "success"}, {"channelId", QString::number(channel)}, {"offset", offset},
@@ -269,7 +281,7 @@ void ThreadHandler::handleDelete(const std::string& message, SocketType clientSo
     if (!gone) { fail("THREAD_NOT_FOUND"); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_THREAD_DELETE_RESPONSE, 0, {{"status", "success"}, {"threadId", QString::number(id)}});
-    ctx.messageController.broadcastThreadDeleted(id, gone->channelId);
+    ctx.messageController.broadcastThreadDeleted(id, gone->channelId, &*gone);
 
     recordAudit(ctx, actorId, audit::ThreadDelete, AuditTarget::Channel, gone->channelId,
                 withThread({ {"name", ctx.messageController.itemName(gone->channelId, false)}, {"messages", thread->messageCount} }, *gone));

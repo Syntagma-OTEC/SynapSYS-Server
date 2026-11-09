@@ -15,6 +15,7 @@
 #include "../services/AttachmentDatabase.h"
 #include "../model/Role.h"
 #include "../model/AuditEntry.h"
+#include "../utils/KeyedMutex.h"
 
 #include <QHash>
 #include <QSet>
@@ -140,8 +141,8 @@ namespace synapsys::controller {
         std::vector<model::posts::ScheduledPost> scheduledPosts(uint64_t channelId) { return msgDb.scheduledPosts(channelId); }
         std::vector<model::posts::ScheduledPost> scheduledGroup(uint64_t groupId) { return msgDb.scheduledGroup(groupId); }
         std::optional<model::posts::ScheduledPost> scheduledPost(uint64_t id) { return msgDb.scheduledPost(id); }
-        int64_t scheduledCount(uint64_t channelId, uint64_t notGroup) { return msgDb.scheduledCount(channelId, notGroup); }
-        void saveScheduledPost(const model::posts::ScheduledPost& post) { msgDb.saveScheduledPost(post); }
+        int64_t scheduledCount(uint64_t channelId, uint64_t notGroup, uint64_t author = 0) { return msgDb.scheduledCount(channelId, notGroup, author); }
+        bool saveScheduledPost(const model::posts::ScheduledPost& post, bool mustExist = false) { return msgDb.saveScheduledPost(post, mustExist); }
         bool removeScheduledPost(uint64_t id) { return msgDb.removeScheduledPost(id); }
 
         /** @brief Cancels the copies of one post, and lets their files go. */
@@ -390,6 +391,10 @@ namespace synapsys::controller {
         std::shared_ptr<const std::vector<uint64_t>> writersOf(uint64_t channelId, uint64_t membersAt,
                                                                const std::function<std::vector<uint64_t>()>& members);
 
+        /** @brief As writersOf(), everyone who sees @p channelId, whether they may write in it or not. */
+        std::shared_ptr<const std::vector<uint64_t>> readersOf(uint64_t channelId, uint64_t membersAt,
+                                                               const std::function<std::vector<uint64_t>()>& members);
+
         /**
          * @brief Sends a payload to every logged-in client that may view a channel.
          * @param payload Body to send.
@@ -504,9 +509,10 @@ namespace synapsys::controller {
         std::vector<uint64_t> authorsIn(uint64_t threadId) { return msgDb.authorsIn(threadId); }
 
         /** @brief A page of a channel's threads; see MessageDatabase::threadsOf(). */
-        std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more) {
-            return msgDb.threadsOf(channelId, offset, limit, more);
-        }
+        std::vector<model::Thread> threadsOf(uint64_t channelId, int offset, int limit, bool* more, uint64_t viewer);
+
+        /** @return How many private threads @p userId started in @p channelId that are not archived. */
+        int64_t activePrivateThreadsOf(uint64_t channelId, uint64_t userId) { return msgDb.activePrivateThreadsOf(channelId, userId); }
 
         /** @brief Some of a channel's threads by id; see MessageDatabase::threadsByIds(). */
         std::vector<model::Thread> threadsByIds(uint64_t channelId, const std::vector<uint64_t>& ids) {
@@ -552,8 +558,11 @@ namespace synapsys::controller {
          */
         void broadcastThread(const model::Thread& thread, const QString& op, uint64_t actor = 0);
 
-        /** @brief Tells whoever saw its channel that a thread is gone. */
-        void broadcastThreadDeleted(uint64_t id, uint64_t channelId);
+        /**
+         * @brief Tells whoever saw its channel that a thread is gone.
+         * @param gone The thread as it was, when it is gone for good: a private one is told only to those it was for.
+         */
+        void broadcastThreadDeleted(uint64_t id, uint64_t channelId, const model::Thread* gone = nullptr);
 
         /** @brief The answer to who sees a private thread: those of @p memberIds let in. */
         QJsonObject privateThreadViewers(uint64_t threadId, const std::vector<uint64_t>& memberIds);
@@ -697,10 +706,17 @@ namespace synapsys::controller {
             NotFound,      ///< The thread replied to is not on that page, or is resolved.
             ThreadLimit,   ///< The page has model::docs::kMaxOpenThreads open already.
             ReplyLimit,    ///< The thread has model::docs::kMaxReplies already.
+            SizeLimit,     ///< The page's comments hold model::docs::kMaxCommentBytesPerPage already.
         };
 
-        /** @return A page's comments; see MessageDatabase::docComments(). */
-        std::vector<model::docs::Comment> docComments(uint64_t pageId) { return msgDb.docComments(pageId); }
+        /** @return A page of a page's comments; see MessageDatabase::docComments(). */
+        std::vector<model::docs::Comment> docComments(uint64_t pageId, uint64_t afterThread, qsizetype maxBytes, bool* more,
+                                                      uint64_t* last) {
+            return msgDb.docComments(pageId, afterThread, maxBytes, more, last);
+        }
+
+        /** @return Who replied in a thread, each once. */
+        std::vector<uint64_t> docReplyAuthors(uint64_t threadId) { return msgDb.docReplyAuthors(threadId); }
 
         /** @return One comment, without its words. */
         std::optional<model::docs::Comment> docComment(uint64_t id) { return msgDb.docComment(id); }
@@ -711,8 +727,14 @@ namespace synapsys::controller {
          */
         CommentResult addDocComment(model::docs::Comment& comment, uint64_t channelId);
 
-        /** @brief Resolves a thread, or opens it again, and tells the page's readers. @return Whether there was one. */
-        bool resolveDocThread(const model::docs::Comment& thread, bool resolved, uint64_t by, uint64_t channelId);
+        /**
+         * @brief Resolves a thread, or opens it again, and tells the page's readers.
+         * @param pruneAll True for an editor: the resolved threads kept are the page's newest. Otherwise only the
+         *        thread's own author's older ones go, so nobody's talk is cleared by somebody else's.
+         * @return Done; NotFound for no such thread; ThreadLimit for opening one when the page has as many open as it may.
+         */
+        CommentResult resolveDocThread(const model::docs::Comment& thread, bool resolved, uint64_t by, uint64_t channelId,
+                                       bool pruneAll);
 
         /** @brief Settles an open suggestion, and tells the page's readers. @return Whether it was still open. */
         bool settleDocSuggestion(const model::docs::Comment& suggestion, bool accepted, uint64_t by, uint64_t channelId);
@@ -720,8 +742,11 @@ namespace synapsys::controller {
         /** @brief Removes a reply, or a thread with its replies, and tells the page's readers. */
         void removeDocComment(const model::docs::Comment& comment, uint64_t channelId);
 
-        /** @return A docs channel's pages, each with who is editing it. */
-        std::vector<model::docs::PageInfo> docPages(uint64_t channelId);
+        /**
+         * @return A docs channel's pages, each with who is editing it; without titles when @p withTitles is false,
+         *         which rights and tree work does not need.
+         */
+        std::vector<model::docs::PageInfo> docPages(uint64_t channelId, bool withTitles = true);
 
         /** @return The page with @p id, with who is editing it, its words too if @p withContent. */
         std::optional<services::MessageDatabase::DocPageRecord> docPage(uint64_t id, bool withContent);
@@ -772,8 +797,12 @@ namespace synapsys::controller {
         /** @brief Brings back an old version as a new one, unless somebody else is editing the page. */
         DocsResult restoreDocPage(uint64_t pageId, int version, int baseVersion, uint64_t by, SocketType socket, int* newVersion);
 
-        /** @brief Moves a page, with what is inside it, to @p index under @p parentId. */
-        DocsResult moveDocPage(uint64_t pageId, uint64_t parentId, int index);
+        /**
+         * @brief Moves a page, with what is inside it, to @p index under @p parentId.
+         * @param mayChangeAudience Whether the mover may change who can read the page: a move that leaves the
+         *        rows it follows different is refused with NotOwned without it.
+         */
+        DocsResult moveDocPage(uint64_t pageId, uint64_t parentId, int index, bool mayChangeAudience);
 
         /**
          * @brief Deletes a page, the pages inside it and their files, and tells whoever sees the channel.
@@ -783,12 +812,12 @@ namespace synapsys::controller {
          * @param others Set to whether any page that went was made by someone
          *        other than @p actor.
          * @param actor Who is deleting, for @p others.
-         * @param mayTake Asked for the author of every page that would go; if it says no for any, nothing is
+         * @param mayTake Asked for every page that would go; if it says no for any, nothing is
          *        deleted and NotOwned is the answer. Empty for no check.
          */
         DocsResult deleteDocPage(uint64_t pageId, int* removed, std::optional<uint64_t> onlyBy = std::nullopt,
                                  bool* others = nullptr, uint64_t actor = 0,
-                                 const std::function<bool(uint64_t author)>& mayTake = {});
+                                 const std::function<bool(const model::docs::PageInfo&)>& mayTake = {});
 
         // --- Lists (model/Lists.h) ---
 
@@ -1262,8 +1291,30 @@ namespace synapsys::controller {
         /** @brief Tells whoever sees a list how one of its items stands now. */
         void broadcastListItem(uint64_t itemId);
 
-        /** @brief Tells whoever sees a docs channel what changed in it. */
-        void broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload);
+        /**
+         * @brief Tells whoever sees a docs channel what changed in it.
+         * @param pages The channel's pages as they were when the change is about pages that are gone by now; empty
+         *        to read them.
+         */
+        void broadcastDocs(uint64_t channelId, const QString& change, QJsonObject payload,
+                           const std::vector<model::docs::PageInfo>& pages = {});
+
+        /** @return Whether any page of @p channelId has rows of its own, from a cache cleared when a page's rows are set. */
+        bool docsNarrowed(uint64_t channelId);
+
+        /** @brief What decides a member's rights over a docs channel's pages: the roles they hold and three permissions. */
+        struct DocGrants {
+            QSet<quint64> held;
+            bool view = false;
+            bool create = false;
+            bool manage = false;
+        };
+
+        /** @return What decides what @p userId may do with the pages of @p channelId. */
+        DocGrants docGrants(uint64_t channelId, uint64_t userId);
+
+        /** @brief Forgets whether @p channelId has narrowed pages, for when its rows or its pages change. */
+        void dropDocsNarrowed(uint64_t channelId);
 
         /** @return Who holds @p pageId now; 0 for nobody. */
         uint64_t docLockHolder(uint64_t pageId) const;
@@ -1335,6 +1386,7 @@ namespace synapsys::controller {
             std::shared_ptr<const std::vector<uint64_t>> ids;
         };
         QHash<uint64_t, WriterAnswer> writerAnswers_;
+        QHash<uint64_t, WriterAnswer> readerAnswers_;   ///< As writerAnswers_, for readersOf().
         std::mutex writerAnswersMutex_;
 
         /** @brief The JSON for an answer: {all: true}, {viewers: [...]} or {hidden: [...]}. */
@@ -1439,8 +1491,8 @@ namespace synapsys::controller {
             qint64 untilMs = 0;
         };
         QHash<uint64_t, DocLock> docLocks_;
-        /** @brief Held around every change to a list's columns and the order of its items. */
-        std::mutex listsMutex_;
+        /** @brief Held around every change to a list's columns and the order of its items, one for each list. */
+        utils::KeyedMutex listsMutex_;
 
         /** @brief Held while a calendar is counted and added to, so two at once cannot pass its limit. */
         std::mutex eventsMutex_;
@@ -1450,8 +1502,15 @@ namespace synapsys::controller {
 
         /** @brief Held only around docLocks_, never around the database: a connection ending takes it on the reactor. */
         mutable std::mutex docLocksMutex_;
-        /** @brief Held around every change to a docs channel's tree and every save, so each sees the last. */
-        std::mutex docsMutex_;
+        /** @brief Held around every change to a docs channel's tree and every save, so each sees the last; one for each channel. */
+        utils::KeyedMutex docsMutex_;
+        /** @brief Whether each docs channel has pages with rows of their own; filled as asked, dropped when rows are set. */
+        QHash<uint64_t, bool> docsNarrowed_;
+        std::mutex docsNarrowedMutex_;
+        /** @brief Counts every drop, so a read that began before one does not store what it found. */
+        uint64_t docsNarrowedGeneration_ = 0;
+        /** @brief Held around merging one forum post into another, one for each forum, so two merges there never cross. */
+        utils::KeyedMutex forumMerges_;
         /** @brief Held around counting a page's comments and adding one, so no two go past a limit together. */
         std::mutex docCommentsMutex_;
 
@@ -1475,6 +1534,15 @@ namespace synapsys::controller {
          */
         void broadcastToSome(const QJsonObject& payload, quint32 magic,
                              const std::function<QSet<uint64_t>(const std::vector<uint64_t>&)>& decide);
+
+        /**
+         * @brief As broadcastToSome(), each recipient with a body of its own.
+         * @param decide Given every recipient's account, gives the sealed-to-be JSON of each that is to have one.
+         */
+        void broadcastToEach(quint32 magic, const std::function<QHash<uint64_t, QByteArray>(const std::vector<uint64_t>&)>& decide);
+
+        /** @return Whether @p userId manages private threads in @p parent, a channel in @p category; remembered with canView()'s. */
+        bool managesPrivateThreads(uint64_t userId, uint64_t parent, uint64_t category);
 
         /** @return Which of @p userIds see @p channelId, from their sets of channels; see canView(). */
         QSet<uint64_t> viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId);

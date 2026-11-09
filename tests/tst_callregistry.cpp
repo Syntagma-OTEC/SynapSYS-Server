@@ -13,13 +13,18 @@
 #include <QJsonObject>
 #include <QMessageAuthenticationCode>
 
+#include <atomic>
+#include <thread>
+
 #include "src/services/CallRegistry.h"
 #include "src/services/LiveKit.h"
 #include "src/services/VoiceRooms.h"
+#include "src/services/WatchSessions.h"
 
 using synapsys::services::CallRegistry;
 using synapsys::services::LiveKit;
 using synapsys::services::VoiceRooms;
+using synapsys::services::WatchSessions;
 
 namespace {
     CallRegistry::Member member(uint64_t id, int socket = 10) {
@@ -83,6 +88,11 @@ private slots:
     void aPrioritySpeakerIsToldToTheirRoom();
     void onlyChangedRoutesAreSent();
     void aFullRoomTakesNobodyByThemselves();
+    void aFullCallWorksOutItsRoutes();
+    void aStageSeatIsCountedAndTakenInOneStep();
+    void aStageLimitCountsTheAudienceOnly();
+    void aWatchSessionIsNotTakenOver();
+    void endedItemsEndTheirSessionsWhateverTheCount();
     void anEmptiedRoomSendsItsPeopleToTheLobby();
     void comingBackKeepsTheRoom();
     void roomsAndSettingsAreChecked();
@@ -488,6 +498,157 @@ void TestCallRegistry::aFullRoomTakesNobodyByThemselves() {
     QCOMPARE(calls.move(9, 7, 0, 0), CallRegistry::Move::NotInCall);
 }
 
+void TestCallRegistry::aFullCallWorksOutItsRoutes() {
+    // The routes of a call this size were once built in a hash that grew while a reference into it was held.
+    CallRegistry calls;
+    const int n = CallRegistry::kMaxMembers;
+    QCOMPARE(n, 250);
+
+    Ids all;
+    for (int i = 1; i <= n; ++i) all.push_back(static_cast<uint64_t>(i));
+    fill(calls, 7, all);
+    QCOMPARE(calls.size(7), n);
+
+    // Three rooms, and every talk mode among them.
+    for (int i = 1; i <= n; ++i) calls.move(static_cast<uint64_t>(i), 7, static_cast<uint64_t>(50 + i % 3), 0);
+    for (int i = 1; i <= n; ++i) {
+        const uint64_t id = static_cast<uint64_t>(i);
+        if (i % 11 == 0) calls.setTalk(id, CallRegistry::Talk::Broadcast, {}, {});
+        else if (i % 7 == 0) calls.setTalk(id, CallRegistry::Talk::Priority, {}, {});
+        else if (i % 5 == 0) calls.setTalk(id, CallRegistry::Talk::Whisper, { 1, 2, 3 }, { 51 });
+    }
+
+    const auto blocked = [](uint64_t a, uint64_t b) { return a == 10 && b == 1; };
+    const auto changed = calls.reroute(7, blocked);
+    QCOMPARE(static_cast<int>(changed.size()), n);
+
+    for (const CallRegistry::Member& m : calls.members(7)) {
+        const CallRegistry::Route& r = m.route;
+        QVERIFY(m.routed);
+        QVERIFY(std::is_sorted(r.audience.begin(), r.audience.end()));
+        QVERIFY(std::is_sorted(r.sources.begin(), r.sources.end()));
+        QVERIFY(!std::binary_search(r.audience.begin(), r.audience.end(), m.userId));
+        QVERIFY(!std::binary_search(r.sources.begin(), r.sources.end(), m.userId));
+    }
+
+    // 11 broadcasts to everyone; 1 talks normally in room 1 (1 % 3), which 44 shares, so 1 hears 44 and 11.
+    const CallRegistry::Member one = *calls.member(1);
+    QVERIFY(std::binary_search(one.route.sources.begin(), one.route.sources.end(), uint64_t(11)));
+    QVERIFY(std::binary_search(one.route.sources.begin(), one.route.sources.end(), uint64_t(4)));
+    QVERIFY(!std::binary_search(one.route.sources.begin(), one.route.sources.end(), uint64_t(10)));  // Blocked whisperer.
+    QVERIFY(!calls.member(11)->route.audience.empty());
+    QCOMPARE(static_cast<int>(calls.member(11)->route.audience.size()), n - 1);
+
+    // Nothing changed: nothing is sent again.
+    QVERIFY(calls.reroute(7, blocked).empty());
+}
+
+void TestCallRegistry::aStageSeatIsCountedAndTakenInOneStep() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3, 4 });
+    for (uint64_t id : { 1, 2, 3, 4 }) calls.move(id, 7, 50, 0);
+
+    QVERIFY(calls.trySetStage(1, 7, 50, 2, true, false));
+    QVERIFY(calls.trySetStage(2, 7, 50, 2, false, false));
+    QVERIFY(!calls.trySetStage(3, 7, 50, 2, true, false));
+    QVERIFY(!calls.member(3)->onStage);
+    QCOMPARE(calls.stageCount(7, 50), 2);
+
+    // The owner's seat does not wait for a free one; someone not in that room or call has none.
+    QVERIFY(calls.trySetStage(3, 7, 50, 2, true, true));
+    QCOMPARE(calls.stageCount(7, 50), 3);
+    QVERIFY(!calls.trySetStage(4, 7, 99, 2, true, false));
+    QVERIFY(!calls.trySetStage(4, 8, 50, 2, true, false));
+    QVERIFY(!calls.trySetStage(9, 7, 50, 2, true, false));
+
+    // Already up: it stays up even on a full stage.
+    QVERIFY(calls.trySetStage(1, 7, 50, 2, true, false));
+    QCOMPARE(calls.stageCount(7, 50), 3);
+
+    // Many at once never pass the cap.
+    CallRegistry crowd;
+    Ids ids;
+    for (int i = 1; i <= 100; ++i) ids.push_back(static_cast<uint64_t>(i));
+    fill(crowd, 7, ids);
+    for (uint64_t id : ids) crowd.move(id, 7, 50, 0);
+    std::atomic<int> got{ 0 };
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t)
+        threads.emplace_back([&, t] {
+            for (int i = 1 + t; i <= 100; i += 4)
+                if (crowd.trySetStage(static_cast<uint64_t>(i), 7, 50, 8, true, false)) ++got;
+        });
+    for (std::thread& th : threads) th.join();
+    QCOMPARE(got.load(), 8);
+    QCOMPARE(crowd.stageCount(7, 50), 8);
+}
+
+void TestCallRegistry::aStageLimitCountsTheAudienceOnly() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3, 4 });
+
+    // Two on the stage, one in the audience: a limit of 1 audience is full, the speakers did not use it.
+    QCOMPARE(calls.move(1, 7, 50, 1, true), CallRegistry::Move::Moved);
+    QCOMPARE(calls.move(2, 7, 50, 1, true), CallRegistry::Move::Full);
+    QVERIFY(calls.trySetStage(1, 7, 50, 8, true, false));
+    QCOMPARE(calls.move(2, 7, 50, 1, true), CallRegistry::Move::Moved);
+    QCOMPARE(calls.move(3, 7, 50, 1, true), CallRegistry::Move::Full);
+
+    // Counted the old way, the stage's own people use the limit up.
+    QCOMPARE(calls.move(4, 7, 50, 2, false), CallRegistry::Move::Full);
+    QCOMPARE(calls.move(4, 7, 50, 2, true), CallRegistry::Move::Moved);
+}
+
+void TestCallRegistry::aWatchSessionIsNotTakenOver() {
+    WatchSessions sessions;
+    WatchSessions::Session s;
+    s.channelId = 7;
+    s.sourceChannelId = 70;
+    s.itemId = 700;
+    s.hostId = 1;
+
+    // The host may pick another item; another host may not replace the session, in one step with the check.
+    QVERIFY(sessions.start(s));
+    s.itemId = 701;
+    QVERIFY(sessions.start(s));
+    QCOMPARE(sessions.session(7)->itemId, uint64_t(701));
+
+    WatchSessions::Session other = s;
+    other.hostId = 2;
+    other.itemId = 999;
+    QVERIFY(!sessions.start(other));
+    QCOMPARE(sessions.session(7)->hostId, uint64_t(1));
+    QCOMPARE(sessions.session(7)->itemId, uint64_t(701));
+
+    QVERIFY(sessions.end(7));
+    QVERIFY(sessions.start(other));
+}
+
+void TestCallRegistry::endedItemsEndTheirSessionsWhateverTheCount() {
+    WatchSessions sessions;
+    for (uint64_t channel = 1; channel <= 3; ++channel) {
+        WatchSessions::Session s;
+        s.channelId = channel;
+        s.sourceChannelId = 100 + channel;
+        s.itemId = 5000 + channel;
+        s.hostId = channel;
+        QVERIFY(sessions.start(s));
+    }
+
+    // A purge names a great many messages; only the ones some session shows matter.
+    std::vector<uint64_t> gone;
+    for (uint64_t id = 1; id <= 100000; ++id) gone.push_back(id * 10);
+    QVERIFY(sessions.endShowing(gone).empty());
+
+    gone.push_back(5002);
+    const std::vector<uint64_t> ended = sessions.endShowing(gone);
+    QCOMPARE(ended, std::vector<uint64_t>({ 2 }));
+    QVERIFY(!sessions.session(2));
+    QVERIFY(sessions.session(1));
+    QVERIFY(sessions.session(3));
+    QVERIFY(sessions.endShowing({}).empty());
+}
+
 void TestCallRegistry::anEmptiedRoomSendsItsPeopleToTheLobby() {
     CallRegistry calls;
     fill(calls, 7, { 1, 2, 3 });
@@ -666,7 +827,6 @@ void TestCallRegistry::aStageRoomBoundsItsAudienceAndSpeakers() {
     QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_LIMIT"));
     room.limit = VoiceRooms::kMaxAudience;
     QVERIFY(VoiceRooms::checkRoom(room).isEmpty());
-    QCOMPARE(room.capacity(), VoiceRooms::kMaxAudience + VoiceRooms::kDefaultSpeakers);
     room.limit = VoiceRooms::kMaxAudience + 1;
     QCOMPARE(VoiceRooms::checkRoom(room), QStringLiteral("INVALID_LIMIT"));
     room.limit = 40;
@@ -684,7 +844,6 @@ void TestCallRegistry::aStageRoomBoundsItsAudienceAndSpeakers() {
     open.name = QStringLiteral("Quiet corner");
     open.limit = 0;
     QVERIFY(VoiceRooms::checkRoom(open).isEmpty());
-    QCOMPARE(open.capacity(), 0);
     open.limit = VoiceRooms::kMaxAudience;
     QCOMPARE(VoiceRooms::checkRoom(open), QStringLiteral("INVALID_LIMIT"));
 }

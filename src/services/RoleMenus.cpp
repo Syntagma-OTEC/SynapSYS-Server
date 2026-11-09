@@ -83,8 +83,9 @@ RoleMenu RoleMenus::menu(uint64_t channelId) const {
 }
 
 QString RoleMenus::save(uint64_t channelId, const RoleMenu& menu) {
-    // One writer at a time: the database and memory must say the same once it returns.
-    std::unique_lock lock(mutex_);
+    // One writer at a time: the database and memory must say the same once it returns. Readers (every page view and
+    // pick) are not held up by the database work: mutex_ is taken only for the swap of memory at the end.
+    std::lock_guard<std::mutex> writing(writeMutex_);
     {
         auto guard = db_.acquire();
         QSqlDatabase& db = guard.db();
@@ -118,19 +119,25 @@ QString RoleMenus::save(uint64_t channelId, const RoleMenu& menu) {
             return QStringLiteral("SERVER_ERROR");
         }
     }
+    std::unique_lock lock(mutex_);
     menus_.insert(channelId, menu);
     return {};
 }
 
 void RoleMenus::remove(const std::vector<uint64_t>& channelIds) {
-    std::unique_lock lock(mutex_);
+    std::lock_guard<std::mutex> writing(writeMutex_);
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
     for (uint64_t channel : channelIds) {
-        if (!menus_.contains(channel)) continue;
+        {
+            std::shared_lock lock(mutex_);
+            if (!menus_.contains(channel)) continue;
+        }
         q.prepare(QStringLiteral("DELETE FROM role_menus WHERE channel_id = :c"));
         q.bindValue(":c", u64(channel));
         if (!q.exec()) qWarning() << "RoleMenus: a gone channel's page was not removed:" << q.lastError().text();
+
+        std::unique_lock lock(mutex_);
         menus_.remove(channel);
     }
 }

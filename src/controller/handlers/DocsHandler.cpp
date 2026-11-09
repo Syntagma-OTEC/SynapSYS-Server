@@ -153,7 +153,8 @@ DocsHandler::DocsHandler(ServerContext& context) : ctx(context) {}
 
 model::docs::Rights DocsHandler::rightsOn(uint64_t channel, uint64_t userId, uint64_t pageId,
                                           std::vector<model::docs::PageInfo>* pagesOut) {
-    std::vector<docs::PageInfo> pages = ctx.messageController.docPages(channel);
+    // Rights come from the tree alone: no title is opened for them.
+    std::vector<docs::PageInfo> pages = ctx.messageController.docPages(channel, false);
     const docs::Rights rights = ctx.messageController.docRights(channel, userId, pages).value(pageId);
     if (pagesOut) *pagesOut = std::move(pages);
     return rights;
@@ -279,7 +280,7 @@ void DocsHandler::handleCreate(const std::string& message, SocketType clientSock
         if (!above.read) { fail("PARENT_NOT_FOUND"); return; }
         if (!above.edit) { fail("FORBIDDEN"); return; }
     } else {
-        all = ctx.messageController.docPages(channel);
+        all = ctx.messageController.docPages(channel, false);
     }
     const auto links = obj.contains("links") ? linksFrom(obj["links"], all, 0) : std::optional<QVector<quint64>>(QVector<quint64>());
     if (!links) { fail("INVALID_FORMAT"); return; }
@@ -428,7 +429,8 @@ void DocsHandler::handleMove(const std::string& message, SocketType clientSocket
         if (!above.edit) { fail("FORBIDDEN"); return; }
     }
 
-    const DocsResult result = ctx.messageController.moveDocPage(pageId, *parent, index);
+    // Under other rows, or out from under some, changes who reads the page: that is setting rows, a manager's.
+    const DocsResult result = ctx.messageController.moveDocPage(pageId, *parent, index, hasPermission(perms, ManageChannels));
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_MOVE_RESPONSE, 0, {{"status", "success"}, {"pageId", QString::number(pageId)}});
@@ -557,7 +559,9 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
 
     const auto page = ctx.messageController.docPage(pageId, false);
     const quint64 perms = page && isDocs(ctx, page->channelId) ? channelPermissions(ctx, userId, QString::number(page->channelId)) : 0;
-    if (!hasPermission(perms, ViewChannel) || !rightsOn(page->channelId, userId, pageId).read) { fail("PAGE_NOT_FOUND"); return; }
+    std::vector<docs::PageInfo> all;
+    const docs::Rights top = hasPermission(perms, ViewChannel) ? rightsOn(page->channelId, userId, pageId, &all) : docs::Rights{};
+    if (!top.read) { fail("PAGE_NOT_FOUND"); return; }
 
     // Its creator, while they still write here, when everything inside it is
     // theirs too; or whoever manages pages here.
@@ -568,10 +572,18 @@ void DocsHandler::handleDelete(const std::string& message, SocketType clientSock
     int removed = 0;
     bool othersWork = false;
     const std::optional<uint64_t> onlyBy = moderator ? std::nullopt : std::optional<uint64_t>(userId);
-    // A moderator takes only pages whose authors they outrank, the ones inside it included.
-    const auto mayTake = [this, userId](uint64_t author) { return mayModerateAuthor(ctx, userId, author); };
+    // A moderator takes only pages whose authors they outrank, the ones inside it included, and only ones they
+    // may see: a page hidden from them is not theirs to destroy with its parent. Rights as of now; a page moved
+    // in since is not among them, so it is refused.
+    const QHash<quint64, docs::Rights> readable = moderator ? ctx.messageController.docRights(page->channelId, userId, all)
+                                                           : QHash<quint64, docs::Rights>();
+    const bool manager = hasPermission(perms, ManageChannels);
+    const auto mayTake = [this, userId, readable, manager](const docs::PageInfo& inside) {
+        const docs::Rights r = readable.value(inside.id);
+        return mayModerateAuthor(ctx, userId, inside.createdBy) && r.read && (manager || r.edit);
+    };
     const DocsResult result = ctx.messageController.deleteDocPage(pageId, &removed, onlyBy, &othersWork, userId,
-                                                                  moderator ? mayTake : std::function<bool(uint64_t)>());
+                                                                  moderator ? mayTake : std::function<bool(const docs::PageInfo&)>());
     if (result != DocsResult::Done) { fail(errorFor(result)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_DELETE_RESPONSE, 0, {
@@ -719,6 +731,7 @@ namespace {
             case CommentResult::NotFound:    return "COMMENT_NOT_FOUND";
             case CommentResult::ThreadLimit: return "COMMENT_LIMIT";
             case CommentResult::ReplyLimit:  return "REPLY_LIMIT";
+            case CommentResult::SizeLimit:   return "COMMENT_LIMIT";
         }
         return "INVALID_FORMAT";
     }
@@ -732,7 +745,10 @@ void DocsHandler::handleComments(const std::string& message, SocketType clientSo
     auto fail = [&](const char* error) {
         secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENTS_RESPONSE, 1, {{"pageId", QString::number(pageId)}, {"error", error}});
     };
-    if (pageId == 0) { fail("INVALID_FORMAT"); return; }
+    // A page of the threads after "after" (a thread's id, none for the first), whole ones, as many as one answer takes.
+    const auto afterThread = obj.contains("after") ? parentFrom(obj["after"]) : std::optional<uint64_t>(0);
+    if (pageId == 0 || !afterThread) { fail("INVALID_FORMAT"); return; }
+    const uint64_t after = *afterThread;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_DOCS_COMMENTS_RESPONSE)) return;
@@ -742,10 +758,16 @@ void DocsHandler::handleComments(const std::string& message, SocketType clientSo
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, userId, pageId).read) { fail("PAGE_NOT_FOUND"); return; }
 
+    // Well under a frame, the whole answer sealed with it: the rest comes when the client asks from "after".
+    constexpr qsizetype kMaxAnswerBytes = network::kMaxFrameBody / 2;
+    bool more = false;
+    uint64_t last = after;
     QJsonArray comments;
-    for (const docs::Comment& c : ctx.messageController.docComments(pageId)) comments.append(c.toJson());
+    for (const docs::Comment& c : ctx.messageController.docComments(pageId, after, kMaxAnswerBytes, &more, &last))
+        comments.append(c.toJson());
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENTS_RESPONSE, 0, {
-        {"status", "success"}, {"pageId", QString::number(pageId)}, {"comments", comments}
+        {"status", "success"}, {"pageId", QString::number(pageId)}, {"comments", comments}, {"more", more},
+        {"after", QString::number(last)}
     });
 }
 
@@ -823,7 +845,8 @@ void DocsHandler::handleCommentResolve(const std::string& message, SocketType cl
 
     const bool author = thread->authorId == userId;
     if (!author && !rights.edit) { fail("FORBIDDEN"); return; }
-    if (!ctx.messageController.resolveDocThread(*thread, obj["resolved"].toBool(), userId, channel)) { fail("COMMENT_NOT_FOUND"); return; }
+    const CommentResult resolvedResult = ctx.messageController.resolveDocThread(*thread, obj["resolved"].toBool(), userId, channel, rights.edit);
+    if (resolvedResult != CommentResult::Done) { fail(errorFor(resolvedResult)); return; }
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_RESOLVE_RESPONSE, 0, {
         {"status", "success"}, {"commentId", QString::number(commentId)}
@@ -853,10 +876,20 @@ void DocsHandler::handleCommentDelete(const std::string& message, SocketType cli
     const quint64 perms = isDocs(ctx, channel) ? channelPermissions(ctx, userId, QString::number(channel)) : 0;
     if (!hasPermission(perms, ViewChannel) || !rightsOn(channel, userId, comment->pageId).read) { fail("COMMENT_NOT_FOUND"); return; }
 
-    // Its author; or whoever manages pages here, over someone they outrank. A thread goes with its replies.
+    // Its author; or whoever manages pages here, over someone they outrank. A thread goes with its replies, and
+    // with them the words of everyone who replied: so it is the starter's alone to take only while all the
+    // replies are theirs, and a moderator's only over every one of those authors.
     const bool author = comment->authorId == userId;
-    const bool moderator = hasPermission(perms, ManagePages) && mayModerateAuthor(ctx, userId, comment->authorId);
-    if (!author && !moderator) { fail("FORBIDDEN"); return; }
+    const bool managesPages = hasPermission(perms, ManagePages);
+    bool moderator = managesPages && mayModerateAuthor(ctx, userId, comment->authorId);
+    bool mayTakeReplies = true;
+    if (comment->isThread()) {
+        for (uint64_t by : ctx.messageController.docReplyAuthors(comment->id)) {
+            if (by == userId) continue;
+            if (!managesPages || !mayModerateAuthor(ctx, userId, by)) { mayTakeReplies = false; break; }
+        }
+    }
+    if ((!author && !moderator) || !mayTakeReplies) { fail("FORBIDDEN"); return; }
     ctx.messageController.removeDocComment(*comment, channel);
 
     secureLayer->sendSecure(clientSocket, MAGIC_DOCS_COMMENT_DELETE_RESPONSE, 0, {

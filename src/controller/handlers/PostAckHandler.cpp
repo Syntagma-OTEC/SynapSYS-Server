@@ -12,6 +12,8 @@
 #include <QJsonObject>
 #include <QSet>
 
+#include <algorithm>
+#include <memory>
 #include <optional>
 
 namespace synapsys::controller {
@@ -50,15 +52,60 @@ namespace {
         f.post = found.front();
         f.channel = channel;
         f.ack = ctx.messageController.postAck(messageId);
-        f.manages = found.front().userId() == userId || hasPermission(perms, ManageAnnouncements);
+        // Its author only while they may still make posts here: past that, the list of who has not read it is not theirs.
+        f.manages = (found.front().userId() == userId && hasPermission(perms, CreateAnnouncements)) || hasPermission(perms, ManageAnnouncements);
         return f;
     }
 
-    /** @return Who could press Got it on a post: everyone who sees its channel, its author left out. */
-    QSet<uint64_t> readersOf(ServerContext& ctx, uint64_t channel, uint64_t author) {
-        QSet<uint64_t> readers = ctx.messageController.whoSees(ctx.userDatabase.memberIds(), channel);
-        readers.remove(author);
-        return readers;
+    /** @brief Who could press Got it on a post: everyone who sees its channel, its author left out. */
+    struct Readers {
+        std::shared_ptr<const std::vector<uint64_t>> ids;   ///< Sorted, from an answer kept while nothing changes.
+        uint64_t author = 0;
+
+        bool contains(uint64_t user) const { return user != author && std::binary_search(ids->begin(), ids->end(), user); }
+        int size() const { return static_cast<int>(ids->size()) - (std::binary_search(ids->begin(), ids->end(), author) ? 1 : 0); }
+    };
+
+    Readers readersOf(ServerContext& ctx, uint64_t channel, uint64_t author) {
+        // One answer for the channel, shared by every asker until the roles, channels or accounts change.
+        const uint64_t membersAt = ctx.userDatabase.membersGeneration();
+        return Readers{ ctx.messageController.readersOf(channel, membersAt, [&ctx] { return ctx.userDatabase.memberIds(); }), author };
+    }
+
+    /** @return How many of @p ackers are among @p readers: those who no longer see the channel count for nothing. */
+    int countAmong(const Readers& readers, const QSet<uint64_t>& ackers) {
+        int count = 0;
+        for (uint64_t acker : ackers) count += readers.contains(acker) ? 1 : 0;
+        return count;
+    }
+
+    /** @brief How long a burst of Got it presses waits to be told as one count. */
+    constexpr qint64 kAckPushDelayMs = 2000;
+
+    /**
+     * @brief Tells whoever sees the channel how many have pressed Got it, once for a burst of presses.
+     *
+     * Each press would otherwise push to every viewer: a post read by R members costs R times R frames. The first
+     * press of a burst schedules the push; the ones after it, inside its delay, are in the count it reads then.
+     */
+    void announceAckSoon(ServerContext& ctx, uint64_t channel, uint64_t messageId, uint64_t author) {
+        const QString key = QStringLiteral("postack:") + QString::number(messageId);
+        if (ctx.services.scheduler.has(key)) return;
+
+        ServerContext* context = &ctx;
+        ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kAckPushDelayMs, key, [context, channel, messageId, author]() {
+            const auto ack = context->messageController.postAck(messageId);
+            if (!ack) return;
+            context->messageController.announcePostAck(channel, messageId, countAmong(readersOf(*context, channel, author), ack->ackers));
+        });
+    }
+
+    /** @brief The most Remind them presses one account has in 12 hours, over all its posts. */
+    constexpr int kRemindsPer12Hours = 20;
+
+    services::RateLimiter& reminds() {
+        static services::RateLimiter budget = services::RateLimiter::refilling(kRemindsPer12Hours, 12 * 3600);
+        return budget;
     }
 }
 
@@ -81,13 +128,15 @@ void PostAckHandler::handleAck(const std::string& message, SocketType clientSock
     if (!f.post) { fail("MESSAGE_NOT_FOUND"); return; }
     if (!f.ack) { fail("NOT_ASKED"); return; }
 
-    // Once each; the count everyone sees goes up with it.
+    // Once each. The count is read again after the press, from what is kept, so two presses at once are both in
+    // it, and counts only those who still see the channel, as the list of who read does.
     const bool added = f.post->userId() != userId && ctx.messageController.addPostAcker(messageId, userId);
-    const int count = static_cast<int>(f.ack->ackers.size()) + (added ? 1 : 0);
+    const auto now = added ? ctx.messageController.postAck(messageId) : f.ack;
+    const int count = countAmong(readersOf(ctx, f.channel, f.post->userId()), (now ? now : f.ack)->ackers);
     secureLayer->sendSecure(clientSocket, MAGIC_POST_ACK_RESPONSE, 0, {
         {"status", "success"}, {"messageId", QString::number(messageId)}, {"count", count}
     });
-    if (added) ctx.messageController.announcePostAck(f.channel, messageId, count);
+    if (added) announceAckSoon(ctx, f.channel, messageId, f.post->userId());
 }
 
 void PostAckHandler::handleAcks(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -108,18 +157,17 @@ void PostAckHandler::handleAcks(const std::string& message, SocketType clientSoc
     if (!f.ack) { fail("NOT_ASKED"); return; }
 
     // Of those who could, how many did: those who no longer see the channel count for neither.
-    const QSet<uint64_t> readers = readersOf(ctx, f.channel, f.post->userId());
-    int count = 0;
-    for (uint64_t acker : f.ack->ackers) count += readers.contains(acker) ? 1 : 0;
+    const Readers readers = readersOf(ctx, f.channel, f.post->userId());
+    const int count = countAmong(readers, f.ack->ackers);
 
     QJsonObject answer{ {"status", "success"}, {"messageId", QString::number(messageId)}, {"channelId", QString::number(f.channel)},
-                        {"count", count}, {"total", static_cast<int>(readers.size())}, {"mine", f.ack->ackers.contains(userId)} };
+                        {"count", count}, {"total", readers.size()}, {"mine", f.ack->ackers.contains(userId)} };
 
     // Who has not, for its author and managers, and when they were last reminded.
     if (f.manages) {
         QJsonArray missing;
-        for (uint64_t reader : readers) {
-            if (f.ack->ackers.contains(reader)) continue;
+        for (uint64_t reader : *readers.ids) {
+            if (!readers.contains(reader) || f.ack->ackers.contains(reader)) continue;
             if (missing.size() >= kMaxMissingListed) break;
             missing.append(QString::number(reader));
         }
@@ -151,6 +199,20 @@ void PostAckHandler::handleRemind(const std::string& message, SocketType clientS
 
     // Once every 12 hours, whoever asks.
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (f.ack->remindedAtMs + posts::kRemindEveryMs > now) {
+        const qint64 wait = std::max<qint64>(1, (f.ack->remindedAtMs + posts::kRemindEveryMs - now) / 1000);
+        fail("REMIND_TOO_SOON", { {"retryAfterSeconds", static_cast<double>(wait)} });
+        return;
+    }
+
+    // And each account a few times in 12 hours over all its posts: every post has its own turn, and one announcer
+    // with many of them could otherwise remind everyone for each, back to back.
+    int budgetWait = 0;
+    if (!reminds().trySpend(QString::number(userId), 1.0, &budgetWait)) {
+        fail("REMIND_TOO_SOON", { {"retryAfterSeconds", static_cast<double>(std::max(1, budgetWait))} });
+        return;
+    }
+
     if (!ctx.messageController.takeRemindTurn(messageId, now, posts::kRemindEveryMs)) {
         const qint64 wait = std::max<qint64>(1, (f.ack->remindedAtMs + posts::kRemindEveryMs - now) / 1000);
         fail("REMIND_TOO_SOON", { {"retryAfterSeconds", static_cast<double>(wait)} });
@@ -159,8 +221,9 @@ void PostAckHandler::handleRemind(const std::string& message, SocketType clientS
 
     // Each who has not: kept for their inbox, and told now if they are here.
     QVector<uint64_t> missing;
-    for (uint64_t reader : readersOf(ctx, f.channel, f.post->userId()))
-        if (!f.ack->ackers.contains(reader)) missing.append(reader);
+    const Readers readers = readersOf(ctx, f.channel, f.post->userId());
+    for (uint64_t reader : *readers.ids)
+        if (readers.contains(reader) && !f.ack->ackers.contains(reader)) missing.append(reader);
     ctx.messageController.addPostReminders(messageId, f.channel, missing, now);
 
     std::vector<std::pair<uint64_t, QJsonObject>> notes;

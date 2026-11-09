@@ -57,8 +57,11 @@ namespace synapsys::services {
         /** @return The channel's session; nothing for none. */
         std::optional<Session> session(uint64_t channelId) const;
 
-        /** @brief Starts a session, or replaces the one there is with what its host picked. */
-        void start(const Session& session);
+        /**
+         * @brief Starts a session, or replaces the one there is with what its host picked.
+         * @return false when another host's session is there: nobody takes one over. Checked and set in one step.
+         */
+        bool start(const Session& session);
 
         /**
          * @brief Plays, pauses or moves the session, from where it is now.

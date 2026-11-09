@@ -89,19 +89,16 @@ void ForumHandler::handleList(const std::string& message, SocketType clientSocke
         services::SearchIndex::Query q;
         q.text = query;
         q.channels.insert(channel);
-        q.limit = 100;
-        std::vector<uint64_t> found;
-        while (static_cast<int>(found.size()) < forum::kMaxSearchHits) {
-            const auto page = index.search(q);
-            if (!page) {
-                fail("INDEXING", QJsonObject{ {"progress", index.progress()} });
-                return;
-            }
-            found.insert(found.end(), page->ids.begin(), page->ids.end());
-            if (!page->more || page->ids.empty()) break;
-            q.olderThan = page->ids.back();
+
+        // One pass for all of them: each run reads every posting that matches, so five runs of a hundred cost five times one.
+        q.wide = true;
+        q.limit = forum::kMaxSearchHits;
+        const auto found = index.search(q);
+        if (!found) {
+            fail("INDEXING", QJsonObject{ {"progress", index.progress()} });
+            return;
         }
-        among = std::move(found);
+        among = found->ids;
     }
 
     bool more = false;
@@ -118,11 +115,15 @@ void ForumHandler::handleList(const std::string& message, SocketType clientSocke
         if (const auto it = byId.constFind(id); it != byId.constEnd() && !it->deleted()) posts.push_back(*it);
 
     const auto counts = ctx.messageController.forumCounts(channel);
-    secureLayer->sendSecure(clientSocket, MAGIC_FORUM_LIST_RESPONSE, 0, {
+    QJsonObject answer{
         {"status", "success"}, {"channelId", QString::number(channel)}, {"sort", forum::sortKey(sort)}, {"tag", tag},
         {"query", query}, {"offset", offset}, {"posts", messagesToJson(ctx, posts, userId)}, {"more", more},
         {"total", static_cast<qint64>(counts.first)}, {"solved", static_cast<qint64>(counts.second)}
-    });
+    };
+
+    // A picker's page is told from the list's by this, said back as it came and nothing else.
+    if (obj["for"].toString() == QLatin1String("pick")) answer["for"] = QStringLiteral("pick");
+    secureLayer->sendSecure(clientSocket, MAGIC_FORUM_LIST_RESPONSE, 0, answer);
 }
 
 void ForumHandler::handlePost(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

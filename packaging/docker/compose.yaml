@@ -102,7 +102,7 @@ services:
           udp_port: ${LIVEKIT_TURN_UDP_PORT:-3478}
         room:
           empty_timeout: 300
-          max_participants: 100
+          max_participants: 250
         logging:
           level: info
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?run ./setup.sh first}: ${LIVEKIT_API_SECRET:?run ./setup.sh first}"

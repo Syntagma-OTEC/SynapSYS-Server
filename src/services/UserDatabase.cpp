@@ -3577,6 +3577,26 @@ bool UserDatabase::appendAuditEntry(const synapsys::model::AuditEntry& entry) {
     return true;
 }
 
+bool UserDatabase::updateAuditEntry(uint64_t entryId, const QString& action, const QJsonObject& details) {
+    if (entryId == 0 || action.isEmpty()) return false;
+
+    QByteArray text = QJsonDocument(details).toJson(QJsonDocument::Compact);
+    if (text.size() > kMaxAuditDetailsBytes) text = QByteArrayLiteral("{\"truncated\":true}");
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(QStringLiteral("UPDATE audit_log SET action = :action, details = :details WHERE entry_id = :entry_id"));
+    query.bindValue(":action", action);
+    query.bindValue(":details", QString::fromUtf8(text));
+    query.bindValue(":entry_id", QVariant::fromValue<quint64>(entryId));
+
+    if (!query.exec()) {
+        qWarning() << "updateAuditEntry failed:" << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
 std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synapsys::model::AuditQuery& q, bool* more) {
     std::vector<synapsys::model::AuditEntry> out;
     if (more) *more = false;

@@ -190,6 +190,7 @@
 // channel frames under the thread's id. The channel tree carries, per channel,
 // the threads its list shows ("threads").
 #define MAGIC_THREAD_CREATE              0x000E0001  // client -> server, Send Messages: {channelId, name, messageId?, private?, roles?, members?}
+                                                     //   PRIVATE_THREAD_LIMIT: 20 active private threads per member per channel (protocol 47)
 #define MAGIC_THREAD_CREATE_RESPONSE     0x100E0001  // server -> client, {status, thread} or {error}
 #define MAGIC_THREAD_LIST                0x000E0002  // client -> server, {channelId, offset?} or {channelId, ids: [threadId, ...] (1..50)}
 #define MAGIC_THREAD_LIST_RESPONSE       0x100E0002  // server -> client, {status, channelId, offset, threads, more}, {status, channelId, byId: true, threads} or {error}
@@ -277,8 +278,9 @@
 // following. A forum post's message carries "card": its state (model/Forum.h
 // PostState). Replies are messages in its thread. The forum's guidelines and
 // tag names are sealed under its key; tags are known to the server by id.
-#define MAGIC_FORUM_LIST                 0x00110001  // client -> server, View Channel: {channelId, sort: activity|newest|unanswered, tag?, query?, offset?}
-#define MAGIC_FORUM_LIST_RESPONSE        0x10110001  // server -> client, {status, channelId, sort, tag, query, offset, posts: [message], more, total, solved} or {channelId, error}
+#define MAGIC_FORUM_LIST                 0x00110001  // client -> server, View Channel: {channelId, sort: activity|newest|unanswered, tag?, query?, offset?, for?: "pick"}
+#define MAGIC_FORUM_LIST_RESPONSE        0x10110001  // server -> client, {status, channelId, sort, tag, query, offset, posts: [message], more, total, solved, for?} or {channelId, error}
+                                                     //   "for" is said back only as "pick": a picker's page, never the list's (protocol 47)
 #define MAGIC_FORUM_POST                 0x00110002  // client -> server, View Channel: {postId}
 #define MAGIC_FORUM_POST_RESPONSE        0x10110002  // server -> client, {status, post: message, thread: Thread, participants: [userId]} or {postId, error}
 #define MAGIC_FORUM_SOLVE                0x00110003  // client -> server, its author or Manage Messages: {postId, solutionId} ("0" reopens)
@@ -338,8 +340,9 @@
 #define MAGIC_DOCS_TEMPLATE_SAVE_RESPONSE 0x1012000D // server -> client, {status, channelId, templateId} or {channelId, error}
 #define MAGIC_DOCS_TEMPLATE_DELETE       0x0012000E  // client -> server, Manage Channels: {templateId}
 #define MAGIC_DOCS_TEMPLATE_DELETE_RESPONSE 0x1012000E // server -> client, {status, templateId} or {templateId, error}
-#define MAGIC_DOCS_COMMENTS              0x0012000F  // client -> server, page readers: {pageId}
-#define MAGIC_DOCS_COMMENTS_RESPONSE     0x1012000F  // server -> client, {status, pageId, comments: [Comment]} or {pageId, error}
+#define MAGIC_DOCS_COMMENTS              0x0012000F  // client -> server, page readers: {pageId, after?}: after a page's last thread id ("0" from the start)
+#define MAGIC_DOCS_COMMENTS_RESPONSE     0x1012000F  // server -> client, {status, pageId, comments: [Comment], more, after} or {pageId, error}
+                                                     //   whole threads, at most half a frame per answer; COMMENT_LIMIT also past 2 MiB a page (protocol 47)
 #define MAGIC_DOCS_COMMENT_ADD           0x00120010  // client -> server, page readers with Send Messages: {pageId, threadId ("0" for new), kind, content (sealed)}
 #define MAGIC_DOCS_COMMENT_ADD_RESPONSE  0x10120010  // server -> client, {status, pageId, commentId} or {pageId, error}
 #define MAGIC_DOCS_COMMENT_RESOLVE       0x00120011  // client -> server, the thread's author or the page's editors: {commentId, resolved}
@@ -605,6 +608,8 @@
 #define MAGIC_WATCH_GET_RESPONSE         0x101B0006  // server -> client, {status, ...state} or {channelId, error}
 #define MAGIC_WATCH_STATE                0x201B0001  // server -> the call's members, {channelId, active, itemId, sourceChannelId, hostId, positionMs, atMs, serverNowMs,
                                                      //   playing, everyonePause, durationMs, viewers: {userId: {load, percent}}, mayView, item?: message}; the item only to those who see its channel
+                                                     //   protocol 47: itemId and sourceChannelId only with mayView; a change of viewers' loading alone is
+                                                     //   {channelId, viewers, viewersOnly: true}
 
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
@@ -686,6 +691,7 @@
 #define MAGIC_CALL_HAND_RESPONSE         0x10190010  // server -> client, {status, action} or {action, error}
 #define MAGIC_CALL_DM_TICKET_RESPONSE    0x1019000F  // server -> client, {status, peerId, url, token, expiresAt, tlsPins?} or {peerId, error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
+                                                     //   protocol 47: a member's fields only when not their default (false, 0, empty; voice true)
 #define MAGIC_CALL_KEY                   0x20190002  // server -> a call's members, {channelId, key, keyIndex}: encrypt with this from now on
 #define MAGIC_CALL_ENDED                 0x20190003  // server -> whom it took out, {channelId, reason: disconnected|permissions|channel}
 #define MAGIC_CALL_ROOMS_UPDATE          0x20190004  // server -> the channel's viewers, {channelId, settings, rooms}
@@ -809,7 +815,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 46;
+    constexpr quint8 kProtocolVersion = 47;
 
     /**
      * @brief Largest body a frame may declare.

@@ -84,14 +84,12 @@ namespace synapsys::services {
             int position = 0;                ///< Order among the permanent ones.
 
             // A stage: speakers, heard by everyone in the room, and an audience that only listens. Its limit is the
-            // audience's, 1 to kMaxAudience; the speakers come on top of it.
+            // audience's, 1 to kMaxAudience; the speakers come on top of it
+            // and never count against it.
             bool stage = false;
             QVector<quint64> speakerRoles;   ///< Whoever holds one goes on stage on joining, with Speak.
             int maxSpeakers = kDefaultSpeakers;  ///< 1 to kMaxSpeakers.
             bool hands = true;               ///< Whether the audience may raise a hand.
-
-            /** @return How many people it holds at most; 0 for no limit. */
-            int capacity() const { return stage ? limit + maxSpeakers : limit; }
         };
 
         VoiceRooms() = default;

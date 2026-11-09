@@ -38,6 +38,9 @@ namespace {
     /** @return Where a write's budget is kept: the account's posts, apart from its messages. */
     QString writeKey(uint64_t userId) { return QStringLiteral("posts:") + QString::number(userId); }
 
+    /** @brief The most posts waiting in one channel that one author has: the rest of its places are for others. */
+    constexpr int kMaxScheduledPerAuthor = 5;
+
     /** @return Whether @p channel is an announcements channel at the top, not a thread of one. */
     bool isAnnouncements(ServerContext& ctx, uint64_t channel) {
         return channel != 0 && ctx.messageController.channelExists(channel) && ctx.messageController.parentOf(channel) == 0
@@ -90,8 +93,9 @@ namespace {
         const auto post = ctx.messageController.scheduledPost(id);
         if (!post) return;
 
-        // Gone from the waiting ones first: a restart halfway sends it once, not twice.
-        ctx.messageController.removeScheduledPost(id);
+        // Gone from the waiting ones first: a restart halfway sends it once, not twice. Taken only if it was still
+        // there: one cancelled meanwhile, or sent by another run, is not sent again.
+        if (!ctx.messageController.removeScheduledPost(id)) return;
         const uint64_t channel = post->channelId;
         const auto failed = [&](const QString& reason) {
             ctx.messageController.attachments().removeForMessages({ id });
@@ -190,8 +194,14 @@ void PostScheduleHandler::handleSchedule(const std::string& message, SocketType 
         if (!ctx.messageController.attachments().areUnsentChannelUploads(uploads, userId)) { fail("ATTACHMENT_INVALID"); return; }
     }
 
-    for (const Copy& c : copies)
-        if (ctx.messageController.scheduledCount(c.channel, groupId) >= posts::kMaxScheduledPerChannel) { fail("SCHEDULE_LIMIT"); return; }
+    // So many in a channel, and so many of them one author's: one announcer cannot take every place.
+    for (const Copy& c : copies) {
+        if (ctx.messageController.scheduledCount(c.channel, groupId) >= posts::kMaxScheduledPerChannel
+            || ctx.messageController.scheduledCount(c.channel, groupId, userId) >= kMaxScheduledPerAuthor) {
+            fail("SCHEDULE_LIMIT");
+            return;
+        }
+    }
 
     // Kept, each copy's cover held for it from now on, and set to go.
     if (groupId == 0) groupId = generateSnowflake();
@@ -225,7 +235,8 @@ void PostScheduleHandler::handleSchedule(const std::string& message, SocketType 
                 return;
             }
         }
-        ctx.messageController.saveScheduledPost(post);
+        // A change lands only on a post still waiting; one sent or cancelled meanwhile is not made again.
+        if (!ctx.messageController.saveScheduledPost(post, old != before.end())) { fail("SCHEDULE_NOT_FOUND"); return; }
         kept.push_back(post);
     }
     for (const auto& post : kept) {
@@ -272,7 +283,9 @@ void PostScheduleHandler::handleScheduled(const std::string& message, SocketType
     for (const posts::ScheduledPost& post : ctx.messageController.scheduledPosts(channel)) {
         if (post.authorId != userId && !manager) continue;
         QJsonArray copies;
-        for (const auto& other : ctx.messageController.scheduledGroup(post.groupId)) copies.append(QString::number(other.channelId));
+        // Only the channels they see: the ids of private ones are not theirs to learn.
+        for (const auto& other : ctx.messageController.scheduledGroup(post.groupId))
+            if (ctx.messageController.canView(userId, other.channelId)) copies.append(QString::number(other.channelId));
         QJsonObject o = post.toJson();
         o["channels"] = copies;
         out.append(o);

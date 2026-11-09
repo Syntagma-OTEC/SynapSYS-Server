@@ -43,6 +43,9 @@ namespace synapsys::controller {
         /** @brief Announcements of one call's roster closer than this fold into one, in milliseconds. */
         static constexpr qint64 kAnnounceFoldMs = 250;
 
+        /** @brief The least time between two switches of one room's stage, on or off, in milliseconds. */
+        static constexpr qint64 kStageFlipMs = 10 * 1000;
+
         /** @brief How often the sweep tries again to tell LiveKit what someone may send, before the full sweep's turn. */
         static constexpr int kGrantRetries = 5;
 
@@ -183,8 +186,27 @@ namespace synapsys::controller {
          */
         GrantRefresh refreshGrants(uint64_t userId);
 
+        /**
+         * @return Whether @p userId is a speaker of stage @p room: Speak, and the owner or a speaker role. Whether
+         *         they hold a seat now is another matter.
+         */
+        bool isSpeakerOf(uint64_t userId, const services::VoiceRooms::Room& room, quint64 perms) const;
+
         /** @return Whether someone is in a stage room's audience: there, and not on its stage. */
         bool inAudience(uint64_t userId, uint64_t channelId) const;
+
+        /**
+         * @brief Works out the grants of @p userIds in @p channelId's call on a worker, then announces the call.
+         *
+         * A room save used to do this on the request: each change is a LiveKit call that may wait seconds.
+         */
+        void refreshGrantsLater(std::vector<uint64_t> userIds, uint64_t channelId);
+
+        /**
+         * @brief Whether the stage of room @p roomId may be switched on or off now: once in kStageFlipMs per room.
+         *        A yes counts as the switch.
+         */
+        bool allowStageFlip(uint64_t roomId);
 
         /** @brief A connection went away: its call ends for that account. Returns at once; the work is on a worker. */
         void connectionClosed(uint64_t userId, model::SocketType socket);
@@ -237,6 +259,8 @@ namespace synapsys::controller {
         QHash<uint64_t, Fold> folds_;
         std::mutex retryMutex_;          ///< Guards grantRetries_ alone.
         QHash<uint64_t, int> grantRetries_;  ///< Accounts whose grants LiveKit did not take, with the tries made.
+        std::mutex flipMutex_;           ///< Guards stageFlips_ alone.
+        QHash<uint64_t, qint64> stageFlips_;  ///< Room id to when its stage was last switched.
         std::atomic<bool> stopping_{false};
         std::atomic<bool> sweeping_{false};
         std::atomic<int> leaving_{0};      ///< Leaves of closed connections and folded announcements still on a worker.

@@ -224,6 +224,11 @@ namespace synapsys::services {
         void removeForAlbums(const QVector<uint64_t>& albumIds);
 
         /**
+         * @brief How many files message @p messageId holds; with @p ids, only those among them that @p owner uploaded for it.
+         */
+        int countOfMessage(uint64_t messageId, const QVector<QString>& ids = {}, uint64_t owner = 0);
+
+        /**
          * @brief Deletes the owner's files among @p ids that belong to message @p messageId: what an edit of theirs let go of.
          * @return How many went.
          */

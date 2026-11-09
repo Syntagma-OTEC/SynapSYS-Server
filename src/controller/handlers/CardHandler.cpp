@@ -83,6 +83,9 @@ void CardHandler::handleCreate(const std::string& message, SocketType clientSock
         return;
     }
 
+    // In a thread a moderator locked or archived, as for any message.
+    if (const char* closed = threadWriteRefusal(ctx, channel, perms)) { fail(closed); return; }
+
     // A card is a message under the channel's slow mode, and the last check: the turn is used when taken.
     if (const int wait = takeSlowModeTurn(ctx, authorId, QString::number(channel), perms); wait > 0) {
         secureLayer->sendSecure(clientSocket, MAGIC_CARD_CREATE_RESPONSE, 1, {{"error", "SLOW_MODE"}, {"retryAfterSeconds", wait}});

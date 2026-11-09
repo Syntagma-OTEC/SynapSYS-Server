@@ -92,7 +92,8 @@ namespace synapsys::services {
             int64_t afterMs = INT64_MIN;           ///< Sent after this moment.
             int64_t beforeMs = INT64_MAX;          ///< Sent before this moment.
             uint64_t olderThan = 0;                ///< A page further on: only ids below this one; 0 for the first.
-            int limit = 25;                        ///< The most ids to give.
+            int limit = 25;                        ///< The most ids to give: up to 100, or kMaxWideLimit with `wide`.
+            bool wide = false;                     ///< Lets `limit` go to kMaxWideLimit: one pass for a whole result list.
             std::optional<Pings> pings;            ///< Pinging any of these; unset for no matter.
             std::unordered_set<uint64_t> skipAuthors; ///< Not written by any of these.
 
@@ -119,6 +120,8 @@ namespace synapsys::services {
         static constexpr size_t kMaxDictionary = 2'000'000;
         /** @brief The most words one author adds to the dictionary in a day; past it theirs are not indexed. */
         static constexpr int kNewWordsPerAuthorPerDay = 5000;
+        /** @brief The most a query with `wide` may ask for. */
+        static constexpr int kMaxWideLimit = 500;
         /** @brief The most words one typed word's start is expanded to, and the most entries of their lists. */
         static constexpr size_t kMaxPrefixWords = 50'000;
         static constexpr size_t kMaxPrefixPostings = 5'000'000;

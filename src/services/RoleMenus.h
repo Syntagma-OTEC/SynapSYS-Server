@@ -18,6 +18,7 @@
 #include <QString>
 
 #include <optional>
+#include <mutex>
 #include <shared_mutex>
 #include <vector>
 
@@ -51,7 +52,8 @@ namespace synapsys::services {
         void load();
 
         UserDatabase& db_;
-        mutable std::shared_mutex mutex_;
+        std::mutex writeMutex_;            ///< One save or removal at a time, held across the database work.
+        mutable std::shared_mutex mutex_;  ///< Guards menus_ alone, and only for the instant it is read or changed.
         QHash<uint64_t, model::RoleMenu> menus_;
     };
 }

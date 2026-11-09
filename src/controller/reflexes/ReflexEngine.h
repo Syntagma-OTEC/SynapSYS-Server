@@ -548,6 +548,9 @@ namespace synapsys::controller {
             qint64 deleteAt = 0;       ///< A close step set a time; 0 for none.
         };
 
+        /** @return A Made as its stored row says. */
+        Made madeFrom(const services::MessageDatabase::ReflexRow& row) const;
+
         Flow runCreateChannel(const model::reflex::Step& step, Run& run);
         Flow runDeleteChannel(const model::reflex::Step& step, Run& run);
 

@@ -32,8 +32,8 @@ namespace synapsys::services {
      */
     class CallRegistry {
     public:
-        /** @brief Most people in one call. */
-        static constexpr int kMaxMembers = 99;
+        /** @brief Most people in one call: a stage room's audience of 200 and the speakers on top. */
+        static constexpr int kMaxMembers = 250;
 
         /** @brief How long after its ticket a join is accepted, in milliseconds: the ticket's minute and a minute more. */
         static constexpr qint64 kTicketGraceMs = 120 * 1000;
@@ -182,6 +182,14 @@ namespace synapsys::services {
          */
         uint64_t setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown);
 
+        /**
+         * @brief Puts someone on the stage of room @p roomId unless it holds @p maxSpeakers already; the count and the seat
+         *        are one step, so concurrent callers cannot overfill it.
+         * @param bypass Takes a seat even on a full stage (the owner).
+         * @return false when someone is not in that room of that call, or the stage is full; they are then unchanged.
+         */
+        bool trySetStage(uint64_t userId, uint64_t channelId, uint64_t roomId, int maxSpeakers, bool byRole, bool bypass);
+
         /** @brief Raises or lowers someone's hand. @return Their call, 0 when they are in none. */
         uint64_t setHand(uint64_t userId, qint64 sinceMs);
 
@@ -194,8 +202,9 @@ namespace synapsys::services {
         /**
          * @brief Moves @p userId into room @p roomId of their call, @p channelId.
          * @param limit The room's people limit; 0 for none. Someone moved by a moderator passes 0.
+         * @param audienceOnly Count only those not on a stage against @p limit (a stage room's limit is its audience's).
          */
-        Move move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit);
+        Move move(uint64_t userId, uint64_t channelId, uint64_t roomId, int limit, bool audienceOnly = false);
 
         /** @return How many are in room @p roomId of @p channelId's call. */
         int roomSize(uint64_t channelId, uint64_t roomId) const;

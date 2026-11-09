@@ -816,6 +816,17 @@ namespace synapsys::controller {
         const auto mayIn = [&](uint64_t channel, Permission permission) -> std::optional<Flow> {
             const QJsonObject where{ {"channel", QString::number(channel)} };
             if (!ctx_.messageController.channelExists(channel)) return haltRun(r, QStringLiteral("CHANNEL_GONE"), where);
+
+            // A channel this reflex made is closed to everyone but the member it is for: the saver is judged there by
+            // what they hold server-wide, which is what let them make it.
+            const bool own = channel == r.made || ctx_.messageController.reflexOf(channel) == r.id;
+            if (own) {
+                if (hasPermission(ctx_.roles.serverPermissions(r.saver), permission)) return std::nullopt;
+                QJsonObject args = where;
+                args["permission"] = permissionKey(permission);
+                return haltRun(r, QStringLiteral("SAVER_LOST"), args);
+            }
+
             const quint64 perms = channelPermissions(ctx_, r.saver, QString::number(channel));
             if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, permission)) {
                 // A lock that keeps the saver out for now fails this run only, as it does a post.

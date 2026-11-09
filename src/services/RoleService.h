@@ -92,11 +92,17 @@ namespace synapsys::services {
         bool pickable(quint64 roleId) const;
 
         /**
-         * @brief How many accounts hold each of some roles.
+         * @brief How many accounts hold each of some roles; kept as roles are given and taken, not counted per call.
          * @param roleIds The roles.
          * @return Each role's count; a role nobody holds, 0.
          */
         QHash<quint64, int> holderCounts(const QVector<quint64>& roleIds) const;
+
+        /**
+         * @return Whether an active lock somewhere leaves its channel open to @p roleId, so that holding the role would
+         *         get past it. Looks only at the channels that have a lock or a slow mode set.
+         */
+        bool exemptFromAnActiveLock(quint64 roleId, qint64 nowMs) const;
 
         /** @return The owner's user id, or 0 while there is none. */
         uint64_t ownerId() const;
@@ -339,6 +345,18 @@ namespace synapsys::services {
          * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, BUILTIN, DIVIDER, SERVER_ERROR. Already held is not an error.
          */
         QString assign(uint64_t userId, quint64 roleId, std::optional<uint64_t> checkedAt = std::nullopt);
+
+        /**
+         * @brief Takes some roles from a user and gives them one, as one change: all of it or none of it.
+         *
+         * For a pick that swaps a role: the old ones go and the new one comes in one write, so a change by anyone else
+         * in between cannot leave them with neither.
+         * @param drop Roles to take; one not held is skipped.
+         * @param add The role to give, if any; already held is not an error.
+         * @param checkedAt As for assign().
+         * @return Empty, or ROLE_NOT_FOUND, ROLE_CHANGED, BUILTIN, DIVIDER, SERVER_ERROR. Nothing changed on an error.
+         */
+        QString swapRoles(uint64_t userId, const QVector<quint64>& drop, std::optional<quint64> add, std::optional<uint64_t> checkedAt = std::nullopt);
 
         /**
          * @brief Takes a role away from a user.
@@ -587,6 +605,12 @@ namespace synapsys::services {
         /** @brief Writes one entry, or deletes it when it allows and denies nothing. Inside the caller's transaction. */
         static bool writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const model::Overwrite& entry);
 
+        /** @brief Counts @p role one holder more. Caller holds mutex_ exclusively. */
+        void holderAddedLocked(quint64 role);
+
+        /** @brief Counts each of @p held one holder fewer. Caller holds mutex_ exclusively. */
+        void holdersDroppedLocked(const QVector<quint64>& held);
+
         /** @brief Indexes the member overwrites again, after any change to them. Caller holds mutex_ exclusively. */
         void recountMembersLocked();
 
@@ -637,6 +661,16 @@ namespace synapsys::services {
          * under a reader.
          */
         std::mutex writeMutex_;
+
+        /**
+         * @brief The roles an overwrite allows more than everyday things, rebuilt when the roles' generation moved.
+         *
+         * pickable() is asked per role on every page view and pick; without this each ask walked every overwrite set.
+         * Lock order: mutex_ (shared), then everydayMutex_.
+         */
+        mutable std::mutex everydayMutex_;
+        mutable uint64_t everydayAt_ = ~uint64_t(0);
+        mutable QSet<quint64> beyondEveryday_;
 
         /** @brief See generation(). */
         std::atomic<uint64_t> generation_{0};
@@ -699,6 +733,7 @@ namespace synapsys::services {
         QHash<quint64, model::RoleDef>          roles_;
         QVector<model::RoleDef>                 sorted_;     ///< roles_, highest first: every permission check reads it.
         QHash<uint64_t, QVector<quint64>>       userRoles_;
+        QHash<quint64, int>                     holders_;      ///< Role to how many accounts hold it: userRoles_ counted, kept as it changes.
         QHash<quint64, QVector<model::Overwrite>> overwrites_;  ///< By targetKey(); roles and members alike.
         QSet<uint64_t>                          ownSets_;      ///< Channels holding a set of their own; every other one is synced.
         QHash<uint64_t, QVector<MemberEntry>>   memberEntries_; ///< Per account, the entries about them, in target order.

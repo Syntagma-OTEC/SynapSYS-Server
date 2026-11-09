@@ -519,6 +519,24 @@ void AttachmentDatabase::removeForAlbums(const QVector<uint64_t>& albumIds) {
     db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
 }
 
+int AttachmentDatabase::countOfMessage(uint64_t messageId, const QVector<QString>& ids, uint64_t owner) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+
+    try {
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("messageId", asB64(messageId)));
+        if (!ids.isEmpty()) {
+            filter.append(kvp("_id", make_document(kvp("$in", idArray(ids)))));
+            filter.append(kvp("owner", asB64(owner)));
+        }
+        return static_cast<int>(coll.count_documents(filter.view()));
+    } catch (const std::exception& e) {
+        qWarning() << "Counting the files of message" << messageId << "failed:" << e.what();
+        return -1;
+    }
+}
+
 int AttachmentDatabase::removeOwnedOfMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId) {
     if (ids.isEmpty()) return 0;
 

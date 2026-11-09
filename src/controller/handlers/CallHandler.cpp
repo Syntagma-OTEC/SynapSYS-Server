@@ -432,8 +432,7 @@ QString CallHandler::moderateStage(uint64_t channel, uint64_t target, const QStr
         // Up only with Speak and a free seat; they start muted, which their own app does on seeing it.
         if (m->onStage) return QStringLiteral("UNCHANGED");
         if (!hasPermission(channelPermissions(ctx, target, QString::number(channel)), Speak)) return QStringLiteral("CANNOT_SPEAK");
-        if (calls.registry().stageCount(channel, room->id) >= room->maxSpeakers) return QStringLiteral("STAGE_FULL");
-        calls.registry().setStage(target, true, false, false);
+        if (!calls.registry().trySetStage(target, channel, room->id, room->maxSpeakers, false, false)) return QStringLiteral("STAGE_FULL");
     } else {
         if (!m->onStage) return QStringLiteral("UNCHANGED");
         calls.registry().setStage(target, false, false, true);
@@ -629,6 +628,7 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
     }
 
     room.name = cleanName(obj["name"].toString());
+    const bool flipsStage = !isNew && room.stage != stage;
     room.limit = stage ? *stageLimit : *limit;
     room.pushToTalkOnly = obj["pttOnly"].toBool();
     room.stage = stage;
@@ -658,6 +658,12 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
         return;
     }
 
+    // Switching a stage on or off changes what everyone in the room may send: not in a loop.
+    if (flipsStage && !calls.allowStageFlip(room.id)) {
+        fail(QStringLiteral("RATE_LIMITED"));
+        return;
+    }
+
     if (const QString error = calls.saveRoom(room, isNew); !error.isEmpty()) {
         fail(error);
         return;
@@ -667,12 +673,15 @@ void CallHandler::handleRoomSave(const std::string& message, SocketType clientSo
     // whoever the room's roles no longer take goes to the lobby.
     // Its mode may have changed too: everyone still in it is placed on its stage or its floor again.
     if (isNew && room.temporary) calls.registry().move(actorId, channel, room.id, 0);
+    // Their grants are worked out on a worker, each one a call to LiveKit that may wait; the room itself is announced now.
+    std::vector<uint64_t> inRoom;
     for (const CallRegistry::Member& m : calls.registry().members(channel)) {
         if (m.roomId != room.id) continue;
         if (!calls.mayEnter(m.userId, room, channelPermissions(ctx, m.userId, QString::number(channel))))
             calls.registry().move(m.userId, channel, 0, 0);
-        calls.refreshGrants(m.userId);
+        inRoom.push_back(m.userId);
     }
+    calls.refreshGrantsLater(std::move(inRoom), channel);
     calls.announceRooms(channel);
     calls.announce(channel);
 
@@ -790,7 +799,11 @@ void CallHandler::handleMove(const std::string& message, SocketType clientSocket
         return;
     }
 
-    switch (calls.registry().move(target, channel, room.id, self ? room.capacity() : 0)) {
+    // A stage's limit is its audience's: a speaker (the owner, or a speaker role with Speak) is let in past it.
+    const bool speaker = room.stage && calls.isSpeakerOf(target, room, targetPerms);
+    const int limit = self && !speaker ? room.limit : 0;
+
+    switch (calls.registry().move(target, channel, room.id, limit, room.stage)) {
         case CallRegistry::Move::NotInCall: fail(QStringLiteral("NOT_IN_CALL")); return;
         case CallRegistry::Move::Full:      fail(QStringLiteral("ROOM_FULL")); return;
         case CallRegistry::Move::AlreadyThere: break;

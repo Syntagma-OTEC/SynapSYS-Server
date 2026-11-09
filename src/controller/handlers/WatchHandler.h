@@ -44,8 +44,14 @@ namespace synapsys::controller {
     };
 
     namespace watch {
-        /** @brief Tells everyone in @p channelId's call how its session stands, or that there is none. */
-        void broadcast(ServerContext& ctx, uint64_t channelId);
+        /**
+         * @brief Tells everyone in @p channelId's call how its session stands, or that there is none.
+         * @param viewersOnly Only who has loaded how much changed: the push is {channelId, viewers, viewersOnly: true}.
+         */
+        void broadcast(ServerContext& ctx, uint64_t channelId, bool viewersOnly = false);
+
+        /** @brief Who has loaded how much changed: told to the call at most once a second. */
+        void viewersChanged(ServerContext& ctx, uint64_t channelId);
 
         /** @brief Someone left a call: their place in its session goes, and the host's leaving ends it. */
         void departed(ServerContext& ctx, uint64_t channelId, uint64_t userId);

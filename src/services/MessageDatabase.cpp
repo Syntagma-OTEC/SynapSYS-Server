@@ -16,6 +16,8 @@
 #include <mongocxx/model/update_one.hpp>
 #include <mongocxx/pipeline.hpp>
 #include <algorithm>
+#include <map>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 #include <optional>
@@ -2266,7 +2268,38 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsStartedFrom(const s
     return out;
 }
 
-std::vector<synapsys::model::Thread> MessageDatabase::threadsOf(uint64_t channelId, int offset, int limit, bool* more) {
+namespace {
+    /**
+     * @return A condition that keeps a thread that is not private, or one @p viewers are let into. Not for a read
+     *         without viewers: that leaves nothing out, and says so with an always true condition.
+     */
+    bsoncxx::document::value audienceCondition(const MessageDatabase::ThreadViewers& viewers) {
+        if (viewers.users.empty()) return make_document(kvp("_id", make_document(kvp("$exists", true))));
+
+        bsoncxx::builder::basic::array users, roles, managed;
+        for (uint64_t user : viewers.users) users.append(asB64(user));
+        for (uint64_t role : viewers.roles) roles.append(asB64(role));
+        for (uint64_t channel : viewers.managedIn) managed.append(asB64(channel));
+
+        bsoncxx::builder::basic::array either;
+        either.append(make_document(kvp("private", make_document(kvp("$ne", true)))));
+        either.append(make_document(kvp("createdBy", make_document(kvp("$in", users)))));
+        either.append(make_document(kvp("members", make_document(kvp("$in", users)))));
+        either.append(make_document(kvp("roles", make_document(kvp("$in", roles)))));
+        either.append(make_document(kvp("channelId", make_document(kvp("$in", managed)))));
+        return make_document(kvp("$or", either));
+    }
+}
+
+int64_t MessageDatabase::activePrivateThreadsOf(uint64_t channelId, uint64_t userId) {
+    return withDb(*pool_, dbName(), [&](auto db) -> int64_t {
+        return db["threads"].count_documents(make_document(kvp("channelId", asB64(channelId)), kvp("createdBy", asB64(userId)),
+                                                           kvp("private", true), kvp("archived", make_document(kvp("$exists", false)))).view());
+    });
+}
+
+std::vector<synapsys::model::Thread> MessageDatabase::threadsOf(uint64_t channelId, int offset, int limit, bool* more,
+                                                                const ThreadViewers& viewers) {
     limit = std::clamp(limit, 1, model::kThreadPageSize);
 
     return withDb(*pool_, dbName(), [&](auto db) {
@@ -2277,8 +2310,12 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(static_cast<int64_t>(limit + 1));
 SYNAPSYS_MONGO_OPTIONS_END
 
+        // Private ones they are not let into are left out here, so a page is a page of what they see.
         std::vector<model::Thread> out;
-        for (const auto& doc : db["threads"].find(make_document(kvp("channelId", asB64(channelId))).view(), opts)) {
+        const auto filter = make_document(kvp("channelId", asB64(channelId)), kvp("$and", [&](bsoncxx::builder::basic::sub_array a) {
+            a.append(audienceCondition(viewers));
+        }));
+        for (const auto& doc : db["threads"].find(filter.view(), opts)) {
             out.push_back(threadFromDoc(doc));
         }
 
@@ -2307,7 +2344,7 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsByIds(uint64_t chan
 }
 
 std::vector<synapsys::model::Thread> MessageDatabase::threadsShownTo(uint64_t userId, const std::vector<uint64_t>& apartFrom,
-                                                                     const std::vector<uint64_t>& onlyIn) {
+                                                                     const std::vector<uint64_t>& onlyIn, const ThreadViewers& viewers) {
     if (onlyIn.empty()) return {};
 
     return withDb(*pool_, dbName(), [&](auto db) {
@@ -2331,8 +2368,11 @@ SYNAPSYS_MONGO_OPTIONS_END
         bsoncxx::builder::basic::array within;
         for (uint64_t channel : onlyIn) within.append(asB64(channel));
 
+        // Private ones they are not let into are left out here, before the cap counts: nobody's own threads
+        // can fill another's list with what is hidden from them.
         std::vector<model::Thread> out;
-        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))));
+        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))),
+                                          kvp("$and", [&](bsoncxx::builder::basic::sub_array a) { a.append(audienceCondition(viewers)); }));
         for (const auto& doc : db["threads"].find(filter.view(), opts)) {
             out.push_back(threadFromDoc(doc));
         }
@@ -2342,7 +2382,8 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 std::vector<synapsys::model::Thread> MessageDatabase::threadsShownToAny(const std::vector<uint64_t>& userIds,
                                                                         const std::vector<uint64_t>& apartFrom,
-                                                                        const std::vector<uint64_t>& onlyIn) {
+                                                                        const std::vector<uint64_t>& onlyIn,
+                                                                        const ThreadViewers& viewers) {
     if (onlyIn.empty()) return {};
 
     return withDb(*pool_, dbName(), [&](auto db) {
@@ -2371,7 +2412,8 @@ SYNAPSYS_MONGO_OPTIONS_END
         for (uint64_t channel : onlyIn) within.append(asB64(channel));
 
         std::vector<model::Thread> out;
-        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))));
+        const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))),
+                                          kvp("$and", [&](bsoncxx::builder::basic::sub_array a) { a.append(audienceCondition(viewers)); }));
         for (const auto& doc : db["threads"].find(filter.view(), opts)) out.push_back(threadFromDoc(doc));
 
         if (out.size() >= static_cast<size_t>(kMaxThreadsRead))
@@ -3052,13 +3094,33 @@ void MessageDatabase::setForumPinned(uint64_t postId, bool pinned) {
 
 bool MessageDatabase::setForumLock(uint64_t postId, bool locked, std::optional<uint64_t> duplicateOf) {
     return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
+        // A post locked by hand, then closed as a duplicate, is locked again when reopened: what was set before
+        // is kept with it. Closing again, as a duplicate of another post, keeps what was kept the first time.
+        bool lockedNow = locked;
+        std::optional<bool> keepBefore;
+        if (duplicateOf) {
+            mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+            opts.projection(make_document(kvp("locked", 1), kvp("duplicateOf", 1), kvp("lockedBefore", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+            if (const auto before = coll.find_one(idFilter(postId).view(), opts)) {
+                const bool wasDuplicate = static_cast<bool>(before->view()["duplicateOf"]);
+                if (*duplicateOf != 0 && !wasDuplicate) keepBefore = getBool(before->view(), "locked");
+                if (*duplicateOf == 0) {
+                    lockedNow = wasDuplicate && getBool(before->view(), "lockedBefore");
+                }
+            }
+        }
+
         bsoncxx::builder::basic::document set;
-        set.append(kvp("locked", locked));
+        set.append(kvp("locked", lockedNow));
         if (duplicateOf && *duplicateOf != 0) set.append(kvp("duplicateOf", asB64(*duplicateOf)));
+        if (keepBefore) set.append(kvp("lockedBefore", *keepBefore));
 
         bsoncxx::builder::basic::document change;
         change.append(kvp("$set", set.extract()));
-        if (duplicateOf && *duplicateOf == 0) change.append(kvp("$unset", make_document(kvp("duplicateOf", ""))));
+        if (duplicateOf && *duplicateOf == 0)
+            change.append(kvp("$unset", make_document(kvp("duplicateOf", ""), kvp("lockedBefore", ""))));
 
         auto result = coll.update_one(idFilter(postId).view(), change.view());
         return result && result->matched_count() > 0;
@@ -3261,12 +3323,13 @@ namespace {
         return 0;
     }
 
-    synapsys::model::docs::PageInfo docPageFromDoc(const bsoncxx::document::view& doc) {
+    /** @param withTitle False when the title was left out of the read: the tree work that needs none skips unsealing it. */
+    synapsys::model::docs::PageInfo docPageFromDoc(const bsoncxx::document::view& doc, bool withTitle = true) {
         synapsys::model::docs::PageInfo p;
         p.id = getU64(doc, "_id");
         p.parentId = getU64(doc, "parentId");
         p.position = std::max(0, getInt32(doc, "position"));
-        p.title = getSealed("doc_pages", doc, "title");
+        if (withTitle) p.title = getSealed("doc_pages", doc, "title");
         p.version = std::max(0, getInt32(doc, "version"));
         p.createdBy = getU64(doc, "createdBy");
         p.editedBy = getU64(doc, "editedBy");
@@ -3303,17 +3366,18 @@ namespace {
     }
 }
 
-std::vector<synapsys::model::docs::PageInfo> MessageDatabase::docPages(uint64_t channelId) {
+std::vector<synapsys::model::docs::PageInfo> MessageDatabase::docPages(uint64_t channelId, bool withTitles) {
     return withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("content", 0)));
+        // Rights and tree work need no titles: left out, there is nothing to open for each page.
+        opts.projection(withTitles ? make_document(kvp("content", 0)) : make_document(kvp("content", 0), kvp("title", 0)));
         opts.limit(static_cast<int64_t>(model::docs::kMaxPages) * 2);
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<model::docs::PageInfo> pages;
         for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId))).view(), opts))
-            pages.push_back(docPageFromDoc(doc));
+            pages.push_back(docPageFromDoc(doc, withTitles));
         return pages;
     });
 }
@@ -3433,20 +3497,97 @@ namespace {
     }
 }
 
-std::vector<synapsys::model::docs::Comment> MessageDatabase::docComments(uint64_t pageId) {
+std::vector<synapsys::model::docs::Comment> MessageDatabase::docComments(uint64_t pageId, uint64_t afterThread, qsizetype maxBytes,
+                                                                          bool* more, uint64_t* last) {
+    if (more) *more = false;
+    if (last) *last = afterThread;
+
     return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+        // First the order alone, without any words: threads by when they were started, each followed by its replies.
         // No more than a page keeps: every thread open and resolved, each full.
-        mongocxx::options::find opts{};
+        mongocxx::options::find idOpts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.sort(make_document(kvp("_id", 1)));
-        opts.limit(static_cast<int64_t>(model::docs::kMaxOpenThreads + model::docs::kMaxResolvedThreads + 1)
-                   * (model::docs::kMaxReplies + 1));
+        idOpts.projection(make_document(kvp("_id", 1), kvp("threadId", 1)));
+        idOpts.sort(make_document(kvp("threadId", 1), kvp("_id", 1)));
+        idOpts.limit(static_cast<int64_t>(model::docs::kMaxOpenThreads + model::docs::kMaxResolvedThreads + 1)
+                     * (model::docs::kMaxReplies + 1));
 SYNAPSYS_MONGO_OPTIONS_END
 
+        // The ids of every thread after the cursor, whole, in order. A thread's id is its first comment's.
+        std::vector<std::pair<uint64_t, std::vector<uint64_t>>> threads;
+        for (const auto& doc : coll.find(make_document(kvp("pageId", asB64(pageId)),
+                                                       kvp("threadId", make_document(kvp("$gt", asB64(afterThread))))).view(), idOpts)) {
+            const uint64_t thread = getU64(doc, "threadId");
+            if (threads.empty() || threads.back().first != thread) threads.emplace_back(thread, std::vector<uint64_t>());
+            threads.back().second.push_back(getU64(doc, "_id"));
+        }
+
+        // Then the words, a few threads at a time, until the answer is as big as one may be; at least one thread goes.
+        constexpr size_t kBatch = 20;
         std::vector<synapsys::model::docs::Comment> out;
-        for (const auto& doc : coll.find(make_document(kvp("pageId", asB64(pageId))).view(), opts))
-            out.push_back(docCommentFrom(doc, true));
+        qsizetype bytes = 0;
+        for (size_t from = 0; from < threads.size(); from += kBatch) {
+            const size_t to = std::min(threads.size(), from + kBatch);
+
+            bsoncxx::builder::basic::array ids;
+            for (size_t i = from; i < to; ++i)
+                for (uint64_t id : threads[i].second) ids.append(asB64(id));
+
+            std::map<uint64_t, std::vector<synapsys::model::docs::Comment>> byThread;
+            for (const auto& doc : coll.find(make_document(kvp("_id", make_document(kvp("$in", ids)))).view(), mongocxx::options::find{})) {
+                synapsys::model::docs::Comment c = docCommentFrom(doc, true);
+                byThread[c.threadId].push_back(std::move(c));
+            }
+
+            for (size_t i = from; i < to; ++i) {
+                std::vector<synapsys::model::docs::Comment>& thread = byThread[threads[i].first];
+                std::sort(thread.begin(), thread.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+
+                qsizetype size = 0;
+                for (const synapsys::model::docs::Comment& c : thread) size += c.content.size() + 256;
+                if (!out.empty() && bytes + size > maxBytes) {
+                    if (more) *more = true;
+                    return out;
+                }
+
+                bytes += size;
+                if (last) *last = threads[i].first;
+                out.insert(out.end(), std::make_move_iterator(thread.begin()), std::make_move_iterator(thread.end()));
+            }
+        }
         return out;
+    });
+}
+
+int64_t MessageDatabase::docCommentBytes(uint64_t pageId) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) -> int64_t {
+        mongocxx::pipeline pipeline;
+        pipeline.match(make_document(kvp("pageId", asB64(pageId))).view());
+        pipeline.group(make_document(kvp("_id", bsoncxx::types::b_null{}), kvp("bytes", make_document(kvp("$sum", "$size")))).view());
+
+        for (const auto& doc : coll.aggregate(pipeline)) {
+            const auto e = doc["bytes"];
+            if (e && e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+            if (e && e.type() == bsoncxx::type::k_int64) return e.get_int64().value;
+        }
+        return 0;
+    });
+}
+
+std::vector<uint64_t> MessageDatabase::docReplyAuthors(uint64_t threadId) {
+    return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("authorId", 1)));
+        opts.limit(static_cast<int64_t>(model::docs::kMaxReplies) * 2);
+SYNAPSYS_MONGO_OPTIONS_END
+
+        std::vector<uint64_t> authors;
+        for (const auto& doc : coll.find(make_document(kvp("threadId", asB64(threadId)), kvp("thread", false)).view(), opts)) {
+            const uint64_t by = getU64(doc, "authorId");
+            if (std::find(authors.begin(), authors.end(), by) == authors.end()) authors.push_back(by);
+        }
+        return authors;
     });
 }
 
@@ -3480,7 +3621,8 @@ void MessageDatabase::addDocComment(const synapsys::model::docs::Comment& c, uin
             kvp("_id", asB64(c.id)), kvp("channelId", asB64(channelId)), kvp("pageId", asB64(c.pageId)),
             kvp("threadId", asB64(c.threadId)), kvp("thread", c.isThread()), kvp("authorId", asB64(c.authorId)),
             kvp("kind", bsoncxx::types::b_int32{ c.kind }), kvp("state", bsoncxx::types::b_int32{ c.state }),
-            kvp("content", sealed(bindId("doc_comments", c.id), "content", c.content)), kvp("createdAt", now()),
+            kvp("content", sealed(bindId("doc_comments", c.id), "content", c.content)),
+            kvp("size", bsoncxx::types::b_int32{ static_cast<int32_t>(c.content.size()) }), kvp("createdAt", now()),
             kvp("resolved", false)).view());
     });
 }
@@ -3515,7 +3657,7 @@ int64_t MessageDatabase::removeDocComment(uint64_t id, bool wholeThread) {
     });
 }
 
-void MessageDatabase::pruneResolvedDocThreads(uint64_t pageId, int keep) {
+void MessageDatabase::pruneResolvedDocThreads(uint64_t pageId, int keep, std::optional<uint64_t> onlyBy) {
     withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -3525,7 +3667,10 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<uint64_t> old;
-        for (const auto& doc : coll.find(make_document(kvp("pageId", asB64(pageId)), kvp("thread", true), kvp("resolved", true)).view(), opts))
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("pageId", asB64(pageId)), kvp("thread", true), kvp("resolved", true));
+        if (onlyBy) filter.append(kvp("authorId", asB64(*onlyBy)));
+        for (const auto& doc : coll.find(filter.view(), opts))
             old.push_back(getU64(doc, "_id"));
         if (!old.empty()) coll.delete_many(make_document(kvp("threadId", make_document(kvp("$in", pageIdArray(old))))).view());
     });
@@ -3790,14 +3935,16 @@ namespace {
                                                            kvp("$slice", lists::kMaxActivity))));
     }
 
-    synapsys::services::MessageDatabase::ListItemRecord listItemFromDoc(const bsoncxx::document::view& doc, bool full) {
+    /** @param withTitle False when the title was left out of the read, as order work leaves it: nothing to open. */
+    synapsys::services::MessageDatabase::ListItemRecord listItemFromDoc(const bsoncxx::document::view& doc, bool full,
+                                                                        bool withTitle = true) {
         synapsys::services::MessageDatabase::ListItemRecord r;
         lists::ItemInfo& i = r.info;
         i.id = getU64(doc, "_id");
         r.channelId = getU64(doc, "channelId");
         i.column = getStr(doc, "column");
         i.position = std::max(0, getInt32(doc, "position"));
-        i.title = getSealed("list_items", doc, "title");
+        if (withTitle) i.title = getSealed("list_items", doc, "title");
         i.label = getStr(doc, "label");
         i.assignee = getU64(doc, "assignee");
         i.due = getStr(doc, "due");
@@ -3830,17 +3977,18 @@ namespace {
     }
 }
 
-std::vector<MessageDatabase::ListItemRecord> MessageDatabase::listItems(uint64_t channelId) {
+std::vector<MessageDatabase::ListItemRecord> MessageDatabase::listItems(uint64_t channelId, bool withTitles) {
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("content", 0), kvp("activity", 0)));
+        opts.projection(withTitles ? make_document(kvp("content", 0), kvp("activity", 0))
+                                   : make_document(kvp("content", 0), kvp("activity", 0), kvp("title", 0)));
         opts.limit(static_cast<int64_t>(lists::kMaxItems) * 2);
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<ListItemRecord> items;
         for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId))).view(), opts))
-            items.push_back(listItemFromDoc(doc, false));
+            items.push_back(listItemFromDoc(doc, false, withTitles));
         return items;
     });
 }
@@ -4274,30 +4422,35 @@ std::optional<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledP
     });
 }
 
-int64_t MessageDatabase::scheduledCount(uint64_t channelId, uint64_t notGroup) {
+int64_t MessageDatabase::scheduledCount(uint64_t channelId, uint64_t notGroup, uint64_t author) {
     return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
-        return coll.count_documents(make_document(kvp("channelId", asB64(channelId)),
-                                                  kvp("groupId", make_document(kvp("$ne", asB64(notGroup))))).view());
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("channelId", asB64(channelId)), kvp("groupId", make_document(kvp("$ne", asB64(notGroup)))));
+        if (author != 0) filter.append(kvp("authorId", asB64(author)));
+        return coll.count_documents(filter.view());
     });
 }
 
-void MessageDatabase::saveScheduledPost(const synapsys::model::posts::ScheduledPost& p) {
+bool MessageDatabase::saveScheduledPost(const synapsys::model::posts::ScheduledPost& p, bool mustExist) {
     bsoncxx::builder::basic::array attachments;
     for (const QString& a : p.attachments) attachments.append(a.toStdString());
     bsoncxx::builder::basic::array roles;
     for (quint64 r : p.mentionRoles) roles.append(asB64(r));
 
-    withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
+    return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) -> bool {
         mongocxx::options::replace upsert{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        upsert.upsert(true);
+        upsert.upsert(!mustExist);
 SYNAPSYS_MONGO_OPTIONS_END
-        coll.replace_one(idFilter(p.id).view(),
+        const auto result = coll.replace_one(idFilter(p.id).view(),
             make_document(kvp("_id", asB64(p.id)), kvp("groupId", asB64(p.groupId)), kvp("channelId", asB64(p.channelId)),
                           kvp("authorId", asB64(p.authorId)), kvp("publishAt", bsoncxx::types::b_int64{ p.publishAtMs }),
                           kvp("content", sealed(bindId("scheduled_posts", p.id), "content", p.content)),
                           kvp("attachments", attachments.extract()), kvp("mentionRoles", roles.extract()), kvp("confirm", p.confirm)).view(),
             upsert);
+
+        // An edit of one that went out, or was cancelled, meanwhile has nothing to land on: it is not made again.
+        return !mustExist || (result && result->matched_count() > 0);
     });
 }
 
@@ -4351,8 +4504,15 @@ std::optional<MessageDatabase::ListTemplateRecord> MessageDatabase::listTemplate
 }
 
 bool MessageDatabase::addListTemplate(const ListTemplateRecord& record) {
+    // The whole server's, a few slots each: one manager cannot take them all. Counted and kept under one lock,
+    // so two saves at once cannot both pass.
+    constexpr int kMaxTemplatesPerMaker = 5;
+    static std::mutex saving;
+    std::lock_guard<std::mutex> lock(saving);
+
     return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> bool {
         if (coll.count_documents({}) >= lists::kMaxTemplates) return false;
+        if (coll.count_documents(make_document(kvp("createdBy", asB64(record.createdBy))).view()) >= kMaxTemplatesPerMaker) return false;
         coll.insert_one(make_document(kvp("_id", asB64(record.id)),
                                       kvp("content", sealed(bindId("list_templates", record.id), "content", record.content)),
                                       kvp("createdBy", asB64(record.createdBy)), kvp("createdAt", now())).view());

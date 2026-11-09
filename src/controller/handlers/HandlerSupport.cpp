@@ -510,6 +510,24 @@ namespace synapsys::controller {
         return ctx.roles.lockedOut(userId, ctx.messageController.permissionsFrom(id)) ? QStringLiteral("CHANNEL_LOCKED") : QString();
     }
 
+    const char* threadWriteRefusal(ServerContext& ctx, uint64_t channel, quint64 perms) {
+        if (channel == 0 || ctx.messageController.parentOf(channel) == 0) return nullptr;
+
+        if (ctx.messageController.channelType(channel) == model::ChannelType::Forum) {
+            if (model::hasPermission(perms, model::ManageForumPosts)) return nullptr;
+            const auto post = ctx.messageController.forumPostByThread(channel);
+            return post && post->state.locked ? "POST_LOCKED" : nullptr;
+        }
+
+        const auto thread = ctx.messageController.thread(channel);
+        if (!thread || (!thread->archived && !thread->locked)) return nullptr;
+        if (thread->archived) return "THREAD_ARCHIVED";
+
+        // Locked: only whoever manages threads of its kind, as a private one's own permission says.
+        const model::Permission manage = thread->isPrivate ? model::ManagePrivateThreads : model::ManagePublicThreads;
+        return model::hasPermission(perms, manage) ? nullptr : "THREAD_LOCKED";
+    }
+
     int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms) {
         if (model::hasPermission(perms, model::ManageMessages) || model::hasPermission(perms, model::ManageChannels)) return 0;
 

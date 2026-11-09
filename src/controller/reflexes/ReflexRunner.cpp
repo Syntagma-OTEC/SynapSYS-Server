@@ -311,8 +311,8 @@ namespace synapsys::controller {
     void ReflexEngine::run(uint64_t id, const Event& event) {
         if (pausedAll_) return;
 
-        // What happens in a channel a reflex made never sets that reflex off: no loops.
-        if (event.channelId != 0 && ctx_.messageController.reflexOf(event.channelId) == id) return;
+        // What happens in a channel a reflex made, or in a thread of one, never sets that reflex off: no loops.
+        if (event.channelId != 0 && ctx_.messageController.reflexOf(ctx_.messageController.permissionsFrom(event.channelId)) == id) return;
 
         Run r;
         r.id = id;
@@ -537,8 +537,12 @@ namespace synapsys::controller {
                 }
                 if (target == 0 || !ctx_.messageController.channelExists(target)) return stopFor(QStringLiteral("CHANNEL_GONE"), where);
 
-                // As the saver may write there now. A lock that keeps them out passes, like a time-out.
-                const quint64 perms = channelPermissions(ctx_, r.saver, QString::number(target));
+                // As the saver may write there now. A lock that keeps them out passes, like a time-out. A channel this
+                // reflex made is closed to everyone but its member: there the saver is judged by what they hold
+                // server-wide, which is what let them make it.
+                const bool own = target == r.made || ctx_.messageController.reflexOf(target) == r.id;
+                const quint64 perms = own ? ctx_.roles.serverPermissions(r.saver) | ViewChannel
+                                          : channelPermissions(ctx_, r.saver, QString::number(target));
                 if (!hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)) {
                     if (ctx_.roles.lockedOut(r.saver, ctx_.messageController.permissionsFrom(target)))
                         return fail(QStringLiteral("CHANNEL_LOCKED"), where);
@@ -551,6 +555,8 @@ namespace synapsys::controller {
                     args["permission"] = permissionKey(AttachFiles);
                     return stopFor(QStringLiteral("SAVER_LOST"), args);
                 }
+                // A thread a moderator closed takes no post from a reflex either: this run only.
+                if (!own && threadWriteRefusal(ctx_, target, perms)) return fail(QStringLiteral("CANNOT_POST"), where);
 
                 // A card may say everything in its title and fields.
                 const bool look = step.card || !step.buttons.empty() || step.menu;
@@ -626,7 +632,7 @@ namespace synapsys::controller {
                     return Flow::Go;
                 }
                 if (channel == 0 || !hasPermission(perms, ViewChannel) || !hasPermission(perms, SendMessages)
-                    || (!step.media.empty() && !hasPermission(perms, AttachFiles)))
+                    || (!step.media.empty() && !hasPermission(perms, AttachFiles)) || threadWriteRefusal(ctx_, channel, perms))
                     return fail(QStringLiteral("CANNOT_POST"), QJsonObject{ {"channel", QString::number(channel)} });
                 if (r.dry) {
                     QJsonObject args{ {"channel", QString::number(channel)} };
