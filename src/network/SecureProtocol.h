@@ -663,8 +663,8 @@
 // NO_DM_SESSION, BLOCKED, BLOCKED_BY_YOU.
 #define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId, voice?}: voice false only watches (streaming)
 #define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt, tlsPins?} or {channelId, error}
-#define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
-#define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members} or {channelId, error}; key is 32 bytes, base64
+#define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId, roomId?}
+#define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members, roomError?} or {channelId, error}; key is 32 bytes, base64
 #define MAGIC_CALL_LEAVE                 0x00190003  // client -> server, {}: out of whatever call they are in
 #define MAGIC_CALL_LEAVE_RESPONSE        0x10190003  // server -> client, {status} or {error}
 #define MAGIC_CALL_SELF                  0x00190004  // client -> server, {muted, deafened}: their own, shown to the others
@@ -820,7 +820,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 48;
+    constexpr quint8 kProtocolVersion = 49;
 
     /**
      * @brief Largest body a frame may declare.

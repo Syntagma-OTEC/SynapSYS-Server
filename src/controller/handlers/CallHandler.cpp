@@ -157,7 +157,10 @@ void CallHandler::handleJoined(const std::string& message, SocketType clientSock
 
     // How they join, muted or not, may come along; if it does, it is two booleans.
     const bool badSelf = (obj.contains("muted") && !obj["muted"].isBool()) || (obj.contains("deafened") && !obj["deafened"].isBool());
-    if (channel == 0 || badSelf) {
+
+    // A room to go straight into may come along too: 0 or none is the lobby.
+    const std::optional<uint64_t> roomId = obj.contains("roomId") ? idOrZero(obj["roomId"]) : std::optional<uint64_t>(0);
+    if (channel == 0 || badSelf || !roomId) {
         fail(QStringLiteral("INVALID_FORMAT"));
         return;
     }
@@ -220,14 +223,32 @@ void CallHandler::handleJoined(const std::string& message, SocketType clientSock
         calls.afterDeparture(left, userId);
     }
 
-    // What changed between ticket and join reaches LiveKit now.
+    // Straight into the room asked for, as a move of their own would: never seen in the lobby on the way.
+    // Refused, they stay in the lobby and are told why.
+    QString roomError;
+    if (*roomId != 0) {
+        const std::optional<VoiceRooms::Room> found = isVoiceChannel(ctx, channel) ? calls.rooms().room(channel, *roomId) : std::nullopt;
+        if (!found) {
+            roomError = QStringLiteral("ROOM_NOT_FOUND");
+        } else if (!calls.mayEnter(userId, *found, perms)) {
+            roomError = QStringLiteral("FORBIDDEN");
+        } else {
+            const bool speaker = found->stage && calls.isSpeakerOf(userId, *found, perms);
+            if (calls.registry().move(userId, channel, found->id, speaker ? 0 : found->limit, found->stage) == CallRegistry::Move::Full)
+                roomError = QStringLiteral("ROOM_FULL");
+        }
+    }
+
+    // What changed between ticket and join, and the room they are in, reaches LiveKit now.
     calls.refreshGrants(userId);
 
-    secureLayer->sendSecure(clientSocket, MAGIC_CALL_JOINED_RESPONSE, 0, {
+    QJsonObject joined{
         {"status", "success"}, {"channelId", QString::number(channel)},
         {"key", QString::fromLatin1(key.bytes.toBase64())}, {"keyIndex", key.index},
         {"members", calls.membersJson(channel)}
-    });
+    };
+    if (!roomError.isEmpty()) joined["roomError"] = roomError;
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_JOINED_RESPONSE, 0, joined);
     calls.announce(channel);
 }
 
