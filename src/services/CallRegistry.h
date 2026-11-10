@@ -186,6 +186,12 @@ namespace synapsys::services {
         /** @return Whether whose screen @p userId watches changed to @p watched (0: none). */
         bool setWatching(uint64_t userId, uint64_t watched);
 
+        /**
+         * @brief Starts @p userId's screen for their voice room, if they are still in @p roomId and nobody else shows one there.
+         * @return Whether it started; checked and set under one lock, so a room never gets two.
+         */
+        bool startRoomScreen(uint64_t userId, uint64_t roomId, qint64 nowMs);
+
         /** @return Who other than @p except shows a screen in @p roomId of @p channelId's call; 0 for nobody. */
         uint64_t roomSharer(uint64_t channelId, uint64_t roomId, uint64_t except) const;
 

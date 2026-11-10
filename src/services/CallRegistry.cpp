@@ -359,6 +359,23 @@ bool CallRegistry::setWatching(uint64_t userId, uint64_t watched) {
     return true;
 }
 
+bool CallRegistry::startRoomScreen(uint64_t userId, uint64_t roomId, qint64 nowMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t channelId = callOf_.value(userId, 0);
+    if (channelId == 0) return false;
+
+    Member* me = nullptr;
+    for (Member& m : calls_[channelId].members) {
+        if (m.userId == userId) me = &m;
+        else if (m.roomId == roomId && m.screen) return false;
+    }
+    if (!me || me->roomId != roomId) return false;
+
+    if (!me->live()) me->liveSinceMs = nowMs;
+    me->screen = true;
+    return true;
+}
+
 uint64_t CallRegistry::roomSharer(uint64_t channelId, uint64_t roomId, uint64_t except) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = calls_.constFind(channelId);

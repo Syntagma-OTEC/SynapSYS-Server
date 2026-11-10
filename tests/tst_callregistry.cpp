@@ -903,6 +903,16 @@ void TestCallRegistry::aRoomScreenStaysInItsRoom() {
     QCOMPARE(calls.member(1)->liveSinceMs, qint64(0));
     QCOMPARE(calls.roomSharer(7, 60, 0), uint64_t(0));
 
+    // Started under one lock: not where someone shares, not in a room one has left.
+    calls.move(2, 7, 50, 0);
+    calls.setStream(1, false, false, QString(), 1500);
+    calls.move(1, 7, 50, 0);
+    QVERIFY(calls.startRoomScreen(1, 50, 1600));
+    QVERIFY(!calls.startRoomScreen(2, 50, 1700));
+    QVERIFY(!calls.startRoomScreen(3, 50, 1700));  // 3 is in the lobby, not room 50.
+    QCOMPARE(calls.member(1)->liveSinceMs, qint64(1600));
+    calls.move(1, 7, 60, 0);
+
     // An emptied room ends both too.
     calls.move(3, 7, 60, 0);
     calls.setStream(3, true, false, QString(), 2000);

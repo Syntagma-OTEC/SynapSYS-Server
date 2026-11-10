@@ -283,7 +283,8 @@ people in that room receive it, track by track, whoever its voice reaches by
 whisper or broadcast, and sets that before the picture goes out. A viewer
 receives nothing until it chooses Watch. The server ends the share when its
 sharer moves to another room or leaves a stage, and a moderator's mute or
-Stop screen share ends it too. Who watches is shown to the room. The frames
+Stop screen share ends it too. Who watches is shown with the call, as who is
+in which room is. The frames
 are encrypted under the call's key, which everyone in the call holds: a
 modified client could send its own screen beyond its room, as it could its
 voice.

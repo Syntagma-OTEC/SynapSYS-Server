@@ -173,7 +173,26 @@ QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen,
         return QStringLiteral("VOICE_UNAVAILABLE");
 
     registry_->setGrants(userId, sources, canSubscribe);
-    registry_->setStream(userId, screen, camera, voiceRoom ? QString() : title, QDateTime::currentMSecsSinceEpoch());
+
+    // A room's screen starts only if its sharer is still in the room checked and it is still free:
+    // a move during the wait for LiveKit could have brought them where someone else shares.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (voiceRoom && screen && !m->screen) {
+        if (!registry_->startRoomScreen(userId, m->roomId, now)) {
+            refreshGrants(userId);  // The grant just given goes again.
+            return QStringLiteral("ROOM_SHARE_TAKEN");
+        }
+
+        // Sent down to a stage's audience meanwhile: they only listen there.
+        if (inAudience(userId, channelId)) {
+            registry_->setStream(userId, false, false, QString(), now);
+            refreshGrants(userId);
+            return QStringLiteral("FORBIDDEN");
+        }
+        announce(channelId);
+        return {};
+    }
+    registry_->setStream(userId, screen, camera, voiceRoom ? QString() : title, now);
     announce(channelId);
     return {};
 }
