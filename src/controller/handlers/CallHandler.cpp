@@ -1051,6 +1051,33 @@ void CallHandler::handleStream(const std::string& message, SocketType clientSock
     });
 }
 
+void CallHandler::handleWatch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_WATCH_RESPONSE)) return;
+
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    const std::optional<uint64_t> watched = idOrZero(obj["userId"]);
+    auto fail = [&](const QString& error) {
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_WATCH_RESPONSE, 1, {{"error", error}});
+    };
+    if (!watched) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_WATCH_RESPONSE)) return;
+    if (!ctx.calls) {
+        fail(QStringLiteral("NOT_IN_CALL"));
+        return;
+    }
+
+    if (const QString error = ctx.calls->setWatching(userId, *watched); !error.isEmpty()) {
+        fail(error);
+        return;
+    }
+    secureLayer->sendSecure(clientSocket, MAGIC_CALL_WATCH_RESPONSE, 0, {{"status", "success"}, {"userId", QString::number(*watched)}});
+}
+
 void CallHandler::handleDmTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
 

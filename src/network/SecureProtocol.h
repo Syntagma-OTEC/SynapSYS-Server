@@ -694,6 +694,10 @@
 // 1-200); rooms carry them; members carry {stage, stageRole, hand}; moderate takes stage_up, stage_down, lower_hand (Mute members).
 #define MAGIC_CALL_HAND                  0x00190010  // client -> server, {action: raise|lower|leave}: in a stage room, one's own hand, or off its stage (protocol 33)
 #define MAGIC_CALL_HAND_RESPONSE         0x10190010  // server -> client, {status, action} or {action, error}
+// Protocol 51: screen sharing in voice rooms. CALL_STREAM takes {screen} in a voice channel too: one screen per room,
+// for the people in it (else ROOM_SHARE_TAKEN), gone when its sharer moves; members carry {watching}.
+#define MAGIC_CALL_WATCH                 0x00190011  // client -> server, {userId ("0" none)}: whose screen one watches in one's voice room
+#define MAGIC_CALL_WATCH_RESPONSE        0x10190011  // server -> client, {status, userId} or {error}
 #define MAGIC_CALL_DM_TICKET_RESPONSE    0x1019000F  // server -> client, {status, peerId, url, token, expiresAt, tlsPins?} or {peerId, error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
                                                      //   protocol 47: a member's fields only when not their default (false, 0, empty; voice true)
@@ -820,7 +824,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 50;
+    constexpr quint8 kProtocolVersion = 51;
 
     /**
      * @brief Largest body a frame may declare.

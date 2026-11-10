@@ -276,6 +276,18 @@ what the device plays except this app's own, so the call's voices never go
 back into the call. The client reads that sound only while it is being sent.
 LiveKit sees that a stream exists, its sizes and its traffic, not the picture.
 
+**A voice room's screen stays in its room.** In a voice channel, someone with
+Share screen may share one screen or window, with its sound, with the room
+they are in; a room has one at a time. The sharer's device lets only the
+people in that room receive it, track by track, whoever its voice reaches by
+whisper or broadcast, and sets that before the picture goes out. A viewer
+receives nothing until it chooses Watch. The server ends the share when its
+sharer moves to another room or leaves a stage, and a moderator's mute or
+Stop screen share ends it too. Who watches is shown to the room. The frames
+are encrypted under the call's key, which everyone in the call holds: a
+modified client could send its own screen beyond its room, as it could its
+voice.
+
 **Signalling is encrypted, and pinned when asked.** The client reaches LiveKit
 over `wss://`; plain `ws://` is used only on the same machine or the local
 network, and both sides refuse it otherwise. With `LIVEKIT_TLS_PIN` this

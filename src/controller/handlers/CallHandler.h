@@ -48,6 +48,7 @@ namespace synapsys::controller {
 
         /** @brief Raises or lowers one's hand in a stage room, or leaves its stage. */
         void handleHand(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void handleWatch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief The longest stream title, in characters. */
         static constexpr int kMaxStreamTitle = 64;

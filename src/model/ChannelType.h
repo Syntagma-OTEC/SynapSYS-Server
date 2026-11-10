@@ -136,7 +136,7 @@ namespace synapsys::model {
     inline quint64 callPermissionsIn(ChannelType t) {
         switch (t) {
             case ChannelType::Voice:
-                return kCallPermissions & ~(ShareScreen | Camera);
+                return kCallPermissions & ~Camera;  // A screen is shared with one's room; cameras stay in streaming channels.
             case ChannelType::Streaming:
                 return Connect | Speak | UseVoiceActivity | MoveMembers | MuteMembers | DeafenMembers | ShareScreen | Camera;
             default:

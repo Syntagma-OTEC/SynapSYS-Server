@@ -352,6 +352,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_PICK:                  return MAGIC_REFLEX_PICK_RESPONSE;
         case MAGIC_REFLEX_CHANNEL_TAKEOVER:      return MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE;
         case MAGIC_CALL_HAND:                    return MAGIC_CALL_HAND_RESPONSE;
+        case MAGIC_CALL_WATCH:                   return MAGIC_CALL_WATCH_RESPONSE;
         case MAGIC_ROLEMENU_GET:                 return MAGIC_ROLEMENU_GET_RESPONSE;
         case MAGIC_ROLEMENU_SAVE:                return MAGIC_ROLEMENU_SAVE_RESPONSE;
         case MAGIC_ROLEMENU_PICK:                return MAGIC_ROLEMENU_PICK_RESPONSE;
@@ -550,6 +551,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_ROLEMENU_GET:
         case MAGIC_ROLEMENU_PICK:
         case MAGIC_CALL_HAND:
+        case MAGIC_CALL_WATCH:
             return 4 * KiB;
 
         // Watch together: a channel, an item and a position or a word.
@@ -1117,6 +1119,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CALL_STREAM:            calls_.handleStream(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_DM_TICKET:         calls_.handleDmTicket(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_CALL_HAND:              calls_.handleHand(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_WATCH:             calls_.handleWatch(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;

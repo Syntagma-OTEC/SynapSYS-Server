@@ -89,11 +89,19 @@ namespace synapsys::controller {
         quint8 grantsFor(uint64_t userId, uint64_t channelId, quint64 perms, bool& canSubscribe, const Wants& wants) const;
 
         /**
-         * @brief Starts, changes or ends what @p userId shows in @p channelId's call (a streaming channel).
+         * @brief Starts, changes or ends what @p userId shows in @p channelId's call: a streaming channel,
+         *        or a screen for their room in a voice channel.
          * @param perms Their permissions there.
-         * @return Empty, or NOT_IN_CALL, FORBIDDEN, STREAMS_FULL, VOICE_UNAVAILABLE.
+         * @return Empty, or NOT_IN_CALL, FORBIDDEN, STREAMS_FULL, ROOM_SHARE_TAKEN, VOICE_UNAVAILABLE.
          */
         QString setStream(uint64_t userId, uint64_t channelId, bool screen, bool camera, const QString& title, quint64 perms);
+
+        /**
+         * @brief Marks whose room screen @p userId watches in their voice call, for its sharer's count.
+         * @param watched Someone sharing a screen in their room, or 0 for nobody.
+         * @return Empty, or NOT_IN_CALL, FORBIDDEN (not a voice channel), NOT_SHARING.
+         */
+        QString setWatching(uint64_t userId, uint64_t watched);
 
         /**
          * @brief Joins @p userId's voice to @p channelId's call, a streaming channel, or leaves it watching.
