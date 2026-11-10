@@ -12,7 +12,15 @@ namespace synapsys::services {
 
 ServerProfile::ServerProfile(UserDatabase& db) : db_(db) {
     if (const auto saved = db_.serverProfile()) {
-        current_ = make(saved->name, saved->motd, saved->icon, saved->iconAnimated);
+        // Held to the bounds a save is held to: the still goes to every peer before it has proved anything.
+        QByteArray icon = saved->icon;
+        QByteArray animated = saved->iconAnimated;
+        if (icon.size() > kMaxIconBytes) {
+            qWarning() << "The saved server picture is over" << kMaxIconBytes << "bytes; no picture will be shown";
+            icon.clear();
+        }
+        if (icon.isEmpty() || animated.size() > kMaxAnimatedBytes) animated.clear();
+        current_ = make(saved->name.left(kMaxName), saved->motd.left(kMaxMotd), icon, animated);
         return;
     }
 

@@ -379,10 +379,12 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
         if (pictureChanged) details["picture"] = icon.isEmpty() ? QStringLiteral("removed") : QStringLiteral("set");
         recordAudit(ctx, actorId, audit::SettingsServerProfile, AuditTarget::None, 0, details);
 
-        // Everyone online at once, the still picture with it: the animated one is asked for by its hash.
+        // Everyone online at once; the still picture only when it changed (up to 256 KB to each of them), the
+        // animated one asked for by its hash.
         const auto saved = ctx.services.profile.current();
-        ctx.messageController.broadcastServerProfile({ {"name", saved->name}, {"motd", saved->motd},
-                                                       {"icon", saved->iconBase64}, {"animated", saved->animatedHash} });
+        QJsonObject changed{ {"name", saved->name}, {"motd", saved->motd}, {"animated", saved->animatedHash} };
+        if (pictureChanged) changed["icon"] = saved->iconBase64;
+        ctx.messageController.broadcastServerProfile(changed);
     }
 
     secureLayer->sendSecure(clientSocket, kAnswer, 0, {{"status", "success"}});
@@ -400,6 +402,14 @@ void RoleHandler::handleServerPictureRequest(const std::string& message, SocketT
         secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "NOT_FOUND"}, {"hash", hash.left(128)}});
         return;
     }
+
+    // Once a connection: a client keeps what it was sent, and asking again and again would make this server send
+    // up to a megabyte each time.
+    if (client.servedPictureHash == hash) {
+        secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "ALREADY_SENT"}, {"hash", hash}});
+        return;
+    }
+    client.servedPictureHash = hash;
     secureLayer->sendSecure(clientSocket, kAnswer, 0, {{"hash", hash}, {"gif", QString::fromLatin1(now->animated.toBase64())}});
 }
 

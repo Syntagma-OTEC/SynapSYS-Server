@@ -38,6 +38,9 @@ namespace synapsys::services {
         /** @brief Largest still picture: sent to whoever connects, before they have proved anything. */
         static constexpr int kMaxIconBytes = 256 * 1024;
 
+        /** @brief Largest animated picture: fetched by members, by its hash, after sign-in. */
+        static constexpr int kMaxAnimatedBytes = 1024 * 1024;   // as kMaxAnimatedAvatarBytes
+
         /** @brief One profile, never changed once made: replaced whole by the next. */
         struct Snapshot {
             QString    name;
