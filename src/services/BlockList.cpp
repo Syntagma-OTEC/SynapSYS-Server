@@ -97,14 +97,16 @@ QString BlockList::unblock(uint64_t by, uint64_t who) {
 
     {
         auto guard = db_.acquire();
-        QSqlQuery q(guard.db());
-        q.prepare(QStringLiteral("DELETE FROM user_blocks WHERE blocker_id = :by AND blocked_id = :who"));
-        q.bindValue(":by", u64(by));
-        q.bindValue(":who", u64(who));
-        if (!q.exec()) {
+        QSqlDatabase& db = guard.db();
+        const bool removed = db.transaction()
+                             && rowseal::deleteRows(db, QStringLiteral("user_blocks"), QStringLiteral("blocker_id = :by AND blocked_id = :who"),
+                                                    { { QStringLiteral(":by"), u64(by) }, { QStringLiteral(":who"), u64(who) } })
+                             && db.commit();
+        if (!removed) {
             // Kept in memory too: a block that stays is safer than one that
             // lifts here and comes back at the next start.
-            qWarning() << "Could not remove a block:" << q.lastError().text();
+            db.rollback();
+            qWarning() << "Could not remove a block";
             return QStringLiteral("SERVER_ERROR");
         }
     }

@@ -333,6 +333,76 @@ void MessageController::broadcastMessage(const std::string& message) {
     broadcastPayload(payload, MAGIC_SYSTEM_MESSAGE);
 }
 
+int MessageController::sweepDocFiles() {
+    // A file is named by its id inside the page's words, which the server
+    // opens with the channel's key; anything in them shaped like one counts.
+    static const QRegularExpression kFileId(QStringLiteral("[0-9a-f]{32}"));
+    int freed = 0;
+    for (const auto& [pageId, channelId] : msgDb.docPagesWithChannels()) {
+        // A save binds its new files and writes the page under this lock: none is ever caught in between.
+        const std::shared_ptr<std::mutex> channelLock = docsMutex_.of(channelId);
+        std::unique_lock<std::mutex> lock(*channelLock);
+
+        const QVector<QString> held = attachmentDb.filesOfMessage(pageId);
+        if (held.isEmpty()) continue;
+        QSet<QString> unnamed(held.begin(), held.end());
+
+        // Only words that open as a page's (an object with its body and files) say what a page names;
+        // a version that does not keeps every file, as it might name any of them.
+        NCCrypt crypt(channelKey(channelId));
+        bool readable = true;
+        const auto strike = [&](const QString& sealed) {
+            const QString plain = QString::fromStdString(crypt.msgDecrypt(sealed.toStdString()));
+            const QJsonDocument parsed = QJsonDocument::fromJson(plain.toUtf8());
+            if (!parsed.isObject() || !parsed.object().contains(QStringLiteral("body"))) {
+                readable = false;
+                return;
+            }
+            for (auto it = kFileId.globalMatch(plain); it.hasNext();) unnamed.remove(it.next().captured(0));
+        };
+
+        const auto page = msgDb.docPage(pageId, true);
+        if (!page) continue;
+        strike(page->content);
+
+        // Newest versions first, and only until every file is found named. Each one the page keeps
+        // must be read: one that cannot be (its seal fails, it is gone meanwhile) might name any file.
+        constexpr int kPage = model::docs::kHistoryPageSize;
+        int64_t total = 0, read = 0;
+        for (int offset = 0; readable && !unnamed.isEmpty(); offset += kPage) {
+            bool more = false;
+            const auto versions = msgDb.docVersions(pageId, offset, kPage, &more, &total);
+            for (const auto& v : versions) {
+                if (!readable || unnamed.isEmpty()) break;
+                const auto kept = msgDb.docVersion(pageId, v.version);
+                if (!kept) {
+                    readable = false;
+                    break;
+                }
+                strike(kept->content);
+                ++read;
+            }
+            if (offset + kPage >= total) break;
+        }
+        if (!readable || (!unnamed.isEmpty() && read < total)) continue;
+
+        for (const QString& id : unnamed) {
+            attachmentDb.remove(id);
+            ++freed;
+        }
+    }
+    return freed;
+}
+
+void MessageController::broadcastIntegrityReadOnly(const QStringList& channelIds) {
+    QJsonObject payload;
+    payload["code"] = QStringLiteral("INTEGRITY_READ_ONLY");
+    payload["channels"] = QJsonArray::fromStringList(channelIds);
+    payload["message"] = QStringLiteral("Part of this server's stored data was changed outside the server. Until its operator "
+                                        "looks at it, that part is read-only.");
+    broadcastPayload(payload, MAGIC_SYSTEM_MESSAGE);
+}
+
 // Handle a new chat message from a client (now encrypted broadcast)
 bool MessageController::handleClientMessage(const Message& incoming, const QVector<QString>& attachmentIds, uint64_t* madeId,
                                             const QVector<QString>& reflexShown) {
@@ -360,7 +430,11 @@ bool MessageController::handleClientMessage(const Message& incoming, const QVect
         return false;
     }
 
-    msgDb.insertMessageWithId(msg, msgId, parentOf(channel) != 0);
+    // Refused in a channel that is read-only: its files go with it.
+    if (!msgDb.insertMessageWithId(msg, msgId, parentOf(channel) != 0)) {
+        attachmentDb.removeForMessages({ msgId });
+        return false;
+    }
 
     // A message in a thread brings it back to the channel list, its author
     // following it: said first, so a thread gone quiet is known again, with
@@ -385,7 +459,7 @@ bool MessageController::publishPost(const Message& incoming, uint64_t heldBy, ui
     if (!attachmentDb.rebindMessage(heldBy, msgId)) return false;
 
     const uint64_t channel = msg.channelId().toULongLong();
-    msgDb.insertMessageWithId(msg, msgId, parentOf(channel) != 0);
+    if (!msgDb.insertMessageWithId(msg, msgId, parentOf(channel) != 0)) return false;
 
     QJsonObject payload;
     payload["message"] = msg.toJsonObject();
@@ -1972,7 +2046,7 @@ void MessageController::postPinNotice(const QString& channelId, uint64_t pinner,
     notice.setKind(QStringLiteral("pin"), messageId);
     const uint64_t id = generateSnowflake();
     notice.setId(QString::number(id));
-    msgDb.insertMessageWithId(notice, id);
+    if (!msgDb.insertMessageWithId(notice, id)) return;
     broadcastToChannel(QJsonObject{ {"message", notice.toJsonObject()} }, MAGIC_CHAT_MESSAGE, channelId.toULongLong());
 }
 
@@ -2367,7 +2441,10 @@ MessageController::ForumPostResult MessageController::createForumPost(Message me
         attachmentDb.removeForMessages({ msgId });
         return ForumPostResult::AttachmentInvalid;
     }
-    msgDb.insertMessageWithId(message, msgId);
+    if (!msgDb.insertMessageWithId(message, msgId)) {
+        attachmentDb.removeForMessages({ msgId });
+        return ForumPostResult::AttachmentInvalid;
+    }
 
     model::Thread made;
     if (createThread(channel, threadName, msgId, message.userId(), &made) != services::MessageDatabase::ThreadStart::Done) {

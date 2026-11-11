@@ -28,6 +28,7 @@
 #include <sodium.h>
 #include "ContentCipher.h"
 #include "DocSeal.h"
+#include "IntegrityAnchor.h"
 #include "ReflexControl.h"
 #include "ServerKey.h"
 #include <cerrno>
@@ -57,6 +58,7 @@ using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
 namespace content = synapsys::services::content;
 namespace docseal = synapsys::services::docseal;
+namespace anchor = synapsys::services::anchor;
 
 // GCC reads the optional<> members of a mongocxx options object as possibly
 // uninitialized while one is filled in. Clang has neither the false positive
@@ -603,6 +605,7 @@ MessageDatabase::MessageDatabase() {
     // beside old text nothing opens.
     checkSealedUnderThisKey();
     startDocumentSeals();
+    registerWithAnchor();
     initializeDefaultStructure();
     ensureIndexes();
     sealStoredText();
@@ -1021,6 +1024,24 @@ void MessageDatabase::startDocumentSeals() {
     });
 }
 
+void MessageDatabase::registerWithAnchor() {
+    // How the anchor reads the collections back.
+    anchor::StoreAccess access;
+    access.current = [this](const std::string& collection, const std::string& id) {
+        return withDb(*pool_, dbName(), [&](auto db) { return docseal::currentSeal(db, collection, id); });
+    };
+    access.scan = [this](const std::string& collection, const std::function<std::vector<std::string>()>& pending,
+                         const std::function<void(const std::string&, const std::string&)>& addSeal,
+                         std::vector<std::optional<std::string>>* status) {
+        return withDb(*pool_, dbName(), [&](auto db) { return docseal::scanCollection(db, collection, pending, addSeal, status); });
+    };
+    access.version = [this](const std::string& collection, const std::string& id) {
+        return withDb(*pool_, dbName(), [&](auto db) { return docseal::currentVersion(db, collection, id); });
+    };
+    access.collections = [] { return docseal::sealedCollections(); };
+    anchor::registerStore(anchor::Store::Mongo, std::move(access));
+}
+
 void MessageDatabase::initializeDefaultStructure() {
     withDb(*pool_, dbName(), [&](auto db) {
         // Once, on the server's first run: a server whose channels were all
@@ -1035,8 +1056,8 @@ void MessageDatabase::initializeDefaultStructure() {
         }
 
         const auto markDone = [&] {
-            meta.insert_one(docseal::sealNew("meta", make_document(kvp("_id", std::string("structure")),
-                                                                   kvp("created_at", now())).view()).view());
+            docseal::insertOne(meta, make_document(kvp("_id", std::string("structure")),
+                                                                   kvp("created_at", now())).view());
         };
 
         if (db["channels"].count_documents({}) > 0 || db["categories"].count_documents({}) > 0) {
@@ -1056,7 +1077,7 @@ void MessageDatabase::initializeDefaultStructure() {
             kvp("created_at", now())
         );
 
-        if (!db["categories"].insert_one(docseal::sealNew("categories", catDoc.view()).view())) {
+        if (!docseal::insertOne(db["categories"], catDoc.view())) {
             qWarning() << "Failed to create the first category";
             return;
         }
@@ -1072,7 +1093,7 @@ void MessageDatabase::initializeDefaultStructure() {
             kvp("key",        asB64(channelKey)),
             kvp("created_at", now())
         );
-        if (!db["channels"].insert_one(docseal::sealNew("channels", chDoc.view()).view())) {
+        if (!docseal::insertOne(db["channels"], chDoc.view())) {
             qWarning() << "Failed to create the first channel";
             return;
         }
@@ -1088,8 +1109,8 @@ void MessageDatabase::insertMessage(const Message& message) {
     insertMessageWithId(message, generateSnowflake());
 }
 
-void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId, bool inThread) {
-    withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+bool MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId, bool inThread) {
+    const bool stored = withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         bsoncxx::builder::basic::document doc{};
 
         doc.append(kvp("_id",           asB64(msgId)));
@@ -1140,8 +1161,10 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
                                                        kvp("name", sealed(bindId(collName(), msgId), "invocation.name", message.invocationName())),
                                                        kvp("args", sealed(bindId(collName(), msgId), "invocation.args", message.invocationArgs())))));
 
-        coll.insert_one(docseal::sealNew(collName(), doc.view()).view());
+        return docseal::insertOne(coll, doc.view());
     });
+    // Refused in a channel that is read-only: nothing of it is noted anywhere.
+    if (!stored) return false;
 
     if (!message.channelId().isEmpty()) noteNewest(message.channelId(), static_cast<int64_t>(msgId));
 
@@ -1160,6 +1183,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
         for (quint64 role : message.mentionRoles()) entry.mentionRoles.push_back(role);
         search_->add(entry);
     }
+    return true;
 }
 
 uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
@@ -1814,9 +1838,11 @@ SYNAPSYS_MONGO_OPTIONS_END
             channels.insert(getStr(doc, "channelId"));
             ids.append(asB64(getU64(doc, "_id")));
         }
-        if (!removed.empty())
-            coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", ids))), kvp("target", messageId.toStdString()),
-                                           kvp("kind", make_document(kvp("$exists", true)))).view());
+        // Refused (a read-only channel), none went.
+        if (!removed.empty()
+            && !docseal::deleteMany(coll, make_document(kvp("_id", make_document(kvp("$in", ids))), kvp("target", messageId.toStdString()),
+                                                        kvp("kind", make_document(kvp("$exists", true)))).view()).ok)
+            removed.clear();
     });
 
     for (const QString& channel : channels) forgetNewest(channel);
@@ -1836,7 +1862,7 @@ uint64_t MessageDatabase::createCategory(const std::string& name) {
             kvp("position",   bsoncxx::types::b_int64{nextPosition(coll, "categories", make_document().view())}),
             kvp("created_at", now())
         );
-        if (!coll.insert_one(docseal::sealNew("categories", doc.view()).view()))
+        if (!docseal::insertOne(coll, doc.view()))
             throw std::runtime_error("Failed to insert category");
         return newId;
     });
@@ -1863,7 +1889,7 @@ uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& 
             kvp("position",   bsoncxx::types::b_int64{position}),
             kvp("created_at", now())
         );
-        if (!channels.insert_one(docseal::sealNew("channels", doc.view()).view()))
+        if (!docseal::insertOne(channels, doc.view()))
             throw std::runtime_error("Failed to insert channel.");
         return newId;
     });
@@ -1937,11 +1963,12 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint6
             channels.push_back(id);
         }
 
-        auto result = coll.delete_one(idFilter(id).view());
-        const bool deleted = result && result->deleted_count() > 0;
+        const auto result = docseal::deleteMany(coll, idFilter(id).view());
+        const bool deleted = result.ok && result.changed > 0;
 
+        auto channelDocs = db["channels"];
         if (isCategory && deleted)
-            db["channels"].delete_many(make_document(kvp("categoryId", asB64(id))).view());
+            docseal::deleteMany(channelDocs, make_document(kvp("categoryId", asB64(id))).view());
 
         // Their threads go with them, and the threads' messages with the rest.
         if (deleted && !channels.empty()) {
@@ -1949,9 +1976,10 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint6
             for (uint64_t c : channels) parents.append(asB64(c));
             const auto ofThem = make_document(kvp("channelId", make_document(kvp("$in", parents))));
             std::vector<uint64_t> threads;
-            for (const auto& doc : db["threads"].find(ofThem.view()))
+            auto threadDocs = db["threads"];
+            for (const auto& doc : threadDocs.find(ofThem.view()))
                 if (docseal::verify("threads", doc)) threads.push_back(getU64(doc, "_id"));
-            db["threads"].delete_many(ofThem.view());
+            docseal::deleteMany(threadDocs, ofThem.view());
             channels.insert(channels.end(), threads.begin(), threads.end());
         }
 
@@ -2002,8 +2030,10 @@ SYNAPSYS_MONGO_OPTIONS_END
             if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64 && docseal::verify(collName(), doc, messageTextProjectedAway()))
                 removed.push_back(static_cast<uint64_t>(e.get_int64().value));
 
-        coll.delete_many(filter.view());
+        // Refused (a read-only channel), none went, and nothing goes with them.
+        if (!docseal::deleteMany(coll, filter.view()).ok) removed.clear();
     });
+
     search_->remove(removed);
     for (uint64_t id : channelIds) forgetNewest(QString::number(id));
     return removed;
@@ -2393,7 +2423,7 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
             doc.append(kvp("members", members));
         }
 
-        if (!db["threads"].insert_one(docseal::sealNew("threads", doc.view()).view())) {
+        if (!docseal::insertOne(db["threads"], doc.view())) {
             if (starterMessageId != 0)
                 docseal::updateOne(messages, make_document(kvp("_id", asB64(starterMessageId))).view(), docseal::applyUpdate(
                     make_document(kvp("$unset", make_document(kvp("threadId", "")))).view()));
@@ -2782,14 +2812,14 @@ void MessageDatabase::createCard(const Message& message, uint64_t id, const QJso
             doc.append(kvp("responses", 0));
         }
         doc.append(kvp("created", now()));
-        coll.insert_one(docseal::sealNew("cards", doc.view()).view());
+        docseal::insertOne(coll, doc.view());
     });
 
     // The card first: a message is never seen without the card it shows.
     try {
         insertMessageWithId(message, id);
     } catch (...) {
-        withCollection(*pool_, dbName(), "cards", [&](auto coll) { coll.delete_one(idFilter(id).view()); });
+        withCollection(*pool_, dbName(), "cards", [&](auto coll) { docseal::deleteMany(coll, idFilter(id).view()); });
         throw;
     }
 }
@@ -3029,8 +3059,11 @@ void MessageDatabase::removeCards(const std::vector<uint64_t>& messageIds) {
         for (size_t start = 0; start < messageIds.size(); start += kBatch) {
             bsoncxx::builder::basic::array ids;
             for (size_t i = start; i < std::min(messageIds.size(), start + kBatch); ++i) ids.append(asB64(messageIds[i]));
-            db["cards"].delete_many(make_document(kvp("_id", make_document(kvp("$in", ids.view())))).view());
-            db["card_answers"].delete_many(make_document(kvp("card", make_document(kvp("$in", ids.view())))).view());
+            auto cards = db["cards"];
+            auto answers = db["card_answers"];
+            docseal::deleteMany(cards, make_document(kvp("_id", make_document(kvp("$in", ids.view())))).view());
+            docseal::deleteMany(answers, make_document(kvp("card", make_document(kvp("$in", ids.view())))).view());
+
         }
     });
 }
@@ -3114,8 +3147,10 @@ MessageDatabase::RulesRecord MessageDatabase::saveRules(uint64_t channelId, cons
 
 void MessageDatabase::removeRules() {
     withDb(*pool_, dbName(), [&](auto db) {
-        db["rules"].delete_many({});
-        db["rule_agreements"].delete_many({});
+        auto rules = db["rules"];
+        auto agreements = db["rule_agreements"];
+        docseal::deleteMany(rules, make_document().view());
+        docseal::deleteMany(agreements, make_document().view());
     });
 }
 
@@ -3138,7 +3173,8 @@ QHash<uint64_t, int> MessageDatabase::ruleAgreements() {
 }
 
 void MessageDatabase::removeRuleAgreement(uint64_t userId) {
-    withCollection(*pool_, dbName(), "rule_agreements", [&](auto coll) { coll.delete_one(idFilter(userId).view()); });
+    withCollection(*pool_, dbName(), "rule_agreements", [&](auto coll) { docseal::deleteMany(coll, idFilter(userId).view()); });
+
 }
 
 uint64_t MessageDatabase::rulesChannel() {
@@ -3242,11 +3278,11 @@ namespace {
 
 void MessageDatabase::createForumPost(uint64_t id, uint64_t channelId, uint64_t threadId, uint64_t authorId, const QStringList& tags) {
     withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
-        coll.insert_one(docseal::sealNew("forum_posts", make_document(
+        docseal::insertOne(coll, make_document(
             kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("threadId", asB64(threadId)),
             kvp("authorId", asB64(authorId)), kvp("tags", stringArray(tags)),
             kvp("replies", bsoncxx::types::b_int32{0}), kvp("pinned", false),
-            kvp("createdAt", now()), kvp("lastActivity", now())).view()).view());
+            kvp("createdAt", now()), kvp("lastActivity", now())).view());
     });
 }
 
@@ -3440,7 +3476,7 @@ void MessageDatabase::removeForumVotes(const std::vector<uint64_t>& replyIds) {
     withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) {
         bsoncxx::builder::basic::array in;
         for (uint64_t id : replyIds) in.append(asB64(id));
-        coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", in)))).view());
+        docseal::deleteMany(coll, make_document(kvp("_id", make_document(kvp("$in", in)))).view());
     });
 }
 
@@ -3491,11 +3527,13 @@ void MessageDatabase::removeForumPosts(const std::vector<uint64_t>& ids) {
         bsoncxx::builder::basic::array in;
         for (uint64_t id : ids) in.append(asB64(id));
         const bsoncxx::array::value list = in.extract();
-        db["forum_posts"].delete_many(make_document(kvp("_id", make_document(kvp("$in", list.view())))).view());
-        db["forum_answers"].delete_many(make_document(kvp("postId", make_document(kvp("$in", list.view())))).view());
+        auto posts = db["forum_posts"];
+        auto answers = db["forum_answers"];
+        docseal::deleteMany(posts, make_document(kvp("_id", make_document(kvp("$in", list.view())))).view());
+        docseal::deleteMany(answers, make_document(kvp("postId", make_document(kvp("$in", list.view())))).view());
 
         // Duplicates of a post that went stay closed; what they pointed at is no more.
-        auto posts = db["forum_posts"];
+
         docseal::updateMany(posts, make_document(kvp("duplicateOf", make_document(kvp("$in", list.view())))).view(),
                             docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("duplicateOf", "")))).view()));
     });
@@ -3507,9 +3545,12 @@ void MessageDatabase::removeForums(const std::vector<uint64_t>& channelIds) {
     withDb(*pool_, dbName(), [&](auto db) {
         bsoncxx::builder::basic::array in;
         for (uint64_t id : channelIds) in.append(asB64(id));
-        db["forum_posts"].delete_many(make_document(kvp("channelId", make_document(kvp("$in", in)))).view());
-        db["forum_answers"].delete_many(make_document(kvp("forumId", make_document(kvp("$in", in)))).view());
-        db["forum_settings"].delete_many(make_document(kvp("_id", make_document(kvp("$in", in)))).view());
+        auto posts = db["forum_posts"];
+        auto answers = db["forum_answers"];
+        auto settings = db["forum_settings"];
+        docseal::deleteMany(posts, make_document(kvp("channelId", make_document(kvp("$in", in.view())))).view());
+        docseal::deleteMany(answers, make_document(kvp("forumId", make_document(kvp("$in", in.view())))).view());
+        docseal::deleteMany(settings, make_document(kvp("_id", make_document(kvp("$in", in.view())))).view());
     });
 }
 
@@ -3658,6 +3699,18 @@ SYNAPSYS_MONGO_OPTIONS_END
     });
 }
 
+std::vector<std::pair<uint64_t, uint64_t>> MessageDatabase::docPagesWithChannels() {
+    std::vector<std::pair<uint64_t, uint64_t>> out;
+    withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
+        // Ids and channels only: the words stay where they are.
+        mongocxx::options::find opts;
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0)));
+        for (const auto& doc : coll.find({}, opts))
+            if (docseal::verify("doc_pages", doc, { "title", "content" })) out.emplace_back(getU64(doc, "_id"), getU64(doc, "channelId"));
+    });
+    return out;
+}
+
 uint64_t MessageDatabase::docPageChannel(uint64_t id) {
     return withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) -> uint64_t {
         // All but the words, so it can be checked: the channel decides who may open the page.
@@ -3725,18 +3778,18 @@ SYNAPSYS_MONGO_OPTIONS_END
 bool MessageDatabase::addDocTemplate(uint64_t id, uint64_t channelId, const QString& title, const QString& content, uint64_t by) {
     return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) -> bool {
         if (coll.count_documents(make_document(kvp("channelId", asB64(channelId))).view()) >= model::docs::kMaxTemplates) return false;
-        coll.insert_one(docseal::sealNew("doc_templates", make_document(
+        return docseal::insertOne(coll, make_document(
             kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("title", sealed(bindId("doc_templates", id), "title", title)),
-            kvp("content", sealed(bindId("doc_templates", id), "content", content)), kvp("createdBy", asB64(by)), kvp("createdAt", now())).view()).view());
-        return true;
+            kvp("content", sealed(bindId("doc_templates", id), "content", content)), kvp("createdBy", asB64(by)), kvp("createdAt", now())).view());
     });
 }
 
 bool MessageDatabase::removeDocTemplate(uint64_t id) {
     return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) -> bool {
-        const auto removed = coll.delete_one(idFilter(id).view());
-        return removed && removed->deleted_count() > 0;
+        const auto removed = docseal::deleteMany(coll, idFilter(id).view());
+        return removed.ok && removed.changed > 0;
     });
+
 }
 
 namespace {
@@ -3880,13 +3933,13 @@ int64_t MessageDatabase::docReplies(uint64_t threadId) {
 
 void MessageDatabase::addDocComment(const synapsys::model::docs::Comment& c, uint64_t channelId) {
     withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
-        coll.insert_one(docseal::sealNew("doc_comments", make_document(
+        docseal::insertOne(coll, make_document(
             kvp("_id", asB64(c.id)), kvp("channelId", asB64(channelId)), kvp("pageId", asB64(c.pageId)),
             kvp("threadId", asB64(c.threadId)), kvp("thread", c.isThread()), kvp("authorId", asB64(c.authorId)),
             kvp("kind", bsoncxx::types::b_int32{ c.kind }), kvp("state", bsoncxx::types::b_int32{ c.state }),
             kvp("content", sealed(bindId("doc_comments", c.id), "content", c.content)),
             kvp("size", bsoncxx::types::b_int32{ static_cast<int32_t>(c.content.size()) }), kvp("createdAt", now()),
-            kvp("resolved", false)).view()).view());
+            kvp("resolved", false)).view());
     });
 }
 
@@ -3914,9 +3967,9 @@ bool MessageDatabase::settleDocSuggestion(uint64_t id, int state, uint64_t by) {
 
 int64_t MessageDatabase::removeDocComment(uint64_t id, bool wholeThread) {
     return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) -> int64_t {
-        const auto r = wholeThread ? coll.delete_many(make_document(kvp("threadId", asB64(id))).view())
-                                   : coll.delete_one(make_document(kvp("_id", asB64(id)), kvp("thread", false)).view());
-        return r ? r->deleted_count() : 0;
+        const auto r = wholeThread ? docseal::deleteMany(coll, make_document(kvp("threadId", asB64(id))).view())
+                                   : docseal::deleteMany(coll, make_document(kvp("_id", asB64(id)), kvp("thread", false)).view());
+        return r.ok ? r.changed : 0;
     });
 }
 
@@ -3936,23 +3989,24 @@ SYNAPSYS_MONGO_OPTIONS_END
         if (onlyBy) filter.append(kvp("authorId", asB64(*onlyBy)));
         for (const auto& doc : coll.find(filter.view(), opts))
             if (docseal::verify("doc_comments", doc, { "content" })) old.push_back(getU64(doc, "_id"));
-        if (!old.empty()) coll.delete_many(make_document(kvp("threadId", make_document(kvp("$in", pageIdArray(old))))).view());
+        if (!old.empty()) docseal::deleteMany(coll, make_document(kvp("threadId", make_document(kvp("$in", pageIdArray(old))))).view());
+
     });
 }
 
 void MessageDatabase::createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
                                     const QString& content, uint64_t by) {
     withDb(*pool_, dbName(), [&](auto db) {
-        db["doc_pages"].insert_one(docseal::sealNew("doc_pages", make_document(
+        docseal::insertOne(db["doc_pages"], make_document(
             kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("parentId", asB64(place.parentId)),
             kvp("position", bsoncxx::types::b_int32{ place.position }), kvp("title", sealed(bindId("doc_pages", id), "title", title)),
             kvp("content", sealed(bindId("doc_pages", id), "content", content)), kvp("version", bsoncxx::types::b_int32{ 1 }),
-            kvp("createdBy", asB64(by)), kvp("createdAt", now()), kvp("editedBy", asB64(by)), kvp("editedAt", now())).view()).view());
+            kvp("createdBy", asB64(by)), kvp("createdAt", now()), kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
 
-        db["doc_versions"].insert_one(docseal::sealNew("doc_versions", make_document(
+        docseal::insertOne(db["doc_versions"], make_document(
             kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)), kvp("version", bsoncxx::types::b_int32{ 1 }),
             kvp("title", sealed(bindDocVersion(id, 1), "title", title)), kvp("content", sealed(bindDocVersion(id, 1), "content", content)),
-            kvp("editedBy", asB64(by)), kvp("editedAt", now())).view()).view());
+            kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
     });
 }
 
@@ -3987,11 +4041,12 @@ int MessageDatabase::saveDocPage(uint64_t id, int baseVersion, const QString& ti
                     kvp("version", bsoncxx::types::b_int32{ version }), kvp("title", sealed(bindDocVersion(id, version), "title", title)),
                     kvp("content", sealed(bindDocVersion(id, version), "content", content)), kvp("editedBy", asB64(by)), kvp("editedAt", now()));
         if (restoredFrom > 0) kept.append(kvp("restoredFrom", bsoncxx::types::b_int32{ restoredFrom }));
-        db["doc_versions"].insert_one(docseal::sealNew("doc_versions", kept.view()).view());
+        docseal::insertOne(db["doc_versions"], kept.view());
 
         // The oldest go once there are more than a page keeps.
+        auto versions = db["doc_versions"];
         if (version > model::docs::kMaxVersions)
-            db["doc_versions"].delete_many(make_document(
+            docseal::deleteMany(versions, make_document(
                 kvp("pageId", asB64(id)),
                 kvp("version", make_document(kvp("$lte", bsoncxx::types::b_int32{ version - model::docs::kMaxVersions })))).view());
 
@@ -4017,9 +4072,13 @@ void MessageDatabase::removeDocPages(const std::vector<uint64_t>& ids) {
     if (ids.empty()) return;
 
     withDb(*pool_, dbName(), [&](auto db) {
-        db["doc_pages"].delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(ids))))).view());
-        db["doc_versions"].delete_many(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids))))).view());
-        db["doc_comments"].delete_many(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids))))).view());
+        auto pages = db["doc_pages"];
+        auto versions = db["doc_versions"];
+        auto comments = db["doc_comments"];
+        // Refused (a read-only channel), the pages stay, and so does what belongs to them.
+        if (!docseal::deleteMany(pages, make_document(kvp("_id", make_document(kvp("$in", pageIdArray(ids))))).view()).ok) return;
+        docseal::deleteMany(versions, make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids))))).view());
+        docseal::deleteMany(comments, make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids))))).view());
     });
 }
 
@@ -4050,14 +4109,21 @@ std::vector<uint64_t> MessageDatabase::removeDocs(const std::vector<uint64_t>& c
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("title", 0), kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : db["doc_pages"].find(inChannels.view(), opts))
+        auto pageDocs = db["doc_pages"];
+        for (const auto& doc : pageDocs.find(inChannels.view(), opts))
             if (docseal::verify("doc_pages", doc, { "title", "content" })) pages.push_back(getU64(doc, "_id"));
 
-        db["doc_pages"].delete_many(inChannels.view());
-        db["doc_versions"].delete_many(inChannels.view());
-        db["doc_templates"].delete_many(inChannels.view());
-        db["doc_comments"].delete_many(inChannels.view());
+        // Refused (a read-only channel), the pages stay, and so does what belongs to them.
+        if (!docseal::deleteMany(pageDocs, inChannels.view()).ok) {
+            pages.clear();
+            return;
+        }
+        for (const char* name : { "doc_versions", "doc_templates", "doc_comments" }) {
+            auto coll = db[name];
+            docseal::deleteMany(coll, inChannels.view());
+        }
     });
+
     return pages;
 }
 
@@ -4317,7 +4383,7 @@ void MessageDatabase::createListItem(const ListItemRecord& item) {
     for (const lists::Activity& a : item.activity) activity.append(activityDoc(bindId("list_items", i.id), a));
     d.append(kvp("activity", activity));
 
-    withCollection(*pool_, dbName(), "list_items", [&](auto coll) { coll.insert_one(docseal::sealNew("list_items", d.view()).view()); });
+    withCollection(*pool_, dbName(), "list_items", [&](auto coll) { docseal::insertOne(coll, d.view()); });
 }
 
 bool MessageDatabase::editListItem(uint64_t id, const ListEdit& edit, const QVector<lists::Activity>& activity) {
@@ -4468,7 +4534,7 @@ void MessageDatabase::removeListItems(const std::vector<uint64_t>& ids) {
     if (ids.empty()) return;
 
     withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
-        coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(ids))))).view());
+        docseal::deleteMany(coll, make_document(kvp("_id", make_document(kvp("$in", pageIdArray(ids))))).view());
     });
 }
 
@@ -4485,13 +4551,19 @@ std::vector<uint64_t> MessageDatabase::removeLists(const std::vector<uint64_t>& 
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("title", 0), kvp("content", 0), kvp("activity", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : db["list_items"].find(inChannels.view(), opts)) {
+        auto items = db["list_items"];
+        auto settings = db["list_settings"];
+        for (const auto& doc : items.find(inChannels.view(), opts)) {
             if (!docseal::verify("list_items", doc, { "title", "content", "activity" })) continue;
             if (const uint64_t t = getU64(doc, "threadId"); t != 0) threads.push_back(t);
         }
 
-        db["list_items"].delete_many(inChannels.view());
-        db["list_settings"].delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(channelIds))))).view());
+        // Refused (a read-only channel), the items stay, and so do their threads.
+        if (!docseal::deleteMany(items, inChannels.view()).ok) {
+            threads.clear();
+            return;
+        }
+        docseal::deleteMany(settings, make_document(kvp("_id", make_document(kvp("$in", pageIdArray(channelIds))))).view());
     });
     return threads;
 }
@@ -4570,7 +4642,8 @@ SYNAPSYS_MONGO_OPTIONS_END
             if (docseal::verify("scheduled_posts", doc, { "content" })) ids.push_back(getU64(doc, "_id"));
 
         if (!byOwner) {
-            coll.delete_many(filter);
+            // Refused (a read-only channel), none went.
+            if (!docseal::deleteMany(coll, filter).ok) ids.clear();
             return ids;
         }
 
@@ -4586,9 +4659,9 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 void MessageDatabase::createPostAck(uint64_t messageId, uint64_t channelId, uint64_t authorId) {
     withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
-        coll.insert_one(docseal::sealNew("post_acks", make_document(
+        docseal::insertOne(coll, make_document(
             kvp("_id", asB64(messageId)), kvp("channelId", asB64(channelId)), kvp("authorId", asB64(authorId)),
-            kvp("ackers", bsoncxx::builder::basic::array{}), kvp("remindedAt", bsoncxx::types::b_int64{ 0 })).view()).view());
+            kvp("ackers", bsoncxx::builder::basic::array{}), kvp("remindedAt", bsoncxx::types::b_int64{ 0 })).view());
     });
 }
 
@@ -4667,8 +4740,10 @@ void MessageDatabase::removePostAcksIn(const std::vector<uint64_t>& channelIds) 
     if (channelIds.empty()) return;
     withDb(*pool_, dbName(), [&](auto db) {
         const auto inChannels = make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds)))));
-        db["post_acks"].delete_many(inChannels.view());
+        auto acks = db["post_acks"];
+        docseal::deleteMany(acks, inChannels.view());
         db["post_reminders"].delete_many(inChannels.view());
+
     });
 }
 
@@ -4745,8 +4820,8 @@ bool MessageDatabase::saveScheduledPost(const synapsys::model::posts::ScheduledP
 
 bool MessageDatabase::removeScheduledPost(uint64_t id) {
     return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
-        const auto r = coll.delete_one(idFilter(id).view());
-        return r && r->deleted_count() > 0;
+        const auto r = docseal::deleteMany(coll, idFilter(id).view());
+        return r.ok && r.changed > 0;
     });
 }
 
@@ -4803,17 +4878,17 @@ bool MessageDatabase::addListTemplate(const ListTemplateRecord& record) {
     return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> bool {
         if (coll.count_documents({}) >= lists::kMaxTemplates) return false;
         if (coll.count_documents(make_document(kvp("createdBy", asB64(record.createdBy))).view()) >= kMaxTemplatesPerMaker) return false;
-        coll.insert_one(docseal::sealNew("list_templates", make_document(
+        return docseal::insertOne(coll, make_document(
             kvp("_id", asB64(record.id)), kvp("content", sealed(bindId("list_templates", record.id), "content", record.content)),
-            kvp("createdBy", asB64(record.createdBy)), kvp("createdAt", now())).view()).view());
-        return true;
+            kvp("createdBy", asB64(record.createdBy)), kvp("createdAt", now())).view());
+
     });
 }
 
 bool MessageDatabase::removeListTemplate(uint64_t id) {
     return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> bool {
-        const auto removed = coll.delete_one(idFilter(id).view());
-        return removed && removed->deleted_count() > 0;
+        const auto removed = docseal::deleteMany(coll, idFilter(id).view());
+        return removed.ok && removed.changed > 0;
     });
 }
 
@@ -5008,7 +5083,7 @@ void MessageDatabase::createEvent(const EventRecord& event) {
     if (event.info.byReflex) d.append(kvp("byReflex", true));
     appendEventFields(d, event);
 
-    withCollection(*pool_, dbName(), "events", [&](auto coll) { coll.insert_one(docseal::sealNew("events", d.view()).view()); });
+    withCollection(*pool_, dbName(), "events", [&](auto coll) { docseal::insertOne(coll, d.view()); });
 }
 
 bool MessageDatabase::editEvent(const EventRecord& event) {
@@ -5024,9 +5099,13 @@ bool MessageDatabase::editEvent(const EventRecord& event) {
 
 bool MessageDatabase::removeEvent(uint64_t id) {
     return withDb(*pool_, dbName(), [&](auto db) {
-        const auto gone = db["events"].delete_one(idFilter(id).view());
-        db["event_rsvps"].delete_many(make_document(kvp("eventId", asB64(id))).view());
-        return gone && gone->deleted_count() > 0;
+        auto events = db["events"];
+        auto rsvps = db["event_rsvps"];
+        // Refused (a read-only channel), the event stays, and so do its answers.
+        const auto gone = docseal::deleteMany(events, idFilter(id).view());
+        if (!gone.ok) return false;
+        docseal::deleteMany(rsvps, make_document(kvp("eventId", asB64(id))).view());
+        return gone.changed > 0;
     });
 }
 
@@ -5035,8 +5114,11 @@ void MessageDatabase::removeEvents(const std::vector<uint64_t>& channelIds) {
 
     withDb(*pool_, dbName(), [&](auto db) {
         const auto inChannels = make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds)))));
-        db["events"].delete_many(inChannels.view());
-        db["event_rsvps"].delete_many(inChannels.view());
+        auto events = db["events"];
+        auto rsvps = db["event_rsvps"];
+        docseal::deleteMany(events, inChannels.view());
+        docseal::deleteMany(rsvps, inChannels.view());
+
     });
 }
 
@@ -5143,7 +5225,8 @@ void MessageDatabase::anonymizeEvents(uint64_t userId, uint64_t anonymousId, boo
 
     withDb(*pool_, dbName(), [&](auto db) {
         // Nobody is going anywhere as an account that is gone.
-        db["event_rsvps"].delete_many(make_document(kvp("userId", asB64(userId))).view());
+        auto rsvps = db["event_rsvps"];
+        docseal::deleteMany(rsvps, make_document(kvp("userId", asB64(userId))).view());
         if (!removeMetadata) return;
 
         auto events = db["events"];
@@ -5203,15 +5286,15 @@ void MessageDatabase::startPoll(const model::scheduling::PollInfo& poll, uint64_
             docseal::updateOne(polls, idFilter(replacedId).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(
                 kvp("current", false), kvp("closed", true), kvp("answered", bsoncxx::types::b_int32{ replacedAnswered }),
                 kvp("best", QString::fromUtf8(QJsonDocument(best).toJson(QJsonDocument::Compact)).toStdString())))).view()));
-            answers.delete_many(make_document(kvp("pollId", asB64(replacedId))).view());
+            docseal::deleteMany(answers, make_document(kvp("pollId", asB64(replacedId))).view());
         }
 
-        polls.insert_one(docseal::sealNew("sched_polls", make_document(
+        docseal::insertOne(polls, make_document(
             kvp("_id", asB64(poll.id)), kvp("channelId", asB64(poll.channelId)), kvp("current", true),
             kvp("title", sealed(bindId("sched_polls", poll.id), "title", poll.title)), kvp("zone", poll.zone.toStdString()),
             kvp("runs", QString::fromUtf8(QJsonDocument(sc::runsToJson(poll.runs)).toJson(QJsonDocument::Compact)).toStdString()),
             kvp("closesAt", asI64(poll.closesAtMs)), kvp("closed", false), kvp("createdBy", asB64(poll.createdBy)),
-            kvp("createdAt", asI64(poll.createdAtMs)), kvp("remindedAt", asI64(0))).view()).view());
+            kvp("createdAt", asI64(poll.createdAtMs)), kvp("remindedAt", asI64(0))).view());
 
         // Only the few latest earlier ones are remembered. Only their ids are read: what is past them goes.
         mongocxx::options::find opts{};
@@ -5226,8 +5309,8 @@ SYNAPSYS_MONGO_OPTIONS_END
             old.push_back(getU64(doc, "_id"));
         if (old.empty()) return;
 
-        polls.delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(old))))).view());
-        answers.delete_many(make_document(kvp("pollId", make_document(kvp("$in", pageIdArray(old))))).view());
+        docseal::deleteMany(polls, make_document(kvp("_id", make_document(kvp("$in", pageIdArray(old))))).view());
+        docseal::deleteMany(answers, make_document(kvp("pollId", make_document(kvp("$in", pageIdArray(old))))).view());
     });
 }
 
@@ -5316,8 +5399,10 @@ void MessageDatabase::removeScheduling(const std::vector<uint64_t>& channelIds) 
 
     withDb(*pool_, dbName(), [&](auto db) {
         const auto inChannels = make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds)))));
-        db["sched_polls"].delete_many(inChannels.view());
-        db["sched_answers"].delete_many(inChannels.view());
+        auto polls = db["sched_polls"];
+        auto answers = db["sched_answers"];
+        docseal::deleteMany(polls, inChannels.view());
+        docseal::deleteMany(answers, inChannels.view());
     });
 }
 
@@ -5326,8 +5411,10 @@ void MessageDatabase::anonymizeScheduling(uint64_t userId, uint64_t anonymousId,
 
     withDb(*pool_, dbName(), [&](auto db) {
         // An account that is gone is free at no time.
-        db["sched_answers"].delete_many(make_document(kvp("userId", asB64(userId))).view());
+        auto answers = db["sched_answers"];
+        docseal::deleteMany(answers, make_document(kvp("userId", asB64(userId))).view());
         if (!removeMetadata) return;
+
 
         auto polls = db["sched_polls"];
         docseal::updateMany(polls, make_document(kvp("createdBy", asB64(userId))).view(),
@@ -5446,16 +5533,16 @@ std::vector<MessageDatabase::ReflexWait> MessageDatabase::reflexWaits() {
 void MessageDatabase::addReflexWait(const ReflexWait& w) {
     withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
         // One per member and role: giving it again for a while starts the time over.
-        coll.delete_many(make_document(kvp("user", asB64(w.userId)), kvp("role", asB64(w.roleId))).view());
-        coll.insert_one(docseal::sealNew("reflex_waits", make_document(kvp("_id", asB64(w.id)), kvp("reflex", asB64(w.reflex)),
+        docseal::deleteMany(coll, make_document(kvp("user", asB64(w.userId)), kvp("role", asB64(w.roleId))).view());
+        docseal::insertOne(coll, make_document(kvp("_id", asB64(w.id)), kvp("reflex", asB64(w.reflex)),
                                                                        kvp("user", asB64(w.userId)), kvp("role", asB64(w.roleId)),
-                                                                       kvp("due", asI64(w.dueMs))).view()).view());
+                                                                       kvp("due", asI64(w.dueMs))).view());
     });
 }
 
 void MessageDatabase::removeReflexWait(uint64_t id) {
     withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
-        coll.delete_one(idFilter(id).view());
+        docseal::deleteMany(coll, idFilter(id).view());
     });
 }
 
@@ -5467,7 +5554,8 @@ std::vector<MessageDatabase::ReflexWait> MessageDatabase::removeReflexWaitsOf(ui
         for (const auto& v : coll.find(theirs.view()))
             if (docseal::verify("reflex_waits", v))
                 gone.push_back({ getU64(v, "_id"), getU64(v, "reflex"), getU64(v, "user"), getU64(v, "role"), getI64(v, "due") });
-        coll.delete_many(theirs.view());
+        // Refused, none went: nothing to undo.
+        if (!docseal::deleteMany(coll, theirs.view()).ok) gone.clear();
         return gone;
     });
 }
@@ -5670,7 +5758,7 @@ void MessageDatabase::saveReflexRow(ReflexRows where, const ReflexRow& r) {
 
 void MessageDatabase::removeReflexRow(ReflexRows where, uint64_t id) {
     withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
-        coll.delete_one(idFilter(id).view());
+        docseal::deleteMany(coll, idFilter(id).view());
     });
 }
 
@@ -5730,8 +5818,8 @@ SYNAPSYS_MONGO_OPTIONS_END
         for (size_t from = 0; from < unused.size(); from += kPage) {
             bsoncxx::builder::basic::array in;
             for (size_t i = from; i < std::min(unused.size(), from + kPage); ++i) in.append(asB64(unused[i]));
-            coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", in.view()))),
-                                           kvp("at", make_document(kvp("$lt", asI64(settled))))).view());
+            docseal::deleteMany(coll, make_document(kvp("_id", make_document(kvp("$in", in.view()))),
+                                                    kvp("at", make_document(kvp("$lt", asI64(settled))))).view());
         }
     });
     return removed;
@@ -5741,7 +5829,7 @@ void MessageDatabase::trimReflexRows(ReflexRows where, uint64_t owner, int keep)
     if (owner == 0) return;
     withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
         if (keep <= 0) {
-            coll.delete_many(make_document(kvp("owner", asB64(owner))).view());
+            docseal::deleteMany(coll, make_document(kvp("owner", asB64(owner))).view());
             return;
         }
 
@@ -5760,8 +5848,9 @@ SYNAPSYS_MONGO_OPTIONS_END
             edgeAt = getI64(v, "at");
         }
         if (edge == 0) return;
-        coll.delete_many(make_document(kvp("owner", asB64(owner)), kvp("at", make_document(kvp("$lt", asI64(edgeAt))))).view());
-        coll.delete_one(idFilter(edge).view());
+        docseal::deleteMany(coll, make_document(kvp("owner", asB64(owner)), kvp("at", make_document(kvp("$lt", asI64(edgeAt))))).view());
+        docseal::deleteMany(coll, idFilter(edge).view());
+
     });
 
     // A reflex's posts gone, the definitions they were made with go too.
@@ -6036,7 +6125,8 @@ void MessageDatabase::sealStoredText() {
         std::cout << "[WARN] The database says its stored text was sealed to its documents, but values in it are sealed the "
                      "first way: the note was written from outside the server. They are sealed now." << std::endl;
         withDb(*pool_, dbName(), [&](auto db) {
-            db["meta"].delete_many(make_document(kvp("_id", make_document(kvp("$regex", "^sealed-text-v2")))).view());
+            auto meta = db["meta"];
+            docseal::deleteMany(meta, make_document(kvp("_id", make_document(kvp("$regex", "^sealed-text-v2")))).view());
         });
         marked = false;
     }
@@ -6226,8 +6316,10 @@ SYNAPSYS_MONGO_OPTIONS_END
     if (left > 0) {
         // A field marked done with values still left is done again at the next start.
         withDb(*pool_, dbName(), [&](auto db) {
-            for (const std::string& name : redo) db["meta"].delete_one(make_document(kvp("_id", name)).view());
+            auto meta = db["meta"];
+            for (const std::string& name : redo) docseal::deleteMany(meta, make_document(kvp("_id", name)).view());
         });
+
         std::cout << "[WARN] " << left << " stored values are not sealed to their documents yet; the next start "
                      "tries again" << std::endl;
         return;

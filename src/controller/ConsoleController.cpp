@@ -1,6 +1,7 @@
 #include "ConsoleController.h"
 #include "../services/CredentialVerifier.h"
 #include "../services/DocSeal.h"
+#include "../services/IntegrityAnchor.h"
 #include "../services/RowSeal.h"
 #include "handlers/HandlerSupport.h"
 #include "handlers/RoleHandler.h"
@@ -111,6 +112,7 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
     commands_ = {
         { "lock",        "/lock",                     "Lock the console until the passphrase is typed", [&](const QStringList&)  { lock(); } },
         { "codes",       "/codes",                    "Whether Apoptosis Codes are armed",          [&](const QStringList&)      { showCodes(); } },
+        { "integrity",   "/integrity [check|accept <what>]", "What of the stored data is read-only; scrub; accept", [&](const QStringList& args) { integrity(args); } },
         { "passphrase",  "/passphrase",               "Change the server passphrase",               [&](const QStringList& args) { changePassphrase(args); } },
         { "second-apoptosis", "/second-apoptosis",    "Set the code that destroys the server key",  [&](const QStringList& args) { setSecondApoptosis(args); } },
         { "erase-server", "/erase-server",            "Destroy the server key and shut down for good", [&](const QStringList& args) { eraseServer(args); } },
@@ -863,6 +865,78 @@ void ConsoleController::endSteps() {
     doupdate();
 }
 
+    void ConsoleController::integrity(const QStringList& args) {
+    namespace anchor = synapsys::services::anchor;
+    const QString sub = args.value(0).toLower();
+
+    if (sub.isEmpty() || sub == QLatin1String("show")) {
+        for (const QString& line : anchor::report()) log("[INFO] " + line.toStdString());
+        const int rows = synapsys::services::rowseal::failures(), docs = synapsys::services::docseal::failures();
+        if (rows > 0)
+            log("[INFO] " + std::to_string(rows) + " row(s) fail their seal and are ignored: "
+                + synapsys::services::rowseal::failedRows().join(QStringLiteral(", ")).toStdString());
+        if (docs > 0)
+            log("[INFO] " + std::to_string(docs) + " document(s) fail their seal and are ignored: "
+                + synapsys::services::docseal::failedDocs().join(QStringLiteral(", ")).toStdString());
+        if (!anchor::readOnlyParts().empty())
+            log("[INFO] If you put a database back on purpose, /integrity accept all takes what it holds now as what it should hold.");
+        return;
+    }
+
+    // Both add everything up, which takes a while on a large server: on a thread of their own, said when done.
+    if (sub == QLatin1String("check")) {
+        log("[INFO] Scrubbing: every table and collection is added up again and compared with the anchor...");
+        std::thread([this] {
+            try {
+                const auto differs = anchor::scrubNow();
+                log(differs.empty() ? std::string("[INFO] Scrub done: everything agrees with the anchor.")
+                                    : "[WARN] [INTEGRITY] Scrub done: " + std::to_string(differs.size())
+                                          + " part(s) differ and are read-only. /integrity shows them.");
+            } catch (const std::exception& e) {
+                log(std::string("[WARN] [INTEGRITY] The scrub failed: ") + e.what());
+            }
+        }).detach();
+        return;
+    }
+
+    if (sub == QLatin1String("accept")) {
+        // all, or one read-only part as /integrity shows it: "table roles", "channel 42", "collection reflexes".
+        const QString what = args.mid(1).join(QLatin1Char(' ')).trimmed().toLower();
+        std::vector<anchor::Part> parts;
+        if (what != QLatin1String("all")) {
+            for (const anchor::Part& p : anchor::readOnlyParts()) {
+                const QString described = p.describe().toLower();
+                const bool channel = what.startsWith(QLatin1String("channel ")) && !p.bucket.empty()
+                                  && QString::fromStdString(p.bucket) == what.mid(8).trimmed();
+                if (channel || described == what) parts.push_back(p);
+            }
+            if (parts.empty()) {
+                log("[WARN] /integrity accept all, or one read-only part as /integrity names it (table <name>, "
+                    "channel <id>, collection <name>).");
+                return;
+            }
+        }
+        log("[INFO] Accepting " + (what == QLatin1String("all") ? std::string("everything") : what.toStdString())
+            + " as it is in the databases now...");
+        std::thread([this, parts, what] {
+            try {
+                QString why;
+                const bool ok = anchor::accept(parts, &why);
+                log(ok ? std::string("[INFO] Accepted: the anchor holds what the databases hold now.")
+                       : "[WARN] [INTEGRITY] Not accepted: " + why.toStdString());
+                if (ok)
+                    recordAudit(ctx_, model::kAuditConsole, model::audit::SettingsIntegrityAccept, model::AuditTarget::None, 0,
+                                { {"part", what == QLatin1String("all") ? QStringLiteral("everything") : what} });
+            } catch (const std::exception& e) {
+                log(std::string("[WARN] [INTEGRITY] Accepting failed: ") + e.what());
+            }
+        }).detach();
+        return;
+    }
+
+    log("[WARN] Usage: /integrity, /integrity check, /integrity accept <all|table name|channel id|collection name>");
+}
+
     void ConsoleController::showCodes() {
     if (synapsys::services::apoptosis::armed())
         log("[INFO] Apoptosis Codes: armed. SYNAPSYS_APOPTOSIS=off in the .env and a restart disarm them.");
@@ -1194,6 +1268,7 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
     synapsys::auth::wipeKeys();
     synapsys::services::rowseal::wipeKeys();
     synapsys::services::docseal::wipeKeys();
+    synapsys::services::anchor::wipeKeys();
     if (ctx_.reflexes) ctx_.reflexes->wipeKeys();
 
     // And the identity: no handshake from here on proves this server is the one devices know.

@@ -667,6 +667,13 @@ namespace synapsys::controller {
         /** @brief What is kept only for a while goes once its time is up, not only at a restart. */
         constexpr qint64 kRetentionSweepEveryMs = 3600 * 1000;
 
+        /** @brief Expired attachment records go within minutes; lookups skip them meanwhile. */
+        constexpr qint64 kAttachmentSweepEveryMs = 5 * 60 * 1000;
+
+        /** @brief Docs files no page or kept version names any more go once a day, the first ten minutes after start. */
+        constexpr qint64 kDocFileSweepEveryMs = 24 * 3600 * 1000;
+        constexpr qint64 kDocFileSweepFirstMs = 10 * 60 * 1000;
+
         /** @brief The retention sweep's own thread: one at a time, and never the Scheduler's. */
         QThreadPool& retentionPool() {
             static QThreadPool* pool = [] {
@@ -678,6 +685,8 @@ namespace synapsys::controller {
         }
 
         std::atomic<bool> retentionSweeping{false};
+        std::atomic<bool> attachmentSweeping{false};
+        std::atomic<bool> docFileSweeping{false};
         std::atomic<bool> retentionStopped{false};
 
         /**
@@ -714,6 +723,44 @@ namespace synapsys::controller {
             });
         }
 
+        /** @brief Deletes expired attachment records on the retention sweep's thread, which waits for it at shutdown. */
+        void sweepAttachments(ServerContext& ctx) {
+            if (retentionStopped.load() || attachmentSweeping.exchange(true)) return;
+
+            retentionPool().start(QRunnable::create([&ctx] {
+                if (!retentionStopped.load()) ctx.messageController.attachments().sweepExpired();
+                attachmentSweeping.store(false);
+            }));
+        }
+
+        void scheduleAttachmentSweep(ServerContext& ctx) {
+            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kAttachmentSweepEveryMs, QStringLiteral("attachment-sweep"), [&ctx] {
+                scheduleAttachmentSweep(ctx);
+                sweepAttachments(ctx);
+            });
+        }
+
+        /** @brief Frees docs files nothing names any more, on the retention sweep's thread. */
+        void sweepDocFiles(ServerContext& ctx) {
+            if (retentionStopped.load() || docFileSweeping.exchange(true)) return;
+
+            retentionPool().start(QRunnable::create([&ctx] {
+                try {
+                    if (!retentionStopped.load()) ctx.messageController.sweepDocFiles();
+                } catch (const std::exception& e) {
+                    qWarning() << "The docs file sweep failed:" << e.what();
+                }
+                docFileSweeping.store(false);
+            }));
+        }
+
+        void scheduleDocFileSweep(ServerContext& ctx, qint64 inMs) {
+            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + inMs, QStringLiteral("doc-file-sweep"), [&ctx] {
+                scheduleDocFileSweep(ctx, kDocFileSweepEveryMs);
+                sweepDocFiles(ctx);
+            });
+        }
+
         void scheduleSlowModeSweep(ServerContext& ctx) {
             ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSlowSweepEveryMs, QStringLiteral("slow-sweep"), [&ctx] {
                 ctx.services.slowMode.sweep(QDateTime::currentMSecsSinceEpoch(), kSlowForgetAfterMs);
@@ -730,6 +777,8 @@ namespace synapsys::controller {
         if (!pause.indefinite && pause.untilMs != 0) scheduleInvitePauseEnd(ctx, pause.untilMs);
 
         scheduleSlowModeSweep(ctx);
+        scheduleAttachmentSweep(ctx);
+        scheduleDocFileSweep(ctx, kDocFileSweepFirstMs);
 
         // Once now, as the server starts, then hourly.
         ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch(), QStringLiteral("retention-sweep"), [&ctx] {

@@ -836,7 +836,7 @@ is what the software does, not a promise about any particular server.
 | Usernames given up, by a rename or an account's deletion: a keyed hash of the name's look-alike form, the account that gave it up (none once deleted) and when | 30 days | Nobody else takes a name people know for that long; the account that gave it up may take it back |
 | Time-outs, slow mode, channel locks and a pause on invites: whom or where, until when, why, and which moderator | Until they end; the moderator's id is forgotten when that account is deleted without its metadata | Enforcing them, also across a restart |
 | Who agreed to the server's rules, to which version and when | Until the account is deleted or the rules are removed | Letting in only those who agreed |
-| Docs pages: every page's text, title and its last 200 versions, by whom and when | Until the page or its channel is deleted; files a page used go with the page | Shared pages and their history. A member may write at most about 32 million characters an hour |
+| Docs pages: every page's text, title and its last 200 versions, by whom and when | Until the page or its channel is deleted; a file neither the page nor a version it keeps names goes within a day, the rest with the page | Shared pages and their history. A member may write at most about 32 million characters an hour |
 
 Pins and reactions in a direct conversation travel inside its encryption like
 edits do: the server never learns that anything was pinned or reacted to, or
@@ -1286,31 +1286,44 @@ that fingerprint out-of-band with the operator the first time if you can.
 These are real and currently unaddressed. They are listed because you should
 be able to make an informed decision, not because they are acceptable forever.
 
-**Someone who can write to the databases can still delete, or put back an older copy.**
+**Someone who can write to the databases is caught, not stopped.**
 Every row of the account database (MariaDB) and every document of the
-message database (MongoDB) now carries a seal over what it says. In MariaDB
-that is accounts and their bans, passwords and remembered logins, roles, who
-holds them, permission overrides, time-outs, locks, voice and role-menu
-settings, blocks and the audit log; in MongoDB, channels and categories,
-messages and who wrote them, threads and who may see them, rules, forums,
-docs, lists, calendars, polls, reflexes, and files and who may fetch them. A
-row or document changed, moved or made up there by someone without the key is
-ignored by the server, and named in its console when it is found at start.
-Left out are the bytes of files (the clients seal those), reminders, and a few
-counts the server keeps up itself: how many messages a thread has, when it was
-last active and who follows it. With write access but no key, someone could
-still delete things in either database, or put back an older version of a
-row or document. Keep the databases where only the server can write to them.
-Pictures are checked against their sealed hashes, and the server icon is
-sealed with its row. The seals were added to existing rows and documents at
-the first start of this version; the files `integrity-rows-v1` and
-`integrity-docs-v1` beside the key file record that it is done, which
-database it was done for, and how each table and collection is sealed. Keep
-them with the key file. Rows and documents edited by hand after that are
-ignored. If a database is not the one its file names (replaced, or restored
-from a backup made before seals), the server does not start; to put such a
-database back on purpose, remove that file, and everything in it is sealed
-again as it stands at the next start.
+message database (MongoDB) carries a seal over what it says. In MariaDB that
+is accounts and their bans, passwords and remembered logins, roles, who holds
+them, permission overrides, time-outs, locks, voice and role-menu settings,
+blocks and the audit log; in MongoDB, channels and categories, messages and
+who wrote them, threads and who may see them, rules, forums, docs, lists,
+calendars, polls, reflexes, and files and who may fetch them. A row or
+document changed, moved or made up there by someone without the key is
+ignored by the server, and named in its console. Left out are the bytes of
+files (the clients seal those), reminders, and a few counts the server keeps
+up itself: how many messages a thread has, when it was last active and who
+follows it.
+
+Deletions and old copies put back are caught too. The server keeps an
+anchor beside its key file, `integrity.anchor`: for every table, and for
+every channel's documents, how many seals live there and their keyed sum. It
+adds everything up again at start, every six hours and when the operator
+types `/integrity check`. A part that no longer matches (rows deleted, a
+document put back as an earlier version the server once wrote, rows added)
+becomes read-only: its writes are refused, members see a notice, the console
+and the audit log name it. One window is left: a MariaDB row put back to its
+previous version within about two minutes of the server writing it reads as
+a write that never finished. Keep the databases where only the server can
+write to them.
+
+The seals were added to existing rows and documents at the first start of
+the version that brought them; the files `integrity-rows-v1`,
+`integrity-docs-v1`, `integrity.anchor` and `integrity.journal` beside the
+key file record what was sealed, for which databases, and what they should
+hold. Back them up with the key file. If a database is not the one its flag
+file names (replaced, or restored from a backup made before seals), the
+server does not start; to put such a database back on purpose, remove that
+file, and everything in it is sealed again as it stands at the next start. A
+backup restored with its seals but not its anchor makes the server read-only
+where it differs; `/integrity` shows where, and `/integrity accept all`, or
+removing `integrity.anchor`, takes what the databases hold as what they
+should.
 
 **DM identities are pinned, but first contact is unverified.** The client
 remembers each peer's DM identity key the first time it sees it and refuses
@@ -1353,10 +1366,6 @@ an empty vault - there is no cross-device sync of DM history.
 sends every account's name to every other account, and writes names to its log
 at login. The encryption is for the database's copies, not a way to be
 anonymous on a server.
-
-**A docs page's files are freed only with the page.** The server cannot tell
-which files an older version of a page used without reading it, so they stay,
-counted against their uploader, until the page is deleted.
 
 **Search sees a bounded part of each message.** The server indexes at most 200
 different words and 20 mentions of a message, takes at most 5,000 words it has

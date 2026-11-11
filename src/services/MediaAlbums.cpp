@@ -167,7 +167,7 @@ bool MediaAlbums::write(QSqlDatabase& db, const Album& album, bool fresh) {
                                              "updated_at = :u WHERE album_id = :a"),
                            { { ":n", album.name }, { ":c", u64(album.coverId) }, { ":p", notNull(album.coverPicture) }, { ":b", notNull(album.coverBlob) },
                              { ":u", album.updatedAt }, { ":a", u64(album.id) } });
-    ok = ok && run(q, QStringLiteral("DELETE FROM media_album_items WHERE album_id = :a"), { { ":a", u64(album.id) } });
+    ok = ok && rowseal::deleteRows(db, QStringLiteral("media_album_items"), QStringLiteral("album_id = :a"), byAlbum);
     for (int i = 0; ok && i < album.items.size(); ++i)
         ok = run(q, QStringLiteral("INSERT INTO media_album_items (album_id, item_id, position, kind) VALUES (:a, :i, :p, :k)"),
                  { { ":a", u64(album.id) }, { ":i", u64(album.items.at(i).itemId) }, { ":p", i }, { ":k", kindNumber(album.items.at(i).kind) } });
@@ -249,10 +249,15 @@ QString MediaAlbums::remove(uint64_t albumId) {
     const auto it = albums_.find(albumId);
     if (it == albums_.end()) return QStringLiteral("ALBUM_NOT_FOUND");
     {
+        // The album's items go with it by cascade: deleteRows tells the anchor of both, in one transaction.
         auto guard = db_.acquire();
-        QSqlQuery q(guard.db());
-        if (!run(q, QStringLiteral("DELETE FROM media_albums WHERE album_id = :a"), { { ":a", u64(albumId) } }))
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
+        if (!rowseal::deleteRows(db, QStringLiteral("media_albums"), QStringLiteral("album_id = :a"), { { QStringLiteral(":a"), u64(albumId) } })
+            || !db.commit()) {
+            db.rollback();
             return QStringLiteral("SERVER_ERROR");
+        }
     }
     unindex(*it);
     if (auto here = byChannel_.find(it->channelId); here != byChannel_.end()) {
@@ -311,7 +316,7 @@ std::vector<MediaAlbums::Album> MediaAlbums::removeItems(const std::vector<uint6
 void MediaAlbums::removeChannels(const std::vector<uint64_t>& channelIds) {
     std::unique_lock lock(mutex_);
     auto guard = db_.acquire();
-    QSqlQuery q(guard.db());
+    QSqlDatabase& db = guard.db();
     for (uint64_t channel : channelIds) {
         const auto here = byChannel_.find(channel);
         if (here == byChannel_.end()) continue;
@@ -323,8 +328,14 @@ void MediaAlbums::removeChannels(const std::vector<uint64_t>& channelIds) {
             albums_.erase(it);
         }
         byChannel_.erase(here);
-        if (!run(q, QStringLiteral("DELETE FROM media_albums WHERE channel_id = :c"), { { ":c", u64(channel) } }))
+        const bool removed = db.transaction()
+                             && rowseal::deleteRows(db, QStringLiteral("media_albums"), QStringLiteral("channel_id = :c"),
+                                                    { { QStringLiteral(":c"), u64(channel) } })
+                             && db.commit();
+        if (!removed) {
+            db.rollback();
             qWarning() << "MediaAlbums: a gone channel's albums were not removed";
+        }
     }
 }
 

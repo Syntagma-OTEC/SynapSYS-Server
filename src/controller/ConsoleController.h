@@ -530,6 +530,8 @@ namespace synapsys::controller {
 
         /** @brief Says whether Apoptosis Codes are armed and Second Apoptosis is set. Backs /codes. */
         void showCodes();
+        /** @brief /integrity: what is read-only and why, a scrub now, or what the operator accepts as it stands. */
+        void integrity(const QStringList& args);
 
         // The UTF-8 helpers below exist so that Cyrillic and German input is
         // never cut mid-codepoint by a backspace or by pane truncation.

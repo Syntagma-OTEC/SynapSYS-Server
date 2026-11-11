@@ -1,5 +1,6 @@
 #include "StorageEraser.h"
 #include "DocSeal.h"
+#include "IntegrityAnchor.h"
 #include "RowSeal.h"
 #include "MongoInstance.h"
 #include "ApoptosisSwitch.h"
@@ -278,6 +279,14 @@ Result eraseAll() {
         std::string docs = sealedFlagPath();
         docs = docs.substr(0, docs.find_last_of('/') + 1) + docseal::flagFileName();
         ::unlink(docs.c_str());
+    }
+    // Either database gone, the anchor names what is no longer there: a new
+    // server makes its own.
+    if (result.mysqlDropped || result.mongoDropped) {
+        const std::string base = sealedFlagPath().substr(0, sealedFlagPath().find_last_of('/') + 1);
+        for (const std::string& name : { std::string(anchor::anchorFileName()), std::string(anchor::journalFileName()),
+                                        std::string(anchor::journalFileName()) + ".settling" })
+            ::unlink((base + name).c_str());
     }
     // The tables gone, so are their seals: a new server seals its own rows once more.
     if (result.mysqlDropped) {

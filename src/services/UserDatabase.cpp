@@ -1,5 +1,6 @@
 #include "UserDatabase.h"
 #include "CredentialVerifier.h"
+#include "IntegrityAnchor.h"
 #include "RowSeal.h"
 #include "SchemaMigrations.h"
 #include "../utils/ThreadCounts.h"
@@ -60,6 +61,7 @@ namespace {
     }
 
     namespace rowseal = synapsys::services::rowseal;
+    namespace anchor = synapsys::services::anchor;
 
     /** @brief Seals a new account's row, in the insert's transaction. */
     bool resealUser(QSqlDatabase &db, quint64 userId) {
@@ -406,6 +408,27 @@ bool UserDatabase::initializeDatabase() {
     QSqlQuery unlock(db);
     unlock.exec(QStringLiteral("SELECT RELEASE_LOCK(%1)").arg(kSchemaLock));
 
+    // How the anchor reads the tables back, each time on a connection of its own.
+    if (ok) {
+        anchor::StoreAccess access;
+        access.current = [this](const std::string& table, const std::string& id) {
+            auto g = acquire();
+            return rowseal::currentSeal(g.db(), table, id);
+        };
+        access.scan = [this](const std::string& table, const std::function<std::vector<std::string>()>& pending,
+                             const std::function<void(const std::string&, const std::string&)>& addSeal,
+                             std::vector<std::optional<std::string>>* status) {
+            auto g = acquire();
+            return rowseal::scanTable(g.db(), table, pending, addSeal, status);
+        };
+        access.collections = [] {
+            std::vector<std::string> out;
+            for (const QString& t : rowseal::sealedTables()) out.push_back(t.toStdString());
+            return out;
+        };
+        anchor::registerStore(anchor::Store::Sql, std::move(access));
+    }
+
     return ok;
 }
 
@@ -503,6 +526,10 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
 
         ++applied;
     }
+
+    // A migration's own writes are not journaled: whatever it touched is added up afresh by the next scrub.
+    if (applied > 0)
+        for (const QString& table : rowseal::sealedTables()) anchor::repin(anchor::Store::Sql, table.toStdString());
 
     if (applied > 0) {
         std::cout << "[INFO] Schema migrated to version "
@@ -1200,15 +1227,14 @@ bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
         }
     }
 
-    // ON DELETE CASCADE takes the prekeys and both mailboxes with it.
-    QSqlQuery query(db);
-    query.prepare(
-        "DELETE FROM users WHERE user_id = :user_id"
-    );
-    query.bindValue(":user_id", userId);
-    if (!query.exec() || query.numRowsAffected() <= 0) {
-        qWarning() << "deleteUser failed:"
-                << query.lastError().text();
+    // ON DELETE CASCADE takes the prekeys, both mailboxes and every sealed
+    // row that names the account with it; deleteRows tells the anchor of
+    // each of those first, in this transaction.
+    int deleted = 0;
+    if (!rowseal::deleteRows(db, QStringLiteral("users"), QStringLiteral("user_id = :user_id"),
+                             { { QStringLiteral(":user_id"), userId } }, &deleted)
+        || deleted <= 0) {
+        qWarning() << "deleteUser failed";
         db.rollback();
         return false;
     }
@@ -1233,11 +1259,6 @@ bool UserDatabase::reserveReleasedUsername(QSqlDatabase& db, const QString& rele
     release.bindValue(":by", QVariant::fromValue<quint64>(userId));
     release.bindValue(":now", QDateTime::currentMSecsSinceEpoch());
 
-    QSqlQuery takenBack(db);
-    takenBack.prepare("DELETE FROM released_usernames WHERE username_skeleton = :skeleton AND released_by = :by");
-    takenBack.bindValue(":skeleton", takenSkeleton);
-    takenBack.bindValue(":by", QVariant::fromValue<quint64>(userId));
-
     // Only a name that looks different is given up: "Alice" to "alice" keeps it.
     if (releasedSkeleton != takenSkeleton) {
         const QString row = QStringLiteral("username_skeleton = :seal_skeleton AND released_by = :seal_by");
@@ -1251,8 +1272,9 @@ bool UserDatabase::reserveReleasedUsername(QSqlDatabase& db, const QString& rele
         if (release.numRowsAffected() > 0 && !rowseal::reseal(db, QStringLiteral("released_usernames"), row, binds))
             return false;
     }
-    if (!takenBack.exec()) {
-        qWarning() << "Clearing a username taken back failed:" << takenBack.lastError().text();
+    if (!rowseal::deleteRows(db, QStringLiteral("released_usernames"), QStringLiteral("username_skeleton = :skeleton AND released_by = :by"),
+                             { { QStringLiteral(":skeleton"), takenSkeleton }, { QStringLiteral(":by"), QVariant::fromValue<quint64>(userId) } })) {
+        qWarning() << "Clearing a username taken back failed";
         return false;
     }
     return true;
@@ -1264,10 +1286,15 @@ void UserDatabase::sweepExpired() {
 
     purgeExpiredResumeChains(db);
 
-    QSqlQuery released(db);
-    released.prepare("DELETE FROM released_usernames WHERE released_ms <= :since");
-    released.bindValue(":since", QDateTime::currentMSecsSinceEpoch() - qint64(kReleasedUsernameDays) * 24 * 3600 * 1000);
-    if (!released.exec()) qWarning() << "Clearing released usernames failed:" << released.lastError().text();
+    const qint64 since = QDateTime::currentMSecsSinceEpoch() - qint64(kReleasedUsernameDays) * 24 * 3600 * 1000;
+    if (!beginTransaction(db, "sweepExpired")) return;
+    if (!rowseal::deleteRows(db, QStringLiteral("released_usernames"), QStringLiteral("released_ms <= :since"),
+                             { { QStringLiteral(":since"), since } })) {
+        qWarning() << "Clearing released usernames failed";
+        db.rollback();
+        return;
+    }
+    commitTransaction(db, "sweepExpired");
 }
 
 bool UserDatabase::usernameLooksTaken(const QString& username, uint64_t exceptUserId) {
@@ -2032,13 +2059,20 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     if (!beginTransaction(db, "eraseAccountData")) return false;
 
     const QVariant id = QVariant::fromValue<quint64>(userId);
-    const auto run = [&db, &id, &profile](const char* sql) {
+    const auto run = [&db, &id](const char* sql) {
         QSqlQuery query(db);
         query.prepare(QString::fromLatin1(sql));
         query.bindValue(":user_id", id);
-        if (std::strstr(sql, ":keep")) query.bindValue(":keep", profile.keepChain);
         if (query.exec()) return true;
         qWarning() << "eraseAccountData:" << query.lastError().text();
+        return false;
+    };
+
+    // A sealed table's rows go through deleteRows, which tells the anchor of each first.
+    const QVariantMap byUser{ { QStringLiteral(":user_id"), id } };
+    const auto drop = [&db](const char* table, const char* where, const QVariantMap& binds) {
+        if (rowseal::deleteRows(db, QString::fromLatin1(table), QString::fromLatin1(where), binds)) return true;
+        qWarning() << "eraseAccountData: rows of" << table << "were not deleted";
         return false;
     };
 
@@ -2061,13 +2095,14 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     // Its DM keys and everything waiting to or from it, its conversations,
     // its blocks of others and every device's way back in without the password.
     const bool cleared =
-           run("DELETE FROM dm_signed_prekeys WHERE user_id = :user_id")
+           drop("dm_signed_prekeys", "user_id = :user_id", byUser)
         && run("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id")
         && run("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
         && run("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
-        && run("DELETE FROM dm_sessions WHERE user_lo = :user_id OR user_hi = :user_id")
-        && run("DELETE FROM user_blocks WHERE blocker_id = :user_id")
-        && run("DELETE FROM resume_chains WHERE user_id = :user_id AND chain_id <> :keep");
+        && drop("dm_sessions", "user_lo = :user_id OR user_hi = :user_id", byUser)
+        && drop("user_blocks", "blocker_id = :user_id", byUser)
+        && drop("resume_chains", "user_id = :user_id AND chain_id <> :keep",
+                { { QStringLiteral(":user_id"), id }, { QStringLiteral(":keep"), profile.keepChain } });
     if (!cleared || !forgetInAuditLog(db, userId)) {
         db.rollback();
         return false;
@@ -3157,16 +3192,18 @@ UserDatabase::ExpressionWrite UserDatabase::removeExpression(quint64 id, Express
     if (!readExpression(read, id, &failed)) return failed ? ExpressionWrite::Failed : ExpressionWrite::NotFound;
     if (out) *out = expressionFrom(read);
 
-    QSqlQuery remove(guard.db());
-    remove.prepare(QStringLiteral("DELETE FROM expressions WHERE expression_id = :id"));
-    remove.bindValue(":id", QVariant::fromValue<quint64>(id));
-
-    if (!remove.exec()) {
-        qWarning() << "removeExpression failed:" << remove.lastError().text();
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "removeExpression")) return ExpressionWrite::Failed;
+    int deleted = 0;
+    if (!rowseal::deleteRows(db, QStringLiteral("expressions"), QStringLiteral("expression_id = :id"),
+                             { { QStringLiteral(":id"), QVariant::fromValue<quint64>(id) } }, &deleted)) {
+        qWarning() << "removeExpression failed";
+        db.rollback();
         return ExpressionWrite::Failed;
     }
+    if (!commitTransaction(db, "removeExpression")) return ExpressionWrite::Failed;
 
-    return remove.numRowsAffected() > 0 ? ExpressionWrite::Done : ExpressionWrite::NotFound;
+    return deleted > 0 ? ExpressionWrite::Done : ExpressionWrite::NotFound;
 }
 
 std::optional<Kind> UserDatabase::expressionKind(quint64 id) {
@@ -3302,15 +3339,29 @@ namespace {
                                { { QStringLiteral(":seal_chain"), chain } });
     }
 
-    /** Ends one chain on a connection that is in a transaction. */
+    /** Ends one chain on a connection that is in a transaction, telling the anchor first. */
     bool deleteResumeChain(QSqlDatabase& db, const QString& chain) {
-        QSqlQuery query(db);
-        query.prepare("DELETE FROM resume_chains WHERE chain_id = :chain");
-        query.bindValue(":chain", chain);
-        if (query.exec()) return true;
+        if (rowseal::deleteRows(db, QStringLiteral("resume_chains"), QStringLiteral("chain_id = :chain"),
+                                { { QStringLiteral(":chain"), chain } }))
+            return true;
 
-        qWarning() << "Ending a resume chain failed:" << query.lastError().text();
+        qWarning() << "Ending a resume chain failed";
         return false;
+    }
+
+    /**
+     * Ends the chains @p where matches in a short transaction of its own, for
+     * a connection that is in none: the anchor's locking read and the delete
+     * together, and the locks gone again at once.
+     */
+    bool deleteResumeChainsAlone(QSqlDatabase& db, const QString& where, const QVariantMap& binds, const char* operation) {
+        if (!beginTransaction(db, operation)) return false;
+        if (!rowseal::deleteRows(db, QStringLiteral("resume_chains"), where, binds)) {
+            qWarning() << operation << "failed";
+            db.rollback();
+            return false;
+        }
+        return commitTransaction(db, operation);
     }
 } // namespace
 
@@ -3321,23 +3372,18 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool via
     auto guard = acquire();
     QSqlDatabase& db = guard.db();
 
-    // Each statement on its own, outside a transaction. A locking read of the
-    // account's chains would hold a gap of the index until commit, and many
-    // logins at once would then deadlock on each other's inserts. The cap is
-    // kept the next time if two logins of one account cross here.
+    // Each step in a short transaction of its own, never one around them all.
+    // A locking read of the account's chains would hold a gap of the index
+    // until commit, and many logins at once would then deadlock on each
+    // other's inserts. The cap is kept the next time if two logins of one
+    // account cross here.
 
     // The account's chains past their time go first.
-    QSqlQuery expired(db);
-    expired.prepare(R"SQL(
-        DELETE FROM resume_chains
-        WHERE user_id = :user_id
-          AND (used_at <= UTC_TIMESTAMP() - INTERVAL :idle DAY
-               OR created_at <= UTC_TIMESTAMP() - INTERVAL :lifetime DAY)
-    )SQL");
-    expired.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-    expired.bindValue(":idle", resumeDays_);
-    expired.bindValue(":lifetime", kMaxResumeDays);
-    if (!expired.exec()) qWarning() << "Clearing an account's expired resume chains failed:" << expired.lastError().text();
+    deleteResumeChainsAlone(db, QStringLiteral("user_id = :user_id AND (used_at <= UTC_TIMESTAMP() - INTERVAL :idle DAY "
+                                               "OR created_at <= UTC_TIMESTAMP() - INTERVAL :lifetime DAY)"),
+                            { { QStringLiteral(":user_id"), QVariant::fromValue<quint64>(userId) },
+                              { QStringLiteral(":idle"), resumeDays_ }, { QStringLiteral(":lifetime"), kMaxResumeDays } },
+                            "Clearing an account's expired resume chains");
 
     // Then the least recently used, until the new one fits under the cap.
     QSqlQuery standing(db);
@@ -3358,7 +3404,8 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool via
     }
     standing.finish();
 
-    for (const QString& old : surplus) deleteResumeChain(db, old);
+    for (const QString& old : surplus)
+        deleteResumeChainsAlone(db, QStringLiteral("chain_id = :chain"), { { QStringLiteral(":chain"), old } }, "Ending a surplus resume chain");
 
     // Tried twice: an insert can still lose a deadlock to another account's
     // housekeeping, and a login is not worth failing over that.
@@ -3545,40 +3592,27 @@ bool UserDatabase::resumeChainStands(const QString& chain, uint64_t userId) {
 
 void UserDatabase::endResumeChains(uint64_t userId, const QString& keep) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
-    query.prepare(R"SQL(
-        DELETE FROM resume_chains
-        WHERE user_id = :user_id
-          AND chain_id <> :keep
-    )SQL");
-    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-    query.bindValue(":keep", keep);
-
-    if (!query.exec()) qWarning() << "endResumeChains failed:" << query.lastError().text();
+    deleteResumeChainsAlone(guard.db(), QStringLiteral("user_id = :user_id AND chain_id <> :keep"),
+                            { { QStringLiteral(":user_id"), QVariant::fromValue<quint64>(userId) }, { QStringLiteral(":keep"), keep } },
+                            "endResumeChains");
 }
 
 void UserDatabase::endResumeChain(const QString& chain) {
     auto guard = acquire();
-    deleteResumeChain(guard.db(), chain);
+    deleteResumeChainsAlone(guard.db(), QStringLiteral("chain_id = :chain"), { { QStringLiteral(":chain"), chain } }, "endResumeChain");
 }
 
 void UserDatabase::purgeExpiredResumeChains(QSqlDatabase& db) {
-    QSqlQuery query(db);
+    // Off means no token works, so none is kept.
     if (!resumesEnabled()) {
-        // Off means no token works, so none is kept.
-        if (!query.exec("DELETE FROM resume_chains"))
-            qWarning() << "Clearing resume chains failed:" << query.lastError().text();
+        deleteResumeChainsAlone(db, QString(), {}, "Clearing resume chains");
         return;
     }
 
-    query.prepare(R"SQL(
-        DELETE FROM resume_chains
-        WHERE used_at <= UTC_TIMESTAMP() - INTERVAL :idle DAY
-           OR created_at <= UTC_TIMESTAMP() - INTERVAL :lifetime DAY
-    )SQL");
-    query.bindValue(":idle", resumeDays_);
-    query.bindValue(":lifetime", kMaxResumeDays);
-    if (!query.exec()) qWarning() << "Clearing expired resume chains failed:" << query.lastError().text();
+    deleteResumeChainsAlone(db, QStringLiteral("used_at <= UTC_TIMESTAMP() - INTERVAL :idle DAY "
+                                               "OR created_at <= UTC_TIMESTAMP() - INTERVAL :lifetime DAY"),
+                            { { QStringLiteral(":idle"), resumeDays_ }, { QStringLiteral(":lifetime"), kMaxResumeDays } },
+                            "Clearing expired resume chains");
 }
 
 // ---------------------------------------------------------------------------
@@ -3887,19 +3921,20 @@ bool UserDatabase::rejectDmSession(uint64_t rejecterId, uint64_t requesterId) {
     orderPair(rejecterId, requesterId, lo, hi);
 
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "rejectDmSession")) return false;
 
-    query.prepare(R"SQL(
-        DELETE FROM dm_sessions
-        WHERE user_lo = :lo AND user_hi = :hi
-          AND state = 'requested'
-          AND requested_by = :requester
-    )SQL");
-    query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
-    query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
-    query.bindValue(":requester", QVariant::fromValue<quint64>(requesterId));
-
-    return query.exec() && query.numRowsAffected() == 1;
+    int deleted = 0;
+    if (!rowseal::deleteRows(db, QStringLiteral("dm_sessions"),
+                             QStringLiteral("user_lo = :lo AND user_hi = :hi AND state = 'requested' AND requested_by = :requester"),
+                             { { QStringLiteral(":lo"), QVariant::fromValue<quint64>(lo) },
+                               { QStringLiteral(":hi"), QVariant::fromValue<quint64>(hi) },
+                               { QStringLiteral(":requester"), QVariant::fromValue<quint64>(requesterId) } }, &deleted)
+        || deleted != 1) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "rejectDmSession");
 }
 
 bool UserDatabase::endDmSession(uint64_t a, uint64_t b) {
@@ -3907,20 +3942,18 @@ bool UserDatabase::endDmSession(uint64_t a, uint64_t b) {
     orderPair(a, b, lo, hi);
 
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "endDmSession")) return false;
 
-    query.prepare(R"SQL(
-        DELETE FROM dm_sessions
-        WHERE user_lo = :lo AND user_hi = :hi
-    )SQL");
-    query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
-    query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
-
-    if (!query.exec()) {
-        qWarning() << "endDmSession failed:" << query.lastError().text();
+    int deleted = 0;
+    if (!rowseal::deleteRows(db, QStringLiteral("dm_sessions"), QStringLiteral("user_lo = :lo AND user_hi = :hi"),
+                             { { QStringLiteral(":lo"), QVariant::fromValue<quint64>(lo) },
+                               { QStringLiteral(":hi"), QVariant::fromValue<quint64>(hi) } }, &deleted)) {
+        qWarning() << "endDmSession failed";
+        db.rollback();
         return false;
     }
-    return query.numRowsAffected() > 0;
+    return commitTransaction(db, "endDmSession") && deleted > 0;
 }
 
 bool UserDatabase::dmSessionAccepted(uint64_t a, uint64_t b) {
@@ -4090,18 +4123,17 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
 
 int UserDatabase::pruneAuditLog(uint64_t beforeId) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
-    query.prepare(R"SQL(
-        DELETE FROM audit_log WHERE entry_id < :before
-    )SQL");
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "pruneAuditLog")) return 0;
 
-    query.bindValue(":before", QVariant::fromValue<quint64>(beforeId));
-
-    if (!query.exec()) {
-        qWarning() << "pruneAuditLog failed:" << query.lastError().text();
+    int deleted = 0;
+    if (!rowseal::deleteRows(db, QStringLiteral("audit_log"), QStringLiteral("entry_id < :before"),
+                             { { QStringLiteral(":before"), QVariant::fromValue<quint64>(beforeId) } }, &deleted)) {
+        qWarning() << "pruneAuditLog failed";
+        db.rollback();
         return 0;
     }
-    return query.numRowsAffected();
+    return commitTransaction(db, "pruneAuditLog") ? deleted : 0;
 }
 
 bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {

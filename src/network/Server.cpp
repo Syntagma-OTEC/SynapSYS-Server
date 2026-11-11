@@ -11,6 +11,7 @@
 #include "src/utils/LoginCredential.h"
 #include "src/services/CredentialVerifier.h"
 #include "src/services/DocSeal.h"
+#include "src/services/IntegrityAnchor.h"
 #include "src/services/RowSeal.h"
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
@@ -109,6 +110,15 @@ int Server::run(QCoreApplication& app) {
 
     checkDescriptorLimit();
 
+    // Before either database is written to: every sealed write tells the anchor first.
+    {
+        QString why;
+        if (!synapsys::services::anchor::open(&why)) {
+            std::cerr << "FATAL: the integrity anchor could not be opened: " << why.toStdString() << "\n";
+            return -1;
+        }
+    }
+
     try {
         if (!userDatabase_.initializeDatabase()) {
             if (userDatabase_.sealedUnderAnotherKey())
@@ -150,7 +160,7 @@ int Server::run(QCoreApplication& app) {
     // databases constructed later reload the .env.
     dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
     if (!synapsys::auth::prepareKeys() || !synapsys::services::rowseal::prepareKeys()
-        || !synapsys::services::docseal::prepareKeys()) {
+        || !synapsys::services::docseal::prepareKeys() || !synapsys::services::anchor::prepareKeys()) {
         std::cerr << "FATAL: the keys for login credentials and database seals could not be made\n";
         return -1;
     }
@@ -334,6 +344,16 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
+    // Both databases open: what the last run journaled is settled, and the
+    // checkpoints and scrubs start. The first scrub adds up while the server serves.
+    {
+        QString why;
+        if (!synapsys::services::anchor::start(&why)) {
+            std::cerr << "FATAL: the integrity anchor could not be started: " << why.toStdString() << "\n";
+            return -1;
+        }
+    }
+
     // Every database opened under this key: a seed moved from the .env is
     // kept for good now, and its line goes.
     if (!synapsys::services::serverkey::finishIdentityMove()) return -1;
@@ -376,6 +396,30 @@ int Server::run(QCoreApplication& app) {
 
     presenceController_ = new PresenceController(*serverContext_);
     serverContext_->presence = presenceController_;
+
+    // Parts the scrub finds changed outside the server: the clients are told,
+    // and the audit log keeps it. The first scrub may have found some already.
+    {
+        namespace anchor = synapsys::services::anchor;
+        const auto tell = [this](const std::vector<anchor::Part>& parts) {
+            QStringList channels;
+            for (const anchor::Part& p : parts) {
+                if (!p.bucket.empty() && !channels.contains(QString::fromStdString(p.bucket))) channels << QString::fromStdString(p.bucket);
+                synapsys::controller::recordAudit(*serverContext_, synapsys::model::kAuditConsole,
+                                                  synapsys::model::audit::SettingsIntegrityMismatch, synapsys::model::AuditTarget::None, 0,
+                                                  { {"part", p.describe()} });
+            }
+            messageController_->broadcastIntegrityReadOnly(channels);
+        };
+        anchor::onReadOnly(tell);
+        if (const auto already = anchor::readOnlyParts(); !already.empty()) {
+            try {
+                tell(already);
+            } catch (const std::exception& e) {
+                std::cerr << "Telling of read-only parts failed: " << e.what() << "\n";
+            }
+        }
+    }
 
     // What ends by itself: time-outs, locks and the invite pause that were in
     // force when the server stopped, and those that ended meanwhile, at once.
@@ -465,6 +509,8 @@ int Server::run(QCoreApplication& app) {
                     + " database row(s) do not carry this server's seal and are ignored: "
                     + synapsys::services::rowseal::failedRows().join(QStringLiteral(", ")).toStdString());
     }
+    // The anchor's lines: the first scrub's, kept until now, then each as it comes.
+    synapsys::services::anchor::setConsole([&console](const std::string& line) { console.log(line); });
     if (const int broken = synapsys::services::docseal::failures(); broken > 0) {
         console.log("[WARN] [INTEGRITY] " + std::to_string(broken)
                     + " database document(s) do not carry this server's seal and are ignored: "
@@ -492,6 +538,10 @@ int Server::run(QCoreApplication& app) {
     if (reactor_) reactor_->stop();
     loginWorkers_.waitForDone();
     workers_.waitForDone();
+    // Nothing writes any more: a last checkpoint, so the next start has nothing to settle.
+    // The console it speaks to goes when this returns.
+    synapsys::services::anchor::stop();
+    synapsys::services::anchor::setConsole({});
     // Nothing reports events any more; runs under way finish before what they use goes.
     if (reflexes_) reflexes_->stop();
     if (calls_) calls_->stop();

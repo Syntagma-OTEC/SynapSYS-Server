@@ -79,6 +79,9 @@ namespace synapsys::services {
          */
         /** @brief Seals every document at the first start, and checks the seals belong to this database; throws if not. */
         void startDocumentSeals();
+
+        /** @brief Gives the integrity anchor its way to read the collections back. */
+        void registerWithAnchor();
         void initializeDefaultStructure();
 
         /**
@@ -93,7 +96,7 @@ namespace synapsys::services {
          * @param msgId The id to store it under.
          * @param inThread Whether the channel is a thread, whose count goes up; false saves a write for any other channel.
          */
-        void insertMessageWithId(const Message& message, uint64_t msgId, bool inThread = true);
+        bool insertMessageWithId(const Message& message, uint64_t msgId, bool inThread = true);
 
         /**
          * @brief Edits a message's content.
@@ -1097,6 +1100,9 @@ namespace synapsys::services {
 
         /** @return The channel page @p id is in; 0 for no page. */
         uint64_t docPageChannel(uint64_t id);
+
+        /** @return Every docs page, by id, with the channel it is in; pages that fail their seal left out. */
+        std::vector<std::pair<uint64_t, uint64_t>> docPagesWithChannels();
 
         /** @brief Sets a page's own access rows, the ones pages below it follow. */
         void setDocPageAccess(uint64_t id, const QVector<model::docs::AccessRow>& rows);

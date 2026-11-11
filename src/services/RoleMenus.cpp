@@ -110,7 +110,8 @@ QString RoleMenus::save(uint64_t channelId, const RoleMenu& menu) {
         };
 
         // The old page goes whole, its groups and roles through the keys.
-        bool ok = run(QStringLiteral("DELETE FROM role_menus WHERE channel_id = :c"), { { ":c", u64(channelId) } })
+        const QVariantMap byChannel{ { QStringLiteral(":c"), u64(channelId) } };
+        bool ok = rowseal::deleteRows(db, QStringLiteral("role_menus"), QStringLiteral("channel_id = :c"), byChannel)
                && run(QStringLiteral("INSERT INTO role_menus (channel_id, title, description) VALUES (:c, :t, :d)"),
                       { { ":c", u64(channelId) }, { ":t", menu.title }, { ":d", menu.description } });
         for (int g = 0; ok && g < menu.groups.size(); ++g) {
@@ -124,7 +125,6 @@ QString RoleMenus::save(uint64_t channelId, const RoleMenu& menu) {
         }
 
         // The page's rows are sealed together, by its channel, before they are seen.
-        const QVariantMap byChannel{ { QStringLiteral(":c"), u64(channelId) } };
         for (const char* table : { "role_menus", "role_menu_groups", "role_menu_roles" })
             ok = ok && rowseal::reseal(db, QString::fromLatin1(table), QStringLiteral("channel_id = :c"), byChannel);
 
@@ -141,15 +141,20 @@ QString RoleMenus::save(uint64_t channelId, const RoleMenu& menu) {
 void RoleMenus::remove(const std::vector<uint64_t>& channelIds) {
     std::lock_guard<std::mutex> writing(writeMutex_);
     auto guard = db_.acquire();
-    QSqlQuery q(guard.db());
+    QSqlDatabase& db = guard.db();
     for (uint64_t channel : channelIds) {
         {
             std::shared_lock lock(mutex_);
             if (!menus_.contains(channel)) continue;
         }
-        q.prepare(QStringLiteral("DELETE FROM role_menus WHERE channel_id = :c"));
-        q.bindValue(":c", u64(channel));
-        if (!q.exec()) qWarning() << "RoleMenus: a gone channel's page was not removed:" << q.lastError().text();
+        const bool removed = db.transaction()
+                             && rowseal::deleteRows(db, QStringLiteral("role_menus"), QStringLiteral("channel_id = :c"),
+                                                    { { QStringLiteral(":c"), u64(channel) } })
+                             && db.commit();
+        if (!removed) {
+            db.rollback();
+            qWarning() << "RoleMenus: a gone channel's page was not removed";
+        }
 
         std::unique_lock lock(mutex_);
         menus_.remove(channel);

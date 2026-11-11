@@ -51,8 +51,8 @@ namespace {
         return 0;
     }
 
-    // Expired documents linger until the TTL monitor's next pass, up to a
-    // minute; a lookup must not hand one out in the meantime.
+    // Expired records linger until the next sweepExpired(), a few minutes at
+    // most; a lookup must not hand one out in the meantime.
     bsoncxx::document::value notExpired() {
         return make_document(kvp("$or", make_array(
             make_document(kvp("expiresAt", make_document(kvp("$exists", false)))),
@@ -106,9 +106,25 @@ void AttachmentDatabase::ensureIndexes() {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
+    // Records are sealed, so they expire through sweepExpired(), which tells
+    // the anchor: a TTL index would delete them behind its back. An older
+    // server's TTL index on them goes first, or the plain one would clash
+    // with it. Chunks are not sealed and keep theirs.
+    auto files = db[kFiles];
+    std::string oldTtl;
+    for (const auto& index : files.list_indexes()) {
+        const auto key = index["key"];
+        if (!index["expireAfterSeconds"] || !key || key.type() != bsoncxx::type::k_document) continue;
+        const auto spec = key.get_document().value;
+        if (std::distance(spec.begin(), spec.end()) != 1 || !spec["expiresAt"]) continue;
+        if (auto name = index["name"]; name && name.type() == bsoncxx::type::k_string)
+            oldTtl = std::string(name.get_string().value);
+    }
+    if (!oldTtl.empty()) files.indexes().drop_one(oldTtl);
+    files.create_index(make_document(kvp("expiresAt", 1)));
+
     mongocxx::options::index ttl;
     ttl.expire_after(std::chrono::seconds(0));
-    db[kFiles].create_index(make_document(kvp("expiresAt", 1)), ttl);
     db[kChunks].create_index(make_document(kvp("expiresAt", 1)), ttl);
 
     db[kFiles].create_index(make_document(kvp("messageId", 1)));
@@ -174,10 +190,15 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
         doc.append(kvp("chunkCount", static_cast<int32_t>(record.chunkCount)));
         doc.append(kvp("createdAt", asDate(QDateTime::currentDateTimeUtc())));
         if (record.expiresAt.isValid()) doc.append(kvp("expiresAt", asDate(record.expiresAt)));
-        db[kFiles].insert_one(docseal::sealNew(kFiles, doc.view()).view());
+        const auto chunks = make_document(kvp("attachmentId", id));
+        if (!docseal::insertOne(db[kFiles], doc.view())) {
+            // Refused: the anchor's journal failed, or the records are read-only.
+            qWarning() << "Storing attachment" << record.id << "was refused";
+            db[kChunks].delete_many(chunks.view());
+            return false;
+        }
 
         // From an orphan's day to the file's own lifetime.
-        const auto chunks = make_document(kvp("attachmentId", id));
         if (record.expiresAt.isValid())
             db[kChunks].update_many(chunks.view(),
                 make_document(kvp("$set", make_document(kvp("expiresAt", asDate(record.expiresAt))))).view());
@@ -189,8 +210,9 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
         qWarning() << "Storing attachment" << record.id << "failed:" << e.what();
         // Record first, as in remove(): a record whose chunks are going must not be served.
         try {
-            db[kFiles].delete_one(make_document(kvp("_id", id)).view());
-            db[kChunks].delete_many(make_document(kvp("attachmentId", id)).view());
+            auto files = db[kFiles];
+            if (docseal::deleteMany(files, make_document(kvp("_id", id)).view()).ok)
+                db[kChunks].delete_many(make_document(kvp("attachmentId", id)).view());
         } catch (const std::exception&) {
             // What is left expires: the chunks within a day, the record with its lifetime.
         }
@@ -341,10 +363,15 @@ int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
     // Only checked records go with the messages: a message id written into
     // a record outside the server deletes nothing.
     auto files = db[kFiles];
+    // Records first, as in remove(): refused, their chunks stay with them.
     const QVector<QString> ids = checkedIds(files, filter.view());
+    int removed = 0;
     if (!ids.isEmpty()) {
-        db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
-        db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+        const auto gone = docseal::deleteMany(files, make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+        if (gone.ok) {
+            db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+            removed = static_cast<int>(ids.size());
+        }
     }
 
     // A reflex's blobs these messages showed: no longer kept by them, and gone if nothing else keeps them.
@@ -358,10 +385,10 @@ int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
         }
     }
     if (!shown.isEmpty()) {
-        db[kUses].delete_many(uses.view());
-        collectUnheld(shown);
+        auto usesColl = db[kUses];
+        if (docseal::deleteMany(usesColl, uses.view()).ok) collectUnheld(shown);
     }
-    return static_cast<int>(ids.size());
+    return removed;
 }
 
 bool AttachmentDatabase::areShowableByReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId) {
@@ -451,7 +478,7 @@ void AttachmentDatabase::collectUnheld(const QVector<QString>& ids) {
             continue;
 
         remove(id);
-        db[kUses].delete_many(make_document(kvp("a", id.toStdString())).view());
+        docseal::deleteMany(uses, make_document(kvp("a", id.toStdString())).view());
     }
 }
 
@@ -463,8 +490,9 @@ bool AttachmentDatabase::noteShown(const QVector<QString>& ids, uint64_t channel
 
     try {
         for (const QString& id : ids)
-            db[kUses].insert_one(docseal::sealNew(kUses, make_document(kvp("a", id.toStdString()), kvp("c", asB64(channelId)),
-                                                                       kvp("m", asB64(messageId))).view()).view());
+            if (!docseal::insertOne(db[kUses], make_document(kvp("a", id.toStdString()), kvp("c", asB64(channelId)),
+                                                                           kvp("m", asB64(messageId))).view()))
+                return false;
         return true;
     } catch (const std::exception& e) {
         qWarning() << "Noting where reflex attachments are shown failed:" << e.what();
@@ -554,8 +582,19 @@ void AttachmentDatabase::removeForAlbums(const QVector<uint64_t>& albumIds) {
     auto files = db[kFiles];
     const QVector<QString> ids = checkedIds(files, make_document(kvp("album", make_document(kvp("$in", albums)))).view());
     if (ids.isEmpty()) return;
-    db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+    if (!docseal::deleteMany(files, make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view()).ok) return;
     db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+}
+
+QVector<QString> AttachmentDatabase::filesOfMessage(uint64_t messageId) {
+    auto entry = pool_->acquire();
+    auto coll = (*entry)[dbName_][kFiles];
+    try {
+        return checkedIds(coll, make_document(kvp("messageId", asB64(messageId))).view());
+    } catch (const std::exception& e) {
+        qWarning() << "filesOfMessage failed:" << e.what();
+        return {};
+    }
 }
 
 int AttachmentDatabase::countOfMessage(uint64_t messageId, const QVector<QString>& ids, uint64_t owner) {
@@ -605,8 +644,27 @@ void AttachmentDatabase::remove(const QString& id) {
     auto db = (*entry)[dbName_];
 
     // Record first: from then on no fetch can start on chunks that are going.
-    db[kFiles].delete_one(make_document(kvp("_id", id.toStdString())).view());
+    // Refused, the file stays whole.
+    auto files = db[kFiles];
+    if (!docseal::deleteMany(files, make_document(kvp("_id", id.toStdString())).view()).ok) return;
     db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
+}
+
+int AttachmentDatabase::sweepExpired() {
+    try {
+        auto entry = pool_->acquire();
+        auto files = (*entry)[dbName_][kFiles];
+
+        // Their chunks carry the same expiresAt under their own TTL index, so
+        // MongoDB deletes them by itself; only the sealed records go here.
+        const auto expired = make_document(kvp("expiresAt", make_document(kvp("$lte", asDate(QDateTime::currentDateTimeUtc())))));
+        const auto gone = docseal::deleteMany(files, expired.view());
+        if (!gone.ok) qWarning() << "Deleting expired attachments failed or was refused; tried again at the next sweep";
+        return static_cast<int>(gone.changed);
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting expired attachments failed:" << e.what();
+        return 0;
+    }
 }
 
 int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t anonymousId) {

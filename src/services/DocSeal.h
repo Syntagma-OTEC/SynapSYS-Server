@@ -267,6 +267,37 @@ namespace synapsys::services::docseal {
     bsoncxx::document::value sealNew(const std::string& collection, const Doc& doc);
 
     /**
+     * @brief Seals @p doc and inserts it, telling the anchor first; every insert into a sealed collection goes here.
+     *
+     * False, with nothing inserted, in a channel or collection the scrub
+     * found changed behind the server's back, or if the anchor's journal
+     * could not be written. Errors from MongoDB (a duplicate key) are thrown
+     * as insert_one throws them. @p inserted gets the document as written.
+     */
+    bool insertOne(mongocxx::collection coll, const Doc& doc, Doc* inserted = nullptr);
+    bool insertOne(mongocxx::collection coll, bsoncxx::document::view doc, Doc* inserted = nullptr);
+
+    /**
+     * @brief Deletes every document @p filter matches, telling the anchor of each first.
+     *
+     * Every delete_many from a sealed collection goes here. Refused (ok
+     * false, nothing deleted) if any of them is in a read-only part.
+     * @c changed is how many went.
+     */
+    ManyResult deleteMany(mongocxx::collection& coll, bsoncxx::document::view filter);
+
+    /** @brief For the anchor: the seal stored now for the document @p id names (see IntegrityAnchor); nullopt if gone. */
+    std::optional<std::string> currentSeal(mongocxx::database& db, const std::string& collection, const std::string& id);
+
+    /** @brief For the anchor: the version a document holds now; nullopt if gone. Throws if MongoDB cannot say. */
+    std::optional<int64_t> currentVersion(mongocxx::database& db, const std::string& collection, const std::string& id);
+
+    /** @brief For the anchor's scrub: every seal of @p collection by channel, then those of the keys @p pending names. */
+    bool scanCollection(mongocxx::database& db, const std::string& collection, const std::function<std::vector<std::string>()>& pending,
+                        const std::function<void(const std::string& bucket, const std::string& seal)>& addSeal,
+                        std::vector<std::optional<std::string>>* status);
+
+    /**
      * @brief Deletes the one document @p filter matches if it carries its seal, and @p allow (if given) accepts it.
      *
      * For deletes whose filter decides who may (an author's own message): the

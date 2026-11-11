@@ -1,6 +1,7 @@
 #include "DocSeal.h"
 
 #include "FieldCipher.h"
+#include "IntegrityAnchor.h"
 #include "ServerKey.h"
 
 #include <sodium.h>
@@ -181,6 +182,49 @@ namespace {
         const auto s = v->scalar();
         if (s.type() != bsoncxx::type::k_binary) return {};
         return std::string(reinterpret_cast<const char*>(s.get_binary().bytes), s.get_binary().size);
+    }
+
+    /** @brief A document's `_id` as the anchor names it: the BSON of {_id: ...}, which finds it again. */
+    std::string idKey(const Value& id) {
+        Doc d;
+        d.root().setField("_id", id);
+        const auto b = d.toBson();
+        return std::string(reinterpret_cast<const char*>(b.view().data()), b.view().length());
+    }
+
+    /** @brief The channel a document is in, by its channelId (text in messages, a number elsewhere); empty if none. */
+    std::string bucketOf(const Doc& d) {
+        const Value* c = d.root().field("channelId");
+        if (!c || c->kind() != Value::Kind::Scalar) return {};
+        switch (c->scalar().type()) {
+            case bsoncxx::type::k_string: return c->toString();
+            case bsoncxx::type::k_int32:
+            case bsoncxx::type::k_int64:  return std::to_string(c->toInt());
+            default:                      return {};
+        }
+    }
+
+    std::string sealOf(const Doc& d) { return binaryOf(d.root().field(kSeal)); }
+
+    /**
+     * @brief Tells the anchor whether a journaled write was written, when it goes out of scope.
+     *
+     * Declared after the WriteGuard, so it speaks before the guard goes; a
+     * write that threw counts as not written.
+     */
+    struct Said {
+        std::vector<uint64_t> seqs;
+        bool written = false;
+        ~Said() { if (!seqs.empty()) anchor::outcome(seqs, written); }
+    };
+
+    /** @brief A write into a part the scrub found changed behind the server's back is refused. */
+    bool refusedReadOnly(const std::string& collection, const std::string& bucket) {
+        if (!anchor::mongoReadOnly(collection, bucket)) return false;
+        qWarning().noquote() << "docseal:" << (bucket.empty() ? QStringLiteral("collection %1").arg(QString::fromStdString(collection))
+                                                             : QStringLiteral("channel %1").arg(QString::fromStdString(bucket)))
+                             << "is read-only until the operator accepts it; the write is refused";
+        return true;
     }
 
     /** @brief The `_h` a document should carry under @p hashed: each hashed field present, by its hash. */
@@ -919,7 +963,13 @@ bool verify(std::string_view collection, bsoncxx::document::view doc, const std:
             qWarning().noquote() << "docseal: verify on a collection that is not sealed:" << QString::fromUtf8(collection.data(), qsizetype(collection.size()));
         return true;
     }
-    return holds(collection, Doc::from(doc), policy->loose, policy->hashed, projectedAway, true);
+    const Doc d = Doc::from(doc);
+    if (!holds(collection, d, policy->loose, policy->hashed, projectedAway, true)) return false;
+    // A document the server wrote at a later version, read back at an earlier one: put back from a copy.
+    const Value* version = d.root().field(kVersion);
+    const Value* id = d.root().field("_id");
+    if (version && id && anchor::rolledBack(std::string(collection), bucketOf(d), idKey(*id), version->toInt())) return false;
+    return true;
 }
 
 bsoncxx::document::value sealNew(const std::string& collection, const Doc& doc) {
@@ -1017,8 +1067,23 @@ namespace {
             update.concatenate(unset.extract_document().view());
             update.close_document();
         }
+        // The anchor hears of a new seal before the write, and no scrub of the
+        // collection runs between the two.
+        std::optional<anchor::WriteGuard> guard;
+        Said said;
+        if (sealedChanged) {
+            const std::string oldBucket = bucketOf(before), newBucket = bucketOf(after);
+            if (refusedReadOnly(name, oldBucket) || refusedReadOnly(name, newBucket)) return std::nullopt;
+            guard.emplace(name);
+            if (!anchor::journal({ { anchor::Store::Mongo, name, idKey(*id), oldBucket, sealOf(before), newBucket, sealOf(after) } },
+                                 &said.seqs))
+                return std::nullopt;
+        }
         const auto result = coll.update_one(filter.extract_document().view(), update.extract_document().view());
-        return result && result->matched_count() > 0;
+        const bool written = result && result->matched_count() > 0;
+        said.written = written;
+        if (written && sealedChanged) anchor::noteVersion(name, idKey(*id), version + 1);
+        return written;
     }
 }
 
@@ -1042,9 +1107,9 @@ Outcome updateOne(mongocxx::collection& coll, bsoncxx::document::view filter, co
                 if (options.onInsert && !options.onInsert(d)) return Outcome::Unchanged;
                 if (!change(d)) return Outcome::Unchanged;
                 try {
-                    const auto sealed = sealNew(name, d);
-                    coll.insert_one(sealed.view());
-                    if (options.after) *options.after = Doc::from(sealed.view());
+                    Doc inserted;
+                    if (!insertOne(coll, d, &inserted)) return Outcome::Failed;
+                    if (options.after) *options.after = inserted;
                     return Outcome::Done;
                 } catch (const mongocxx::operation_exception& e) {
                     if (duplicateKey(e)) continue;  // Someone inserted it meanwhile: change theirs.
@@ -1122,6 +1187,167 @@ ManyResult updateMany(mongocxx::collection& coll, bsoncxx::document::view filter
     return result;
 }
 
+bool insertOne(mongocxx::collection coll, const Doc& doc, Doc* inserted) {
+    const std::string name = collectionName(coll);
+    const Policy* policy = policyOf(name);
+    if (!policy) return static_cast<bool>(coll.insert_one(doc.toBson().view()));
+    const auto sealed = sealNew(name, doc);
+    const Doc d = Doc::from(sealed.view());
+    const std::string bucket = bucketOf(d);
+    if (refusedReadOnly(name, bucket)) return false;
+    anchor::WriteGuard guard(name);
+    Said said;
+    const std::string id = idKey(*d.root().field("_id"));
+    if (!anchor::journal({ { anchor::Store::Mongo, name, id, std::string(), std::string(), bucket, sealOf(d) } }, &said.seqs))
+        return false;
+    if (!coll.insert_one(sealed.view())) return false;
+    said.written = true;
+    anchor::forgetVersion(name, id);  // A new document: whatever was noted of one with its id before is gone.
+    if (inserted) *inserted = d;
+    return true;
+}
+
+bool insertOne(mongocxx::collection coll, bsoncxx::document::view doc, Doc* inserted) {
+    return insertOne(coll, Doc::from(doc), inserted);
+}
+
+ManyResult deleteMany(mongocxx::collection& coll, bsoncxx::document::view filter) {
+    ManyResult result;
+    const std::string name = collectionName(coll);
+    const Policy* policy = policyOf(name);
+    try {
+        if (!policy) {
+            const auto r = coll.delete_many(filter);
+            result.changed = r ? r->deleted_count() : 0;
+            return result;
+        }
+        // What goes is read first, its seals told to the anchor, then deleted by
+        // id: no scrub of the collection runs in between.
+        anchor::WriteGuard guard(name);
+        mongocxx::options::find seals;
+        seals.projection(make_document(kvp("_id", 1), kvp(std::string(kSeal), 1), kvp("channelId", 1)));
+        std::vector<Value> ids;
+        std::vector<anchor::Change> changes;
+        for (const auto& found : coll.find(filter, seals)) {
+            const Doc d = Doc::from(found);
+            const Value* id = d.root().field("_id");
+            if (!id) continue;
+            if (refusedReadOnly(name, bucketOf(d))) {
+                result.ok = false;
+                return result;
+            }
+            ids.push_back(*id);
+            const std::string seal = sealOf(d);
+            if (!seal.empty()) changes.push_back({ anchor::Store::Mongo, name, idKey(*id), bucketOf(d), seal, std::string(), std::string() });
+        }
+        // Each document's own intent, so each says what became of it.
+        std::vector<Said> said(changes.size());
+        for (size_t i = 0; i < changes.size(); ++i)
+            if (!anchor::journal({ changes[i] }, &said[i].seqs)) {
+                result.ok = false;
+                return result;
+            }
+        // By id, and by the filter still: one changed since it was read is left, and what went is read back.
+        for (size_t start = 0; start < ids.size(); start += 500) {
+            bsoncxx::builder::core in(false);
+            in.key_owned("$and");
+            in.open_array();
+            in.open_document();
+            in.key_owned("_id");
+            in.open_document();
+            in.key_owned("$in");
+            in.open_array();
+            for (size_t i = start; i < std::min(ids.size(), start + 500); ++i) appendValue(in, ids[i]);
+            in.close_array();
+            in.close_document();
+            in.close_document();
+            in.append(bsoncxx::types::b_document{ filter });
+            in.close_array();
+            const auto r = coll.delete_many(in.extract_document().view());
+            if (r) result.changed += r->deleted_count();
+        }
+        // Which went: those no longer there, asked in batches as they were deleted.
+        std::set<std::string> left;
+        mongocxx::options::find onlyIds;
+        onlyIds.projection(make_document(kvp("_id", 1)));
+        for (size_t start = 0; start < ids.size(); start += 500) {
+            bsoncxx::builder::core in(false);
+            in.key_owned("_id");
+            in.open_document();
+            in.key_owned("$in");
+            in.open_array();
+            for (size_t i = start; i < std::min(ids.size(), start + 500); ++i) appendValue(in, ids[i]);
+            in.close_array();
+            in.close_document();
+            for (const auto& still : coll.find(in.extract_document().view(), onlyIds))
+                if (const auto id = still["_id"]) left.insert(idKey(Value::fromView(id.get_value())));
+        }
+        std::map<std::string, size_t> pending;
+        for (size_t i = 0; i < changes.size(); ++i) pending[changes[i].id] = i;
+        for (const Value& id : ids) {
+            const std::string key = idKey(id);
+            const bool gone = !left.count(key);
+            if (gone) anchor::forgetVersion(name, key);
+            if (const auto it = pending.find(key); it != pending.end()) said[it->second].written = gone;
+        }
+    } catch (const std::exception& e) {
+        qWarning().noquote() << "docseal: a delete from" << QString::fromStdString(name) << "failed:" << e.what();
+        result.ok = false;
+    }
+    return result;
+}
+
+std::optional<std::string> currentSeal(mongocxx::database& db, const std::string& collection, const std::string& id) {
+    const bsoncxx::document::view filter(reinterpret_cast<const uint8_t*>(id.data()), id.size());
+    mongocxx::options::find seal;
+    seal.projection(make_document(kvp(std::string(kSeal), 1)));
+    const auto found = db[collection].find_one(filter, seal);
+    if (!found) return std::nullopt;
+    return sealOf(Doc::from(found->view()));
+}
+
+std::optional<int64_t> currentVersion(mongocxx::database& db, const std::string& collection, const std::string& id) {
+    const bsoncxx::document::view filter(reinterpret_cast<const uint8_t*>(id.data()), id.size());
+    mongocxx::options::find version;
+    version.projection(make_document(kvp(std::string(kVersion), 1)));
+    const auto found = db[collection].find_one(filter, version);
+    if (!found) return std::nullopt;
+    const Doc d = Doc::from(found->view());
+    const Value* v = d.root().field(kVersion);
+    return v ? std::optional<int64_t>(v->toInt()) : std::nullopt;
+}
+
+bool scanCollection(mongocxx::database& db, const std::string& collection, const std::function<std::vector<std::string>()>& pending,
+                    const std::function<void(const std::string& bucket, const std::string& seal)>& addSeal,
+                    std::vector<std::optional<std::string>>* status) {
+    try {
+        mongocxx::options::find seals;
+        seals.projection(make_document(kvp("_id", 1), kvp(std::string(kSeal), 1), kvp("channelId", 1)));
+        seals.batch_size(1000);
+        // The anchor holds the collection against writers while this runs: what it has open can be asked first.
+        const std::vector<std::string> ids = pending();
+        const std::set<std::string> wanted(ids.begin(), ids.end());
+        std::map<std::string, std::string> seen;
+        for (const auto& found : db[collection].find({}, seals)) {
+            const Doc d = Doc::from(found);
+            const std::string seal = sealOf(d);
+            if (!seal.empty()) addSeal(bucketOf(d), seal);
+            if (!wanted.empty())
+                if (const Value* id = d.root().field("_id"))
+                    if (const std::string key = idKey(*id); wanted.count(key)) seen[key] = seal;
+        }
+        status->clear();
+        for (const std::string& id : ids) {
+            const auto it = seen.find(id);
+            status->push_back(it == seen.end() ? std::nullopt : std::optional<std::string>(it->second));
+        }
+        return true;
+    } catch (const std::exception& e) {
+        qWarning().noquote() << "docseal:" << QString::fromStdString(collection) << "could not be read for the scrub:" << e.what();
+        return false;
+    }
+}
+
 Outcome deleteOne(mongocxx::collection& coll, bsoncxx::document::view filter,
                   const std::function<bool(const Doc&)>& allow, Doc* deleted) {
     const std::string name = collectionName(coll);
@@ -1142,8 +1368,20 @@ Outcome deleteOne(mongocxx::collection& coll, bsoncxx::document::view filter,
                 exact.key_owned(kVersion);
                 exact.append(bsoncxx::types::b_int64{ doc.root().field(kVersion)->toInt(0) });
             }
+            std::optional<anchor::WriteGuard> guard;
+            Said said;
+            const std::string id = idKey(*doc.root().field("_id"));
+            if (policy) {
+                if (refusedReadOnly(name, bucketOf(doc))) return Outcome::Failed;
+                guard.emplace(name);
+                if (!anchor::journal({ { anchor::Store::Mongo, name, id, bucketOf(doc), sealOf(doc), std::string(), std::string() } },
+                                     &said.seqs))
+                    return Outcome::Failed;
+            }
             const auto result = coll.delete_one(exact.extract_document().view());
             if (result && result->deleted_count() > 0) {
+                said.written = true;
+                anchor::forgetVersion(name, id);
                 if (deleted) *deleted = doc;
                 return Outcome::Done;
             }
@@ -1320,6 +1558,8 @@ namespace {
             if (pending.size() >= 500) flush();
         }
         flush();
+        // Sealed here without the journal: the anchor adds this collection up afresh at its next scrub.
+        anchor::repin(anchor::Store::Mongo, collection);
         if (refused > 0)
             qWarning().noquote() << "docseal:" << refused << "documents of" << QString::fromStdString(collection)
                                  << "did not carry their seal and were left as they were";

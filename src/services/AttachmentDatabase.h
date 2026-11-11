@@ -228,6 +228,9 @@ namespace synapsys::services {
          */
         int countOfMessage(uint64_t messageId, const QVector<QString>& ids = {}, uint64_t owner = 0);
 
+        /** @brief The files message (or docs page) @p messageId holds, by id; records that fail their seal left out. */
+        QVector<QString> filesOfMessage(uint64_t messageId);
+
         /**
          * @brief Deletes the owner's files among @p ids that belong to message @p messageId: what an edit of theirs let go of.
          * @return How many went.
@@ -256,6 +259,16 @@ namespace synapsys::services {
         int purgeOwner(uint64_t userId, bool anonymize, uint64_t anonymousId);
 
         /**
+         * @brief Deletes the records past their expiresAt, telling the anchor; every few minutes.
+         *
+         * Records are sealed, so no TTL index deletes them; their chunks keep
+         * one, with the same time. Lookups skip expired records meanwhile.
+         *
+         * @return How many went.
+         */
+        int sweepExpired();
+
+        /**
          * @brief How many uploads of this user's are waiting, unsent or uncollected.
          * @param owner The uploader.
          * @return The count.
@@ -271,7 +284,7 @@ namespace synapsys::services {
         int parkedCountForRecipient(uint64_t recipient, uint64_t sender = 0);
 
     private:
-        /** @brief Creates the TTL and lookup indexes; harmless when they exist. */
+        /** @brief Creates the chunks' TTL index and the lookup indexes, and drops the records' old TTL index; harmless when done. */
         void ensureIndexes();
 
         /**

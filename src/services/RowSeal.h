@@ -33,6 +33,11 @@
 #include <QStringList>
 #include <QVariantMap>
 
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
 namespace synapsys::services::rowseal {
 
     /** @brief The column a seal is kept in. */
@@ -111,6 +116,25 @@ namespace synapsys::services::rowseal {
         QList<QVariantMap> keys_;  ///< Key column to value, one per row that held.
         bool broken_ = false;
     };
+
+    /**
+     * @brief Deletes the rows of @p table that @p where matches, telling the anchor of each first.
+     *
+     * Every delete from a sealed table goes through here, in the caller's
+     * transaction, and so does every delete whose foreign keys cascade into
+     * one: the rows MariaDB then deletes by itself are read first as well.
+     * Refused (false) for a table the scrub found changed behind the server's back.
+     */
+    bool deleteRows(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds = QVariantMap(),
+                    int* deleted = nullptr);
+
+    /** @brief For the anchor: the seal stored now for the row @p id names; nullopt if it is gone. Throws if it cannot ask. */
+    std::optional<std::string> currentSeal(QSqlDatabase& db, const std::string& table, const std::string& id);
+
+    /** @brief For the anchor's scrub: every seal of @p table, then those of the keys @p pending names, under shared locks. */
+    bool scanTable(QSqlDatabase& db, const std::string& table, const std::function<std::vector<std::string>()>& pending,
+                   const std::function<void(const std::string& bucket, const std::string& seal)>& addSeal,
+                   std::vector<std::optional<std::string>>* status);
 
     /**
      * @brief Whether @p record, read with selectList(), carries the seal the server would give it.

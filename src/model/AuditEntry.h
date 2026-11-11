@@ -195,6 +195,9 @@ namespace synapsys::model {
         inline const QString SettingsUpdate    = QStringLiteral("settings.update");
         inline const QString SettingsTemplateImport = QStringLiteral("settings.template_import");
         inline const QString SettingsServerProfile  = QStringLiteral("settings.server_profile");
+        // The anchor's scrub found a part changed outside the server (details: part), or the operator accepted it
+        inline const QString SettingsIntegrityMismatch = QStringLiteral("settings.integrity_mismatch");
+        inline const QString SettingsIntegrityAccept   = QStringLiteral("settings.integrity_accept");
         // Server emoji and stickers
         inline const QString ExpressionAdd     = QStringLiteral("expression.add");
         inline const QString ExpressionRename  = QStringLiteral("expression.rename");
@@ -242,7 +245,7 @@ namespace synapsys::model {
             MessageReactionClear, MessageForumSolve, MessageForumTags, MessageForumLock, MessageForumDuplicate, MessageForumMerge,
             MessageItemEdit, MessageAlbumEdit, MessageAlbumDelete,
             EventEdit, EventDelete, EventPollClose, EventPollReplace,
-            SettingsUpdate, SettingsTemplateImport, SettingsServerProfile,
+            SettingsUpdate, SettingsTemplateImport, SettingsServerProfile, SettingsIntegrityMismatch, SettingsIntegrityAccept,
             ExpressionAdd, ExpressionRename, ExpressionDelete,
             ReflexCreate, ReflexUpdate, ReflexDelete, ReflexEnable, ReflexDisable, ReflexPauseAll, ReflexResumeAll,
             ReflexPaused, ReflexPost, ReflexRestore, ReflexValueCreate, ReflexValueUpdate, ReflexValueDelete, ReflexValueSet,

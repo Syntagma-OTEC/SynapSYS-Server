@@ -57,13 +57,16 @@ synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.c
 # Whether a SHOW GRANTS line lets the database user drop its tables, for Second Apoptosis.
 synapsys_add_test(tst_dropgrant)          # header-only
 # The seal on a MariaDB row: what it covers, and that only this server's key makes it.
-synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
+synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/IntegrityAnchor.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
                               ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 target_link_libraries(tst_rowseal PRIVATE Qt6::Sql)
 # The seal on a MongoDB document: what it covers, what a read may leave out, and the update operators' meanings.
-synapsys_add_test(tst_docseal ${CMAKE_SOURCE_DIR}/src/services/DocSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
+synapsys_add_test(tst_docseal ${CMAKE_SOURCE_DIR}/src/services/DocSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/IntegrityAnchor.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
                               ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 target_link_libraries(tst_docseal PRIVATE MongoCxx::mongocxx)
+# The anchor's settling and sums: which journaled writes took a key where it is, and what a seal adds.
+synapsys_add_test(tst_integrityanchor ${CMAKE_SOURCE_DIR}/src/services/IntegrityAnchor.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
+                                      ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 synapsys_add_test(tst_credentialverifier ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 target_link_libraries(tst_credentialverifier PRIVATE Qt6::Network)
 synapsys_add_test(tst_serverkey ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)

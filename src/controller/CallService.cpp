@@ -479,10 +479,7 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
         }
         bool ok = held && q.exec();
 
-        QSqlQuery drop(db);
-        drop.prepare(QStringLiteral("DELETE FROM voice_room_roles WHERE room_id = :id"));
-        drop.bindValue(":id", QVariant::fromValue<quint64>(room.id));
-        ok = ok && drop.exec();
+        ok = ok && rowseal::deleteRows(db, QStringLiteral("voice_room_roles"), QStringLiteral("room_id = :id"), byRoom);
 
         for (quint64 role : room.roles) {
             QSqlQuery add(db);
@@ -493,10 +490,7 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
         }
 
         // The roles that go straight on its stage, likewise replaced whole.
-        QSqlQuery dropSpeakers(db);
-        dropSpeakers.prepare(QStringLiteral("DELETE FROM voice_room_speakers WHERE room_id = :id"));
-        dropSpeakers.bindValue(":id", QVariant::fromValue<quint64>(room.id));
-        ok = ok && dropSpeakers.exec();
+        ok = ok && rowseal::deleteRows(db, QStringLiteral("voice_room_speakers"), QStringLiteral("room_id = :id"), byRoom);
         for (quint64 role : room.speakerRoles) {
             QSqlQuery add(db);
             add.prepare(QStringLiteral("INSERT INTO voice_room_speakers (room_id, role_id) VALUES (:id, :r)"));
@@ -512,7 +506,7 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
             ok = ok && rowseal::reseal(db, QString::fromLatin1(table), QStringLiteral("room_id = :id"), byRoom);
 
         if (!ok || !db.commit()) {
-            qWarning() << "Calls: a room was not saved:" << q.lastError().text() << drop.lastError().text();
+            qWarning() << "Calls: a room was not saved:" << q.lastError().text();
             db.rollback();
             return QStringLiteral("SERVER_ERROR");
         }
@@ -529,12 +523,16 @@ QString CallService::deleteRoom(uint64_t channelId, uint64_t roomId) {
         if (!room) return QStringLiteral("ROOM_NOT_FOUND");
 
         if (!room->temporary) {
+            // Its role rows go with it by cascade: deleteRows tells the anchor of them too.
             auto guard = db_.acquire();
-            QSqlQuery q(guard.db());
-            q.prepare(QStringLiteral("DELETE FROM voice_rooms WHERE room_id = :id"));
-            q.bindValue(":id", QVariant::fromValue<quint64>(roomId));
-            if (!q.exec()) {
-                qWarning() << "Calls: a room was not removed:" << q.lastError().text();
+            QSqlDatabase& db = guard.db();
+            const bool removed = db.transaction()
+                                 && rowseal::deleteRows(db, QStringLiteral("voice_rooms"), QStringLiteral("room_id = :id"),
+                                                        { { QStringLiteral(":id"), QVariant::fromValue<quint64>(roomId) } })
+                                 && db.commit();
+            if (!removed) {
+                db.rollback();
+                qWarning() << "Calls: a room was not removed";
                 return QStringLiteral("SERVER_ERROR");
             }
         }
@@ -648,8 +646,10 @@ QString CallService::setModeration(uint64_t userId, const CallRegistry::Moderati
         }
 
         const bool keeping = m.muted || m.deafened;
-        QSqlQuery q(db);
+        const QVariantMap byUser{ { QStringLiteral(":u"), QVariant::fromValue<quint64>(userId) } };
+        bool saved;
         if (keeping) {
+            QSqlQuery q(db);
             q.prepare(QStringLiteral(
                 "INSERT INTO call_moderation (user_id, muted, deafened, set_by, set_ms) VALUES (:u, :m, :d, :by, :at) "
                 "ON DUPLICATE KEY UPDATE muted = VALUES(muted), deafened = VALUES(deafened), "
@@ -658,21 +658,19 @@ QString CallService::setModeration(uint64_t userId, const CallRegistry::Moderati
             q.bindValue(":d", m.deafened ? 1 : 0);
             q.bindValue(":by", QVariant::fromValue<quint64>(m.setBy));
             q.bindValue(":at", QDateTime::currentMSecsSinceEpoch());
+            q.bindValue(":u", QVariant::fromValue<quint64>(userId));
+            saved = q.exec();
+            if (!saved) qWarning() << "Calls: could not save a mute:" << q.lastError().text();
+
+            // Every sealed column is written, so the row is sealed whole.
+            saved = saved && rowseal::reseal(db, QStringLiteral("call_moderation"), QStringLiteral("user_id = :u"), byUser);
         } else {
-            q.prepare(QStringLiteral("DELETE FROM call_moderation WHERE user_id = :u"));
-        }
-        q.bindValue(":u", QVariant::fromValue<quint64>(userId));
-        if (!q.exec()) {
-            qWarning() << "Calls: could not save a mute:" << q.lastError().text();
-            db.rollback();
-            return QStringLiteral("SERVER_ERROR");
+            // A lifted mute is a deleted row, told to the anchor before it goes.
+            saved = rowseal::deleteRows(db, QStringLiteral("call_moderation"), QStringLiteral("user_id = :u"), byUser);
+            if (!saved) qWarning() << "Calls: could not lift a mute";
         }
 
-        // A lifted mute is a deleted row, which needs no seal.
-        // Every sealed column is written, so the row is sealed whole.
-        if ((keeping && !rowseal::reseal(db, QStringLiteral("call_moderation"), QStringLiteral("user_id = :u"),
-                                         { { QStringLiteral(":u"), QVariant::fromValue<quint64>(userId) } }))
-            || !db.commit()) {
+        if (!saved || !db.commit()) {
             db.rollback();
             return QStringLiteral("SERVER_ERROR");
         }
@@ -851,13 +849,15 @@ void CallService::pruneRooms() {
         if (!stands || (!hasRooms && rooms_->count(channelId) > 0)) {
             {
                 auto guard = db_.acquire();
-                QSqlQuery q(guard.db());
-                QStringList statements{ QStringLiteral("DELETE FROM voice_rooms WHERE channel_id = :c") };
-                if (!stands) statements.append(QStringLiteral("DELETE FROM voice_settings WHERE channel_id = :c"));
-                for (const QString& statement : statements) {
-                    q.prepare(statement);
-                    q.bindValue(":c", QVariant::fromValue<quint64>(channelId));
-                    if (!q.exec()) qWarning() << "Calls: a gone channel's rooms were not removed:" << q.lastError().text();
+                QSqlDatabase& db = guard.db();
+                const QVariantMap byChannel{ { QStringLiteral(":c"), QVariant::fromValue<quint64>(channelId) } };
+                const bool removed = db.transaction()
+                                     && rowseal::deleteRows(db, QStringLiteral("voice_rooms"), QStringLiteral("channel_id = :c"), byChannel)
+                                     && (stands || rowseal::deleteRows(db, QStringLiteral("voice_settings"), QStringLiteral("channel_id = :c"), byChannel))
+                                     && db.commit();
+                if (!removed) {
+                    db.rollback();
+                    qWarning() << "Calls: a gone channel's rooms were not removed";
                 }
             }
 

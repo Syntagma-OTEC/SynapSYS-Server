@@ -176,6 +176,23 @@ namespace synapsys::controller {
         void broadcastMessage(const std::string& message);
 
         /**
+         * @brief Tells every client that parts of the stored data went read-only (17a-3).
+         *
+         * A code the client says in its reader's words, the channels among
+         * them, and English text for clients from before.
+         */
+        void broadcastIntegrityReadOnly(const QStringList& channelIds);
+
+        /**
+         * @brief Frees the files of docs pages that neither a page nor any version it keeps names any more.
+         *
+         * A page's files are bound to it, not to a version: before this they
+         * went only with the page. Run daily on the retention sweep's thread.
+         * @return How many files were freed.
+         */
+        int sweepDocFiles();
+
+        /**
          * @brief Wrapper function for SecureLayer::sendSecure.
          */
         bool sendSecure(SocketType clientSocket, SecureLayer* secureLayer,

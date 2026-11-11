@@ -1,6 +1,7 @@
 #include "RowSeal.h"
 
 #include "FieldCipher.h"
+#include "IntegrityAnchor.h"
 #include "ServerKey.h"
 #include "../network/SecureProtocol.h"
 
@@ -15,10 +16,13 @@
 #include <QSqlQuery>
 
 #include <atomic>
+#include <map>
+#include <set>
 #include <cerrno>
 #include <fcntl.h>
 #include <mutex>
 #include <shared_mutex>
+#include <stdexcept>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -76,10 +80,20 @@ namespace {
     }
 
     /** @brief The sealed columns of each table, as loadColumns() found them, and every column it has. */
+    /**
+     * @struct Cascade
+     * @brief A foreign key that makes MariaDB delete rows of @c child when their parent row goes.
+     */
+    struct Cascade {
+        QString child;
+        QStringList childColumns, parentColumns;
+    };
+
     struct Columns {
         std::shared_mutex mutex;
         QHash<QString, QStringList> byTable;
         QHash<QString, QSet<QString>> present;
+        QHash<QString, QList<Cascade>> cascades;  ///< By parent table.
     };
     Columns& columns() { static Columns c; return c; }
 
@@ -242,9 +256,42 @@ bool loadColumns(QSqlDatabase& db) {
         }
     }
 
+    // The deletes MariaDB does by itself: each one is a row whose seal leaves
+    // the anchor, so deleteRows() reads them before it deletes their parent.
+    QSqlQuery fk(db);
+    if (!fk.exec(QStringLiteral(
+            "SELECT k.TABLE_NAME, k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME "
+            "FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r "
+            "ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME "
+            "WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME IS NOT NULL AND r.DELETE_RULE = 'CASCADE' "
+            "ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION"))) {
+        qWarning() << "rowseal: the foreign keys could not be read:" << fk.lastError().text();
+        return false;
+    }
+    QHash<QString, QList<Cascade>> cascades;
+    QString lastKey;
+    Cascade current;
+    QString currentParent;
+    const auto keep = [&] {
+        if (!current.child.isEmpty()) cascades[currentParent] << current;
+    };
+    while (fk.next()) {
+        const QString key = fk.value(0).toString() + QLatin1Char('/') + fk.value(1).toString();
+        if (key != lastKey) {
+            keep();
+            current = Cascade{ fk.value(0).toString(), {}, {} };
+            currentParent = fk.value(3).toString();
+            lastKey = key;
+        }
+        current.childColumns << fk.value(2).toString();
+        current.parentColumns << fk.value(4).toString();
+    }
+    keep();
+
     std::unique_lock<std::shared_mutex> lock(columns().mutex);
     columns().byTable = found;
     columns().present = present;
+    columns().cascades = cascades;
     return true;
 }
 
@@ -255,43 +302,126 @@ QString selectList(const QString& table) {
     return cols.join(QStringLiteral(", "));
 }
 
-bool reseal(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds) {
-    if (!isSealed(table)) return true;
-    const QStringList cols = columnsOf(table);
-    if (cols.isEmpty()) return false;
-
-    QSqlQuery read(db);
-    QString sql = QStringLiteral("SELECT %1 FROM %2").arg(selectList(table), quoted(table));
-    if (!where.isEmpty()) sql += QStringLiteral(" WHERE ") + where;
-    sql += QStringLiteral(" FOR UPDATE");
-    read.prepare(sql);
-    for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) read.bindValue(it.key(), it.value());
-    if (!read.exec()) {
-        qWarning() << "rowseal: rows of" << table << "could not be read to seal:" << read.lastError().text();
-        return false;
+namespace {
+    /** @brief A row's key as the anchor names it: each value typed, so it binds back exactly. */
+    std::string idOf(const QString& table, const QSqlRecord& record) {
+        std::vector<std::pair<char, std::string>> typed;
+        for (const QString& k : specs().value(table).key) {
+            const QVariant v = record.value(k);
+            switch (v.metaType().id()) {
+                case QMetaType::Int: case QMetaType::LongLong: case QMetaType::Short: case QMetaType::Char:
+                    typed.emplace_back('i', std::to_string(v.toLongLong()));
+                    break;
+                case QMetaType::UInt: case QMetaType::ULongLong: case QMetaType::UShort: case QMetaType::UChar:
+                    typed.emplace_back('u', std::to_string(v.toULongLong()));
+                    break;
+                case QMetaType::QByteArray:
+                    typed.emplace_back('b', v.toByteArray().toStdString());
+                    break;
+                default:
+                    typed.emplace_back('s', v.toString().toStdString());
+                    break;
+            }
+        }
+        return anchor::encodeSqlKey(typed);
     }
 
-    const QStringList keyCols = specs().value(table).key;
-    QStringList match;
-    for (const QString& k : keyCols) match << quoted(k) + QStringLiteral(" = :k_") + k;
-    const QString update = QStringLiteral("UPDATE %1 SET %2 = :seal WHERE %3")
-                               .arg(quoted(table), quoted(kColumn), match.join(QStringLiteral(" AND ")));
+    /** @brief The WHERE that finds the row @p id names, its values bound as they were typed. */
+    QString matchOf(const QString& table, const std::string& id, QVariantMap* binds) {
+        const QStringList keyCols = specs().value(table).key;
+        const auto typed = anchor::decodeSqlKey(id);
+        if (typed.size() != static_cast<size_t>(keyCols.size())) return {};
+        QStringList match;
+        for (qsizetype i = 0; i < keyCols.size(); ++i) {
+            const QString name = QStringLiteral(":a_") + keyCols[i];
+            match << quoted(keyCols[i]) + QStringLiteral(" = ") + name;
+            const auto& [type, value] = typed[static_cast<size_t>(i)];
+            switch (type) {
+                case 'i': binds->insert(name, QVariant::fromValue<qlonglong>(std::stoll(value))); break;
+                case 'u': binds->insert(name, QVariant::fromValue<qulonglong>(std::stoull(value))); break;
+                case 'b': binds->insert(name, QByteArray::fromStdString(value)); break;
+                default:  binds->insert(name, QString::fromStdString(value)); break;
+            }
+        }
+        return match.join(QStringLiteral(" AND "));
+    }
 
-    QSqlQuery write(db);
-    write.prepare(update);
-    while (read.next()) {
-        const QSqlRecord record = read.record();
-        const QByteArray seal = detail::mac(detail::canonical(table, cols, record));
-        if (seal.isEmpty()) return false;
+    std::string sealText(const QVariant& v) {
+        return v.isNull() ? std::string() : v.toByteArray().toStdString();
+    }
 
-        write.bindValue(QStringLiteral(":seal"), seal);
-        for (const QString& k : keyCols) write.bindValue(QStringLiteral(":k_") + k, record.value(k));
-        if (!write.exec()) {
-            qWarning() << "rowseal: a row of" << table << "could not be sealed:" << write.lastError().text();
+    /**
+     * @brief Seals again every row of @p table that @p where matches.
+     * @param journaled tell the anchor first, as every write does; the start's
+     *        own passes do not, and have the table pinned afresh instead.
+     */
+    bool sealRows(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds, bool journaled) {
+        if (!isSealed(table)) return true;
+        const QStringList cols = columnsOf(table);
+        if (cols.isEmpty()) return false;
+
+        QSqlQuery read(db);
+        QString sql = QStringLiteral("SELECT %1 FROM %2").arg(selectList(table), quoted(table));
+        if (!where.isEmpty()) sql += QStringLiteral(" WHERE ") + where;
+        sql += QStringLiteral(" FOR UPDATE");
+        read.prepare(sql);
+        for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) read.bindValue(it.key(), it.value());
+        if (!read.exec()) {
+            qWarning() << "rowseal: rows of" << table << "could not be read to seal:" << read.lastError().text();
             return false;
         }
+
+        // Each row's new seal, worked out before any is written: the anchor
+        // hears of them all, the old seal (still in the row) and the new, first.
+        struct Row {
+            QSqlRecord record;
+            QByteArray seal;
+        };
+        std::vector<Row> rows;
+        std::vector<anchor::Change> changes;
+        const std::string name = table.toStdString();
+        while (read.next()) {
+            Row row{ read.record(), {} };
+            row.seal = detail::mac(detail::canonical(table, cols, row.record));
+            if (row.seal.isEmpty()) return false;
+            if (journaled)
+                changes.push_back({ anchor::Store::Sql, name, idOf(table, row.record), std::string(),
+                                    sealText(row.record.value(kColumn)), std::string(), row.seal.toStdString() });
+            rows.push_back(std::move(row));
+        }
+        if (journaled && !anchor::journal(changes)) {
+            qWarning() << "rowseal: the integrity journal could not be written; nothing of" << table << "is written";
+            return false;
+        }
+
+        const QStringList keyCols = specs().value(table).key;
+        QStringList match;
+        for (const QString& k : keyCols) match << quoted(k) + QStringLiteral(" = :k_") + k;
+        QSqlQuery write(db);
+        write.prepare(QStringLiteral("UPDATE %1 SET %2 = :seal WHERE %3")
+                          .arg(quoted(table), quoted(kColumn), match.join(QStringLiteral(" AND "))));
+        for (const Row& row : rows) {
+            write.bindValue(QStringLiteral(":seal"), row.seal);
+            for (const QString& k : keyCols) write.bindValue(QStringLiteral(":k_") + k, row.record.value(k));
+            if (!write.exec()) {
+                qWarning() << "rowseal: a row of" << table << "could not be sealed:" << write.lastError().text();
+                return false;
+            }
+        }
+        return true;
     }
-    return true;
+
+    /** @brief A write to a table the scrub found changed behind the server's back is refused. */
+    bool refusedReadOnly(const QString& table) {
+        if (!anchor::sqlReadOnly(table.toStdString())) return false;
+        qWarning().noquote() << "rowseal: table" << table << "is read-only until the operator accepts it; the write is refused";
+        return true;
+    }
+}
+
+bool reseal(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds) {
+    if (refusedReadOnly(table)) return false;
+    return sealRows(db, table, where, binds, true);
 }
 
 namespace {
@@ -322,6 +452,7 @@ bool Hold::read(QSqlDatabase& db, const QString& table, const QString& where, co
     keys_.clear();
     broken_ = false;
     if (!isSealed(table)) return true;
+    if (refusedReadOnly(table)) return false;
 
     QSqlQuery q(db);
     QString sql = QStringLiteral("SELECT %1 FROM %2").arg(selectList(table), quoted(table));
@@ -356,6 +487,144 @@ bool Hold::reseal(QSqlDatabase& db) const {
         }
         if (!rowseal::reseal(db, table_, match.join(QStringLiteral(" AND ")), binds)) return false;
     }
+    return true;
+}
+
+namespace {
+    /**
+     * @brief The seals of every row a delete of @p where from @p table takes, its cascades' included.
+     *
+     * A child's rows are found by the same condition, nested: "(its columns)
+     * IN (SELECT the parent's columns FROM the parent WHERE ...)", so nothing
+     * is read twice and nothing is missed however deep the cascade runs.
+     */
+    bool collectDeleted(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds, int depth,
+                        std::vector<anchor::Change>* out) {
+        if (depth > 6) return false;
+        if (isSealed(table)) {
+            if (refusedReadOnly(table)) return false;
+            QStringList cols;
+            for (const QString& k : specs().value(table).key) cols << quoted(k);
+            cols << quoted(kColumn);
+            QSqlQuery q(db);
+            QString sql = QStringLiteral("SELECT %1 FROM %2").arg(cols.join(QStringLiteral(", ")), quoted(table));
+            if (!where.isEmpty()) sql += QStringLiteral(" WHERE ") + where;
+            q.prepare(sql + QStringLiteral(" FOR UPDATE"));
+            for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) q.bindValue(it.key(), it.value());
+            if (!q.exec()) {
+                qWarning() << "rowseal: rows of" << table << "could not be read before a delete:" << q.lastError().text();
+                return false;
+            }
+            const std::string name = table.toStdString();
+            while (q.next()) {
+                const std::string seal = sealText(q.value(kColumn));
+                if (!seal.empty())
+                    out->push_back({ anchor::Store::Sql, name, idOf(table, q.record()), std::string(), seal, std::string(), std::string() });
+            }
+        }
+
+        QList<Cascade> children;
+        {
+            std::shared_lock<std::shared_mutex> lock(columns().mutex);
+            children = columns().cascades.value(table);
+        }
+        // An unsealed parent's rows are locked too, so no child is added under them between this read and the delete.
+        if (!children.isEmpty() && !isSealed(table)) {
+            QSqlQuery lockRows(db);
+            QString sql = QStringLiteral("SELECT 1 FROM %1").arg(quoted(table));
+            if (!where.isEmpty()) sql += QStringLiteral(" WHERE ") + where;
+            lockRows.prepare(sql + QStringLiteral(" FOR UPDATE"));
+            for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) lockRows.bindValue(it.key(), it.value());
+            if (!lockRows.exec()) return false;
+        }
+        for (const Cascade& c : children) {
+            QStringList childCols, parentCols;
+            for (const QString& col : c.childColumns) childCols << quoted(col);
+            for (const QString& col : c.parentColumns) parentCols << quoted(col);
+            QString parentSet = QStringLiteral("SELECT %1 FROM %2").arg(parentCols.join(QStringLiteral(", ")), quoted(table));
+            if (!where.isEmpty()) parentSet += QStringLiteral(" WHERE ") + where;
+            const QString childWhere = QStringLiteral("(%1) IN (%2)").arg(childCols.join(QStringLiteral(", ")), parentSet);
+            if (!collectDeleted(db, c.child, childWhere, binds, depth + 1, out)) return false;
+        }
+        return true;
+    }
+}
+
+bool deleteRows(QSqlDatabase& db, const QString& table, const QString& where, const QVariantMap& binds, int* deleted) {
+    if (deleted) *deleted = 0;
+    std::vector<anchor::Change> changes;
+    if (!collectDeleted(db, table, where, binds, 0, &changes)) return false;
+    if (!anchor::journal(changes)) {
+        qWarning() << "rowseal: the integrity journal could not be written; nothing of" << table << "is deleted";
+        return false;
+    }
+    QSqlQuery q(db);
+    QString sql = QStringLiteral("DELETE FROM %1").arg(quoted(table));
+    if (!where.isEmpty()) sql += QStringLiteral(" WHERE ") + where;
+    q.prepare(sql);
+    for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) q.bindValue(it.key(), it.value());
+    if (!q.exec()) {
+        qWarning() << "rowseal: rows of" << table << "could not be deleted:" << q.lastError().text();
+        return false;
+    }
+    if (deleted) *deleted = q.numRowsAffected();
+    return true;
+}
+
+std::optional<std::string> currentSeal(QSqlDatabase& db, const std::string& table, const std::string& id) {
+    const QString t = QString::fromStdString(table);
+    QVariantMap binds;
+    const QString match = matchOf(t, id, &binds);
+    if (match.isEmpty()) return std::nullopt;
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE %3").arg(quoted(kColumn), quoted(t), match));
+    for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) q.bindValue(it.key(), it.value());
+    // A failed read is no answer: "gone" would fold a delete that never happened.
+    if (!q.exec()) throw std::runtime_error("rowseal: " + table + " could not be read: " + q.lastError().text().toStdString());
+    if (!q.next()) return std::nullopt;
+    return sealText(q.value(0));
+}
+
+bool scanTable(QSqlDatabase& db, const std::string& table, const std::function<std::vector<std::string>()>& pending,
+               const std::function<void(const std::string& bucket, const std::string& seal)>& addSeal,
+               std::vector<std::optional<std::string>>* status) {
+    const QString t = QString::fromStdString(table);
+
+    // Shared locks on every row and the gaps between, in one transaction:
+    // writes still open finish first, new ones wait until it commits.
+    if (!db.transaction()) return false;
+    QSqlQuery q(db);
+    q.setForwardOnly(true);
+    if (!q.exec(QStringLiteral("SELECT %1 FROM %2 LOCK IN SHARE MODE").arg(quoted(kColumn), quoted(t)))) {
+        qWarning() << "rowseal: table" << t << "could not be read for the scrub:" << q.lastError().text();
+        db.rollback();
+        return false;
+    }
+    while (q.next()) {
+        const std::string seal = sealText(q.value(0));
+        if (!seal.empty()) addSeal(std::string(), seal);
+    }
+
+    // Asked only now, still in the transaction: whatever the journal had
+    // open for the table when the last row was read, in the same view.
+    status->clear();
+    for (const std::string& id : pending()) {
+        QVariantMap binds;
+        const QString match = matchOf(t, id, &binds);
+        if (match.isEmpty()) {
+            status->push_back(std::nullopt);
+            continue;
+        }
+        QSqlQuery one(db);
+        one.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE %3 LOCK IN SHARE MODE").arg(quoted(kColumn), quoted(t), match));
+        for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) one.bindValue(it.key(), it.value());
+        if (!one.exec()) {
+            db.rollback();
+            return false;
+        }
+        status->push_back(one.next() ? std::optional<std::string>(sealText(one.value(0))) : std::nullopt);
+    }
+    db.commit();
     return true;
 }
 
@@ -451,11 +720,12 @@ namespace {
     bool sealAll(QSqlDatabase& db, QString* why) {
         for (const QString& table : sealedTables()) {
             if (!db.transaction()) return false;
-            if (!reseal(db, table)) {
+            if (!sealRows(db, table, QString(), QVariantMap(), false)) {
                 db.rollback();
                 return false;
             }
             if (!db.commit()) return false;
+            anchor::repin(anchor::Store::Sql, table.toStdString());
         }
 
         unsigned char id[16];
@@ -469,7 +739,7 @@ namespace {
         q.prepare(QStringLiteral("INSERT INTO server_settings (name, value) VALUES (:n, :v) ON DUPLICATE KEY UPDATE value = VALUES(value)"));
         q.bindValue(QStringLiteral(":n"), kInstanceSetting);
         q.bindValue(QStringLiteral(":v"), flag.instance);
-        if (!q.exec() || !reseal(db, QStringLiteral("server_settings"), QStringLiteral("name = :n"), { { QStringLiteral(":n"), kInstanceSetting } })) {
+        if (!q.exec() || !sealRows(db, QStringLiteral("server_settings"), QStringLiteral("name = :n"), { { QStringLiteral(":n"), kInstanceSetting } }, false)) {
             db.rollback();
             return false;
         }
@@ -515,12 +785,14 @@ namespace {
                 match << quoted(it.key()) + QStringLiteral(" = :h_") + it.key();
                 binds.insert(QStringLiteral(":h_") + it.key(), it.value());
             }
-            if (!reseal(db, table, match.join(QStringLiteral(" AND ")), binds)) {
+            if (!sealRows(db, table, match.join(QStringLiteral(" AND ")), binds, false)) {
                 db.rollback();
                 return false;
             }
         }
-        return db.commit();
+        if (!db.commit()) return false;
+        anchor::repin(anchor::Store::Sql, table.toStdString());
+        return true;
     }
 }
 
@@ -556,11 +828,12 @@ bool startSeals(QSqlDatabase& db, bool freshSchema, QString* why) {
         // A table sealed for the first time: its rows were the server's own, unsealed until now.
         if (sealedOver.isEmpty()) {
             if (!db.transaction()) return false;
-            if (!reseal(db, it.key())) {
+            if (!sealRows(db, it.key(), QString(), QVariantMap(), false)) {
                 db.rollback();
                 return false;
             }
             if (!db.commit()) return false;
+            anchor::repin(anchor::Store::Sql, it.key().toStdString());
             continue;
         }
 
