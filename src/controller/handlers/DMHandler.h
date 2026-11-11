@@ -225,6 +225,16 @@ namespace synapsys::controller {
          */
         void sendNextMailboxPage(SocketType clientSocket, SecureLayer* secureLayer);
 
+        /**
+         * @brief Whether @p userId's DM identity key signed this prekey for this server.
+         * @param userId     The uploader.
+         * @param keyId      The signed prekey's id.
+         * @param publicKey  The signed prekey, base64.
+         * @param signature  The signature over signedPrekeyMessage(), base64.
+         * @return False also when the account has no DM identity on file yet.
+         */
+        bool signedPrekeyIsValid(uint64_t userId, qint64 keyId, const QString& publicKey, const QString& signature) const;
+
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;
 

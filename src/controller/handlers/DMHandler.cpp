@@ -301,6 +301,23 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
     ctx.userDatabase.setDmIdentityKeys(static_cast<uint64_t>(client.user.userId()), dhPubKeyHex.toLower(), signPubKeyB64);
 }
 
+bool DMHandler::signedPrekeyIsValid(uint64_t userId, qint64 keyId, const QString& publicKey, const QString& signature) const {
+    const auto identity = ctx.userDatabase.getDmIdentityKeys(userId);
+    if (!identity.found) return false;
+
+    const QByteArray signPublicKey = QByteArray::fromBase64(identity.signPublicKey.toLatin1());
+    const QByteArray sig = QByteArray::fromBase64(signature.toLatin1());
+    if (signPublicKey.size() != crypto_sign_PUBLICKEYBYTES || sig.size() != crypto_sign_BYTES) return false;
+
+    const QByteArray signedBytes = synapsys::network::signedPrekeyMessage(
+        ctx.services.identity.publicKeyBytes(), QByteArray::number(static_cast<qulonglong>(userId)),
+        keyId, QByteArray::fromBase64(publicKey.toLatin1()));
+    return crypto_sign_verify_detached(reinterpret_cast<const unsigned char*>(sig.constData()),
+                                       reinterpret_cast<const unsigned char*>(signedBytes.constData()),
+                                       static_cast<unsigned long long>(signedBytes.size()),
+                                       reinterpret_cast<const unsigned char*>(signPublicKey.constData())) == 0;
+}
+
 void DMHandler::handlePrekeyUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
     if (!quietWriteBudget(ctx, client)) return;
@@ -317,10 +334,15 @@ void DMHandler::handlePrekeyUpload(const std::string& message, SocketType client
         QString pubKey     = spkObj["publicKey"].toString();
         QString sig        = spkObj["signature"].toString();
         qint64 createdAtMs = spkObj["createdAtMs"].toString().toLongLong();
-        if (isKeyId(keyIdStr) && isBase64Of(pubKey, crypto_scalarmult_BYTES) && isBase64Of(sig, crypto_sign_BYTES))
-            ctx.userDatabase.upsertSignedPrekey(userId, keyIdStr.toLongLong(), pubKey, sig, createdAtMs);
-        else
+        if (!isKeyId(keyIdStr) || !isBase64Of(pubKey, crypto_scalarmult_BYTES) || !isBase64Of(sig, crypto_sign_BYTES)) {
             qWarning() << "Ignoring a malformed signed prekey from" << userId;
+        } else if (!signedPrekeyIsValid(userId, keyIdStr.toLongLong(), pubKey, sig)) {
+            // Every peer would refuse it anyway; not handing it out keeps a
+            // stale or broken client from leaving a key nobody can use.
+            qWarning() << "Ignoring a signed prekey from" << userId << "that its identity key did not sign";
+        } else {
+            ctx.userDatabase.upsertSignedPrekey(userId, keyIdStr.toLongLong(), pubKey, sig, createdAtMs);
+        }
     }
 
     // The whole set the device holds, sent in place of what was on file:
@@ -439,13 +461,24 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
     // one member asking over and over would keep everyone else from
     // reaching the target.
     const QString targetKey = QStringLiteral("target:") + QString::number(targetUserId);
-    const bool spendsOpk = ctx.services.prekeyLimiter.isAllowed(targetKey);
-    if (spendsOpk) ctx.services.prekeyLimiter.recordFailure(targetKey);
 
-    auto bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId, spendsOpk);
-    if (!bundle.found) {
+    // Looked at before a one-time key is spent: a signed prekey from before
+    // protocol 52, kept until its owner signs in again, would be refused by
+    // the asker, so it is not handed out and costs the target nothing.
+    auto bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId, false);
+    if (!bundle.found || !signedPrekeyIsValid(targetUserId, bundle.spkKeyId, bundle.spkPublicKey, bundle.spkSignature)) {
         secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}});
         return;
+    }
+
+    const bool spendsOpk = ctx.services.prekeyLimiter.isAllowed(targetKey);
+    if (spendsOpk) {
+        ctx.services.prekeyLimiter.recordFailure(targetKey);
+        bundle = ctx.userDatabase.fetchDmBundleAndConsumeOpk(targetUserId, true);
+        if (!bundle.found) {
+            secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 1, {{"error", "NO_PREKEY_BUNDLE"}});
+            return;
+        }
     }
 
     qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();

@@ -824,7 +824,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 51;
+    constexpr quint8 kProtocolVersion = 52;
 
     /**
      * @brief Largest body a frame may declare.
@@ -943,6 +943,31 @@ namespace synapsys::network {
         appendFramed(out, opkPublicKey);
         appendFramed(out, opkPublicKey.isEmpty() ? QByteArray() : QByteArray::number(opkKeyId));
         appendFramed(out, QByteArray::number(timestampMs));
+        return out;
+    }
+
+    /**
+     * @brief The bytes a person's DM identity key signs for their signed prekey.
+     *
+     * Bound to the server and the account it is published for, so one person's
+     * signed prekey cannot be replayed as another's, here or on another server.
+     * The key id is its creation time, so that is bound too.
+     *
+     * @param serverIdentityKey The Ed25519 identity key of the account's server.
+     * @param userId The account, as its decimal id.
+     * @param keyId The signed prekey's id.
+     * @param spkPublicKey The signed prekey's X25519 public key.
+     * @return The message to sign or verify.
+     */
+    inline QByteArray signedPrekeyMessage(const QByteArray& serverIdentityKey,
+                                          const QByteArray& userId,
+                                          qint64 keyId,
+                                          const QByteArray& spkPublicKey) {
+        QByteArray out = QByteArrayLiteral("SynapSYS-dm-signed-prekey-v1");
+        appendFramed(out, serverIdentityKey);
+        appendFramed(out, userId);
+        appendFramed(out, QByteArray::number(keyId));
+        appendFramed(out, spkPublicKey);
         return out;
     }
 

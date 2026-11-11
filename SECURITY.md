@@ -47,6 +47,10 @@ ciphertext and has no key material capable of decrypting it.
   relayed with another mode than it was sent with leaves the two sides with
   keys that read nothing. A request answered once is not answered again, and
   one that would replace a conversation already under way is put to you first.
+- Your signed prekey is signed together with your account and your server, so
+  a server cannot hand out one person's prekey as someone else's, nor take it
+  to another server. The server checks that signature when you upload it, and
+  the other person's client checks it again.
 - That agreed key is not used to encrypt anything. It seeds a Double Ratchet,
   which gives every single message its own key. The per-message step is
   one-way, so a key taken off a device today does not decrypt yesterday's
@@ -58,7 +62,9 @@ ciphertext and has no key material capable of decrypting it.
   Sender, recipient, timestamp and the ratchet header are bound in as
   associated data, so the server cannot replay a message into a different
   conversation, alter its timestamp, or renumber it within its chain without
-  the recipient's client rejecting it.
+  the recipient's client rejecting it. Sender and recipient are named by
+  their server's identity key as well as their account there, so the same
+  account number on another server is never the same person.
 - Sealed with every message are its sender's random id for it and whether the
   sender keeps it. An edit or a deletion names that id and is applied only to
   a message by the same author, so the other side of a conversation cannot
@@ -1278,7 +1284,8 @@ caught.
 What pinning cannot catch is a substitution present from the very first
 exchange — there is nothing to compare the first key against. Every conversation
 therefore has a **safety number**, reachable from the conversation's context
-menu. Read it to the other person over something the server does not control; if
+menu. It covers both of you: your servers, your accounts and your identity
+keys. Read it to the other person over something the server does not control; if
 you both see the same number, no key was substituted, and you can mark the
 conversation verified. Verified conversations show a tick in the list, and
 accepting a key change clears it.
@@ -1320,10 +1327,6 @@ many connections, so fast, and try only so many passwords, and every password
 check waits its turn. Someone with hundreds of addresses can still keep those
 turns busy for a while, making logins slow or busy; logged-in members and
 remembered logins, which check no password, are not held up.
-
-**A signed prekey's signature carries no domain tag.** The identity key signs
-the raw prekey. It signs nothing else, so this is a matter of hygiene rather
-than a hole, and changing it needs a new protocol version.
 
 **A docs page's files are freed only with the page.** The server cannot tell
 which files an older version of a page used without reading it, so they stay,
