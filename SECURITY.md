@@ -365,7 +365,7 @@ random 32-byte master key, except where the table says otherwise:
 
 | File | Contents |
 |---|---|
-| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id (once from your password, at the moderate setting, and once per unused backup code), wrapped once more under a random device key while the login is remembered, and which server the account is on |
+| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id (once from your password, at the moderate setting, and once per unused backup code), wrapped once more under a random device key while the login is remembered, and which server the account is on; while a new master key replaces the old one, the keys it replaced, sealed under the new one |
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
@@ -421,14 +421,29 @@ it, removes the device wrap; a device key that no longer opens the vault signs
 you out and asks for the password once.
 
 The indirection matters: the password wraps the master key, and the master key
-seals everything else. Changing your password rewrites only the password's
-wrap; a remembered login keeps working. The password's wrap stores the Argon2id
-setting it was made with, so the setting can be raised later; a wrap from an
-older version is made again under today's setting at the next login with the
-password. While a password change waits for the server's answer, the vault
-holds a wrap for both passwords; the answer, or the next login, settles which
-one stays, so a dropped connection never leaves the vault under a password the
-server does not know.
+seals everything else. A password change, a backup-code recovery and "Replace
+local keys" in Settings → Security each make a new master key. The vault keeps
+the keys it replaced, sealed under the new one, and every file is sealed again
+under the new key in the background, oldest first, through a temporary file and
+a rename. Each sealed file names the key it is sealed under by a short hash of
+it, so the app opens it either way meanwhile, and closing the app or signing
+out only pauses the work until the next sign-in. Once no file names an old key,
+the old keys leave the vault. A copy of the vault taken before, with the old
+password or an old backup code, then opens only what was in that copy: nothing
+written or sealed again since. What was copied stays readable to whoever copied
+it. A remembered login is wrapped again for the new key. The backup codes held
+the old key, so a password change and a key replacement issue new ones, shown
+once. Personal notebooks and My calendar are sealed under a key of their own,
+which every account on the device that opens them wraps; a rotation wraps that
+key again under the new master key but does not replace it, so an old copy of
+the vault and the notes keyring, with the old password, still opens them. The
+password's wrap stores the Argon2id setting it was made with, so the
+setting can be raised later; a wrap from an older version is made again under
+today's setting at the next login with the password. While a password change
+waits for the server's answer, the vault holds a wrap for both passwords, each
+opening its own key; the answer, or the next login, settles which one stays, so
+a dropped connection never leaves the vault under a password the server does
+not know.
 
 The account id in these names is the server's to choose. A vault records the
 server it belongs to, by its identity key, when it is made, and is
@@ -470,10 +485,13 @@ copies never write the same files.
 
 ### The two recovery paths do different things, on purpose
 
-**Backup codes keep your messages.** Each unused code wraps the same master key,
-so recovering with one reopens it and everything sealed under it stays readable.
-The code's wrap is deleted as it is used, in step with the server consuming it —
-a spent code stops working locally too.
+**Backup codes keep your messages.** Each unused code wraps the master key, so
+recovering with one reopens it and everything sealed under it stays readable.
+The recovery then replaces the master key, as a password change does, and every
+code's wrap is deleted: the spent code's in step with the server consuming it,
+so a spent code stops working locally too, and the others' because they held
+the key that was replaced. As after any recovery, the next sign-in issues new
+codes, wrapped under the new key.
 
 The codes are made on your device and never sent. The server is given a
 verifier for each, Argon2id over the code, and keeps a hash of that; what
@@ -1347,11 +1365,8 @@ design property, not a bug, but it is easy to assume otherwise.
 derived from your password separately from what is sent to the server, so the
 server never holds the value that opens your device files. But it is still the
 one password: somebody who learns it and has your device files has everything.
-
-**The local master key never changes.** A password change or a recovery
-rewraps it, so they do not help against someone who copied your vault once and
-learns an old password, or an old backup code, later. If you think that has
-happened, start again from the seed phrase, which replaces everything.
+Replacing the local keys (Settings → Security) shuts out a copy of the files
+taken before, not one taken after.
 
 **Seed-phrase recovery destroys your direct messages.** By design — see above.
 It is documented here rather than under a heading that implies it will be fixed,
