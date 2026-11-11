@@ -149,7 +149,7 @@ namespace synapsys::controller {
 
         // How many members there are is counted only when a template or a condition names it (fillSaved).
         values.insert(QStringLiteral("server.name"),
-                      rx::Value{ QString::fromStdString(dotenv::config.get<std::string>("SERVER_NAME", "Unnamed Server")), {}, {}, {}, {} });
+                      rx::Value{ ctx_.services.profile.current()->name, {}, {}, {}, {} });
         values.insert(QStringLiteral("date"), rx::Value{ QDateTime::currentDateTimeUtc().date().toString(Qt::ISODate), {}, {}, {}, {} });
 
         // Here: where it happened, or for a press where the post is.

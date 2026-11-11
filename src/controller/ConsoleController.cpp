@@ -1065,7 +1065,7 @@ void ConsoleController::processEraseKey(int ch) {
     }
 
     const bool enter = ch == '\n' || ch == '\r' || ch == KEY_ENTER;
-    const QString serverName = ctx_.services.identity.serverName();
+    const QString serverName = ctx_.services.profile.current()->name;
 
     std::unique_lock<std::mutex> guard(cursesMutex_);
 
@@ -1123,7 +1123,7 @@ void ConsoleController::drawEraseDialog() {
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
 
-    const std::string name = ctx_.services.identity.serverName().toStdString();
+    const std::string name = ctx_.services.profile.current()->name.toStdString();
     const int width = std::min(cols - 2, 72);
     const int height = 13;
     if (width < 30 || rows < height + 1) return;
@@ -1837,7 +1837,7 @@ void ConsoleController::showStatus() {
         sockets = context.sockets.size();
     }
 
-    log("[STATUS] " + ctx_.services.identity.serverName().toStdString());
+    log("[STATUS] " + ctx_.services.profile.current()->name.toStdString());
     log("  Uptime:      " + uptime);
     log("  Clients:     " + std::to_string(clients) + " logged in, " + std::to_string(sockets) + " sockets");
     log("  Accounts:    " + std::to_string(ctx_.userDatabase.countUsers()));

@@ -189,6 +189,7 @@ CallRegistry::Move CallRegistry::move(uint64_t userId, uint64_t channelId, uint6
 
     who->roomId = roomId;
     clearStage(*who);
+    leaveRoomShare(*who);
     return Move::Moved;
 }
 
@@ -210,6 +211,7 @@ std::vector<uint64_t> CallRegistry::emptyRoom(uint64_t channelId, uint64_t roomI
         if (m.roomId != roomId) continue;
         m.roomId = 0;
         clearStage(m);
+        leaveRoomShare(m);
         moved.push_back(m.userId);
     }
     return moved;
@@ -336,6 +338,51 @@ void CallRegistry::forget(uint64_t userId) {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     tickets_.remove(userId);
+}
+
+void CallRegistry::leaveRoomShare(Member& m) {
+    // A room's screen is for that room; the caller has the grant taken back (refreshGrants()).
+    m.watching = 0;
+    if (!m.screen) return;
+    m.screen = false;
+    if (!m.live()) {
+        m.title.clear();
+        m.liveSinceMs = 0;
+    }
+}
+
+bool CallRegistry::setWatching(uint64_t userId, uint64_t watched) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Member* m = memberLocked(userId);
+    if (!m || m->watching == watched) return false;
+    m->watching = watched;
+    return true;
+}
+
+bool CallRegistry::startRoomScreen(uint64_t userId, uint64_t roomId, qint64 nowMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t channelId = callOf_.value(userId, 0);
+    if (channelId == 0) return false;
+
+    Member* me = nullptr;
+    for (Member& m : calls_[channelId].members) {
+        if (m.userId == userId) me = &m;
+        else if (m.roomId == roomId && m.screen) return false;
+    }
+    if (!me || me->roomId != roomId) return false;
+
+    if (!me->live()) me->liveSinceMs = nowMs;
+    me->screen = true;
+    return true;
+}
+
+uint64_t CallRegistry::roomSharer(uint64_t channelId, uint64_t roomId, uint64_t except) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = calls_.constFind(channelId);
+    if (it == calls_.cend()) return 0;
+    for (const Member& m : it->members)
+        if (m.userId != except && m.roomId == roomId && m.screen) return m.userId;
+    return 0;
 }
 
 void CallRegistry::clearStage(Member& m) {

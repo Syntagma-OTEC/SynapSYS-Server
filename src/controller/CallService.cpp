@@ -128,9 +128,13 @@ quint8 CallService::grantsFor(uint64_t userId, uint64_t channelId, quint64 perms
     // On a stage room's floor nobody is heard: only its speakers get a microphone.
     quint8 sources = 0;
     if (wants.voice && hasPermission(perms, Speak) && !inAudience(userId, channelId)) sources |= LiveKit::Microphone;
-    if (ctx_.messageController.channelType(channelId) == ChannelType::Streaming) {
+    const ChannelType type = ctx_.messageController.channelType(channelId);
+    if (type == ChannelType::Streaming) {
         if (wants.screen && hasPermission(perms, ShareScreen)) sources |= LiveKit::ScreenShare;
         if (wants.camera && hasPermission(perms, Camera)) sources |= LiveKit::CameraVideo;
+    } else if (type == ChannelType::Voice) {
+        // A voice room's one screen, from someone its room hears.
+        if (wants.screen && hasPermission(perms, ShareScreen) && !inAudience(userId, channelId)) sources |= LiveKit::ScreenShare;
     }
     return sources;
 }
@@ -142,16 +146,24 @@ QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen,
     const std::optional<CallRegistry::Member> m = registry_->member(userId);
     if (!m || registry_->callOf(userId) != channelId) return QStringLiteral("NOT_IN_CALL");
 
-    // Each part needs its permission, and a moderator's mute stops both.
+    // Each part needs its permission, and a moderator's mute stops both. A voice channel takes a screen only.
     const bool live = screen || camera;
-    if (ctx_.messageController.channelType(channelId) != ChannelType::Streaming
+    const ChannelType type = ctx_.messageController.channelType(channelId);
+    const bool voiceRoom = type == ChannelType::Voice;
+    if ((type != ChannelType::Streaming && !voiceRoom) || (voiceRoom && camera)
         || (screen && !hasPermission(perms, ShareScreen)) || (camera && !hasPermission(perms, Camera))
         || (live && registry_->moderation(userId).muted))
         return QStringLiteral("FORBIDDEN");
 
-    // A newcomer to the live ones needs a free place.
-    if (live && !m->live() && registry_->liveCount(channelId) >= rooms_->settings(channelId).maxStreams)
+    if (voiceRoom) {
+        // One screen per room, from someone its room hears: a stage's audience only listens.
+        if (screen && inAudience(userId, channelId)) return QStringLiteral("FORBIDDEN");
+        if (screen && !m->screen && registry_->roomSharer(channelId, m->roomId, userId) != 0)
+            return QStringLiteral("ROOM_SHARE_TAKEN");
+    } else if (live && !m->live() && registry_->liveCount(channelId) >= rooms_->settings(channelId).maxStreams) {
+        // A newcomer to the live ones needs a free place.
         return QStringLiteral("STREAMS_FULL");
+    }
 
     // LiveKit first: what it refuses is not shown as live.
     bool canSubscribe = true;
@@ -161,8 +173,44 @@ QString CallService::setStream(uint64_t userId, uint64_t channelId, bool screen,
         return QStringLiteral("VOICE_UNAVAILABLE");
 
     registry_->setGrants(userId, sources, canSubscribe);
-    registry_->setStream(userId, screen, camera, title, QDateTime::currentMSecsSinceEpoch());
+
+    // A room's screen starts only if its sharer is still in the room checked and it is still free:
+    // a move during the wait for LiveKit could have brought them where someone else shares.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (voiceRoom && screen && !m->screen) {
+        if (!registry_->startRoomScreen(userId, m->roomId, now)) {
+            refreshGrants(userId);  // The grant just given goes again.
+            return QStringLiteral("ROOM_SHARE_TAKEN");
+        }
+
+        // Sent down to a stage's audience meanwhile: they only listen there.
+        if (inAudience(userId, channelId)) {
+            registry_->setStream(userId, false, false, QString(), now);
+            refreshGrants(userId);
+            return QStringLiteral("FORBIDDEN");
+        }
+        announce(channelId);
+        return {};
+    }
+    registry_->setStream(userId, screen, camera, voiceRoom ? QString() : title, now);
     announce(channelId);
+    return {};
+}
+
+QString CallService::setWatching(uint64_t userId, uint64_t watched) {
+    const uint64_t channelId = registry_->callOf(userId);
+    if (channelId == 0) return QStringLiteral("NOT_IN_CALL");
+    if (ctx_.messageController.channelType(channelId) != ChannelType::Voice) return QStringLiteral("FORBIDDEN");
+
+    // Only a screen shown in one's own room.
+    if (watched != 0) {
+        const std::optional<CallRegistry::Member> me = registry_->member(userId);
+        const std::optional<CallRegistry::Member> them = registry_->member(watched);
+        if (watched == userId || !me || !them || registry_->callOf(watched) != channelId || !them->screen
+            || them->roomId != me->roomId)
+            return QStringLiteral("NOT_SHARING");
+    }
+    if (registry_->setWatching(userId, watched)) announce(channelId);
     return {};
 }
 
@@ -191,7 +239,14 @@ QString CallService::setVoice(uint64_t userId, uint64_t channelId, bool voice) {
 
 QJsonArray CallService::membersJson(uint64_t channelId) const {
     QJsonArray out;
-    for (const CallRegistry::Member& m : registry_->members(channelId)) {
+    const std::vector<CallRegistry::Member> members = registry_->members(channelId);
+
+    // Watching counts only while that screen is still shown in the watcher's room.
+    QHash<uint64_t, uint64_t> sharedIn;
+    for (const CallRegistry::Member& m : members)
+        if (m.screen) sharedIn.insert(m.userId, m.roomId);
+
+    for (const CallRegistry::Member& m : members) {
         const CallRegistry::Moderation mod = registry_->moderation(m.userId);
         // Only what differs from the default a reader takes (false, 0, empty; voice on): the list goes to everyone
         // who sees the channel on every change, and with a full call most of each entry would say nothing.
@@ -209,6 +264,8 @@ QJsonArray CallService::membersJson(uint64_t channelId) const {
         flag("camera", m.camera);
         if (!m.title.isEmpty()) o["title"] = m.title;
         if (m.liveSinceMs != 0) o["liveSince"] = m.liveSinceMs;
+        if (const auto shared = sharedIn.constFind(m.watching); m.watching != 0 && shared != sharedIn.cend() && *shared == m.roomId)
+            o["watching"] = QString::number(m.watching);
         flag("stage", m.onStage);
         flag("stageRole", m.stageByRole);
         if (m.handSinceMs != 0) o["hand"] = m.handSinceMs;
@@ -621,7 +678,7 @@ CallService::GrantRefresh CallService::refreshGrants(uint64_t userId) {
         if (!m) return result;
     }
     const bool muted = registry_->moderation(userId).muted;
-    const bool screen = m->screen && !muted && hasPermission(perms, ShareScreen);
+    const bool screen = m->screen && !muted && hasPermission(perms, ShareScreen) && !inAudience(userId, channelId);
     const bool camera = m->camera && !muted && hasPermission(perms, Camera);
     const bool trimmed = screen != m->screen || camera != m->camera;
     if (trimmed) registry_->setStream(userId, screen, camera, m->title, QDateTime::currentMSecsSinceEpoch());

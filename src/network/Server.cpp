@@ -260,8 +260,11 @@ int Server::run(QCoreApplication& app) {
     slowMode_ = std::make_unique<synapsys::services::SlowModeTracker>();
     scheduler_ = std::make_unique<synapsys::services::Scheduler>();
 
-    serverIcon_ = std::make_unique<ServerIcon>();
-    if (serverIcon_->hasIcon()) std::cout << "[INFO] Server icon loaded.\n";
+    serverProfile_ = std::make_unique<synapsys::services::ServerProfile>(userDatabase_);
+    if (!serverProfile_->current()->icon.isEmpty()) std::cout << "[INFO] Server icon loaded.\n";
+
+    // Each save goes to everyone online, the picture with it: ten an hour.
+    profileLimiter_ = budget("SERVER_PROFILE_RATE_LIMIT", 10, 3600);
 
     // All five long-lived services now exist - bundle them once instead of
     // reconstructing a ServerServices temporary on every accept() like before.
@@ -271,7 +274,7 @@ int Server::run(QCoreApplication& app) {
         *loginLimiter_,
         *inviteLimiter_,
         *prekeyLimiter_,
-        *serverIcon_,
+        *serverProfile_,
         *loginIpLimiter_,
         *recoveryLimiter_,
         *uploadLimiter_,
@@ -290,7 +293,8 @@ int Server::run(QCoreApplication& app) {
         *blocks_,
         *passwordOpLimiter_,
         *acceptLimiter_,
-        *loginNameLimiter_
+        *loginNameLimiter_,
+        *profileLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();

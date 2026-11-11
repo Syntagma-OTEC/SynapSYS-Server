@@ -10,6 +10,7 @@
 #include "../../utils/CoreUtils.h"
 #include "../../utils/GifSanitizer.h"
 #include "../../utils/ImageUtils.h"
+#include "UploadedPicture.h"
 #include "../../utils/LoginCredential.h"
 #include "../../utils/UsernamePolicy.h"
 
@@ -159,50 +160,6 @@ namespace {
         return cap;
     }
 
-    /** @brief What became of an uploaded picture. */
-    enum class Picture { Ok, TooLarge, Invalid };
-
-    /** @brief The bounds one kind of picture is held to. */
-    struct PictureLimits {
-        qsizetype maxStillBase64;
-        qsizetype maxAnimatedBytes;
-        int       maxWidth;
-        int       maxHeight;
-        bool (*normalizeStill)(const QString&, QString&);
-    };
-
-    /**
-     * @brief Replaces an upload with what may be stored in its place.
-     *
-     * A still picture becomes a PNG this server produced, as before; an
-     * animated one, a GIF it put back together without decoding a frame
-     * (see GifSanitizer.h). Either way, never the bytes as they came.
-     *
-     * @param base64 The upload; replaced on success.
-     * @param limits Which kind of picture it is.
-     * @return Ok, or why it was refused.
-     */
-    Picture normalizePicture(QString& base64, const PictureLimits& limits) {
-        // The larger of the two bounds first, before anything is decoded.
-        if (base64.size() > base64Size(limits.maxAnimatedBytes)) return Picture::TooLarge;
-        const auto result = QByteArray::fromBase64Encoding(base64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-        const QByteArray& decoded = result.decoded;
-        if (!result || decoded.isEmpty()) return Picture::Invalid;
-
-        if (synapsys::gif::looksLikeGif(decoded)) {
-            if (decoded.size() > limits.maxAnimatedBytes) return Picture::TooLarge;
-            QByteArray rebuilt;
-            if (!synapsys::gif::sanitize(decoded, limits.maxWidth, limits.maxHeight, rebuilt)) return Picture::Invalid;
-            base64 = QString::fromLatin1(rebuilt.toBase64());
-            return Picture::Ok;
-        }
-
-        if (base64.size() > limits.maxStillBase64) return Picture::TooLarge;
-        QString normalized;
-        if (!limits.normalizeStill(base64, normalized)) return Picture::Invalid;
-        base64 = normalized;
-        return Picture::Ok;
-    }
 }
 
 int AuthHandler::sessionsOf(uint64_t userId) const {
@@ -585,7 +542,10 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     for (const auto& e : ctx.userDatabase.expressions()) expressions.append(e.toJson());
     payload["expressions"] = expressions;
     // The message of the day, shown under the server's name.
-    payload["motd"] = QString::fromStdString(dotenv::config.get<std::string>("MOTD", "Welcome!"));
+    // The profile as it is now; the animated picture only by its hash, fetched by those who show it.
+    const auto profile = ctx.services.profile.current();
+    payload["motd"] = profile->motd;
+    payload["serverPicture"] = QJsonObject{ {"animated", profile->animatedHash} };
     // Whom this account blocked, before any history arrives that would show them.
     payload["blocks"] = proof.slotAfter ? QJsonArray() : ctx.services.blocks.json(userId);
     // Where this account stands with the rules: whether it must agree before writing.
@@ -1056,12 +1016,10 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     // none is stored as uploaded: what every other client decodes is what
     // this server produced or put back together, within fixed bounds.
     if (!avatar.isEmpty()) {
-        static const PictureLimits kAvatar{ kMaxStillAvatarBase64, kMaxAnimatedAvatarBytes,
-                                            kAvatarStoredEdge, kAvatarStoredEdge, &normalizeAvatarBase64 };
-        const Picture result = normalizePicture(avatar, kAvatar);
-        if (result != Picture::Ok) {
+        const picture::Result result = picture::normalize(avatar, picture::avatar());
+        if (result != picture::Result::Ok) {
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
-                {{"error", result == Picture::TooLarge ? "AVATAR_TOO_LARGE" : "AVATAR_INVALID"}});
+                {{"error", result == picture::Result::TooLarge ? "AVATAR_TOO_LARGE" : "AVATAR_INVALID"}});
             return false;
         }
     }
@@ -1131,12 +1089,12 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     extras.clearBanner = obj.value("clearBanner").toBool(false);
     QString banner = obj.value("banner").toString();
     if (!banner.isEmpty() && !extras.clearBanner) {
-        static const PictureLimits kBanner{ kMaxStillBannerBase64, kMaxAnimatedBannerBytes,
-                                            kBannerStoredWidth, kBannerStoredHeight, &normalizeBannerBase64 };
-        const Picture result = normalizePicture(banner, kBanner);
-        if (result != Picture::Ok) {
+        static const picture::Limits kBanner{ kMaxStillBannerBase64, kMaxAnimatedBannerBytes,
+                                              kBannerStoredWidth, kBannerStoredHeight, &normalizeBannerBase64 };
+        const picture::Result result = picture::normalize(banner, kBanner);
+        if (result != picture::Result::Ok) {
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
-                {{"error", result == Picture::TooLarge ? "BANNER_TOO_LARGE" : "BANNER_INVALID"}});
+                {{"error", result == picture::Result::TooLarge ? "BANNER_TOO_LARGE" : "BANNER_INVALID"}});
             return false;
         }
         extras.banner = banner;

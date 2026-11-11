@@ -172,6 +172,11 @@
 #define MAGIC_SETTINGS_UPDATE            0x000C0002  // client -> server, administrators: {name, value}
 #define MAGIC_SETTINGS_UPDATE_RESPONSE   0x100C0002  // server -> client, {status, settings} or {error}
 #define MAGIC_SETTINGS_CHANGED           0x200C0002  // server -> all clients, {limits: {name: value}}
+#define MAGIC_SERVER_PROFILE_UPDATE          0x000C0003  // client -> server, owner: {name?, motd?, picture? ("" removes), still? (with a GIF)}
+#define MAGIC_SERVER_PROFILE_UPDATE_RESPONSE 0x100C0003  // server -> client, {status} or {error}
+#define MAGIC_SERVER_PROFILE_CHANGED         0x200C0003  // server -> all clients, {name, motd, icon?, animated (hash hex or "")}; no icon = unchanged
+#define MAGIC_SERVER_PICTURE_REQUEST         0x000C0004  // client -> server, logged in: {hash}
+#define MAGIC_SERVER_PICTURE_RESPONSE        0x100C0004  // server -> client, {hash, gif} or {error}
 
 // --- Server emoji and stickers (0x0D) ----------------------------------------
 // Everyone gets the list at login and again on every change; the pictures
@@ -658,8 +663,8 @@
 // NO_DM_SESSION, BLOCKED, BLOCKED_BY_YOU.
 #define MAGIC_CALL_TICKET                0x00190001  // client -> server, Connect: {channelId, voice?}: voice false only watches (streaming)
 #define MAGIC_CALL_TICKET_RESPONSE       0x10190001  // server -> client, {status, channelId, url, token, expiresAt, tlsPins?} or {channelId, error}
-#define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId}
-#define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members} or {channelId, error}; key is 32 bytes, base64
+#define MAGIC_CALL_JOINED                0x00190002  // client -> server, once connected to LiveKit with the ticket: {channelId, roomId?}
+#define MAGIC_CALL_JOINED_RESPONSE       0x10190002  // server -> client, {status, channelId, key, keyIndex, members, roomError?} or {channelId, error}; key is 32 bytes, base64
 #define MAGIC_CALL_LEAVE                 0x00190003  // client -> server, {}: out of whatever call they are in
 #define MAGIC_CALL_LEAVE_RESPONSE        0x10190003  // server -> client, {status} or {error}
 #define MAGIC_CALL_SELF                  0x00190004  // client -> server, {muted, deafened}: their own, shown to the others
@@ -689,6 +694,10 @@
 // 1-200); rooms carry them; members carry {stage, stageRole, hand}; moderate takes stage_up, stage_down, lower_hand (Mute members).
 #define MAGIC_CALL_HAND                  0x00190010  // client -> server, {action: raise|lower|leave}: in a stage room, one's own hand, or off its stage (protocol 33)
 #define MAGIC_CALL_HAND_RESPONSE         0x10190010  // server -> client, {status, action} or {action, error}
+// Protocol 51: screen sharing in voice rooms. CALL_STREAM takes {screen} in a voice channel too: one screen per room,
+// for the people in it (else ROOM_SHARE_TAKEN), gone when its sharer moves; members carry {watching}.
+#define MAGIC_CALL_WATCH                 0x00190011  // client -> server, {userId ("0" none)}: whose screen one watches in one's voice room
+#define MAGIC_CALL_WATCH_RESPONSE        0x10190011  // server -> client, {status, userId} or {error}
 #define MAGIC_CALL_DM_TICKET_RESPONSE    0x1019000F  // server -> client, {status, peerId, url, token, expiresAt, tlsPins?} or {peerId, error}
 #define MAGIC_CALL_UPDATE                0x20190001  // server -> the channel's viewers, {channelId, members}: everyone in its call now
                                                      //   protocol 47: a member's fields only when not their default (false, 0, empty; voice true)
@@ -815,7 +824,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 47;
+    constexpr quint8 kProtocolVersion = 51;
 
     /**
      * @brief Largest body a frame may declare.

@@ -81,10 +81,11 @@ namespace synapsys::services {
             Route route;                    ///< As last sent to them.
             bool routed = false;            ///< Whether a route was sent to them at all.
             bool voice = true;              ///< Talking along; false: watching a streaming channel, microphone off.
-            bool screen = false;            ///< Showing a screen or a window (streaming channels).
+            bool screen = false;            ///< Showing a screen or a window (streaming channels; in a voice channel, to their room).
             bool camera = false;            ///< Showing their camera (streaming channels).
             QString title;                  ///< Their stream's title; may be empty.
             qint64 liveSinceMs = 0;         ///< When they went live; 0 while they are not.
+            uint64_t watching = 0;          ///< In a voice room: whose screen they watch; 0 for none.
 
             // In a stage room. Every change of room clears these.
             bool onStage = false;           ///< Heard by the room; off it, the audience only listens.
@@ -182,6 +183,18 @@ namespace synapsys::services {
          */
         uint64_t setStage(uint64_t userId, bool onStage, bool byRole, bool keptDown);
 
+        /** @return Whether whose screen @p userId watches changed to @p watched (0: none). */
+        bool setWatching(uint64_t userId, uint64_t watched);
+
+        /**
+         * @brief Starts @p userId's screen for their voice room, if they are still in @p roomId and nobody else shows one there.
+         * @return Whether it started; checked and set under one lock, so a room never gets two.
+         */
+        bool startRoomScreen(uint64_t userId, uint64_t roomId, qint64 nowMs);
+
+        /** @return Who other than @p except shows a screen in @p roomId of @p channelId's call; 0 for nobody. */
+        uint64_t roomSharer(uint64_t channelId, uint64_t roomId, uint64_t except) const;
+
         /**
          * @brief Puts someone on the stage of room @p roomId unless it holds @p maxSpeakers already; the count and the seat
          *        are one step, so concurrent callers cannot overfill it.
@@ -250,6 +263,9 @@ namespace synapsys::services {
     private:
         /** @brief What a change of room ends: their place on a stage and their hand. */
         static void clearStage(Member& m);
+
+        /** @brief Ends a room's screen share and the watching of one, as a change of room does. */
+        static void leaveRoomShare(Member& m);
 
         /** @brief Someone's entry in their call; null when they are in none. Caller holds mutex_. */
         Member* memberLocked(uint64_t userId);

@@ -2640,6 +2640,43 @@ bool UserDatabase::storeServerSetting(const QString& name, const QString& value)
     return true;
 }
 
+std::optional<UserDatabase::ServerProfileRow> UserDatabase::serverProfile() {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    if (!query.exec(QStringLiteral("SELECT name, motd, icon, icon_animated FROM server_profile WHERE id = 1"))) {
+        qWarning() << "serverProfile failed:" << query.lastError().text();
+        return std::nullopt;
+    }
+    if (!query.next()) return std::nullopt;
+
+    ServerProfileRow row;
+    row.name = query.value(0).toString();
+    row.motd = query.value(1).toString();
+    row.icon = query.value(2).toByteArray();
+    row.iconAnimated = query.value(3).toByteArray();
+    return row;
+}
+
+bool UserDatabase::storeServerProfile(const ServerProfileRow& profile) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(R"SQL(
+        INSERT INTO server_profile (id, name, motd, icon, icon_animated) VALUES (1, :name, :motd, :icon, :animated)
+        ON DUPLICATE KEY UPDATE name = VALUES(name), motd = VALUES(motd), icon = VALUES(icon), icon_animated = VALUES(icon_animated)
+    )SQL");
+
+    query.bindValue(":name", profile.name);
+    query.bindValue(":motd", profile.motd);
+    query.bindValue(":icon", profile.icon.isEmpty() ? QVariant(QMetaType(QMetaType::QByteArray)) : QVariant(profile.icon));
+    query.bindValue(":animated", profile.iconAnimated.isEmpty() ? QVariant(QMetaType(QMetaType::QByteArray)) : QVariant(profile.iconAnimated));
+
+    if (!query.exec()) {
+        qWarning() << "storeServerProfile failed:" << query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
 bool UserDatabase::addServerSetting(const QString& name, const QString& value) {
     auto guard = acquire();
     QSqlQuery query(guard.db());

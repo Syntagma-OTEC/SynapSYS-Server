@@ -170,8 +170,10 @@ bool ClientController::consumeHandshake() {
     // for HANDSHAKE_OK, which is what makes that safe.
     dataBuffer.clear();
 
-    QByteArray nameBytes = context.services.identity.serverName().toUtf8();
-    QByteArray iconHash  = context.services.icon.iconHash();
+    // One snapshot of the profile: the name and picture signed are the ones sent, whatever the owner saves meanwhile.
+    profile_ = context.services.profile.current();
+    QByteArray nameBytes = profile_->name.toUtf8();
+    QByteArray iconHash  = profile_->iconHash;
     // Both ephemeral keys are under the signature, so a relay cannot swap
     // the client's half without the client noticing.
     QByteArray toSign    = synapsys::network::handshakeTranscript(clientNonce, clientPub, serverPub, nameBytes, iconHash);
@@ -184,7 +186,7 @@ bool ClientController::consumeHandshake() {
     serverInfo_ = QJsonObject{
         {"identityKey", QString::fromLatin1(context.services.identity.publicKeyBytes().toBase64())},
         {"signature",   QString::fromLatin1(signature.toBase64())},
-        {"serverName",  context.services.identity.serverName()},
+        {"serverName",  profile_->name},
         // Filled in when the answer is sent: the icon is up to a third of a
         // megabyte, and most connections never ask for it.
         {"icon",        QString()},
@@ -258,6 +260,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_AUDIT_LOG_REQUEST:       return MAGIC_AUDIT_LOG_RESPONSE;
         case MAGIC_SETTINGS_REQUEST:        return MAGIC_SETTINGS_RESPONSE;
         case MAGIC_SETTINGS_UPDATE:         return MAGIC_SETTINGS_UPDATE_RESPONSE;
+        case MAGIC_SERVER_PROFILE_UPDATE:   return MAGIC_SERVER_PROFILE_UPDATE_RESPONSE;
+        case MAGIC_SERVER_PICTURE_REQUEST:  return MAGIC_SERVER_PICTURE_RESPONSE;
         case MAGIC_PIN_SET:                 return MAGIC_PIN_SET_RESPONSE;
         case MAGIC_PIN_LIST:                return MAGIC_PIN_LIST_RESPONSE;
         case MAGIC_SEARCH:                  return MAGIC_SEARCH_RESPONSE;
@@ -348,6 +352,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_REFLEX_PICK:                  return MAGIC_REFLEX_PICK_RESPONSE;
         case MAGIC_REFLEX_CHANNEL_TAKEOVER:      return MAGIC_REFLEX_CHANNEL_TAKEOVER_RESPONSE;
         case MAGIC_CALL_HAND:                    return MAGIC_CALL_HAND_RESPONSE;
+        case MAGIC_CALL_WATCH:                   return MAGIC_CALL_WATCH_RESPONSE;
         case MAGIC_ROLEMENU_GET:                 return MAGIC_ROLEMENU_GET_RESPONSE;
         case MAGIC_ROLEMENU_SAVE:                return MAGIC_ROLEMENU_SAVE_RESPONSE;
         case MAGIC_ROLEMENU_PICK:                return MAGIC_ROLEMENU_PICK_RESPONSE;
@@ -546,6 +551,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_ROLEMENU_GET:
         case MAGIC_ROLEMENU_PICK:
         case MAGIC_CALL_HAND:
+        case MAGIC_CALL_WATCH:
             return 4 * KiB;
 
         // Watch together: a channel, an item and a position or a word.
@@ -769,6 +775,10 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_UPDATE:
             return kLargestRequestBody;
 
+        // The server's picture: a GIF of up to 1 MiB and its still first frame, as base64, beside a name and a line.
+        case MAGIC_SERVER_PROFILE_UPDATE:
+            return kLargestRequestBody;
+
         // Up to 200 operations, among them a layout of thousands of channels
         // and overwrites for every role on each.
         case MAGIC_CHANNEL_UPDATE:
@@ -951,7 +961,7 @@ void ClientController::answerServerInfo() {
     if (!serverInfoSent_) {
         serverInfoSent_ = true;
         QJsonObject full = serverInfo_;
-        full["icon"] = context.services.icon.iconBase64();
+        full["icon"] = profile_->iconBase64;
         secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, full);
         return;
     }
@@ -1062,6 +1072,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_INVITE_REVOKE:          roleHandler_.handleInviteRevoke(messageStr, socket, client, secureLayer.get());       break;
         case MAGIC_SETTINGS_REQUEST:       roleHandler_.handleSettingsRequest(messageStr, socket, client, secureLayer.get());    break;
         case MAGIC_SETTINGS_UPDATE:        roleHandler_.handleSettingsUpdate(messageStr, socket, client, secureLayer.get());     break;
+        case MAGIC_SERVER_PROFILE_UPDATE:  roleHandler_.handleServerProfileUpdate(messageStr, socket, client, secureLayer.get()); break;
+        case MAGIC_SERVER_PICTURE_REQUEST: roleHandler_.handleServerPictureRequest(messageStr, socket, client, secureLayer.get()); break;
         case MAGIC_PIN_SET:                chat_.handlePinSet(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_PIN_LIST:               chat_.handlePinList(messageStr, socket, secureLayer.get());                           break;
         case MAGIC_SEARCH:                 chat_.handleSearch(messageStr, socket, secureLayer.get());                            break;
@@ -1107,6 +1119,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CALL_STREAM:            calls_.handleStream(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_DM_TICKET:         calls_.handleDmTicket(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_CALL_HAND:              calls_.handleHand(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_CALL_WATCH:             calls_.handleWatch(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_GET:              events_.handleGet(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_EVENT_CREATE:           events_.handleCreate(messageStr, socket, client, secureLayer.get());                  break;

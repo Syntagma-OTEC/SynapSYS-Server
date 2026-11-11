@@ -838,6 +838,26 @@ namespace synapsys::services {
          */
         bool storeServerSetting(const QString& name, const QString& value);
 
+        /** @brief The server's name, message of the day and picture, as its owner last saved them. */
+        struct ServerProfileRow {
+            QString    name;
+            QString    motd;
+            QByteArray icon;          ///< A still PNG; empty for none.
+            QByteArray iconAnimated;  ///< A GIF; empty for none.
+        };
+
+        /**
+         * @brief The server's profile as last saved from the app.
+         * @return It, or nothing while it has never been saved and the .env still decides.
+         */
+        std::optional<ServerProfileRow> serverProfile();
+
+        /**
+         * @brief Keeps the server's profile, whole.
+         * @return false on a write error.
+         */
+        bool storeServerProfile(const ServerProfileRow& profile);
+
         /**
          * @brief Keeps a server setting only if it has none yet, never overwriting one that is there.
          * @param name The setting.

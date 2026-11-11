@@ -69,6 +69,7 @@ private slots:
     void aTicketIsUsedOnce();
     void aStageRoomBoundsItsAudienceAndSpeakers();
     void aChangeOfRoomEndsAPlaceOnStageAndAHand();
+    void aRoomScreenStaysInItsRoom();
     void aTicketIsForOneChannelAndAWhile();
     void joiningGivesTheCallsKey();
     void goingLiveIsCountedAndTimed();
@@ -876,6 +877,49 @@ void TestCallRegistry::aChangeOfRoomEndsAPlaceOnStageAndAHand() {
     calls.emptyRoom(7, 50);
     QCOMPARE(calls.stageCount(7, 50), 0);
     QVERIFY(!calls.member(2)->onStage);
+}
+
+void TestCallRegistry::aRoomScreenStaysInItsRoom() {
+    CallRegistry calls;
+    fill(calls, 7, { 1, 2, 3 });
+    for (uint64_t id : { 1, 2 }) calls.move(id, 7, 50, 0);
+
+    // One screen in room 50: the others there see who shares; the lobby has none.
+    calls.setStream(1, true, false, QString(), 1000);
+    QCOMPARE(calls.roomSharer(7, 50, 0), uint64_t(1));
+    QCOMPARE(calls.roomSharer(7, 50, 1), uint64_t(0));
+    QCOMPARE(calls.roomSharer(7, 0, 0), uint64_t(0));
+
+    // Watching it, once; again is no change.
+    QVERIFY(calls.setWatching(2, 1));
+    QVERIFY(!calls.setWatching(2, 1));
+    QCOMPARE(calls.member(2)->watching, uint64_t(1));
+
+    // A move ends the watching, and the sharer's move ends the share.
+    calls.move(2, 7, 0, 0);
+    QCOMPARE(calls.member(2)->watching, uint64_t(0));
+    calls.move(1, 7, 60, 0);
+    QVERIFY(!calls.member(1)->screen);
+    QCOMPARE(calls.member(1)->liveSinceMs, qint64(0));
+    QCOMPARE(calls.roomSharer(7, 60, 0), uint64_t(0));
+
+    // Started under one lock: not where someone shares, not in a room one has left.
+    calls.move(2, 7, 50, 0);
+    calls.setStream(1, false, false, QString(), 1500);
+    calls.move(1, 7, 50, 0);
+    QVERIFY(calls.startRoomScreen(1, 50, 1600));
+    QVERIFY(!calls.startRoomScreen(2, 50, 1700));
+    QVERIFY(!calls.startRoomScreen(3, 50, 1700));  // 3 is in the lobby, not room 50.
+    QCOMPARE(calls.member(1)->liveSinceMs, qint64(1600));
+    calls.move(1, 7, 60, 0);
+
+    // An emptied room ends both too.
+    calls.move(3, 7, 60, 0);
+    calls.setStream(3, true, false, QString(), 2000);
+    calls.setWatching(1, 3);
+    calls.emptyRoom(7, 60);
+    QVERIFY(!calls.member(3)->screen);
+    QCOMPARE(calls.member(1)->watching, uint64_t(0));
 }
 
 QTEST_GUILESS_MAIN(TestCallRegistry)

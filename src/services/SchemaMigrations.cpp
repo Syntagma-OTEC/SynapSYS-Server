@@ -764,6 +764,28 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                41,
+                "server profile",
+                {
+                    // The name, message of the day and picture the owner sets from the app; one row.
+                    // With no row the .env's SERVER_NAME, MOTD and SERVER_ICON_PATH still decide.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS server_profile (
+                            id            TINYINT UNSIGNED NOT NULL,
+                            name          VARCHAR(40)  NOT NULL,
+                            motd          VARCHAR(200) NOT NULL DEFAULT '',
+                            icon          MEDIUMBLOB   NULL,
+                            icon_animated MEDIUMBLOB   NULL,
+                            updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                            PRIMARY KEY (id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

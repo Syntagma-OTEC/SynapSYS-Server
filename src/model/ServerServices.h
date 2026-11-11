@@ -10,7 +10,7 @@
 #include "../network/ServerIdentity.h"
 #include "../services/InviteCodeService.h"
 #include "../services/RateLimiter.h"
-#include "../network/ServerIcon.h"
+#include "../services/ServerProfile.h"
 #include "../services/GifSearch.h"
 #include "../services/ServerSettings.h"
 #include "../services/ModerationState.h"
@@ -20,7 +20,7 @@
 using synapsys::network::ServerIdentity;
 using synapsys::services::InviteCodeService;
 using synapsys::services::RateLimiter;
-using synapsys::network::ServerIcon;
+using synapsys::services::ServerProfile;
 using synapsys::services::GifSearch;
 
 namespace synapsys::model {
@@ -44,8 +44,8 @@ namespace synapsys::model {
         /** @brief Throttles prekey and identity lookups per requester. */
         RateLimiter& prekeyLimiter;
 
-        /** @brief The optional server icon sent during the handshake. */
-        ServerIcon&  icon;
+        /** @brief The server's name, message of the day and picture, as its owner set them. */
+        ServerProfile& profile;
 
         /** @brief Throttles login attempts per source address, so one address cannot lock accounts out. */
         RateLimiter& loginIpLimiter;
@@ -129,6 +129,9 @@ namespace synapsys::model {
          * try for that name waits a moment before it is checked.
          */
         RateLimiter& loginNameLimiter;
+
+        /** @brief Throttles saves of the server's profile: ten an hour, each one sent to everyone. */
+        RateLimiter& profileLimiter;
     };
 }
 
