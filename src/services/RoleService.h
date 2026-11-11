@@ -602,7 +602,7 @@ namespace synapsys::services {
          */
         bool writeCopyLocked(QSqlDatabase& db, uint64_t channelId, uint64_t categoryId);
 
-        /** @brief Writes one entry, or deletes it when it allows and denies nothing. Inside the caller's transaction. */
+        /** @brief Writes and seals one entry, or deletes it when it allows and denies nothing. Inside the caller's transaction. */
         static bool writeEntry(QSqlDatabase& db, uint64_t targetId, bool category, const model::Overwrite& entry);
 
         /** @brief Counts @p role one holder more. Caller holds mutex_ exclusively. */

@@ -786,6 +786,44 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                42,
+                "row seals",
+                {
+                    // A keyed seal on every row the server trusts (RowSeal.h). Empty
+                    // here; the first start after this fills every one, once.
+                    R"SQL(ALTER TABLE users ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE dm_signed_prekeys ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE dm_sessions ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE roles ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE user_roles ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE permission_overwrites ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE member_overwrites ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE channel_own_permissions ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE member_timeouts ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE channel_moderation ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE channel_lock_exempt ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE invite_pause ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE released_usernames ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE resume_chains ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE server_settings ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE server_profile ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE expressions ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE user_blocks ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE call_moderation ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE voice_settings ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE voice_rooms ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE voice_room_roles ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE voice_room_speakers ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE role_menus ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE role_menu_groups ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE role_menu_roles ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE media_albums ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                    R"SQL(ALTER TABLE media_album_items ADD COLUMN IF NOT EXISTS row_mac VARBINARY(32) NULL)SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

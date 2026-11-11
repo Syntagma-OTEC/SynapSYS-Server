@@ -56,6 +56,10 @@ synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.c
 # What is kept of a credential, the known-device cookie, and how addresses are grouped for limits.
 # Whether a SHOW GRANTS line lets the database user drop its tables, for Second Apoptosis.
 synapsys_add_test(tst_dropgrant)          # header-only
+# The seal on a MariaDB row: what it covers, and that only this server's key makes it.
+synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
+                              ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
+target_link_libraries(tst_rowseal PRIVATE Qt6::Sql)
 synapsys_add_test(tst_credentialverifier ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 target_link_libraries(tst_credentialverifier PRIVATE Qt6::Network)
 synapsys_add_test(tst_serverkey ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)

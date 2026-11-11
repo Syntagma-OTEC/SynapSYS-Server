@@ -98,7 +98,7 @@ namespace synapsys::services {
     private:
         void load();
 
-        /** @brief Writes an album's row and its items; the caller has a transaction open. */
+        /** @brief Writes an album's row and its items and seals them again; the caller has a transaction open. */
         bool write(QSqlDatabase& db, const Album& album, bool fresh);
 
         UserDatabase& db_;

@@ -1,5 +1,7 @@
 #include "BlockList.h"
 
+#include "RowSeal.h"
+
 #include <QDateTime>
 #include <QDebug>
 #include <QJsonObject>
@@ -11,6 +13,7 @@
 
 using synapsys::services::BlockList;
 using synapsys::services::BlockSet;
+namespace rowseal = synapsys::services::rowseal;
 
 namespace {
     QVariant u64(uint64_t v) { return QVariant::fromValue<quint64>(v); }
@@ -19,12 +22,16 @@ namespace {
 BlockList::BlockList(UserDatabase& db) : db_(db) {
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
-    if (!q.exec(QStringLiteral("SELECT blocker_id, blocked_id, created_ms FROM user_blocks")))
+    if (!q.exec(QStringLiteral("SELECT %1 FROM user_blocks").arg(rowseal::selectList(QStringLiteral("user_blocks")))))
         throw std::runtime_error("BlockList: cannot read the blocks: " + q.lastError().text().toStdString());
 
     // Rows past the cap, which only a hand-edited table holds, are left out
-    // here and stay unused until some of the others are removed.
-    while (q.next()) set_.add(q.value(0).toULongLong(), q.value(1).toULongLong(), q.value(2).toLongLong());
+    // here and stay unused until some of the others are removed. A row without
+    // the server's seal was not written by it and is left out too.
+    while (q.next()) {
+        if (!rowseal::verify(QStringLiteral("user_blocks"), q.record())) continue;
+        set_.add(q.value("blocker_id").toULongLong(), q.value("blocked_id").toULongLong(), q.value("created_ms").toLongLong());
+    }
 }
 
 QString BlockList::block(uint64_t by, uint64_t who, qint64& atMs) {
@@ -47,13 +54,29 @@ QString BlockList::block(uint64_t by, uint64_t who, qint64& atMs) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     {
         auto guard = db_.acquire();
-        QSqlQuery q(guard.db());
-        q.prepare(QStringLiteral("INSERT IGNORE INTO user_blocks (blocker_id, blocked_id, created_ms) VALUES (:by, :who, :at)"));
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) {
+            qWarning() << "Could not save a block:" << db.lastError().text();
+            return QStringLiteral("SERVER_ERROR");
+        }
+
+        // A row already there is one the set does not hold, so one that failed
+        // its seal: written over whole, every sealed column, so the seal covers only what the server said.
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("INSERT INTO user_blocks (blocker_id, blocked_id, created_ms) VALUES (:by, :who, :at) "
+                                 "ON DUPLICATE KEY UPDATE created_ms = VALUES(created_ms)"));
         q.bindValue(":by", u64(by));
         q.bindValue(":who", u64(who));
         q.bindValue(":at", now);
-        if (!q.exec()) {
-            qWarning() << "Could not save a block:" << q.lastError().text();
+        const bool saved = q.exec();
+        if (!saved) qWarning() << "Could not save a block:" << q.lastError().text();
+
+        // Sealed by its key in the same transaction, so the row is never seen without its seal.
+        if (!saved
+            || !rowseal::reseal(db, QStringLiteral("user_blocks"), QStringLiteral("blocker_id = :by AND blocked_id = :who"),
+                                { { QStringLiteral(":by"), u64(by) }, { QStringLiteral(":who"), u64(who) } })
+            || !db.commit()) {
+            db.rollback();
             return QStringLiteral("SERVER_ERROR");
         }
     }

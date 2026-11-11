@@ -1287,13 +1287,27 @@ These are real and currently unaddressed. They are listed because you should
 be able to make an informed decision, not because they are acceptable forever.
 
 **Someone who can write to the database can still change what is not sealed.**
-Sealing keeps the words unreadable and stops them being moved or forged, but
-it does not cover ids, times, authors, channels or permissions, which the
-database has to read. With write access but no key, someone could delete
-things, put back an older version of a document (with its older words), move
-a whole document to another channel, or reorder the entries of one list
-inside a single document (a rule's or a list item's history). Keep the
-database where only the server can write to it.
+Every row of the account database (MariaDB) now carries a seal over all of
+its columns: accounts and their bans, passwords and remembered logins, roles,
+who holds them, permission overrides, time-outs, locks, voice and role-menu
+settings, blocks and the audit log. A row changed, moved or made up there by
+someone without the key is ignored by the server, and named in its console
+when it is found at start. The message database (MongoDB) is not covered yet:
+there sealing keeps the words unreadable and stops them being moved or
+forged, but it does not cover ids, times, authors, channels or permissions.
+With write access but no key, someone could delete things in either
+database, put back an older version of a row or document, move a whole
+document to another channel, or reorder the entries of one list inside a
+single document. Keep the databases where only the server can write to them.
+Pictures are checked against their sealed hashes, and the server icon is
+sealed with its row. The seals were added to existing rows at the first start
+of this version; a file `integrity-rows-v1` beside the key file records that
+it is done, which database it was done for, and which columns each table is
+sealed over. Keep it with the key file. Rows edited by hand in MariaDB after
+that are ignored. If the database is not the one that file names (replaced,
+or restored from a backup made before seals), the server does not start; to
+put such a database back on purpose, remove the file, and every row is sealed
+again as it stands at the next start.
 
 **DM identities are pinned, but first contact is unverified.** The client
 remembers each peer's DM identity key the first time it sees it and refuses

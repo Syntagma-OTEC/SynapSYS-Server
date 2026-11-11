@@ -178,6 +178,7 @@ namespace synapsys::services {
 
         /** @brief Set by initializeDatabase() when opensUnderThisKey() said no. */
         bool sealedUnderAnotherKey_ = false;
+        bool freshSchema_ = false;  ///< The migrations created the schema at this start.
 
         // --- User operations ---
         /**

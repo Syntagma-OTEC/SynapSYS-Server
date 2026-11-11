@@ -1,5 +1,7 @@
 #include "RoleMenus.h"
 
+#include "RowSeal.h"
+
 #include <QDebug>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -39,38 +41,45 @@ void RoleMenus::load() {
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
 
-    if (!q.exec(QStringLiteral("SELECT channel_id, description, title FROM role_menus")))
+    // A row without the server's seal is left out: a page whose own row fails
+    // is gone with its groups, and a group or role that fails is missing from it.
+    if (!q.exec(QStringLiteral("SELECT %1 FROM role_menus").arg(rowseal::selectList(QStringLiteral("role_menus")))))
         throw std::runtime_error("RoleMenus: cannot read role_menus: " + q.lastError().text().toStdString());
     while (q.next()) {
-        RoleMenu& menu = menus[q.value(0).toULongLong()];
-        menu.description = q.value(1).toString();
-        menu.title = q.value(2).toString();
+        if (!rowseal::verify(QStringLiteral("role_menus"), q.record())) continue;
+        RoleMenu& menu = menus[q.value("channel_id").toULongLong()];
+        menu.description = q.value("description").toString();
+        menu.title = q.value("title").toString();
     }
 
     // Groups in their order; a group's place in the list is its position.
-    if (!q.exec(QStringLiteral("SELECT channel_id, position, name, mode, max_picks FROM role_menu_groups ORDER BY channel_id, position")))
+    if (!q.exec(QStringLiteral("SELECT %1 FROM role_menu_groups ORDER BY channel_id, position")
+                    .arg(rowseal::selectList(QStringLiteral("role_menu_groups")))))
         throw std::runtime_error("RoleMenus: cannot read role_menu_groups: " + q.lastError().text().toStdString());
     QHash<uint64_t, QHash<int, int>> groupIndex;
     while (q.next()) {
-        const uint64_t channel = q.value(0).toULongLong();
+        if (!rowseal::verify(QStringLiteral("role_menu_groups"), q.record())) continue;
+        const uint64_t channel = q.value("channel_id").toULongLong();
         auto it = menus.find(channel);
         if (it == menus.end()) continue;
         RoleMenu::Group g;
-        g.name = q.value(2).toString();
-        g.mode = modeOf(q.value(3).toInt());
-        g.max = g.mode == rm::Mode::UpTo ? q.value(4).toInt() : 0;
-        groupIndex[channel].insert(q.value(1).toInt(), it->groups.size());
+        g.name = q.value("name").toString();
+        g.mode = modeOf(q.value("mode").toInt());
+        g.max = g.mode == rm::Mode::UpTo ? q.value("max_picks").toInt() : 0;
+        groupIndex[channel].insert(q.value("position").toInt(), it->groups.size());
         it->groups.append(g);
     }
 
-    if (!q.exec(QStringLiteral("SELECT channel_id, role_id, group_pos, about FROM role_menu_roles ORDER BY channel_id, group_pos, position")))
+    if (!q.exec(QStringLiteral("SELECT %1 FROM role_menu_roles ORDER BY channel_id, group_pos, position")
+                    .arg(rowseal::selectList(QStringLiteral("role_menu_roles")))))
         throw std::runtime_error("RoleMenus: cannot read role_menu_roles: " + q.lastError().text().toStdString());
     while (q.next()) {
-        const uint64_t channel = q.value(0).toULongLong();
+        if (!rowseal::verify(QStringLiteral("role_menu_roles"), q.record())) continue;
+        const uint64_t channel = q.value("channel_id").toULongLong();
         auto it = menus.find(channel);
-        const int g = groupIndex.value(channel).value(q.value(2).toInt(), -1);
+        const int g = groupIndex.value(channel).value(q.value("group_pos").toInt(), -1);
         if (it == menus.end() || g < 0) continue;
-        it->groups[g].roles.append({ q.value(1).toULongLong(), q.value(3).toString() });
+        it->groups[g].roles.append({ q.value("role_id").toULongLong(), q.value("about").toString() });
     }
 
     std::unique_lock lock(mutex_);
@@ -113,6 +122,11 @@ QString RoleMenus::save(uint64_t channelId, const RoleMenu& menu) {
                          { { ":c", u64(channelId) }, { ":r", u64(group.roles.at(r).roleId) }, { ":g", g }, { ":p", r },
                            { ":a", group.roles.at(r).about } });
         }
+
+        // The page's rows are sealed together, by its channel, before they are seen.
+        const QVariantMap byChannel{ { QStringLiteral(":c"), u64(channelId) } };
+        for (const char* table : { "role_menus", "role_menu_groups", "role_menu_roles" })
+            ok = ok && rowseal::reseal(db, QString::fromLatin1(table), QStringLiteral("channel_id = :c"), byChannel);
 
         if (!ok || !db.commit()) {
             db.rollback();

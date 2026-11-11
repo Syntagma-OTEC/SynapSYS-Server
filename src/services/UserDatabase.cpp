@@ -1,5 +1,6 @@
 #include "UserDatabase.h"
 #include "CredentialVerifier.h"
+#include "RowSeal.h"
 #include "SchemaMigrations.h"
 #include "../utils/ThreadCounts.h"
 #include "../utils/AuthUtils.h"
@@ -56,6 +57,84 @@ namespace {
                 << db.lastError().text();
         db.rollback();
         return false;
+    }
+
+    namespace rowseal = synapsys::services::rowseal;
+
+    /** @brief Seals a new account's row, in the insert's transaction. */
+    bool resealUser(QSqlDatabase &db, quint64 userId) {
+        return rowseal::reseal(db, QStringLiteral("users"), QStringLiteral("user_id = :seal_user"),
+                               { { QStringLiteral(":seal_user"), QVariant::fromValue<quint64>(userId) } });
+    }
+
+    /**
+     * @brief Locks one account's row before a write to some of its columns, noting whether its seal held.
+     *
+     * Only a row that held is sealed again after (Hold::reseal()): a column
+     * changed behind the server's back is never sealed in with the write.
+     */
+    bool holdUser(rowseal::Hold &hold, QSqlDatabase &db, quint64 userId) {
+        return hold.read(db, QStringLiteral("users"), QStringLiteral("user_id = :hold_user"),
+                         { { QStringLiteral(":hold_user"), QVariant::fromValue<quint64>(userId) } });
+    }
+
+    /**
+     * @brief After an upsert held by @p hold on the same condition: a row that
+     *        was not there is sealed, one that was is sealed only if it held.
+     */
+    bool resealUpsert(QSqlDatabase &db, const rowseal::Hold &hold, const QString &table, const QString &where,
+                      const QVariantMap &binds) {
+        if (hold.held() == 0 && !hold.sawBroken()) return rowseal::reseal(db, table, where, binds);
+        return hold.reseal(db);
+    }
+
+    /**
+     * @brief Runs @p update, a prepared write to some columns of one account's row, in a transaction with its seal.
+     * @return How many rows it changed, or -1 if it failed and was rolled back.
+     */
+    int writeUserRow(QSqlDatabase &db, QSqlQuery &update, quint64 userId, const char *operation) {
+        if (!beginTransaction(db, operation)) return -1;
+
+        rowseal::Hold hold;
+        if (!holdUser(hold, db, userId)) {
+            db.rollback();
+            return -1;
+        }
+
+        if (!update.exec()) {
+            qWarning() << operation << "failed:" << update.lastError().text();
+            db.rollback();
+            return -1;
+        }
+
+        // A row left as it was keeps its seal; only a changed one is sealed again.
+        const int changed = update.numRowsAffected();
+        if (changed > 0 && !hold.reseal(db)) {
+            db.rollback();
+            return -1;
+        }
+        return commitTransaction(db, operation) ? changed : -1;
+    }
+
+    /** @brief The sealed columns of the users row, then @p extra: what a read that decides something selects. */
+    QString userColumns(const QString &extra = QString()) {
+        const QString list = rowseal::selectList(QStringLiteral("users"));
+        return extra.isEmpty() ? list : list + QStringLiteral(", ") + extra;
+    }
+
+    /**
+     * @brief The account's picture if it is the one its sealed hash names, else none.
+     *
+     * Pictures are kept out of the seal; their hash columns are in it, so a
+     * picture swapped in the database is caught here, read with userColumns().
+     */
+    QString intactPicture(const QSqlQuery &query) {
+        const QString picture = query.value("profile_picture").toString();
+        if (picture.isEmpty() || User::avatarHashOf(picture) == query.value("profile_picture_hash").toString())
+            return picture;
+        qWarning().noquote() << "[INTEGRITY] the picture of account" << query.value("user_id").toULongLong()
+                             << "is not the one its sealed hash names; it is not shown";
+        return {};
     }
 } // namespace
 
@@ -277,14 +356,21 @@ QString UserDatabase::openColumn(const QSqlQuery& query, const char* column) con
 // Schema initialization
 // ---------------------------------------------------------------------------
 
+namespace {
+    /** @brief The schema lock's name, as SQL: one per schema, at most 64 characters as GET_LOCK wants. */
+    constexpr auto kSchemaLock = "CONCAT('synapsys_schema:', LEFT(SHA2(DATABASE(), 256), 40))";
+}
+
 bool UserDatabase::initializeDatabase() {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
     // GET_LOCK is scoped to one connection, so the lock, the version read and
     // every migration must run on this one. Do not call acquire() again below.
+    // Its name is the schema's own: servers on other schemas of the same
+    // MariaDB do not wait for each other's migrations and seals.
     QSqlQuery lock(db);
-    if (!lock.exec("SELECT GET_LOCK('synapsys_schema', 30)")
+    if (!lock.exec(QStringLiteral("SELECT GET_LOCK(%1, 30)").arg(kSchemaLock))
         || !lock.next()
         || lock.value(0).toInt() != 1) {
         std::cerr << "initializeDatabase: timed out waiting for the schema "
@@ -297,18 +383,28 @@ bool UserDatabase::initializeDatabase() {
     if (!opensUnderThisKey(db)) {
         sealedUnderAnotherKey_ = true;
         QSqlQuery unlock(db);
-        unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
+        unlock.exec(QStringLiteral("SELECT RELEASE_LOCK(%1)").arg(kSchemaLock));
         std::cerr << "FATAL: the databases hold data sealed under a server key this server does not have.\n"
                      "       Put back the key file they were sealed with, or clear both databases (the MySQL\n"
                      "       schema and the MongoDB database) to start a new server.\n";
         return false;
     }
 
-    const bool ok = runMigrations(db);
+    bool ok = runMigrations(db);
+
+    // Which columns each sealed table has now, and seals in line with them; see RowSeal::startSeals().
+    if (ok) {
+        QString why;
+        if (!rowseal::loadColumns(db) || !rowseal::startSeals(db, freshSchema_, &why)) {
+            std::cerr << "FATAL: the rows of the MySQL tables could not be sealed"
+                      << (why.isEmpty() ? std::string(".") : ": " + why.toStdString()) << '\n';
+            ok = false;
+        }
+    }
     if (ok) purgeExpiredResumeChains(db);
 
     QSqlQuery unlock(db);
-    unlock.exec("SELECT RELEASE_LOCK('synapsys_schema')");
+    unlock.exec(QStringLiteral("SELECT RELEASE_LOCK(%1)").arg(kSchemaLock));
 
     return ok;
 }
@@ -354,6 +450,7 @@ bool UserDatabase::runMigrations(QSqlDatabase &db) {
     }
 
     const int currentVersion = readVersion.value(0).toInt();
+    freshSchema_ = currentVersion == 0;
 
     // Below the baseline, a database misses changes the baseline folded in,
     // and nothing here brings it up to date.
@@ -494,13 +591,23 @@ bool UserDatabase::insertUser(const User &user) {
     );
     query.bindValue(":is_active", user.isActive());
 
+    // The row and its seal land together, or neither does.
+    if (!beginTransaction(db, "insertUser"))
+        return false;
+
     if (!query.exec()) {
         qWarning() << "insertUser failed:"
                 << query.lastError().text();
+        db.rollback();
         return false;
     }
 
-    return query.numRowsAffected() == 1;
+    if (query.numRowsAffected() != 1 || !resealUser(db, userId)) {
+        db.rollback();
+        return false;
+    }
+
+    return commitTransaction(db, "insertUser");
 }
 
 User UserDatabase::getUser(
@@ -520,34 +627,20 @@ User UserDatabase::readUser(
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // The image itself, or only the hash that names it: a megabyte and more
-    // for an animated picture, which most readers have no use for.
-    const QString avatarColumn = withAvatar ? QStringLiteral("profile_picture") : QStringLiteral("profile_picture_hash");
+    // The sealed columns, which carry the picture's hash, and the image itself
+    // only when asked for: a megabyte and more for an animated picture,
+    // which most readers have no use for.
+    const QString columns = userColumns(withAvatar ? QStringLiteral("profile_picture") : QString());
 
     // Built per lookup rather than OR across three indexed columns.
     if (userId != 0) {
         query.prepare(QStringLiteral(R"SQL(
-            SELECT
-                user_id,
-                account_id,
-                username,
-                backup_codes,
-                %1,
-                hashed_password,
-                created_at,
-                is_active,
-                dm_mailbox_on,
-                must_change_password,
-                login_salt,
-                bio,
-                custom_status,
-                display_name,
-                banner_hash
+            SELECT %1
             FROM users
             WHERE user_id = :user_id
               AND is_active = 1
             LIMIT 1
-        )SQL").arg(avatarColumn));
+        )SQL").arg(columns));
 
         query.bindValue(":user_id", userId);
     } else {
@@ -555,27 +648,12 @@ User UserDatabase::readUser(
 
         // By name, through its index; see below.
         query.prepare(QStringLiteral(R"SQL(
-            SELECT
-                user_id,
-                account_id,
-                username,
-                backup_codes,
-                %1,
-                hashed_password,
-                created_at,
-                is_active,
-                dm_mailbox_on,
-                must_change_password,
-                login_salt,
-                bio,
-                custom_status,
-                display_name,
-                banner_hash
+            SELECT %1
             FROM users
             WHERE username_index = :idx
               AND is_active = 1
             LIMIT 1
-        )SQL").arg(avatarColumn));
+        )SQL").arg(columns));
 
         // By name only: an account id is looked up by getUserByAccountId().
         // Matching either here gave a guesser a second name, and a column
@@ -591,7 +669,8 @@ User UserDatabase::readUser(
         return user;
     }
 
-    if (!query.next())
+    // A row without the seal this server gives it is no account.
+    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
         return user;
 
     QStringList backupCodes;
@@ -609,7 +688,7 @@ User UserDatabase::readUser(
         query.value("user_id").toLongLong(),
         openColumn(query, "username"),
         query.value("account_id").toString(),
-        withAvatar ? query.value("profile_picture").toString() : QString(),
+        withAvatar ? intactPicture(query) : QString(),
         query.value("hashed_password").toString(),
         QString(),
         QDateTime::fromString(
@@ -642,24 +721,25 @@ User UserDatabase::getUserForLogin(qint64 userId, const std::string &username) {
     QSqlQuery query(guard.db());
 
     // The same columns whichever way the row is found: one prepared
-    // statement each, the WHERE the only difference. No blobs.
+    // statement each, the WHERE the only difference. No blobs: the sealed
+    // columns hold only the pictures' hashes.
     if (userId != 0) {
-        query.prepare(R"SQL(
-            SELECT user_id, account_id, username, hashed_password, is_active
+        query.prepare(QStringLiteral(R"SQL(
+            SELECT %1
             FROM users
             WHERE user_id = :user_id
               AND is_active = 1
             LIMIT 1
-        )SQL");
+        )SQL").arg(userColumns()));
         query.bindValue(":user_id", userId);
     } else {
-        query.prepare(R"SQL(
-            SELECT user_id, account_id, username, hashed_password, is_active
+        query.prepare(QStringLiteral(R"SQL(
+            SELECT %1
             FROM users
             WHERE username_index = :idx
               AND is_active = 1
             LIMIT 1
-        )SQL");
+        )SQL").arg(userColumns()));
         query.bindValue(":idx", cipher_->usernameIndex(QString::fromStdString(username)));
     }
 
@@ -670,7 +750,8 @@ User UserDatabase::getUserForLogin(qint64 userId, const std::string &username) {
         return user;
     }
 
-    if (!query.next()) {
+    // A row without its seal answers like a name nobody has.
+    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) {
         // The open a known name pays, paid for a name nobody has.
         (void) cipher_->open(decoySealed_, "username", 0);
         return user;
@@ -696,7 +777,8 @@ bool UserDatabase::userExists(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare("SELECT 1 FROM users WHERE user_id = :user_id AND is_active = 1 LIMIT 1");
+    query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id AND is_active = 1 LIMIT 1")
+                      .arg(userColumns()));
     query.bindValue(":user_id", static_cast<qint64>(userId));
 
     if (!query.exec()) {
@@ -704,35 +786,20 @@ bool UserDatabase::userExists(uint64_t userId) {
         return false;
     }
 
-    return query.next();
+    return query.next() && rowseal::verify(QStringLiteral("users"), query.record());
 }
 
 User UserDatabase::getUserByAccountId(const QString &accountId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare(R"SQL(
-        SELECT
-            user_id,
-            account_id,
-            username,
-            backup_codes,
-            profile_picture,
-            hashed_password,
-            created_at,
-            is_active,
-            dm_mailbox_on,
-            must_change_password,
-            login_salt,
-            bio,
-            custom_status,
-            display_name,
-            banner_hash
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns(QStringLiteral("profile_picture"))));
     query.bindValue(":account_id", accountId);
 
     User user;
@@ -740,7 +807,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
         qWarning() << "getUserByAccountId failed:" << query.lastError().text();
         return user;
     }
-    if (!query.next())
+    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
         return user;
 
     QStringList backupCodes;
@@ -756,7 +823,7 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
         query.value("user_id").toLongLong(),
         openColumn(query, "username"),
         query.value("account_id").toString(),
-        query.value("profile_picture").toString(),
+        intactPicture(query),
         query.value("hashed_password").toString(),
         QString(),
         QDateTime::fromString(query.value("created_at").toString(), Qt::ISODate),
@@ -956,22 +1023,14 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // The hash, not the image: the LONGTEXT is what the hash exists to avoid reading.
+    // The sealed columns, which hold the hash, not the image: the LONGTEXT is
+    // what the hash exists to avoid reading.
     query.prepare(QStringLiteral(R"SQL(
-        SELECT
-            user_id,
-            account_id,
-            username,
-            profile_picture_hash,
-            created_at,
-            is_active,
-            bio,
-            custom_status,
-            display_name,
-            banner_hash
+        SELECT %1
         FROM users
-        %1
-    )SQL").arg(only ? QStringLiteral("WHERE user_id IN (%1)").arg(placeholders.join(QStringLiteral(", "))) : QString()));
+        %2
+    )SQL").arg(userColumns(),
+               only ? QStringLiteral("WHERE user_id IN (%1)").arg(placeholders.join(QStringLiteral(", "))) : QString()));
 
     if (only) {
         int index = 0;
@@ -985,6 +1044,9 @@ QHash<uint64_t, User> UserDatabase::readMembers(const QSet<uint64_t>* only) {
         throw std::runtime_error("reading accounts failed: " + query.lastError().text().toStdString());
 
     while (query.next()) {
+        // A row without its seal is left out, as an account that is not there.
+        if (!rowseal::verify(QStringLiteral("users"), query.record())) continue;
+
         User user(
             query.value("user_id").toLongLong(),
             openColumn(query, "username"),
@@ -1047,7 +1109,8 @@ QHash<QString, QString> UserDatabase::getAvatarsByHash(
                 qWarning() << "getAvatarsByHash failed:" << query->lastError().text();
                 return result;
             }
-            if (query->next()) image = query->value(0).toString();
+            // The pictures are outside the seal; the hash they were found by is in it.
+            if (query->next() && User::avatarHashOf(query->value(0).toString()) == hash) image = query->value(0).toString();
             query->finish();
             if (!image.isEmpty()) break;
         }
@@ -1073,13 +1136,7 @@ bool UserDatabase::deactivateUser(const qint64 &userId) {
 
     query.bindValue(":user_id", userId);
 
-    if (!query.exec()) {
-        qWarning() << "deactivateUser failed:"
-                << query.lastError().text();
-        return false;
-    }
-
-    return query.numRowsAffected() > 0;
+    return writeUserRow(guard.db(), query, static_cast<quint64>(userId), "deactivateUser") > 0;
 }
 
 bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
@@ -1105,19 +1162,42 @@ bool UserDatabase::deleteUser(const qint64 &userId, bool forgetInAudit) {
 
     // Its name is held from everyone for a while, by its skeleton alone: no
     // longer anybody's to take back, and nothing in it names the account.
-    QSqlQuery reserve(db);
-    reserve.prepare(R"SQL(
-        INSERT INTO released_usernames (username_skeleton, released_by, released_ms)
-        SELECT username_skeleton, 0, :now FROM users
-        WHERE user_id = :user_id AND username_skeleton IS NOT NULL
-        ON DUPLICATE KEY UPDATE released_ms = VALUES(released_ms)
-    )SQL");
-    reserve.bindValue(":now", QDateTime::currentMSecsSinceEpoch());
-    reserve.bindValue(":user_id", userId);
-    if (!reserve.exec()) {
-        qWarning() << "deleteUser: could not hold the name back:" << reserve.lastError().text();
+    // The skeleton comes from the row only if the row is sealed: one written
+    // into the database would hold back a name the account never had.
+    QSqlQuery account(db);
+    account.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id FOR UPDATE").arg(userColumns()));
+    account.bindValue(":user_id", userId);
+    if (!account.exec()) {
+        qWarning() << "deleteUser: could not read the account:" << account.lastError().text();
         db.rollback();
         return false;
+    }
+    const QString skeleton = account.next() && rowseal::verify(QStringLiteral("users"), account.record())
+                                 ? account.value("username_skeleton").toString() : QString();
+
+    if (!skeleton.isEmpty()) {
+        QSqlQuery reserve(db);
+        reserve.prepare(R"SQL(
+            INSERT INTO released_usernames (username_skeleton, released_by, released_ms)
+            VALUES (:skeleton, 0, :now)
+            ON DUPLICATE KEY UPDATE released_ms = VALUES(released_ms)
+        )SQL");
+        reserve.bindValue(":skeleton", skeleton);
+        reserve.bindValue(":now", QDateTime::currentMSecsSinceEpoch());
+        if (!reserve.exec()) {
+            qWarning() << "deleteUser: could not hold the name back:" << reserve.lastError().text();
+            db.rollback();
+            return false;
+        }
+
+        // Every sealed column is written, new row or old, so it is sealed whole.
+        if (reserve.numRowsAffected() > 0
+            && !rowseal::reseal(db, QStringLiteral("released_usernames"),
+                                QStringLiteral("username_skeleton = :seal_skeleton AND released_by = 0"),
+                                { { QStringLiteral(":seal_skeleton"), skeleton } })) {
+            db.rollback();
+            return false;
+        }
     }
 
     // ON DELETE CASCADE takes the prekeys and both mailboxes with it.
@@ -1159,9 +1239,17 @@ bool UserDatabase::reserveReleasedUsername(QSqlDatabase& db, const QString& rele
     takenBack.bindValue(":by", QVariant::fromValue<quint64>(userId));
 
     // Only a name that looks different is given up: "Alice" to "alice" keeps it.
-    if (releasedSkeleton != takenSkeleton && !release.exec()) {
-        qWarning() << "Holding back a released username failed:" << release.lastError().text();
-        return false;
+    if (releasedSkeleton != takenSkeleton) {
+        const QString row = QStringLiteral("username_skeleton = :seal_skeleton AND released_by = :seal_by");
+        const QVariantMap binds{ { QStringLiteral(":seal_skeleton"), releasedSkeleton },
+                                 { QStringLiteral(":seal_by"), QVariant::fromValue<quint64>(userId) } };
+        if (!release.exec()) {
+            qWarning() << "Holding back a released username failed:" << release.lastError().text();
+            return false;
+        }
+        // Every sealed column is written, new row or old: sealed whole.
+        if (release.numRowsAffected() > 0 && !rowseal::reseal(db, QStringLiteral("released_usernames"), row, binds))
+            return false;
     }
     if (!takenBack.exec()) {
         qWarning() << "Clearing a username taken back failed:" << takenBack.lastError().text();
@@ -1184,34 +1272,43 @@ void UserDatabase::sweepExpired() {
 
 bool UserDatabase::usernameLooksTaken(const QString& username, uint64_t exceptUserId) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
 
     // Held now, or given up lately by somebody else: a name people know is
     // not free to the next taker the moment its holder lets it go. The
     // account that gave it up may take it back.
-    query.prepare(R"SQL(
+    const QString skeleton = skeletonIndex(username);
+
+    // A held name counts whatever its row's seal says: refusing a name is the safe side.
+    QSqlQuery held(guard.db());
+    held.prepare(R"SQL(
         SELECT 1 FROM users
         WHERE username_skeleton = :skeleton AND user_id <> :except
-        UNION ALL
-        SELECT 1 FROM released_usernames
-        WHERE username_skeleton = :released AND released_ms > :since
-          AND (released_by = 0 OR released_by <> :exceptReleased)
         LIMIT 1
     )SQL");
-    const QString skeleton = skeletonIndex(username);
-    query.bindValue(":skeleton", skeleton);
-    query.bindValue(":except", QVariant::fromValue<quint64>(exceptUserId));
-    query.bindValue(":released", skeleton);
-    query.bindValue(":since", QDateTime::currentMSecsSinceEpoch() - qint64(kReleasedUsernameDays) * 24 * 3600 * 1000);
-    query.bindValue(":exceptReleased", QVariant::fromValue<quint64>(exceptUserId));
+    held.bindValue(":skeleton", skeleton);
+    held.bindValue(":except", QVariant::fromValue<quint64>(exceptUserId));
 
-    if (!query.exec()) {
-        qWarning() << "usernameLooksTaken failed:" << query.lastError().text();
+    // A hold the server did not write holds nothing back.
+    QSqlQuery released(guard.db());
+    released.prepare(QStringLiteral(R"SQL(
+        SELECT %1 FROM released_usernames
+        WHERE username_skeleton = :released AND released_ms > :since
+          AND (released_by = 0 OR released_by <> :exceptReleased)
+    )SQL").arg(rowseal::selectList(QStringLiteral("released_usernames"))));
+    released.bindValue(":released", skeleton);
+    released.bindValue(":since", QDateTime::currentMSecsSinceEpoch() - qint64(kReleasedUsernameDays) * 24 * 3600 * 1000);
+    released.bindValue(":exceptReleased", QVariant::fromValue<quint64>(exceptUserId));
+
+    if (!held.exec() || !released.exec()) {
+        qWarning() << "usernameLooksTaken failed:" << held.lastError().text() << released.lastError().text();
         // Refused rather than let through: a name that cannot be checked is not free.
         return true;
     }
 
-    return query.next();
+    if (held.next()) return true;
+    while (released.next())
+        if (rowseal::verify(QStringLiteral("released_usernames"), released.record())) return true;
+    return false;
 }
 
 UserDatabase::UpdateResult UserDatabase::updateUser(
@@ -1234,17 +1331,17 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
     // locked in between. The pictures are compared by their hashes and never
     // read: they are megabytes, and this holds the row.
     QSqlQuery select(db);
-    select.prepare(R"SQL(
-        SELECT user_id, username, profile_picture_hash, hashed_password, bio, custom_status, display_name, banner_hash,
-               (banner IS NOT NULL AND banner <> '') AS has_banner
+    select.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
         FOR UPDATE
-    )SQL");
+    )SQL").arg(userColumns(QStringLiteral("(banner IS NOT NULL AND banner <> '') AS has_banner"))));
     select.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    if (!select.exec() || !select.next()) {
+    // A row without its seal is not written on: the write would seal it anew.
+    if (!select.exec() || !select.next() || !rowseal::verify(QStringLiteral("users"), select.record())) {
         qWarning() << "updateUser: user not found:" << userId;
         db.rollback();
         return UpdateResult::NotFound;
@@ -1366,6 +1463,13 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         return UpdateResult::NoChange;
     }
 
+    // Verified above under the same lock, so the hold keeps the row.
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, rowId)) {
+        db.rollback();
+        return UpdateResult::Failed;
+    }
+
     QSqlQuery update(db);
     update.prepare(
         "UPDATE users SET " +
@@ -1385,6 +1489,11 @@ UserDatabase::UpdateResult UserDatabase::updateUser(
         qWarning() << "updateUser: UPDATE failed:"
                 << update.lastError().text();
 
+        db.rollback();
+        return UpdateResult::Failed;
+    }
+
+    if (update.numRowsAffected() > 0 && !hold.reseal(db)) {
         db.rollback();
         return UpdateResult::Failed;
     }
@@ -1419,13 +1528,13 @@ QString UserDatabase::loginSaltFor(const QString& username) {
 
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    query.prepare(R"SQL(
-        SELECT login_salt
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE username_index = :idx
           AND is_active = 1
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
     query.bindValue(":idx", index);
 
     if (!query.exec()) {
@@ -1433,7 +1542,8 @@ QString UserDatabase::loginSaltFor(const QString& username) {
         return answer;
     }
 
-    if (!query.next()) return answer;
+    // A row without its seal answers as a name nobody has.
+    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return answer;
     const QString stored = query.value("login_salt").toString();
     return synapsys::auth::isLoginSalt(stored) ? stored.toLower() : answer;
 }
@@ -1458,7 +1568,7 @@ namespace {
         return QString::fromUtf8(QJsonDocument(codes).toJson(QJsonDocument::Compact));
     }
 
-    /** @brief The credential reset itself, on a connection the caller holds (inside its transaction or not). */
+    /** @brief The credential reset itself and its seal, inside a transaction the caller holds. */
     bool resetCredentialRow(QSqlDatabase& db, quint64 userId, const QString& newHash, const QString& saltHex) {
         QSqlQuery update(db);
         update.prepare(R"SQL(
@@ -1479,12 +1589,15 @@ namespace {
         update.bindValue(":no_codes", codesJson({}));
         update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
+        rowseal::Hold hold;
+        if (!holdUser(hold, db, userId)) return false;
+
         if (!update.exec()) {
             qWarning() << "resetCredential failed:" << update.lastError().text();
             return false;
         }
 
-        return update.numRowsAffected() == 1;
+        return update.numRowsAffected() == 1 && hold.reseal(db);
     }
 
     /** @brief The stored form of each verifier, or nothing if one is malformed or repeated. */
@@ -1519,13 +1632,13 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
         return BackupReset::Failed;
 
     QSqlQuery query(db);
-    query.prepare(R"SQL(
-        SELECT user_id, backup_codes
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
         FOR UPDATE
-    )SQL");
+    )SQL").arg(userColumns()));
     query.bindValue(":account_id", accountId);
 
     if (!query.exec()) {
@@ -1533,8 +1646,9 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
         return BackupReset::Failed;
     }
 
-    // An unknown account answers like a wrong code.
-    if (!query.next()) {
+    // An unknown account answers like a wrong code, and so does a row
+    // without its seal: its codes are not ones the server wrote.
+    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) {
         db.rollback();
         return BackupReset::InvalidCode;
     }
@@ -1576,7 +1690,17 @@ bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifi
     if (!digests) return false;
 
     auto guard = acquire();
-    QSqlQuery update(guard.db());
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "replaceBackupCodes"))
+        return false;
+
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId)) {
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery update(db);
     update.prepare(R"SQL(
         UPDATE users
         SET backup_codes = :codes
@@ -1588,6 +1712,7 @@ bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifi
 
     if (!update.exec()) {
         qWarning() << "replaceBackupCodes: update failed:" << update.lastError().text();
+        db.rollback();
         return false;
     }
 
@@ -1595,9 +1720,15 @@ bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifi
     // same JSON as the stored ones.
     if (update.numRowsAffected() != 1) {
         qWarning() << "replaceBackupCodes: no active user with id" << userId;
+        db.rollback();
         return false;
     }
-    return true;
+
+    if (!hold.reseal(db)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "replaceBackupCodes");
 }
 
 bool UserDatabase::provisionRecovery(uint64_t userId, const QString &publicKeyHex, const QString &saltHex,
@@ -1624,7 +1755,8 @@ bool UserDatabase::provisionRecovery(uint64_t userId, const QString &publicKeyHe
     update.bindValue(":codes", codesJson(*digests));
     update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    if (!update.exec() || update.numRowsAffected() != 1) {
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId) || !update.exec() || update.numRowsAffected() != 1 || !hold.reseal(db)) {
         qWarning() << "provisionRecovery: update failed:" << update.lastError().text();
         db.rollback();
         return false;
@@ -1637,7 +1769,15 @@ bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, cons
     if (!synapsys::auth::isLoginSalt(saltHex) || newHash.isEmpty()) return false;
 
     auto guard = acquire();
-    return resetCredentialRow(guard.db(), userId, newHash, saltHex);
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "resetCredential"))
+        return false;
+
+    if (!resetCredentialRow(db, userId, newHash, saltHex)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "resetCredential");
 }
 
 bool UserDatabase::storeRecoveryKey(
@@ -1662,29 +1802,24 @@ bool UserDatabase::storeRecoveryKey(
         QVariant::fromValue<quint64>(userId)
     );
 
-    if (!query.exec()) {
-        qWarning() << "storeRecoveryKey failed:"
-                << query.lastError().text();
-        return false;
-    }
-
-    return query.numRowsAffected() > 0;
+    return writeUserRow(guard.db(), query, userId, "storeRecoveryKey") > 0;
 }
 
 bool UserDatabase::hasRecoveryKey(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    query.prepare(R"SQL(
-        SELECT recovery_public_key IS NOT NULL
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    // Unread, it is taken as there: nothing is asked of the client on a failed read.
-    if (!query.exec() || !query.next()) return true;
-    return query.value(0).toBool();
+    // Unread, or without its seal, it is taken as there: nothing is asked of
+    // the client on a failed read.
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return true;
+    return !query.value("recovery_public_key").isNull();
 }
 
 namespace {
@@ -1724,17 +1859,20 @@ UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok)
     auto guard = acquire();
     QSqlDatabase& db = guard.db();
     QSqlQuery query(db);
-    query.prepare(R"SQL(
-        SELECT user_id, apoptosis, wipe_mark
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
     if (!query.exec() || !query.next()) {
         if (query.lastError().isValid()) qWarning() << "apoptosisOf failed:" << query.lastError().text();
         return slot;
     }
+
+    // A row without its seal is unread: neither its code nor its mark is the server's.
+    if (!rowseal::verify(QStringLiteral("users"), query.record())) return slot;
 
     // A value that does not open, or does not parse, reads as no code: the
     // client then sets one up again, rather than the account keeping one
@@ -1758,27 +1896,38 @@ UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok)
     // Accounts from before the column are given their mark the first time it is asked for.
     if (!isWipeMark(slot.wipeMark)) {
         const QString mark = newWipeMark();
+        // On a failure the code read above is still returned, unconfirmed:
+        // a login that matched it is then refused as busy, not as wrong.
+        if (!beginTransaction(db, "apoptosisOf")) {
+            slot.wipeMark.clear();
+            return slot;
+        }
         QSqlQuery give(db);
         give.prepare(QStringLiteral("UPDATE users SET wipe_mark = :mark WHERE user_id = :user_id AND wipe_mark IS NULL"));
         give.bindValue(":mark", mark);
         give.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-        // On a failure the code read above is still returned, unconfirmed:
-        // a login that matched it is then refused as busy, not as wrong.
-        if (!give.exec()) {
+        rowseal::Hold hold;
+        if (!holdUser(hold, db, userId) || !give.exec() || (give.numRowsAffected() > 0 && !hold.reseal(db))) {
             qWarning() << "apoptosisOf: could not give a wipe mark:" << give.lastError().text();
+            db.rollback();
+            slot.wipeMark.clear();
+            return slot;
+        }
+        if (!commitTransaction(db, "apoptosisOf")) {
             slot.wipeMark.clear();
             return slot;
         }
 
         // Another login may have given it one first.
         QSqlQuery again(db);
-        again.prepare(QStringLiteral("SELECT wipe_mark FROM users WHERE user_id = :user_id"));
+        again.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id").arg(userColumns()));
         again.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-        if (!again.exec() || !again.next() || !isWipeMark(again.value(0).toString())) {
+        if (!again.exec() || !again.next() || !rowseal::verify(QStringLiteral("users"), again.record())
+            || !isWipeMark(again.value("wipe_mark").toString())) {
             slot.wipeMark.clear();
             return slot;
         }
-        slot.wipeMark = again.value(0).toString();
+        slot.wipeMark = again.value("wipe_mark").toString();
     }
 
     if (ok) *ok = true;
@@ -1795,11 +1944,7 @@ bool UserDatabase::replaceHashedPassword(uint64_t userId, const QString& expecte
     update.bindValue(":replacement", replacement);
     update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
     update.bindValue(":expected", expected);
-    if (!update.exec()) {
-        qWarning() << "replaceHashedPassword failed:" << update.lastError().text();
-        return false;
-    }
-    return update.numRowsAffected() == 1;
+    return writeUserRow(guard.db(), update, userId, "replaceHashedPassword") == 1;
 }
 
 bool UserDatabase::replaceApoptosisHash(uint64_t userId, const QString& expected, const QString& replacement) {
@@ -1815,11 +1960,7 @@ bool UserDatabase::replaceApoptosisHash(uint64_t userId, const QString& expected
     const char kind = slot.kind == ApoptosisSlot::Kind::Code ? 'c' : 'x';
     update.bindValue(":slot", cipher_->seal(slotText(kind, slot.own, slot.usedMs, replacement), "apoptosis", static_cast<quint64>(userId)));
     update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-    if (!update.exec()) {
-        qWarning() << "replaceApoptosisHash failed:" << update.lastError().text();
-        return false;
-    }
-    return update.numRowsAffected() == 1;
+    return writeUserRow(guard.db(), update, userId, "replaceApoptosisHash") == 1;
 }
 
 bool UserDatabase::setApoptosisCode(uint64_t userId, const QString& hash, bool own) {
@@ -1830,11 +1971,7 @@ bool UserDatabase::setApoptosisCode(uint64_t userId, const QString& hash, bool o
     update.prepare(QStringLiteral("UPDATE users SET apoptosis = :slot WHERE user_id = :user_id AND is_active = 1"));
     update.bindValue(":slot", cipher_->seal(slotText('c', own, 0, hash), "apoptosis", static_cast<quint64>(userId)));
     update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-    if (!update.exec()) {
-        qWarning() << "setApoptosisCode failed:" << update.lastError().text();
-        return false;
-    }
-    return update.numRowsAffected() == 1;
+    return writeUserRow(guard.db(), update, userId, "setApoptosisCode") == 1;
 }
 
 bool UserDatabase::setFirstApoptosisCode(uint64_t userId, const QString& hash, bool own) {
@@ -1846,11 +1983,7 @@ bool UserDatabase::setFirstApoptosisCode(uint64_t userId, const QString& hash, b
         "UPDATE users SET apoptosis = :slot WHERE user_id = :user_id AND is_active = 1 AND apoptosis IS NULL"));
     update.bindValue(":slot", cipher_->seal(slotText('c', own, 0, hash), "apoptosis", static_cast<quint64>(userId)));
     update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-    if (!update.exec()) {
-        qWarning() << "setFirstApoptosisCode failed:" << update.lastError().text();
-        return false;
-    }
-    return update.numRowsAffected() == 1;
+    return writeUserRow(guard.db(), update, userId, "setFirstApoptosisCode") == 1;
 }
 
 bool UserDatabase::removeApoptosisExtra(uint64_t userId) {
@@ -1860,9 +1993,10 @@ bool UserDatabase::removeApoptosisExtra(uint64_t userId) {
     if (!beginTransaction(db, "removeApoptosisExtra")) return false;
 
     QSqlQuery query(db);
-    query.prepare(QStringLiteral("SELECT user_id, apoptosis FROM users WHERE user_id = :user_id FOR UPDATE"));
+    query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id FOR UPDATE").arg(userColumns()));
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-    if (!query.exec() || !query.next() || query.value("apoptosis").isNull()
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record())
+        || query.value("apoptosis").isNull()
         || !openColumn(query, "apoptosis").startsWith(QLatin1String("x|"))) {
         db.rollback();
         return false;
@@ -1872,7 +2006,8 @@ bool UserDatabase::removeApoptosisExtra(uint64_t userId) {
     QSqlQuery clear(db);
     clear.prepare(QStringLiteral("UPDATE users SET apoptosis = NULL WHERE user_id = :user_id"));
     clear.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-    if (!clear.exec()) {
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId) || !clear.exec() || (clear.numRowsAffected() > 0 && !hold.reseal(db))) {
         qWarning() << "removeApoptosisExtra failed:" << clear.lastError().text();
         db.rollback();
         return false;
@@ -1912,9 +2047,10 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     bool replaceSlot = false;
     {
         QSqlQuery current(db);
-        current.prepare(QStringLiteral("SELECT user_id, apoptosis FROM users WHERE user_id = :user_id FOR UPDATE"));
+        current.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id FOR UPDATE").arg(userColumns()));
         current.bindValue(":user_id", id);
-        if (!current.exec() || !current.next()) {
+        // A row without its seal is not wiped into a fresh one: that would seal what someone else wrote.
+        if (!current.exec() || !current.next() || !rowseal::verify(QStringLiteral("users"), current.record())) {
             db.rollback();
             return false;
         }
@@ -1962,7 +2098,8 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         update.bindValue(":slot", cipher_->seal(slotText('x', profile.own, profile.usedMs, profile.extraHash), "apoptosis", userId));
     update.bindValue(":mark", profile.wipeMark);
     update.bindValue(":user_id", id);
-    if (!update.exec() || update.numRowsAffected() != 1) {
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId) || !update.exec() || update.numRowsAffected() != 1 || !hold.reseal(db)) {
         qWarning() << "eraseAccountData: the profile could not be reset:" << update.lastError().text();
         db.rollback();
         return false;
@@ -1976,17 +2113,17 @@ QString UserDatabase::getRecoveryKey(
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare(R"SQL(
-        SELECT recovery_public_key
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
 
     query.bindValue(":account_id", accountId);
 
-    if (!query.exec() || !query.next())
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
         return {};
 
     return query.value("recovery_public_key").toString();
@@ -2011,39 +2148,19 @@ bool UserDatabase::reactivateUser(qint64 userId) {
         QVariant::fromValue<qint64>(userId)
     );
 
-    if (!query.exec()) {
-        qWarning() << "reactivateUser failed:"
-                << query.lastError().text();
-        return false;
-    }
-
-    return query.numRowsAffected() > 0;
+    return writeUserRow(guard.db(), query, static_cast<quint64>(userId), "reactivateUser") > 0;
 }
 
 User UserDatabase::getUserAnyStatus(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare(R"SQL(
-        SELECT
-            user_id,
-            account_id,
-            username,
-            backup_codes,
-            profile_picture,
-            hashed_password,
-            created_at,
-            is_active,
-            must_change_password,
-            login_salt,
-            bio,
-            custom_status,
-            display_name,
-            banner_hash
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns(QStringLiteral("profile_picture"))));
 
     query.bindValue(
         ":user_id",
@@ -2058,7 +2175,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
         return user;
     }
 
-    if (!query.next())
+    if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
         return user;
 
     QStringList backupCodes;
@@ -2077,7 +2194,7 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
         query.value("user_id").toLongLong(),
         openColumn(query, "username"),
         query.value("account_id").toString(),
-        query.value("profile_picture").toString(),
+        intactPicture(query),
         query.value("hashed_password").toString(),
         QString(),
         QDateTime::fromString(
@@ -2124,13 +2241,7 @@ bool UserDatabase::setDmIdentityKeys(
         QVariant::fromValue<quint64>(userId)
     );
 
-    if (!query.exec()) {
-        qWarning() << "setDmIdentityKeys failed:"
-                << query.lastError().text();
-        return false;
-    }
-
-    return query.numRowsAffected() > 0;
+    return writeUserRow(guard.db(), query, userId, "setDmIdentityKeys") > 0;
 }
 
 bool UserDatabase::upsertSignedPrekey(
@@ -2140,7 +2251,8 @@ bool UserDatabase::upsertSignedPrekey(
     const QString &sigHex,
     qint64 createdAtMs) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase &db = guard.db();
+    QSqlQuery query(db);
 
     // ON DUPLICATE KEY UPDATE is atomic at the row level.
     query.prepare(R"SQL(
@@ -2185,13 +2297,40 @@ bool UserDatabase::upsertSignedPrekey(
     query.bindValue(":new_sig", sigHex);
     query.bindValue(":new_created_at", createdAtMs);
 
-    if (!query.exec()) {
-        qWarning() << "upsertSignedPrekey failed:"
-                << query.lastError().text();
+    // Read committed: the hold below finds no row on a first upload, and under
+    // repeatable read its locking read of nothing would lock the gap, so two
+    // first uploads at once would deadlock on their inserts.
+    QSqlQuery isolation(db);
+    if (!isolation.exec(QStringLiteral("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))) {
+        qWarning() << "upsertSignedPrekey failed:" << isolation.lastError().text();
+        return false;
+    }
+    if (!beginTransaction(db, "upsertSignedPrekey"))
+        return false;
+
+    // The row it replaces, if any: its previous_* columns are carried over unchecked.
+    const QString row = QStringLiteral("user_id = :seal_user");
+    const QVariantMap binds{ { QStringLiteral(":seal_user"), QVariant::fromValue<quint64>(userId) } };
+    rowseal::Hold hold;
+    if (!hold.read(db, QStringLiteral("dm_signed_prekeys"), row, binds)) {
+        db.rollback();
         return false;
     }
 
-    return true;
+    if (!query.exec()) {
+        qWarning() << "upsertSignedPrekey failed:"
+                << query.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    // 1 for a new row, 2 for one replaced, 0 for the same key sent again.
+    if (query.numRowsAffected() > 0 && !resealUpsert(db, hold, QStringLiteral("dm_signed_prekeys"), row, binds)) {
+        db.rollback();
+        return false;
+    }
+
+    return commitTransaction(db, "upsertSignedPrekey");
 }
 
 bool UserDatabase::insertOneTimePrekeys(
@@ -2288,20 +2427,21 @@ UserDatabase::DmIdentityKeys UserDatabase::getDmIdentityKeys(
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare(R"SQL(
-        SELECT dm_public_key, dm_sign_public_key
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
 
     query.bindValue(
         ":user_id",
         QVariant::fromValue<quint64>(targetUserId)
     );
 
-    if (!query.exec() || !query.next())
+    // Keys in a row without its seal are not ones the account gave.
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
         return result;
 
     result.dhPublicKey = query.value("dm_public_key").toString();
@@ -2329,20 +2469,21 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
     // second connection and break the atomicity of the bundle.
     QSqlQuery idQuery(db);
 
-    idQuery.prepare(R"SQL(
-        SELECT dm_public_key, dm_sign_public_key
+    idQuery.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
           AND is_active = 1
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
 
     idQuery.bindValue(
         ":user_id",
         QVariant::fromValue<quint64>(targetUserId)
     );
 
-    if (!idQuery.exec() || !idQuery.next()) {
+    // Keys in a row without its seal are not ones the account gave: no bundle.
+    if (!idQuery.exec() || !idQuery.next() || !rowseal::verify(QStringLiteral("users"), idQuery.record())) {
         db.rollback();
         return result;
     }
@@ -2359,16 +2500,12 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
     // One row per user, so a single indexed lookup.
     QSqlQuery spkQuery(db);
 
-    spkQuery.prepare(R"SQL(
-        SELECT
-            current_key_id,
-            current_public_key,
-            current_signature,
-            current_created_at
+    spkQuery.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM dm_signed_prekeys
         WHERE user_id = :user_id
         LIMIT 1
-    )SQL");
+    )SQL").arg(rowseal::selectList(QStringLiteral("dm_signed_prekeys"))));
 
     spkQuery.bindValue(
         ":user_id",
@@ -2377,6 +2514,7 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
 
     if (!spkQuery.exec() ||
         !spkQuery.next() ||
+        !rowseal::verify(QStringLiteral("dm_signed_prekeys"), spkQuery.record()) ||
         spkQuery.value("current_public_key").isNull()) {
         db.rollback();
         return result;
@@ -2657,18 +2795,33 @@ QHash<QString, QString> UserDatabase::serverSettings() {
     QHash<QString, QString> out;
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    if (!query.exec(QStringLiteral("SELECT name, value FROM server_settings"))) {
+    query.prepare(QStringLiteral("SELECT %1 FROM server_settings").arg(rowseal::selectList(QStringLiteral("server_settings"))));
+    if (!query.exec()) {
         qWarning() << "serverSettings failed:" << query.lastError().text();
         return out;
     }
 
-    while (query.next()) out.insert(query.value(0).toString(), query.value(1).toString());
+    // A setting without its seal is not one the server stored: the default stands in for it.
+    while (query.next())
+        if (rowseal::verify(QStringLiteral("server_settings"), query.record()))
+            out.insert(query.value("name").toString(), query.value("value").toString());
     return out;
+}
+
+namespace {
+    /** @brief Seals the setting @p name again after a write to it, in the write's transaction. */
+    bool resealSetting(QSqlDatabase& db, const QString& name) {
+        return rowseal::reseal(db, QStringLiteral("server_settings"), QStringLiteral("name = :seal_name"),
+                               { { QStringLiteral(":seal_name"), name } });
+    }
 }
 
 bool UserDatabase::storeServerSetting(const QString& name, const QString& value) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "storeServerSetting")) return false;
+
+    QSqlQuery query(db);
     query.prepare(R"SQL(
         INSERT INTO server_settings (name, value) VALUES (:name, :value)
         ON DUPLICATE KEY UPDATE value = VALUES(value)
@@ -2679,32 +2832,45 @@ bool UserDatabase::storeServerSetting(const QString& name, const QString& value)
 
     if (!query.exec()) {
         qWarning() << "storeServerSetting failed:" << query.lastError().text();
+        db.rollback();
         return false;
     }
 
-    return true;
+    // The value is the row's one sealed column besides its key: sealed whole.
+    if (query.numRowsAffected() > 0 && !resealSetting(db, name)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "storeServerSetting");
 }
 
 std::optional<UserDatabase::ServerProfileRow> UserDatabase::serverProfile() {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    if (!query.exec(QStringLiteral("SELECT name, motd, icon, icon_animated FROM server_profile WHERE id = 1"))) {
+    // The icons are in the seal with the rest: there is no hash column to stand in for them.
+    query.prepare(QStringLiteral("SELECT %1 FROM server_profile WHERE id = 1")
+                      .arg(rowseal::selectList(QStringLiteral("server_profile"))));
+    if (!query.exec()) {
         qWarning() << "serverProfile failed:" << query.lastError().text();
         return std::nullopt;
     }
-    if (!query.next()) return std::nullopt;
+    // A row without its seal reads as none: the server's defaults stand in for it.
+    if (!query.next() || !rowseal::verify(QStringLiteral("server_profile"), query.record())) return std::nullopt;
 
     ServerProfileRow row;
-    row.name = query.value(0).toString();
-    row.motd = query.value(1).toString();
-    row.icon = query.value(2).toByteArray();
-    row.iconAnimated = query.value(3).toByteArray();
+    row.name = query.value("name").toString();
+    row.motd = query.value("motd").toString();
+    row.icon = query.value("icon").toByteArray();
+    row.iconAnimated = query.value("icon_animated").toByteArray();
     return row;
 }
 
 bool UserDatabase::storeServerProfile(const ServerProfileRow& profile) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "storeServerProfile")) return false;
+
+    QSqlQuery query(db);
     query.prepare(R"SQL(
         INSERT INTO server_profile (id, name, motd, icon, icon_animated) VALUES (1, :name, :motd, :icon, :animated)
         ON DUPLICATE KEY UPDATE name = VALUES(name), motd = VALUES(motd), icon = VALUES(icon), icon_animated = VALUES(icon_animated)
@@ -2717,14 +2883,24 @@ bool UserDatabase::storeServerProfile(const ServerProfileRow& profile) {
 
     if (!query.exec()) {
         qWarning() << "storeServerProfile failed:" << query.lastError().text();
+        db.rollback();
         return false;
     }
-    return true;
+
+    // Name and message are every sealed column besides the key: sealed whole.
+    if (query.numRowsAffected() > 0 && !rowseal::reseal(db, QStringLiteral("server_profile"), QStringLiteral("id = 1"))) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "storeServerProfile");
 }
 
 bool UserDatabase::addServerSetting(const QString& name, const QString& value) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "addServerSetting")) return false;
+
+    QSqlQuery query(db);
     query.prepare(R"SQL(
         INSERT IGNORE INTO server_settings (name, value) VALUES (:name, :value)
     )SQL");
@@ -2734,11 +2910,17 @@ bool UserDatabase::addServerSetting(const QString& name, const QString& value) {
 
     if (!query.exec()) {
         qWarning() << "addServerSetting failed:" << query.lastError().text();
+        db.rollback();
         return false;
     }
 
     // One row when it was not there; none when it was, which is left as it is.
-    return query.numRowsAffected() == 1;
+    const bool added = query.numRowsAffected() == 1;
+    if (added && !resealSetting(db, name)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "addServerSetting") && added;
 }
 
 int UserDatabase::replaceFormerDefaultAvatars(uint64_t ownerId, const QString& ownerPicture) {
@@ -2774,32 +2956,60 @@ int UserDatabase::replaceFormerDefaultAvatars(uint64_t ownerId, const QString& o
         // Whose they are, so the roster reads them again; the owner's becomes the crown, the rest none.
         const QString ownerHash = User::avatarHashOf(ownerPicture);
         for (const QString& hash : std::as_const(former)) {
-            QSqlQuery who(guard.db());
+            // One hash at a time in a transaction: the accounts that hold it
+            // are read, and held, before the writes clear the very hash that
+            // finds them; only rows whose seal held are sealed again.
+            QSqlDatabase& db = guard.db();
+            if (!beginTransaction(db, "replaceFormerDefaultAvatars")) continue;
+
+            rowseal::Hold hold;
+            if (!hold.read(db, QStringLiteral("users"), QStringLiteral("profile_picture_hash = :hold_hash"),
+                           { { QStringLiteral(":hold_hash"), hash } })) {
+                db.rollback();
+                continue;
+            }
+
+            QSqlQuery who(db);
             who.prepare(QStringLiteral("SELECT user_id FROM users WHERE profile_picture_hash = :hash"));
             who.bindValue(":hash", hash);
-            if (!who.exec()) continue;
+            if (!who.exec()) {
+                db.rollback();
+                continue;
+            }
             while (who.next()) changed << who.value(0).toLongLong();
+            who.finish();
 
-            QSqlQuery clear(guard.db());
+            const bool crowning = ownerId != 0 && !ownerPicture.isEmpty();
+
+            QSqlQuery clear(db);
             clear.prepare(QStringLiteral(R"SQL(
                 UPDATE users SET profile_picture = NULL, profile_picture_hash = NULL
                 WHERE profile_picture_hash = :hash AND user_id <> :owner
             )SQL"));
             clear.bindValue(":hash", hash);
             clear.bindValue(":owner", static_cast<qint64>(ownerId));
-            if (!clear.exec()) qWarning() << "replaceFormerDefaultAvatars failed:" << clear.lastError().text();
+            bool written = clear.exec();
+            if (!written) qWarning() << "replaceFormerDefaultAvatars failed:" << clear.lastError().text();
 
-            if (ownerId == 0 || ownerPicture.isEmpty()) continue;
-            QSqlQuery crown(guard.db());
-            crown.prepare(QStringLiteral(R"SQL(
-                UPDATE users SET profile_picture = :picture, profile_picture_hash = :picture_hash
-                WHERE profile_picture_hash = :hash AND user_id = :owner
-            )SQL"));
-            crown.bindValue(":picture", ownerPicture);
-            crown.bindValue(":picture_hash", ownerHash);
-            crown.bindValue(":hash", hash);
-            crown.bindValue(":owner", static_cast<qint64>(ownerId));
-            if (!crown.exec()) qWarning() << "replaceFormerDefaultAvatars failed:" << crown.lastError().text();
+            if (written && crowning) {
+                QSqlQuery crown(db);
+                crown.prepare(QStringLiteral(R"SQL(
+                    UPDATE users SET profile_picture = :picture, profile_picture_hash = :picture_hash
+                    WHERE profile_picture_hash = :hash AND user_id = :owner
+                )SQL"));
+                crown.bindValue(":picture", ownerPicture);
+                crown.bindValue(":picture_hash", ownerHash);
+                crown.bindValue(":hash", hash);
+                crown.bindValue(":owner", static_cast<qint64>(ownerId));
+                written = crown.exec();
+                if (!written) qWarning() << "replaceFormerDefaultAvatars failed:" << crown.lastError().text();
+            }
+
+            if (!written || !hold.reseal(db)) {
+                db.rollback();
+                continue;
+            }
+            commitTransaction(db, "replaceFormerDefaultAvatars");
         }
     }
 
@@ -2814,16 +3024,33 @@ namespace {
 
     Expression expressionFrom(const QSqlQuery& q) {
         Expression e;
-        e.id = q.value(0).toULongLong();
-        e.kind = q.value(1).toInt() == 1 ? Kind::Sticker : Kind::Emoji;
-        e.animated = q.value(2).toBool();
-        e.name = q.value(3).toString();
-        e.hash = q.value(4).toString();
-        e.createdBy = q.value(5).isNull() ? 0 : q.value(5).toULongLong();
+        e.id = q.value("expression_id").toULongLong();
+        e.kind = q.value("kind").toInt() == 1 ? Kind::Sticker : Kind::Emoji;
+        e.animated = q.value("animated").toBool();
+        e.name = q.value("name").toString();
+        e.hash = q.value("image_hash").toString();
+        e.createdBy = q.value("created_by").isNull() ? 0 : q.value("created_by").toULongLong();
         return e;
     }
 
-    constexpr auto kExpressionColumns = "expression_id, kind, animated, name, image_hash, created_by";
+    /** @brief Seals one expression again after a write to it, in the write's transaction. */
+    bool resealExpression(QSqlDatabase& db, quint64 id) {
+        return rowseal::reseal(db, QStringLiteral("expressions"), QStringLiteral("expression_id = :seal_id"),
+                               { { QStringLiteral(":seal_id"), QVariant::fromValue<quint64>(id) } });
+    }
+
+    /** @brief An expression's sealed columns and created_by, which the database clears by itself. */
+    QString expressionColumns() {
+        return rowseal::selectList(QStringLiteral("expressions")) + QStringLiteral(", created_by");
+    }
+
+    /** @brief Reads expression @p id into @p read; false if it is not there or not sealed. */
+    bool readExpression(QSqlQuery& read, quint64 id, bool* failed) {
+        read.prepare(QStringLiteral("SELECT %1 FROM expressions WHERE expression_id = :id").arg(expressionColumns()));
+        read.bindValue(":id", QVariant::fromValue<quint64>(id));
+        *failed = !read.exec();
+        return !*failed && read.next() && rowseal::verify(QStringLiteral("expressions"), read.record());
+    }
 
     /** @brief A write refused by a unique key: here, a name already taken. */
     bool duplicate(const QSqlQuery& q) { return q.lastError().nativeErrorCode() == QLatin1String("1062"); }
@@ -2833,18 +3060,27 @@ std::vector<Expression> UserDatabase::expressions() {
     std::vector<Expression> out;
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    if (!query.exec(QStringLiteral("SELECT %1 FROM expressions ORDER BY expression_id").arg(QLatin1String(kExpressionColumns)))) {
+    // created_by is not sealed (the database clears it when its account
+    // goes), so it is read beside the sealed columns.
+    query.prepare(QStringLiteral("SELECT %1, created_by FROM expressions ORDER BY expression_id")
+                      .arg(rowseal::selectList(QStringLiteral("expressions"))));
+    if (!query.exec()) {
         qWarning() << "expressions failed:" << query.lastError().text();
         return out;
     }
 
-    while (query.next()) out.push_back(expressionFrom(query));
+    // One without its seal is not the server's: it is left out.
+    while (query.next())
+        if (rowseal::verify(QStringLiteral("expressions"), query.record())) out.push_back(expressionFrom(query));
     return out;
 }
 
 UserDatabase::ExpressionWrite UserDatabase::addExpression(const Expression& e, const QString& image) {
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "addExpression")) return ExpressionWrite::Failed;
+
+    QSqlQuery query(db);
     query.prepare(R"SQL(
         INSERT INTO expressions (expression_id, kind, animated, name, image, image_hash, created_by)
         VALUES (:id, :kind, :animated, :name, :image, :hash, :by)
@@ -2858,7 +3094,14 @@ UserDatabase::ExpressionWrite UserDatabase::addExpression(const Expression& e, c
     query.bindValue(":hash", e.hash);
     query.bindValue(":by", e.createdBy ? QVariant::fromValue<quint64>(e.createdBy) : QVariant(QMetaType(QMetaType::ULongLong)));
 
-    if (query.exec()) return ExpressionWrite::Done;
+    if (query.exec()) {
+        if (!resealExpression(db, e.id)) {
+            db.rollback();
+            return ExpressionWrite::Failed;
+        }
+        return commitTransaction(db, "addExpression") ? ExpressionWrite::Done : ExpressionWrite::Failed;
+    }
+    db.rollback();
     if (duplicate(query)) return ExpressionWrite::NameTaken;
     qWarning() << "addExpression failed:" << query.lastError().text();
     return ExpressionWrite::Failed;
@@ -2866,32 +3109,52 @@ UserDatabase::ExpressionWrite UserDatabase::addExpression(const Expression& e, c
 
 UserDatabase::ExpressionWrite UserDatabase::renameExpression(quint64 id, const QString& name, Expression* out) {
     auto guard = acquire();
-    QSqlQuery update(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "renameExpression")) return ExpressionWrite::Failed;
+
+    rowseal::Hold hold;
+    if (!hold.read(db, QStringLiteral("expressions"), QStringLiteral("expression_id = :seal_id"),
+                   { { QStringLiteral(":seal_id"), QVariant::fromValue<quint64>(id) } })) {
+        db.rollback();
+        return ExpressionWrite::Failed;
+    }
+    // Not there, or not sealed: nothing to rename.
+    if (hold.held() == 0) {
+        db.rollback();
+        return ExpressionWrite::NotFound;
+    }
+
+    QSqlQuery update(db);
     update.prepare(QStringLiteral("UPDATE expressions SET name = :name WHERE expression_id = :id"));
     update.bindValue(":name", name);
     update.bindValue(":id", QVariant::fromValue<quint64>(id));
 
     if (!update.exec()) {
+        db.rollback();
         if (duplicate(update)) return ExpressionWrite::NameTaken;
         qWarning() << "renameExpression failed:" << update.lastError().text();
         return ExpressionWrite::Failed;
     }
 
+    if (update.numRowsAffected() > 0 && !hold.reseal(db)) {
+        db.rollback();
+        return ExpressionWrite::Failed;
+    }
+    if (!commitTransaction(db, "renameExpression")) return ExpressionWrite::Failed;
+
     QSqlQuery read(guard.db());
-    read.prepare(QStringLiteral("SELECT %1 FROM expressions WHERE expression_id = :id").arg(QLatin1String(kExpressionColumns)));
-    read.bindValue(":id", QVariant::fromValue<quint64>(id));
-    if (!read.exec() || !read.next()) return ExpressionWrite::NotFound;
+    bool failed = false;
+    if (!readExpression(read, id, &failed)) return ExpressionWrite::NotFound;
     if (out) *out = expressionFrom(read);
     return ExpressionWrite::Done;
 }
 
 UserDatabase::ExpressionWrite UserDatabase::removeExpression(quint64 id, Expression* out) {
     auto guard = acquire();
+    // A row without its seal is not one to report as removed.
     QSqlQuery read(guard.db());
-    read.prepare(QStringLiteral("SELECT %1 FROM expressions WHERE expression_id = :id").arg(QLatin1String(kExpressionColumns)));
-    read.bindValue(":id", QVariant::fromValue<quint64>(id));
-    if (!read.exec()) return ExpressionWrite::Failed;
-    if (!read.next()) return ExpressionWrite::NotFound;
+    bool failed = false;
+    if (!readExpression(read, id, &failed)) return failed ? ExpressionWrite::Failed : ExpressionWrite::NotFound;
     if (out) *out = expressionFrom(read);
 
     QSqlQuery remove(guard.db());
@@ -2909,28 +3172,28 @@ UserDatabase::ExpressionWrite UserDatabase::removeExpression(quint64 id, Express
 std::optional<Kind> UserDatabase::expressionKind(quint64 id) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    query.prepare(QStringLiteral("SELECT kind FROM expressions WHERE expression_id = :id"));
-    query.bindValue(":id", QVariant::fromValue<quint64>(id));
-    if (!query.exec() || !query.next()) return std::nullopt;
-    return query.value(0).toInt() == 1 ? Kind::Sticker : Kind::Emoji;
+    bool failed = false;
+    if (!readExpression(query, id, &failed)) return std::nullopt;
+    return query.value("kind").toInt() == 1 ? Kind::Sticker : Kind::Emoji;
 }
 
 synapsys::model::Presence UserDatabase::presenceOf(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    query.prepare(R"SQL(
-        SELECT presence
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
 
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    // Unread, it is the one that shows nothing: an invisible account must not
-    // come online because a read failed.
-    if (!query.exec() || !query.next()) return model::Presence::Invisible;
-    return model::presenceFromStored(query.value(0).toInt());
+    // Unread, or without its seal, it is the one that shows nothing: an
+    // invisible account must not come online because a read failed.
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
+        return model::Presence::Invisible;
+    return model::presenceFromStored(query.value("presence").toInt());
 }
 
 bool UserDatabase::setPresence(uint64_t userId, model::Presence presence) {
@@ -2945,12 +3208,7 @@ bool UserDatabase::setPresence(uint64_t userId, model::Presence presence) {
     query.bindValue(":val", static_cast<int>(presence));
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    if (!query.exec()) {
-        qWarning() << "setPresence failed:" << query.lastError().text();
-        return false;
-    }
-
-    return true;
+    return writeUserRow(guard.db(), query, userId, "setPresence") >= 0;
 }
 
 bool UserDatabase::setDmMailboxPreference(
@@ -2971,36 +3229,30 @@ bool UserDatabase::setDmMailboxPreference(
         QVariant::fromValue<quint64>(userId)
     );
 
-    if (!query.exec()) {
-        qWarning()
-                << "setDmMailboxPreference failed:"
-                << query.lastError().text();
-        return false;
-    }
-
-    return query.numRowsAffected() > 0;
+    return writeUserRow(guard.db(), query, userId, "setDmMailboxPreference") > 0;
 }
 
 bool UserDatabase::getDmMailboxPreference(uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare(R"SQL(
-        SELECT dm_mailbox_on
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE user_id = :user_id
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
 
     query.bindValue(
         ":user_id",
         QVariant::fromValue<quint64>(userId)
     );
 
-    if (!query.exec() || !query.next())
+    // A row without its seal answers as a missing one.
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
         return true;
 
-    return query.value(0).toInt() != 0;
+    return query.value("dm_mailbox_on").toInt() != 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -3042,6 +3294,12 @@ namespace {
     bool sameDigest(const QByteArray& stored, const QByteArray& presented) {
         return stored.size() == presented.size()
             && sodium_memcmp(stored.constData(), presented.constData(), static_cast<size_t>(presented.size())) == 0;
+    }
+
+    /** Seals one chain again after a write to it, in the write's transaction. */
+    bool resealResumeChain(QSqlDatabase& db, const QString& chain) {
+        return rowseal::reseal(db, QStringLiteral("resume_chains"), QStringLiteral("chain_id = :seal_chain"),
+                               { { QStringLiteral(":seal_chain"), chain } });
     }
 
     /** Ends one chain on a connection that is in a transaction. */
@@ -3118,14 +3376,25 @@ QString UserDatabase::startResumeChain(uint64_t userId, QString& chain, bool via
         insert.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
         insert.bindValue(":digest", QString::fromLatin1(resumeDigest(secret)));
 
-        if (insert.exec()) {
+        // The new row and its seal in a transaction of their own: it locks
+        // only the row it adds, so none of the deadlocks above come back.
+        const bool started = beginTransaction(db, "startResumeChain");
+        if (started && insert.exec()) {
+            if (!resealResumeChain(db, chainId) || !commitTransaction(db, "startResumeChain")) {
+                db.rollback();
+                synapsys::auth::detail::wipe(secret);
+                continue;
+            }
             chain = chainId;
             const QString token = chainId + QString::fromLatin1(secret.toHex());
             synapsys::auth::detail::wipe(secret);
             return token;
         }
 
-        qWarning() << "Starting a resume chain failed:" << insert.lastError().text();
+        if (started) {
+            qWarning() << "Starting a resume chain failed:" << insert.lastError().text();
+            db.rollback();
+        }
         synapsys::auth::detail::wipe(secret);
     }
     return {};
@@ -3150,15 +3419,14 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     // Locked to the end of the transaction: two uses of one chain at once
     // are taken one after the other, and the second sees what the first did.
     QSqlQuery query(db);
-    query.prepare(R"SQL(
-        SELECT user_id, current_hash, next_hash,
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1,
                used_at > UTC_TIMESTAMP() - INTERVAL :idle DAY
-                   AND created_at > UTC_TIMESTAMP() - INTERVAL :lifetime DAY,
-               via_code
+                   AND created_at > UTC_TIMESTAMP() - INTERVAL :lifetime DAY AS live
         FROM resume_chains
         WHERE chain_id = :chain
         FOR UPDATE
-    )SQL");
+    )SQL").arg(rowseal::selectList(QStringLiteral("resume_chains"))));
     query.bindValue(":idle", resumeDays_);
     query.bindValue(":lifetime", kMaxResumeDays);
     query.bindValue(":chain", chain);
@@ -3168,17 +3436,19 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
         db.rollback();
         return result;
     }
-    if (!query.next()) {
+    // A chain without its seal is one the server never handed out: refused,
+    // and left in place for whoever looks into it.
+    if (!query.next() || !rowseal::verify(QStringLiteral("resume_chains"), query.record())) {
         db.rollback();
         result.outcome = Resumption::Outcome::Refused;
         return result;
     }
 
-    const uint64_t userId   = query.value(0).toULongLong();
-    const QByteArray current = query.value(1).toString().toLatin1();
-    const QByteArray next    = query.value(2).toString().toLatin1();
-    const bool live          = query.value(3).toInt() == 1;
-    const bool viaCode       = query.value(4).toInt() == 1;
+    const uint64_t userId   = query.value("user_id").toULongLong();
+    const QByteArray current = query.value("current_hash").toString().toLatin1();
+    const QByteArray next    = query.value("next_hash").toString().toLatin1();
+    const bool live          = query.value("live").toInt() == 1;
+    const bool viaCode       = query.value("via_code").toInt() == 1;
     query.finish();
 
     const bool isNext    = !next.isEmpty() && sameDigest(next, presented);
@@ -3205,6 +3475,14 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
         return result;
     }
 
+    // Verified above under the same lock, so the hold keeps the row.
+    rowseal::Hold hold;
+    if (!hold.read(db, QStringLiteral("resume_chains"), QStringLiteral("chain_id = :seal_chain"),
+                   { { QStringLiteral(":seal_chain"), chain } })) {
+        db.rollback();
+        return result;
+    }
+
     QByteArray fresh = randomBytes(kResumeSecretBytes);
     QSqlQuery update(db);
     if (isNext) {
@@ -3227,7 +3505,7 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
     update.bindValue(":fresh", QString::fromLatin1(resumeDigest(fresh)));
     update.bindValue(":chain", chain);
 
-    if (!update.exec()) {
+    if (!update.exec() || !hold.reseal(db)) {
         qWarning() << "resume failed:" << update.lastError().text();
         db.rollback();
         synapsys::auth::detail::wipe(fresh);
@@ -3250,18 +3528,19 @@ UserDatabase::Resumption UserDatabase::resume(const QString& token) {
 bool UserDatabase::resumeChainStands(const QString& chain, uint64_t userId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-    query.prepare(R"SQL(
-        SELECT 1
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM resume_chains
         WHERE chain_id = :chain
           AND user_id = :user_id
         LIMIT 1
-    )SQL");
+    )SQL").arg(rowseal::selectList(QStringLiteral("resume_chains"))));
     query.bindValue(":chain", chain);
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    // An error reads as ended: a login that cannot be confirmed does not stand.
-    return query.exec() && query.next();
+    // An error, or a row without its seal, reads as ended: a login that
+    // cannot be confirmed does not stand.
+    return query.exec() && query.next() && rowseal::verify(QStringLiteral("resume_chains"), query.record());
 }
 
 void UserDatabase::endResumeChains(uint64_t userId, const QString& keep) {
@@ -3455,17 +3734,17 @@ QString UserDatabase::getRecoverySalt(const QString &accountId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare(R"SQL(
-        SELECT user_id, recovery_salt
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM users
         WHERE account_id = :account_id
           AND is_active = 1
           AND recovery_public_key IS NOT NULL
         LIMIT 1
-    )SQL");
+    )SQL").arg(userColumns()));
     query.bindValue(":account_id", accountId);
 
-    if (!query.exec() || !query.next())
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
         return {};
     return openColumn(query, "recovery_salt");
 }
@@ -3494,11 +3773,7 @@ bool UserDatabase::revokePassword(uint64_t userId) {
     )SQL");
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    if (!query.exec()) {
-        qWarning() << "revokePassword failed:" << query.lastError().text();
-        return false;
-    }
-    return query.numRowsAffected() == 1;
+    return writeUserRow(guard.db(), query, userId, "revokePassword") == 1;
 }
 
 bool UserDatabase::setMustChangePassword(uint64_t userId, bool value) {
@@ -3513,11 +3788,7 @@ bool UserDatabase::setMustChangePassword(uint64_t userId, bool value) {
     query.bindValue(":value", value ? 1 : 0);
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    if (!query.exec()) {
-        qWarning() << "setMustChangePassword failed:" << query.lastError().text();
-        return false;
-    }
-    return query.numRowsAffected() == 1;
+    return writeUserRow(guard.db(), query, userId, "setMustChangePassword") == 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -3530,6 +3801,14 @@ namespace {
         lo = static_cast<quint64>(a < b ? a : b);
         hi = static_cast<quint64>(a < b ? b : a);
     }
+
+    /** @brief The condition that finds one pair's row, for its hold and its seal. */
+    const QString kDmSessionRow = QStringLiteral("user_lo = :seal_lo AND user_hi = :seal_hi");
+
+    QVariantMap dmSessionBinds(quint64 lo, quint64 hi) {
+        return { { QStringLiteral(":seal_lo"), QVariant::fromValue<quint64>(lo) },
+                 { QStringLiteral(":seal_hi"), QVariant::fromValue<quint64>(hi) } };
+    }
 }
 
 bool UserDatabase::upsertDmSessionRequest(uint64_t fromUserId, uint64_t toUserId) {
@@ -3537,7 +3816,11 @@ bool UserDatabase::upsertDmSessionRequest(uint64_t fromUserId, uint64_t toUserId
     orderPair(fromUserId, toUserId, lo, hi);
 
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "upsertDmSessionRequest"))
+        return false;
+
+    QSqlQuery query(db);
 
     // A new request over an accepted session is a re-key, and starts over.
     query.prepare(R"SQL(
@@ -3552,9 +3835,16 @@ bool UserDatabase::upsertDmSessionRequest(uint64_t fromUserId, uint64_t toUserId
 
     if (!query.exec()) {
         qWarning() << "upsertDmSessionRequest failed:" << query.lastError().text();
+        db.rollback();
         return false;
     }
-    return true;
+    // State and requester are every sealed column besides the pair: sealed whole.
+    if (query.numRowsAffected() > 0
+        && !rowseal::reseal(db, QStringLiteral("dm_sessions"), kDmSessionRow, dmSessionBinds(lo, hi))) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "upsertDmSessionRequest");
 }
 
 bool UserDatabase::acceptDmSession(uint64_t accepterId, uint64_t requesterId) {
@@ -3562,7 +3852,17 @@ bool UserDatabase::acceptDmSession(uint64_t accepterId, uint64_t requesterId) {
     orderPair(accepterId, requesterId, lo, hi);
 
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "acceptDmSession"))
+        return false;
+
+    rowseal::Hold hold;
+    if (!hold.read(db, QStringLiteral("dm_sessions"), kDmSessionRow, dmSessionBinds(lo, hi))) {
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery query(db);
 
     query.prepare(R"SQL(
         UPDATE dm_sessions
@@ -3575,7 +3875,11 @@ bool UserDatabase::acceptDmSession(uint64_t accepterId, uint64_t requesterId) {
     query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
     query.bindValue(":requester", QVariant::fromValue<quint64>(requesterId));
 
-    return query.exec() && query.numRowsAffected() == 1;
+    if (!query.exec() || query.numRowsAffected() != 1 || !hold.reseal(db)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "acceptDmSession");
 }
 
 bool UserDatabase::rejectDmSession(uint64_t rejecterId, uint64_t requesterId) {
@@ -3626,17 +3930,18 @@ bool UserDatabase::dmSessionAccepted(uint64_t a, uint64_t b) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    query.prepare(R"SQL(
-        SELECT 1
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
         FROM dm_sessions
         WHERE user_lo = :lo AND user_hi = :hi
           AND state = 'accepted'
         LIMIT 1
-    )SQL");
+    )SQL").arg(rowseal::selectList(QStringLiteral("dm_sessions"))));
     query.bindValue(":lo", QVariant::fromValue<quint64>(lo));
     query.bindValue(":hi", QVariant::fromValue<quint64>(hi));
 
-    return query.exec() && query.next();
+    // A pair without its seal was never accepted here: nothing is relayed for it.
+    return query.exec() && query.next() && rowseal::verify(QStringLiteral("dm_sessions"), query.record());
 }
 
 // --- Audit log ---------------------------------------------------------------
@@ -3649,6 +3954,12 @@ namespace {
     QDateTime snowflakeTime(uint64_t id) {
         return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(id >> 22), QTimeZone::UTC);
     }
+
+    /** @brief Seals one entry again after a write to it, in the write's transaction. */
+    bool resealAuditEntry(QSqlDatabase& db, quint64 entryId) {
+        return rowseal::reseal(db, QStringLiteral("audit_log"), QStringLiteral("entry_id = :seal_entry"),
+                               { { QStringLiteral(":seal_entry"), QVariant::fromValue<quint64>(entryId) } });
+    }
 }
 
 bool UserDatabase::appendAuditEntry(const synapsys::model::AuditEntry& entry) {
@@ -3658,7 +3969,10 @@ bool UserDatabase::appendAuditEntry(const synapsys::model::AuditEntry& entry) {
     if (details.size() > kMaxAuditDetailsBytes) details = QByteArrayLiteral("{\"truncated\":true}");
 
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "appendAuditEntry")) return false;
+
+    QSqlQuery query(db);
     query.prepare(R"SQL(
         INSERT INTO audit_log (entry_id, created_at, actor_id, action, target_kind, target_id, details)
         VALUES (:entry_id, UTC_TIMESTAMP(), :actor_id, :action, :target_kind, :target_id, :details)
@@ -3673,9 +3987,14 @@ bool UserDatabase::appendAuditEntry(const synapsys::model::AuditEntry& entry) {
 
     if (!query.exec()) {
         qWarning() << "appendAuditEntry failed:" << query.lastError().text();
+        db.rollback();
         return false;
     }
-    return true;
+    if (!resealAuditEntry(db, entry.id)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "appendAuditEntry");
 }
 
 bool UserDatabase::updateAuditEntry(uint64_t entryId, const QString& action, const QJsonObject& details) {
@@ -3685,7 +4004,17 @@ bool UserDatabase::updateAuditEntry(uint64_t entryId, const QString& action, con
     if (text.size() > kMaxAuditDetailsBytes) text = QByteArrayLiteral("{\"truncated\":true}");
 
     auto guard = acquire();
-    QSqlQuery query(guard.db());
+    QSqlDatabase& db = guard.db();
+    if (!beginTransaction(db, "updateAuditEntry")) return false;
+
+    rowseal::Hold hold;
+    if (!hold.read(db, QStringLiteral("audit_log"), QStringLiteral("entry_id = :seal_entry"),
+                   { { QStringLiteral(":seal_entry"), QVariant::fromValue<quint64>(entryId) } })) {
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery query(db);
     query.prepare(QStringLiteral("UPDATE audit_log SET action = :action, details = :details WHERE entry_id = :entry_id"));
     query.bindValue(":action", action);
     query.bindValue(":details", QString::fromUtf8(text));
@@ -3693,9 +4022,15 @@ bool UserDatabase::updateAuditEntry(uint64_t entryId, const QString& action, con
 
     if (!query.exec()) {
         qWarning() << "updateAuditEntry failed:" << query.lastError().text();
+        db.rollback();
         return false;
     }
-    return query.numRowsAffected() > 0;
+    const bool changed = query.numRowsAffected() > 0;
+    if (changed && !hold.reseal(db)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "updateAuditEntry") && changed;
 }
 
 std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synapsys::model::AuditQuery& q, bool* more) {
@@ -3706,8 +4041,7 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
     // Only fixed text goes into the statement; every value the reader chose
     // is bound. The limit is a number clamped above, one past it to tell
     // whether there is more.
-    QString sql = QStringLiteral(
-        "SELECT entry_id, actor_id, action, target_kind, target_id, details, actor_alias FROM audit_log WHERE 1 = 1");
+    QString sql = QStringLiteral("SELECT %1 FROM audit_log WHERE 1 = 1").arg(rowseal::selectList(QStringLiteral("audit_log")));
     if (q.before != 0) sql += QStringLiteral(" AND entry_id < :before");
     if (q.actorId != 0) sql += QStringLiteral(" AND actor_id = :actor_id");
 
@@ -3729,22 +4063,26 @@ std::vector<synapsys::model::AuditEntry> UserDatabase::auditEntries(const synaps
         return out;
     }
 
-    while (query.next()) {
-        if (static_cast<int>(out.size()) == limit) {
+    // Counted as read, sealed or not, so a skipped entry does not hide that more follow.
+    for (int read = 0; query.next(); ++read) {
+        if (read == limit) {
             if (more) *more = true;
             break;
         }
 
+        // An entry without its seal is not one the server wrote: left out.
+        if (!rowseal::verify(QStringLiteral("audit_log"), query.record())) continue;
+
         synapsys::model::AuditEntry e;
-        e.id = query.value(0).toULongLong();
+        e.id = query.value("entry_id").toULongLong();
         e.at = snowflakeTime(e.id);
-        e.actorId = query.value(1).toULongLong();
-        e.action = query.value(2).toString();
-        e.targetKind = static_cast<synapsys::model::AuditTarget>(query.value(3).toInt());
-        e.targetId = query.value(4).toULongLong();
-        const QJsonDocument details = QJsonDocument::fromJson(query.value(5).toString().toUtf8());
+        e.actorId = query.value("actor_id").toULongLong();
+        e.action = query.value("action").toString();
+        e.targetKind = static_cast<synapsys::model::AuditTarget>(query.value("target_kind").toInt());
+        e.targetId = query.value("target_id").toULongLong();
+        const QJsonDocument details = QJsonDocument::fromJson(query.value("details").toString().toUtf8());
         if (details.isObject()) e.details = details.object();
-        e.actorAlias = query.value(6).toULongLong();
+        e.actorAlias = query.value("actor_alias").toULongLong();
         out.push_back(std::move(e));
     }
     return out;
@@ -3775,6 +4113,19 @@ bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
     quint64 alias = 0;
     while (alias == 0) randombytes_buf(&alias, sizeof(alias));
 
+    // The entries it wrote or is the target of, held first: once written
+    // they read as anybody's, and only those whose seal held are sealed
+    // again. Two holds, each along its own index; an entry in both is
+    // simply sealed twice.
+    rowseal::Hold acted;
+    rowseal::Hold targeted;
+    if (!acted.read(db, QStringLiteral("audit_log"), QStringLiteral("actor_id = :seal_user"),
+                    { { QStringLiteral(":seal_user"), QVariant::fromValue<quint64>(userId) } })
+        || !targeted.read(db, QStringLiteral("audit_log"), QStringLiteral("target_kind = :seal_kind AND target_id = :seal_user"),
+                          { { QStringLiteral(":seal_kind"), static_cast<int>(synapsys::model::AuditTarget::User) },
+                            { QStringLiteral(":seal_user"), QVariant::fromValue<quint64>(userId) } }))
+        return false;
+
     QSqlQuery actor(db);
     actor.prepare(R"SQL(
         UPDATE audit_log SET actor_id = 0, actor_alias = :alias WHERE actor_id = :user_id
@@ -3793,7 +4144,7 @@ bool UserDatabase::forgetInAuditLog(QSqlDatabase& db, uint64_t userId) {
         qWarning() << "forgetInAuditLog failed:" << actor.lastError().text() << target.lastError().text();
         return false;
     }
-    return true;
+    return acted.reseal(db) && targeted.reseal(db);
 }
 
 bool UserDatabase::forgetNamedInAuditDetails(uint64_t userId) {
@@ -3867,9 +4218,35 @@ bool UserDatabase::forgetNamedInAuditDetails(uint64_t userId) {
             q->bindValue(":user_id", id);
         }
 
+        // The entries the three will write, held first: once written they no
+        // longer match, and only those whose seal held are sealed again. The
+        // conditions are those of the three above, on the entries as they are
+        // now; the first two never meet in one entry, and the third looks at
+        // a part the others leave alone.
+        rowseal::Hold hold;
+        const QString named = QStringLiteral(
+            "entry_id > :seal_last AND entry_id <= :seal_upper AND details LIKE :seal_pattern "
+            "AND ((action LIKE 'overwrite.%' AND JSON_VALUE(details, '$.member.id') = :seal_user1) "
+            "OR JSON_VALUE(details, '$.member') = :seal_user2 "
+            "OR JSON_SEARCH(details, 'one', :seal_user3, NULL, '$.args') IS NOT NULL)");
+        if (!hold.read(db, QStringLiteral("audit_log"), named,
+                       { { QStringLiteral(":seal_last"), QVariant::fromValue<quint64>(last) },
+                         { QStringLiteral(":seal_upper"), QVariant::fromValue<quint64>(upper) },
+                         { QStringLiteral(":seal_pattern"), pattern },
+                         { QStringLiteral(":seal_user1"), id },
+                         { QStringLiteral(":seal_user2"), id },
+                         { QStringLiteral(":seal_user3"), id } })) {
+            db.rollback();
+            return false;
+        }
+
         if (!member.exec() || !memberId.exec() || !args.exec()) {
             qWarning() << "forgetNamedInAuditDetails failed:" << member.lastError().text() << memberId.lastError().text()
                        << args.lastError().text();
+            db.rollback();
+            return false;
+        }
+        if (!hold.reseal(db)) {
             db.rollback();
             return false;
         }

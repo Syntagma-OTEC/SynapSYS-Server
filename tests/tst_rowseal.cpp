@@ -1,0 +1,124 @@
+/**
+ * @file tst_rowseal.cpp
+ * @brief The seal on a MariaDB row: what it covers, and that it is the server's alone.
+ *
+ * A row is sealed over its table and every sealed column by name and value,
+ * so a change to any of them, a value moved to another column or table, or a
+ * NULL written for an empty value, is a different seal; and under another
+ * data key, or once Second Apoptosis wiped the key, nothing seals at all.
+ */
+
+#include <QtTest>
+#include <QTimeZone>
+#include <QSqlField>
+#include <QSqlRecord>
+#include <sodium.h>
+
+#include "src/services/FieldCipher.h"
+#include "src/services/RowSeal.h"
+
+using namespace synapsys::services;
+
+namespace {
+    void installKey(char fill) {
+        unsigned char key[FieldCipher::kKeyBytes];
+        memset(key, fill, sizeof(key));
+        FieldCipher::installDataKey(key);
+    }
+
+    QSqlRecord row(const QList<QPair<QString, QVariant>>& values) {
+        QSqlRecord r;
+        for (const auto& [name, value] : values) {
+            QSqlField f(name, value.metaType());
+            f.setValue(value);
+            r.append(f);
+        }
+        return r;
+    }
+
+    const QStringList kCols{ "role_id", "name", "permissions" };
+
+    QByteArray sealOf(const QString& table, const QSqlRecord& r, const QStringList& cols = kCols) {
+        return rowseal::detail::mac(rowseal::detail::canonical(table, cols, r));
+    }
+}
+
+class TestRowSeal : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QVERIFY(sodium_init() >= 0); installKey('\x11'); }
+    void cleanupTestCase() { FieldCipher::forgetDataKey(); }
+
+    void aSealIsStableAndCoversEveryColumn() {
+        const QSqlRecord base = row({ {"role_id", 7}, {"name", QStringLiteral("Moderator")}, {"permissions", 12345} });
+        const QByteArray seal = sealOf("roles", base);
+        QCOMPARE(seal.size(), int(crypto_generichash_BYTES));
+        QCOMPARE(sealOf("roles", base), seal);
+
+        QVERIFY(sealOf("roles", row({ {"role_id", 8}, {"name", QStringLiteral("Moderator")}, {"permissions", 12345} })) != seal);
+        QVERIFY(sealOf("roles", row({ {"role_id", 7}, {"name", QStringLiteral("Moderatorx")}, {"permissions", 12345} })) != seal);
+        // The owner's bits, say, written into another role.
+        QVERIFY(sealOf("roles", row({ {"role_id", 7}, {"name", QStringLiteral("Moderator")}, {"permissions", 12346} })) != seal);
+    }
+
+    void aRowCannotMoveToAnotherTable() {
+        const QSqlRecord r = row({ {"role_id", 7}, {"name", QStringLiteral("x")}, {"permissions", 1} });
+        QVERIFY(sealOf("roles", r) != sealOf("voice_rooms", r));
+    }
+
+    void nullAndEmptyAndSplitsAreTold() {
+        const QSqlRecord empty = row({ {"role_id", 7}, {"name", QString("")}, {"permissions", 1} });
+        QSqlRecord null = empty;
+        null.setNull("name");
+        QVERIFY(sealOf("roles", empty) != sealOf("roles", null));
+
+        // "ab" + "c" and "a" + "bc" in two columns are not the same bytes.
+        const QStringList two{ "a", "b" };
+        QVERIFY(sealOf("t", row({ {"a", QStringLiteral("ab")}, {"b", QStringLiteral("c")} }), two)
+                != sealOf("t", row({ {"a", QStringLiteral("a")}, {"b", QStringLiteral("bc")} }), two));
+    }
+
+    // A DATETIME is sealed by what it says: the zone the driver labels it with,
+    // which differs between the text and the prepared read paths, does not count.
+    void aTimeIsSealedByItsWallClock() {
+        using rowseal::detail::valueBytes;
+        const QDate d(2026, 11, 11);
+        const QTime t(9, 30, 5, 120);
+        const QByteArray local = valueBytes(QDateTime(d, t));
+        QCOMPARE(valueBytes(QDateTime(d, t, QTimeZone::UTC)), local);
+        QCOMPARE(valueBytes(QDateTime(d, t, QTimeZone::fromSecondsAheadOfUtc(3600))), local);
+        QCOMPARE(local, QByteArray("\x01" "2026-11-11T09:30:05.120"));
+        QVERIFY(valueBytes(QDateTime(d, t.addMSecs(1))) != local);
+        QCOMPARE(valueBytes(QVariant()), QByteArray(1, '\0'));
+    }
+
+    void anotherKeyOrAWipedOneSealsNothingAlike() {
+        const QSqlRecord r = row({ {"role_id", 7}, {"name", QStringLiteral("x")}, {"permissions", 1} });
+        const QByteArray seal = sealOf("roles", r);
+        installKey('\x22');
+        QVERIFY(sealOf("roles", r) != seal);
+        installKey('\x11');
+        QCOMPARE(sealOf("roles", r), seal);
+
+        // Last, as it is for good.
+        QVERIFY(rowseal::prepareKeys());
+        FieldCipher::forgetDataKey();
+        QCOMPARE(sealOf("roles", r), seal);
+        rowseal::wipeKeys();
+        QVERIFY(sealOf("roles", r).isEmpty());
+    }
+
+    void onlyTheTrustedTablesAreSealed() {
+        QVERIFY(rowseal::isSealed("users"));
+        QVERIFY(rowseal::isSealed("user_roles"));
+        QVERIFY(rowseal::isSealed("resume_chains"));
+        QVERIFY(!rowseal::isSealed("dm_message_mailbox"));
+        QVERIFY(!rowseal::isSealed("dm_control_mailbox"));
+        QVERIFY(!rowseal::isSealed("dm_one_time_prekeys"));
+        QCOMPARE(rowseal::sealedTables().size(), 29);
+    }
+};
+
+QTEST_APPLESS_MAIN(TestRowSeal)
+#include "tst_rowseal.moc"

@@ -1,5 +1,7 @@
 #include "MediaAlbums.h"
 
+#include "RowSeal.h"
+
 #include <QDateTime>
 #include <QDebug>
 #include <QSet>
@@ -56,26 +58,32 @@ void MediaAlbums::load() {
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
 
-    if (!q.exec(QStringLiteral("SELECT album_id, channel_id, name, maker_id, cover_item, updated_at, cover_picture, cover_blob FROM media_albums")))
+    // A row without the server's seal is left out: an album whose own row
+    // fails is gone with its items, and an item that fails is missing from it.
+    // cover_blob is sealed too: it names the stored file a new cover deletes.
+    if (!q.exec(QStringLiteral("SELECT %1 FROM media_albums").arg(rowseal::selectList(QStringLiteral("media_albums")))))
         throw std::runtime_error("MediaAlbums: cannot read media_albums: " + q.lastError().text().toStdString());
     while (q.next()) {
+        if (!rowseal::verify(QStringLiteral("media_albums"), q.record())) continue;
         Album a;
-        a.id = q.value(0).toULongLong();
-        a.channelId = q.value(1).toULongLong();
-        a.name = q.value(2).toString();
-        a.makerId = q.value(3).toULongLong();
-        a.coverId = q.value(4).toULongLong();
-        a.updatedAt = q.value(5).toLongLong();
-        a.coverPicture = q.value(6).toString();
-        a.coverBlob = q.value(7).toString();
+        a.id = q.value("album_id").toULongLong();
+        a.channelId = q.value("channel_id").toULongLong();
+        a.name = q.value("name").toString();
+        a.makerId = q.value("maker_id").toULongLong();
+        a.coverId = q.value("cover_item").toULongLong();
+        a.updatedAt = q.value("updated_at").toLongLong();
+        a.coverPicture = q.value("cover_picture").toString();
+        a.coverBlob = q.value("cover_blob").toString();
         albums.insert(a.id, a);
     }
 
-    if (!q.exec(QStringLiteral("SELECT album_id, item_id, kind FROM media_album_items ORDER BY album_id, position")))
+    if (!q.exec(QStringLiteral("SELECT %1 FROM media_album_items ORDER BY album_id, position")
+                    .arg(rowseal::selectList(QStringLiteral("media_album_items")))))
         throw std::runtime_error("MediaAlbums: cannot read media_album_items: " + q.lastError().text().toStdString());
     while (q.next()) {
-        auto it = albums.find(q.value(0).toULongLong());
-        if (it != albums.end()) it->items.append({ q.value(1).toULongLong(), kindOf(q.value(2).toInt()) });
+        if (!rowseal::verify(QStringLiteral("media_album_items"), q.record())) continue;
+        auto it = albums.find(q.value("album_id").toULongLong());
+        if (it != albums.end()) it->items.append({ q.value("item_id").toULongLong(), kindOf(q.value("kind").toInt()) });
     }
 
     std::unique_lock lock(mutex_);
@@ -149,6 +157,11 @@ namespace {
 }
 
 bool MediaAlbums::write(QSqlDatabase& db, const Album& album, bool fresh) {
+    // An update leaves the album's channel and maker as they are: sealed again only if the row held.
+    const QVariantMap byAlbum{ { QStringLiteral(":a"), u64(album.id) } };
+    rowseal::Hold hold;
+    if (!fresh && !hold.read(db, QStringLiteral("media_albums"), QStringLiteral("album_id = :a"), byAlbum)) return false;
+
     QSqlQuery q(db);
     bool ok = fresh || run(q, QStringLiteral("UPDATE media_albums SET name = :n, cover_item = :c, cover_picture = :p, cover_blob = :b, "
                                              "updated_at = :u WHERE album_id = :a"),
@@ -158,7 +171,10 @@ bool MediaAlbums::write(QSqlDatabase& db, const Album& album, bool fresh) {
     for (int i = 0; ok && i < album.items.size(); ++i)
         ok = run(q, QStringLiteral("INSERT INTO media_album_items (album_id, item_id, position, kind) VALUES (:a, :i, :p, :k)"),
                  { { ":a", u64(album.id) }, { ":i", u64(album.items.at(i).itemId) }, { ":p", i }, { ":k", kindNumber(album.items.at(i).kind) } });
-    return ok;
+
+    // The album and its items are sealed in the caller's transaction, the fresh row from create() with them.
+    return ok && (fresh ? rowseal::reseal(db, QStringLiteral("media_albums"), QStringLiteral("album_id = :a"), byAlbum) : hold.reseal(db))
+              && rowseal::reseal(db, QStringLiteral("media_album_items"), QStringLiteral("album_id = :a"), byAlbum);
 }
 
 QString MediaAlbums::create(uint64_t channelId, const QString& name, uint64_t makerId, const QVector<Entry>& items, uint64_t* made) {

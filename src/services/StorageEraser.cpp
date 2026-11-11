@@ -1,4 +1,5 @@
 #include "StorageEraser.h"
+#include "RowSeal.h"
 #include "MongoInstance.h"
 #include "ApoptosisSwitch.h"
 #include "ServerKey.h"
@@ -273,6 +274,12 @@ Result eraseAll() {
     if (result.mongoDropped) {
         ::unlink(sealedFlagPath().c_str());
         ::unlink(reflexControlFlagPath().c_str());
+    }
+    // The tables gone, so are their seals: a new server seals its own rows once more.
+    if (result.mysqlDropped) {
+        std::string flag = sealedFlagPath();
+        flag = flag.substr(0, flag.find_last_of('/') + 1) + rowseal::flagFileName();
+        ::unlink(flag.c_str());
     }
 
     return result;

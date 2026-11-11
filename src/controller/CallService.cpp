@@ -5,6 +5,7 @@
 #include "../model/ChannelType.h"
 #include "../model/Role.h"
 #include "../network/SecureProtocol.h"
+#include "../services/RowSeal.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -22,6 +23,7 @@ using namespace synapsys::model;
 using services::CallRegistry;
 using services::LiveKit;
 using services::VoiceRooms;
+namespace rowseal = services::rowseal;
 
 namespace {
     const QString kSweepKey = QStringLiteral("calls.sweep");
@@ -40,54 +42,69 @@ CallService::CallService(ServerContext& ctx, services::UserDatabase& db)
       rooms_(std::make_unique<VoiceRooms>()) {
     auto guard = db_.acquire();
     QSqlQuery q(guard.db());
-    if (!q.exec(QStringLiteral("SELECT user_id, muted, deafened, set_by FROM call_moderation")))
+    const auto select = [](const QString& table) {
+        return QStringLiteral("SELECT %1 FROM %2").arg(rowseal::selectList(table), table);
+    };
+
+    // A row without the server's seal is left out, as if it were not there:
+    // a room whose own row fails is gone, and a role row that fails is one
+    // role fewer on its room.
+    if (!q.exec(select(QStringLiteral("call_moderation"))))
         throw std::runtime_error("Calls: cannot read call_moderation: " + q.lastError().text().toStdString());
 
-    while (q.next())
-        registry_->setModeration(q.value(0).toULongLong(), { q.value(1).toBool(), q.value(2).toBool(), q.value(3).toULongLong() });
+    while (q.next()) {
+        if (!rowseal::verify(QStringLiteral("call_moderation"), q.record())) continue;
+        registry_->setModeration(q.value("user_id").toULongLong(),
+                                 { q.value("muted").toBool(), q.value("deafened").toBool(), q.value("set_by").toULongLong() });
+    }
 
     // Voice settings and rooms. What is out of bounds was not written by this
     // server: such settings fall back to the defaults, such rooms are left out.
-    if (!q.exec(QStringLiteral("SELECT channel_id, bitrate_kbps, temp_rooms, max_rooms, default_limit, video_cap, max_streams "
-                               "FROM voice_settings")))
+    if (!q.exec(select(QStringLiteral("voice_settings"))))
         throw std::runtime_error("Calls: cannot read voice_settings: " + q.lastError().text().toStdString());
 
     while (q.next()) {
-        const VoiceRooms::Settings settings{ q.value(1).toInt(), q.value(2).toBool(), q.value(3).toInt(), q.value(4).toInt(),
-                                             q.value(5).toInt(), q.value(6).toInt() };
-        if (VoiceRooms::validSettings(settings)) rooms_->setSettings(q.value(0).toULongLong(), settings);
+        if (!rowseal::verify(QStringLiteral("voice_settings"), q.record())) continue;
+        const VoiceRooms::Settings settings{ q.value("bitrate_kbps").toInt(), q.value("temp_rooms").toBool(),
+                                             q.value("max_rooms").toInt(), q.value("default_limit").toInt(),
+                                             q.value("video_cap").toInt(), q.value("max_streams").toInt() };
+        if (VoiceRooms::validSettings(settings)) rooms_->setSettings(q.value("channel_id").toULongLong(), settings);
     }
 
     QHash<uint64_t, QVector<quint64>> roomRoles;
-    if (!q.exec(QStringLiteral("SELECT room_id, role_id FROM voice_room_roles")))
+    if (!q.exec(select(QStringLiteral("voice_room_roles"))))
         throw std::runtime_error("Calls: cannot read voice_room_roles: " + q.lastError().text().toStdString());
 
-    while (q.next()) roomRoles[q.value(0).toULongLong()].append(q.value(1).toULongLong());
+    while (q.next())
+        if (rowseal::verify(QStringLiteral("voice_room_roles"), q.record()))
+            roomRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
 
     QHash<uint64_t, QVector<quint64>> speakerRoles;
-    if (!q.exec(QStringLiteral("SELECT room_id, role_id FROM voice_room_speakers")))
+    if (!q.exec(select(QStringLiteral("voice_room_speakers"))))
         throw std::runtime_error("Calls: cannot read voice_room_speakers: " + q.lastError().text().toStdString());
 
-    while (q.next()) speakerRoles[q.value(0).toULongLong()].append(q.value(1).toULongLong());
+    while (q.next())
+        if (rowseal::verify(QStringLiteral("voice_room_speakers"), q.record()))
+            speakerRoles[q.value("room_id").toULongLong()].append(q.value("role_id").toULongLong());
 
-    if (!q.exec(QStringLiteral("SELECT room_id, channel_id, name, people_limit, ptt_only, position, created_by, roles_gone, "
-                               "stage, max_speakers, raise_hands FROM voice_rooms")))
+    if (!q.exec(select(QStringLiteral("voice_rooms"))))
         throw std::runtime_error("Calls: cannot read voice_rooms: " + q.lastError().text().toStdString());
 
     while (q.next()) {
+        if (!rowseal::verify(QStringLiteral("voice_rooms"), q.record())) continue;
         VoiceRooms::Room room;
-        room.id = q.value(0).toULongLong();
-        room.channelId = q.value(1).toULongLong();
-        room.name = q.value(2).toString();
-        room.limit = q.value(3).toInt();
-        room.pushToTalkOnly = q.value(4).toBool();
-        room.position = q.value(5).toInt();
-        room.createdBy = q.value(6).toULongLong();
-        room.rolesGone = q.value(7).toBool();
+        room.id = q.value("room_id").toULongLong();
+        room.channelId = q.value("channel_id").toULongLong();
+        room.name = q.value("name").toString();
+        room.limit = q.value("people_limit").toInt();
+        room.pushToTalkOnly = q.value("ptt_only").toBool();
+        room.position = q.value("position").toInt();
+        room.createdBy = q.value("created_by").toULongLong();
+        room.rolesGone = q.value("roles_gone").toBool();
         room.roles = roomRoles.value(room.id);
-        room.stage = q.value(8).toBool();
-        room.maxSpeakers = q.value(9).toInt();
-        room.hands = q.value(10).toBool();
+        room.stage = q.value("stage").toBool();
+        room.maxSpeakers = q.value("max_speakers").toInt();
+        room.hands = q.value("raise_hands").toBool();
         room.speakerRoles = speakerRoles.value(room.id);
         if (VoiceRooms::checkRoom(room).isEmpty()) rooms_->put(room);
     }
@@ -436,6 +453,11 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
         QSqlDatabase& db = guard.db();
         if (!db.transaction()) return QStringLiteral("SERVER_ERROR");
 
+        // An update leaves the room's place and maker as they are: sealed again only if the row held.
+        const QVariantMap byRoom{ { QStringLiteral(":id"), QVariant::fromValue<quint64>(room.id) } };
+        rowseal::Hold hold;
+        const bool held = isNew || hold.read(db, QStringLiteral("voice_rooms"), QStringLiteral("room_id = :id"), byRoom);
+
         QSqlQuery q(db);
         q.prepare(isNew
             ? QStringLiteral("INSERT INTO voice_rooms (room_id, channel_id, name, people_limit, ptt_only, position, created_by, roles_gone, "
@@ -455,7 +477,7 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
             q.bindValue(":pos", room.position);
             q.bindValue(":by", QVariant::fromValue<quint64>(room.createdBy));
         }
-        bool ok = q.exec();
+        bool ok = held && q.exec();
 
         QSqlQuery drop(db);
         drop.prepare(QStringLiteral("DELETE FROM voice_room_roles WHERE room_id = :id"));
@@ -482,6 +504,12 @@ QString CallService::saveRoom(const VoiceRooms::Room& wanted, bool isNew) {
             add.bindValue(":r", QVariant::fromValue<quint64>(role));
             ok = ok && add.exec();
         }
+
+        // The room and its role rows are sealed by its id before anyone else sees them.
+        ok = ok && (isNew ? rowseal::reseal(db, QStringLiteral("voice_rooms"), QStringLiteral("room_id = :id"), byRoom)
+                          : hold.reseal(db));
+        for (const char* table : { "voice_room_roles", "voice_room_speakers" })
+            ok = ok && rowseal::reseal(db, QString::fromLatin1(table), QStringLiteral("room_id = :id"), byRoom);
 
         if (!ok || !db.commit()) {
             qWarning() << "Calls: a room was not saved:" << q.lastError().text() << drop.lastError().text();
@@ -524,7 +552,13 @@ QString CallService::saveSettings(uint64_t channelId, const VoiceRooms::Settings
     std::lock_guard<std::mutex> order(roomWrites_);
     {
         auto guard = db_.acquire();
-        QSqlQuery q(guard.db());
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) {
+            qWarning() << "Calls: voice settings were not saved:" << db.lastError().text();
+            return QStringLiteral("SERVER_ERROR");
+        }
+
+        QSqlQuery q(db);
         q.prepare(QStringLiteral(
             "INSERT INTO voice_settings (channel_id, bitrate_kbps, temp_rooms, max_rooms, default_limit, video_cap, max_streams) "
             "VALUES (:c, :b, :t, :m, :d, :v, :s) ON DUPLICATE KEY UPDATE bitrate_kbps = VALUES(bitrate_kbps), "
@@ -539,6 +573,15 @@ QString CallService::saveSettings(uint64_t channelId, const VoiceRooms::Settings
         q.bindValue(":s", s.maxStreams);
         if (!q.exec()) {
             qWarning() << "Calls: voice settings were not saved:" << q.lastError().text();
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
+
+        // Every sealed column is written, so the row is sealed whole.
+        if (!rowseal::reseal(db, QStringLiteral("voice_settings"), QStringLiteral("channel_id = :c"),
+                             { { QStringLiteral(":c"), QVariant::fromValue<quint64>(channelId) } })
+            || !db.commit()) {
+            db.rollback();
             return QStringLiteral("SERVER_ERROR");
         }
     }
@@ -598,8 +641,15 @@ QString CallService::setModeration(uint64_t userId, const CallRegistry::Moderati
     // Kept first, so memory never says more than the database.
     {
         auto guard = db_.acquire();
-        QSqlQuery q(guard.db());
-        if (m.muted || m.deafened) {
+        QSqlDatabase& db = guard.db();
+        if (!db.transaction()) {
+            qWarning() << "Calls: could not save a mute:" << db.lastError().text();
+            return QStringLiteral("SERVER_ERROR");
+        }
+
+        const bool keeping = m.muted || m.deafened;
+        QSqlQuery q(db);
+        if (keeping) {
             q.prepare(QStringLiteral(
                 "INSERT INTO call_moderation (user_id, muted, deafened, set_by, set_ms) VALUES (:u, :m, :d, :by, :at) "
                 "ON DUPLICATE KEY UPDATE muted = VALUES(muted), deafened = VALUES(deafened), "
@@ -614,6 +664,16 @@ QString CallService::setModeration(uint64_t userId, const CallRegistry::Moderati
         q.bindValue(":u", QVariant::fromValue<quint64>(userId));
         if (!q.exec()) {
             qWarning() << "Calls: could not save a mute:" << q.lastError().text();
+            db.rollback();
+            return QStringLiteral("SERVER_ERROR");
+        }
+
+        // A lifted mute is a deleted row, which needs no seal.
+        // Every sealed column is written, so the row is sealed whole.
+        if ((keeping && !rowseal::reseal(db, QStringLiteral("call_moderation"), QStringLiteral("user_id = :u"),
+                                         { { QStringLiteral(":u"), QVariant::fromValue<quint64>(userId) } }))
+            || !db.commit()) {
+            db.rollback();
             return QStringLiteral("SERVER_ERROR");
         }
     }
@@ -821,11 +881,19 @@ void CallService::pruneRooms() {
             if (room.roles.isEmpty()) {
                 if (!room.temporary) {
                     auto guard = db_.acquire();
-                    QSqlQuery mark(guard.db());
+                    QSqlDatabase& db = guard.db();
+                    const QVariant id = QVariant::fromValue<quint64>(room.id);
+                    const QVariantMap byRoom{ { QStringLiteral(":id"), id } };
+                    QSqlQuery mark(db);
                     mark.prepare(QStringLiteral("UPDATE voice_rooms SET roles_gone = 1 WHERE room_id = :id"));
-                    mark.bindValue(":id", QVariant::fromValue<quint64>(room.id));
-                    if (!mark.exec()) {
+                    mark.bindValue(":id", id);
+                    rowseal::Hold hold;
+                    const bool marked = db.transaction()
+                                     && hold.read(db, QStringLiteral("voice_rooms"), QStringLiteral("room_id = :id"), byRoom)
+                                     && mark.exec() && hold.reseal(db) && db.commit();
+                    if (!marked) {
                         qWarning() << "Calls: a room left without roles was not marked:" << mark.lastError().text();
+                        db.rollback();
                         continue;  // Memory keeps the old roles, which nobody holds: shut all the same; tried again at the next sweep.
                     }
                 }
