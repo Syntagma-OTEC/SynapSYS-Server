@@ -2242,7 +2242,7 @@ QHash<uint64_t, MessageDatabase::ChannelPlace> MessageDatabase::channelPlaces() 
         QHash<uint64_t, ChannelPlace> out;
         for (const auto& doc : db["channels"].find({}))
             if (docseal::verify("channels", doc))
-                out.insert(getU64(doc, "_id"), { getU64(doc, "categoryId"), model::storedChannelType(getStr(doc, "type")), 0 });
+                out.insert(getU64(doc, "_id"), { getU64(doc, "categoryId"), model::storedChannelType(getStr(doc, "type")), 0, {} });
 
         // A thread is where its channel is, and is what its channel is; a private one also knows who is in it.
         for (const auto& doc : db["threads"].find({})) {
