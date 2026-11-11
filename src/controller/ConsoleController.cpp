@@ -1,5 +1,6 @@
 #include "ConsoleController.h"
 #include "../services/CredentialVerifier.h"
+#include "../services/DocSeal.h"
 #include "../services/RowSeal.h"
 #include "handlers/HandlerSupport.h"
 #include "handlers/RoleHandler.h"
@@ -1192,6 +1193,7 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
     synapsys::services::FieldCipher::wipeAll();
     synapsys::auth::wipeKeys();
     synapsys::services::rowseal::wipeKeys();
+    synapsys::services::docseal::wipeKeys();
     if (ctx_.reflexes) ctx_.reflexes->wipeKeys();
 
     // And the identity: no handshake from here on proves this server is the one devices know.

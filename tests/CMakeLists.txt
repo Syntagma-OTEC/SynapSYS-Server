@@ -60,6 +60,10 @@ synapsys_add_test(tst_dropgrant)          # header-only
 synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
                               ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 target_link_libraries(tst_rowseal PRIVATE Qt6::Sql)
+# The seal on a MongoDB document: what it covers, what a read may leave out, and the update operators' meanings.
+synapsys_add_test(tst_docseal ${CMAKE_SOURCE_DIR}/src/services/DocSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
+                              ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
+target_link_libraries(tst_docseal PRIVATE MongoCxx::mongocxx)
 synapsys_add_test(tst_credentialverifier ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 target_link_libraries(tst_credentialverifier PRIVATE Qt6::Network)
 synapsys_add_test(tst_serverkey ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)

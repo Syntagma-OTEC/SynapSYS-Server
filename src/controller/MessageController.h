@@ -1240,6 +1240,9 @@ namespace synapsys::controller {
      */
     bool channelExists(uint64_t channelId);
 
+    /** @brief channelExists(), or a channel or thread document there whose seal fails: not served, but not gone. */
+    bool channelDocumentExists(uint64_t channelId);
+
         /**
          * @brief Moves several messages into one channel.
          * @param items Message id and current channel id, per message.

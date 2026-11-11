@@ -2127,6 +2127,10 @@ bool MessageController::channelExists(uint64_t channelId) {
     return channels_.contains(channelId);
 }
 
+bool MessageController::channelDocumentExists(uint64_t channelId) {
+    return channelExists(channelId) || msgDb.holdsChannelDocument(channelId);
+}
+
 std::vector<QString> MessageController::bulkMoveMessages(const QVector<QPair<QString, QString>>& items, const QString& targetChannelId) {
     return msgDb.bulkMoveMessages(items, targetChannelId);
 }
@@ -2141,8 +2145,9 @@ void MessageController::loadRules() {
         state.required = r->requiredVersion;
     }
 
-    // Rules whose channel went while the server was down are gone too.
-    if (state.channel != 0 && msgDb.rulesChannel() != state.channel) {
+    // Rules whose channel went while the server was down are gone too; one
+    // only failing its seal is not gone, and its rules stay for the operator.
+    if (state.channel != 0 && msgDb.rulesChannel() != state.channel && !msgDb.holdsChannelDocument(state.channel)) {
         msgDb.removeRules();
         state = RulesState{};
     }

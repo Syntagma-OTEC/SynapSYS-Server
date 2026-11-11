@@ -27,6 +27,7 @@
 #include <QJsonDocument>
 #include <sodium.h>
 #include "ContentCipher.h"
+#include "DocSeal.h"
 #include "ReflexControl.h"
 #include "ServerKey.h"
 #include <cerrno>
@@ -55,6 +56,7 @@ using synapsys::services::MessageDatabase;
 using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_document;
 namespace content = synapsys::services::content;
+namespace docseal = synapsys::services::docseal;
 
 // GCC reads the optional<> members of a mongocxx options object as possibly
 // uninitialized while one is filled in. Clang has neither the false positive
@@ -464,15 +466,61 @@ SYNAPSYS_MONGO_OPTIONS_END
      * new one goes after them as well.
      */
     template <typename Collection>
-    int64_t nextPosition(Collection& coll, const bsoncxx::document::view& filter) {
+    int64_t nextPosition(Collection& coll, const char* collection, const bsoncxx::document::view& filter) {
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("position", -1)));
+        opts.batch_size(4);
 SYNAPSYS_MONGO_OPTIONS_END
-        if (auto last = coll.find_one(filter, opts))
-            if (auto e = last->view()["position"]; e && e.type() == bsoncxx::type::k_int64)
+        // The last one that carries its seal: one that does not is not there.
+        for (const auto& last : coll.find(filter, opts)) {
+            if (!docseal::verify(collection, last)) continue;
+            if (auto e = last["position"]; e && e.type() == bsoncxx::type::k_int64)
                 return e.get_int64().value + 1;
+            return 0;
+        }
         return 0;
+    }
+
+    /** @brief A message read without its text: the text is in the seal by its hash, so the rest is still checked. */
+    bsoncxx::document::value messageReadWithoutText() {
+        return make_document(kvp("content", 0));
+    }
+
+    /** @brief What messageReadWithoutText() leaves out, for docseal::verify(). */
+    const std::set<std::string>& messageTextProjectedAway() {
+        static const std::set<std::string> away{ "content" };
+        return away;
+    }
+
+    /** @brief Whether a reaction (a stored {k, u}) is held by nobody, as `$pull: {u: {$size: 0}}` matched it. */
+    bool reactionHeldByNobody(const docseal::Value& reaction) {
+        const docseal::Value* users = reaction.field("u");
+        return users && users->isArray() && users->items().empty();
+    }
+
+    /** @brief Takes @p user out of every reaction in @p reactions, and the reactions nobody holds then; true if any changed. */
+    bool reactionsWithoutUser(docseal::Value& reactions, uint64_t user, const std::string* onlyKey = nullptr) {
+        if (!reactions.isArray()) return false;
+        const docseal::Value who(static_cast<int64_t>(user));
+        bool left = false;
+        for (docseal::Value& reaction : reactions.items()) {
+            if (onlyKey) {
+                const docseal::Value* k = reaction.field("k");
+                if (!k || k->toString() != *onlyKey) continue;
+            }
+            docseal::Value* users = reaction.field("u");
+            if (!users || !users->isArray()) continue;
+            auto& list = users->items();
+            const size_t had = list.size();
+            list.erase(std::remove(list.begin(), list.end(), who), list.end());
+            left = left || list.size() != had;
+        }
+        if (!left) return false;
+
+        auto& all = reactions.items();
+        all.erase(std::remove_if(all.begin(), all.end(), reactionHeldByNobody), all.end());
+        return true;
     }
 
     uint32_t generateChannelKey() {
@@ -535,6 +583,7 @@ MessageDatabase::MessageDatabase() {
         throw std::runtime_error("MessageDatabase: MSG_DB_NAME must be set in .env to the MongoDB database the server uses");
     collName_ = dotenv::config.get<std::string>("MSG_DB_COLL", "messages");
     messagesCollectionName() = collName_;
+    docseal::setMessagesCollection(collName_);
 
     auto uri = dotenv::config.get<std::string>("MSG_DB_HOST", "mongodb://localhost:27017");
 
@@ -553,6 +602,7 @@ MessageDatabase::MessageDatabase() {
     // Before anything is written: under another key it would seal new text
     // beside old text nothing opens.
     checkSealedUnderThisKey();
+    startDocumentSeals();
     initializeDefaultStructure();
     ensureIndexes();
     sealStoredText();
@@ -594,17 +644,16 @@ void MessageDatabase::buildIndex() {
             kvp("deleted", make_document(kvp("$ne", true))));
         search_->beginBuild(coll.count_documents(stored.view()));
 
+        // Whole documents: one read with only some of its fields cannot be checked.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
-        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("user_id", 1),
-                                      kvp("timestamp", 1), kvp("content", 1), kvp("pinnedAt", 1), kvp("kind", 1),
-                                      kvp("mentionEveryone", 1), kvp("mentionRoles", 1)));
         opts.batch_size(2000);
 SYNAPSYS_MONGO_OPTIONS_END
 
         for (const auto& doc : coll.find(stored.view(), opts)) {
             if (stopping_) return;
+            if (!docseal::verify(collName(), doc)) continue;
             const auto idElem = doc["_id"];
             if (!idElem || idElem.type() != bsoncxx::type::k_int64) continue;
 
@@ -955,23 +1004,47 @@ SYNAPSYS_MONGO_OPTIONS_END
     }
 }
 
+void MessageDatabase::startDocumentSeals() {
+    // Before anything else writes: every write after this one is a sealed one.
+    withDb(*pool_, dbName(), [&](auto db) {
+        // Nothing here yet, in any sealed collection. A database cleared while
+        // the flag file stayed is one of these; one with only some collections
+        // emptied is not, or emptying those would get the rest sealed as they stand.
+        bool fresh = true;
+        mongocxx::options::count one;
+        one.limit(1);
+        for (const std::string& name : docseal::sealedCollections())
+            if (db[name].count_documents({}, one) > 0) fresh = false;
+        QString why;
+        if (!docseal::startSeals(db, fresh, &why))
+            throw std::runtime_error("FATAL: the MongoDB documents could not be sealed: " + why.toStdString());
+    });
+}
+
 void MessageDatabase::initializeDefaultStructure() {
     withDb(*pool_, dbName(), [&](auto db) {
         // Once, on the server's first run: a server whose channels were all
         // deleted since stays without any until someone makes one.
         auto meta = db["meta"];
         const auto marker = make_document(kvp("_id", std::string("structure")));
-        if (meta.find_one(marker.view())) return;
+        if (const auto found = meta.find_one(marker.view())) {
+            // Its being there is all that counts, and nothing of it is read: one
+            // that fails its seal is logged, and the first channel is not made twice.
+            docseal::verify("meta", found->view());
+            return;
+        }
 
         const auto markDone = [&] {
-            meta.insert_one(make_document(kvp("_id", std::string("structure")), kvp("created_at", now())).view());
+            meta.insert_one(docseal::sealNew("meta", make_document(kvp("_id", std::string("structure")),
+                                                                   kvp("created_at", now())).view()).view());
         };
 
         if (db["channels"].count_documents({}) > 0 || db["categories"].count_documents({}) > 0) {
             // From before the marker: what a channel once carried to be the
             // one that could not be deleted means nothing now.
-            db["channels"].update_many(make_document(kvp("isDefault", make_document(kvp("$exists", true)))).view(),
-                                       make_document(kvp("$unset", make_document(kvp("isDefault", "")))).view());
+            auto channels = db["channels"];
+            docseal::updateMany(channels, make_document(kvp("isDefault", make_document(kvp("$exists", true)))).view(),
+                                docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("isDefault", "")))).view()));
             markDone();
             return;
         }
@@ -983,7 +1056,7 @@ void MessageDatabase::initializeDefaultStructure() {
             kvp("created_at", now())
         );
 
-        if (!db["categories"].insert_one(catDoc.view())) {
+        if (!db["categories"].insert_one(docseal::sealNew("categories", catDoc.view()).view())) {
             qWarning() << "Failed to create the first category";
             return;
         }
@@ -999,7 +1072,7 @@ void MessageDatabase::initializeDefaultStructure() {
             kvp("key",        asB64(channelKey)),
             kvp("created_at", now())
         );
-        if (!db["channels"].insert_one(chDoc.view())) {
+        if (!db["channels"].insert_one(docseal::sealNew("channels", chDoc.view()).view())) {
             qWarning() << "Failed to create the first channel";
             return;
         }
@@ -1067,7 +1140,7 @@ void MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId
                                                        kvp("name", sealed(bindId(collName(), msgId), "invocation.name", message.invocationName())),
                                                        kvp("args", sealed(bindId(collName(), msgId), "invocation.args", message.invocationArgs())))));
 
-        coll.insert_one(doc.view());
+        coll.insert_one(docseal::sealNew(collName(), doc.view()).view());
     });
 
     if (!message.channelId().isEmpty()) noteNewest(message.channelId(), static_cast<int64_t>(msgId));
@@ -1094,16 +1167,22 @@ uint64_t MessageDatabase::getMessageAuthorUserId(const QString& messageId) {
     if (!parseId(messageId, msgId)) return 0;
 
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> uint64_t {
+        // Checked: the author decides who may edit and moderate it.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(messageReadWithoutText());
+SYNAPSYS_MONGO_OPTIONS_END
         auto filter = make_document(kvp("_id", asB64(msgId)));
-        auto result = coll.find_one(filter.view());
-        return result ? getU64(result->view(), "user_id") : 0;
+        auto result = coll.find_one(filter.view(), opts);
+        if (!result || !docseal::verify(collName(), result->view(), messageTextProjectedAway())) return 0;
+        return getU64(result->view(), "user_id");
     });
 }
 
 std::optional<Message> MessageDatabase::messageById(uint64_t id) {
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> std::optional<Message> {
         const auto doc = coll.find_one(make_document(kvp("_id", asB64(id)), kvp("deleted", false)).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify(collName(), doc->view())) return std::nullopt;
         return messageFromDoc(doc->view());
     });
 }
@@ -1113,12 +1192,14 @@ QString MessageDatabase::getMessageKind(const QString& messageId) {
     if (!parseId(messageId, msgId)) return {};
 
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
+        // Checked: the kind decides which permission moderates it.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("kind", 1)));
+        opts.projection(messageReadWithoutText());
 SYNAPSYS_MONGO_OPTIONS_END
         const auto doc = coll.find_one(make_document(kvp("_id", asB64(msgId))).view(), opts);
-        return doc ? getStr(doc->view(), "kind") : QString();
+        if (!doc || !docseal::verify(collName(), doc->view(), messageTextProjectedAway())) return QString();
+        return getStr(doc->view(), "kind");
     });
 }
 
@@ -1137,7 +1218,6 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
             kvp("kind", editableKind()),
             kvp("forward", make_document(kvp("$exists", false)))
         );
-        if (!coll.find_one(filter.view())) return false;
 
         auto update = make_document(
             kvp("$set", make_document(
@@ -1147,8 +1227,9 @@ bool MessageDatabase::editMessage(const QString& messageId, const QString& newCo
             ))
         );
 
-        auto result = coll.update_one(filter.view(), update.view());
-        const bool edited = result && result->modified_count() > 0;
+        // Checked: the author in the filter is the one on a message that carries its seal.
+        const bool edited = docseal::updateOne(coll, filter.view(), docseal::applyUpdate(update.view()))
+                            == docseal::Outcome::Done;
         if (edited) search_->edit(static_cast<uint64_t>(msgId), newContent);
         return edited;
     });
@@ -1170,15 +1251,10 @@ bool MessageDatabase::deleteMessage(const QString& messageId, uint64_t authorUse
             kvp("user_id", asB64(authorUserId)),
             kvp("deleted", make_document(kvp("$ne", true)))
         );
-        const auto seen = make_document(kvp("channelId", 1), kvp("kind", 1));
-
-        std::optional<bsoncxx::document::value> was;
+        // Checked: the author in the filter is the one on a message that carries its seal.
+        docseal::Doc was;
         if (hardDelete) {
-            mongocxx::options::find_one_and_delete opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            opts.projection(seen.view());
-SYNAPSYS_MONGO_OPTIONS_END
-            was = coll.find_one_and_delete(filter.view(), opts);
+            if (docseal::deleteOne(coll, filter.view(), {}, &was) != docseal::Outcome::Done) return false;
         } else {
             // soft delete - wipe content, mark deleted, and no longer pinned or reacted to
             auto update = make_document(
@@ -1188,17 +1264,16 @@ SYNAPSYS_MONGO_OPTIONS_END
                 )),
                 kvp("$unset", tombstoneUnset())
             );
-            mongocxx::options::find_one_and_update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            opts.projection(seen.view());
-SYNAPSYS_MONGO_OPTIONS_END
-            was = coll.find_one_and_update(filter.view(), update.view(), opts);
+            docseal::WriteOptions o;
+            o.before = &was;
+            const auto outcome = docseal::updateOne(coll, filter.view(), docseal::applyUpdate(update.view()), o);
+            if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) return false;
         }
-        if (!was) return false;
 
-        channel = getStr(was->view(), "channelId").toStdString();
-        counted = getStr(was->view(), "kind") != QLatin1String("pin");
-        reflexPost = getStr(was->view(), "kind") == QLatin1String("rcard");
+        const auto seen = was.toBson();
+        channel = getStr(seen.view(), "channelId").toStdString();
+        counted = getStr(seen.view(), "kind") != QLatin1String("pin");
+        reflexPost = getStr(seen.view(), "kind") == QLatin1String("rcard");
         return true;
     });
 
@@ -1229,47 +1304,60 @@ MessageDatabase::AuthorPurge MessageDatabase::purgeAuthor(uint64_t userId, bool 
         // author does: no longer theirs, and out of everything below.
         // (The search index learns the new author for all of them: the ones
         // that go are taken out of it below.)
+        // Every sweep below is checked: the author in each filter is the one
+        // on a message that carries its seal, never one someone wrote in.
         if (!keep.empty()) {
             bsoncxx::builder::basic::array kept;
             for (uint64_t id : keep) kept.append(asB64(id));
-            coll.update_many(make_document(kvp("_id", make_document(kvp("$in", kept))), kvp("user_id", asB64(userId))).view(),
-                             make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view());
+            docseal::updateMany(coll, make_document(kvp("_id", make_document(kvp("$in", kept))), kvp("user_id", asB64(userId))).view(),
+                                docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view()));
             search_->reassignAuthor(userId, anonymousId);
         }
 
-        // Read first, to know which messages and channels are affected.
+        // Read first, to know which messages and channels are affected, and
+        // which of theirs (tombstones too) carry their seal, to be deleted.
+        std::vector<std::pair<uint64_t, bool>> theirs;  // id, already a tombstone
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1), kvp("deleted", 1), kvp("kind", 1)));
+        opts.projection(messageReadWithoutText());
 SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(byAuthor.view(), opts)) {
+            if (!docseal::verify(collName(), doc, messageTextProjectedAway())) continue;
+            const uint64_t id = getU64(doc, "_id");
+            if (id != 0) theirs.emplace_back(id, getBool(doc, "deleted"));
             if (!removeMessages || getBool(doc, "deleted")) continue;
-            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
-                purge.removedIds.push_back(static_cast<uint64_t>(e.get_int64().value));
+            if (id != 0) purge.removedIds.push_back(id);
             purge.channels.insert(getStr(doc, "channelId"));
             if (getStr(doc, "kind") != QLatin1String("pin")) leaving[getStr(doc, "channelId").toStdString()] -= 1;
         }
 
+        // One at a time, each as it was checked: a delete whose filter names the author.
+        const auto deleteTheirs = [&](bool onlyTombstones) {
+            for (const auto& [id, tombstone] : theirs)
+                if (!onlyTombstones || tombstone)
+                    docseal::deleteOne(coll, make_document(kvp("_id", asB64(id)), kvp("user_id", asB64(userId))).view());
+        };
+
         // A reflex's reply to a command of theirs says whom it answered and with what: with their messages gone, no more.
         if (removeMessages)
-            coll.update_many(make_document(kvp("invocation.user", asB64(userId))).view(),
-                             make_document(kvp("$unset", make_document(kvp("invocation", "")))).view());
+            docseal::updateMany(coll, make_document(kvp("invocation.user", asB64(userId))).view(),
+                                docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("invocation", "")))).view()));
 
         if (removeMessages && (hardDelete || removeMetadata)) {
-            coll.delete_many(byAuthor.view());
+            deleteTheirs(false);
         } else if (removeMessages) {
             // A tombstone keeps who, where and when: that is the metadata.
-            coll.update_many(
+            docseal::updateMany(coll,
                 make_document(kvp("user_id", asB64(userId)), kvp("deleted", false)).view(),
-                make_document(kvp("$set", make_document(kvp("deleted", true), kvp("content", std::string{}))),
-                              kvp("$unset", tombstoneUnset()))
-                    .view());
+                docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("deleted", true), kvp("content", std::string{}))),
+                                                   kvp("$unset", tombstoneUnset()))
+                                         .view()));
         } else {
             // Kept, but no longer anybody's. Earlier tombstones say nothing
             // but who deleted what when, so they go.
-            coll.delete_many(make_document(kvp("user_id", asB64(userId)), kvp("deleted", true)).view());
-            coll.update_many(byAuthor.view(),
-                make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view());
+            deleteTheirs(true);
+            docseal::updateMany(coll, byAuthor.view(),
+                docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("user_id", asB64(anonymousId))))).view()));
         }
     });
 
@@ -1292,7 +1380,8 @@ SYNAPSYS_MONGO_OPTIONS_END
                 for (uint64_t id : keep) kept.append(asB64(id));
                 filter.append(kvp("_id", make_document(kvp("$in", kept))));
             }
-            coll.update_many(filter.view(), make_document(kvp("$set", make_document(kvp("authorId", asB64(anonymousId))))).view());
+            docseal::updateMany(coll, filter.view(),
+                                docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("authorId", asB64(anonymousId))))).view()));
         });
     }
 
@@ -1325,16 +1414,15 @@ std::vector<QString> MessageDatabase::bulkMoveMessages(const QVector<QPair<QStri
             )));
 
             // Where it was, read in the same step that moves it.
-            mongocxx::options::find_one_and_update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            opts.projection(make_document(kvp("channelId", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
-            const auto was = coll.find_one_and_update(filter.view(), update.view(), opts);
-            if (!was) continue;
+            docseal::Doc was;
+            docseal::WriteOptions o;
+            o.before = &was;
+            const auto outcome = docseal::updateOne(coll, filter.view(), docseal::applyUpdate(update.view()), o);
+            if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) continue;
 
             movedIds.push_back(idStr);
             search_->move(static_cast<uint64_t>(msgId), targetChannelId.toULongLong());
-            moved[getStr(was->view(), "channelId").toStdString()] -= 1;
+            moved[getStr(was.toBson().view(), "channelId").toStdString()] -= 1;
             moved[targetChannelId.toStdString()] += 1;
         }
     });
@@ -1366,15 +1454,19 @@ std::vector<Message> MessageDatabase::fetchMessagesByChannel(const QString& chan
 
         // Newest first, so the limit keeps the page nearest the cursor rather
         // than the oldest messages in the channel, then turned back around.
+        // Read on past any that fail their seal: a batch, not a limit.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", -1)));
-        opts.limit(static_cast<int64_t>(limit));
+        opts.batch_size(static_cast<int32_t>(limit));
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<Message> messages;
-        for (const auto& doc : coll.find(filterDoc.view(), opts))
+        for (const auto& doc : coll.find(filterDoc.view(), opts)) {
+            if (!docseal::verify(collName(), doc)) continue;
             messages.push_back(messageFromDoc(doc));
+            if (static_cast<int>(messages.size()) == limit) break;
+        }
         std::reverse(messages.begin(), messages.end());
         return messages;
     });
@@ -1393,18 +1485,22 @@ std::vector<Message> MessageDatabase::fetchMessagesAfter(const QString& channelI
         );
 
         // One past the limit, to know whether there were more without counting.
+        // Read on past any that fail their seal, so a page is never short
+        // of them: it is a batch, not a limit.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", 1)));
-        opts.limit(static_cast<int64_t>(limit) + 1);
+        opts.batch_size(static_cast<int32_t>(limit) + 1);
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<Message> messages;
-        for (const auto& doc : coll.find(filter.view(), opts))
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (!docseal::verify(collName(), doc)) continue;
+            if (static_cast<int>(messages.size()) == limit) {
+                more = true;
+                break;
+            }
             messages.push_back(messageFromDoc(doc));
-        if (static_cast<int>(messages.size()) > limit) {
-            messages.resize(static_cast<size_t>(limit));
-            more = true;
         }
         return messages;
     });
@@ -1425,14 +1521,17 @@ QString MessageDatabase::newestMessageId(const QString& channelIdStr) {
     const QString read = withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
         auto filter = make_document(kvp("channelId", channelIdStr.toStdString()));
 
+        // The newest that carries its seal; without its text, which is checked by its hash.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", -1)));
-        opts.projection(make_document(kvp("_id", 1)));
+        opts.projection(messageReadWithoutText());
+        opts.batch_size(4);
 SYNAPSYS_MONGO_OPTIONS_END
 
-        auto result = coll.find_one(filter.view(), opts);
-        return result ? getIdStr(result->view()) : QString();
+        for (const auto& doc : coll.find(filter.view(), opts))
+            if (docseal::verify(collName(), doc, messageTextProjectedAway())) return getIdStr(doc);
+        return QString();
     });
 
     // Only a channel id as the server writes it is kept: any other spelling
@@ -1484,7 +1583,7 @@ std::vector<Message> MessageDatabase::fetchMessagesByIds(const QVector<int64_t>&
 
         std::vector<Message> messages;
         for (const auto& doc : coll.find(filter.view()))
-            messages.push_back(messageFromDoc(doc));
+            if (docseal::verify(collName(), doc)) messages.push_back(messageFromDoc(doc));
         return messages;
     });
 }
@@ -1498,7 +1597,7 @@ MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, 
         auto filter = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))),
                                     kvp("kind", notANotice()));
         const auto found = coll.find_one(filter.view());
-        if (!found) return PinResult::NotFound;
+        if (!found || !docseal::verify(collName(), found->view())) return PinResult::NotFound;
 
         const QString channel = getStr(found->view(), "channelId");
         if (channelId) *channelId = channel;
@@ -1507,8 +1606,8 @@ MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, 
 
         if (!pin) {
             auto update = make_document(kvp("$unset", make_document(kvp("pinnedAt", ""), kvp("pinnedBy", ""))));
-            auto result = coll.update_one(filter.view(), update.view());
-            if (!result || result->modified_count() == 0) return PinResult::Unchanged;
+            if (docseal::updateOne(coll, filter.view(), docseal::applyUpdate(update.view())) != docseal::Outcome::Done)
+                return PinResult::Unchanged;
             search_->setPinned(static_cast<uint64_t>(msgId), false);
             return PinResult::Done;
         }
@@ -1517,8 +1616,8 @@ MessageDatabase::PinResult MessageDatabase::setPinned(const QString& messageId, 
         auto unpinned = make_document(kvp("_id", asB64(msgId)), kvp("deleted", make_document(kvp("$ne", true))),
                                       kvp("kind", notANotice()), kvp("pinnedAt", make_document(kvp("$exists", false))));
         auto update = make_document(kvp("$set", make_document(kvp("pinnedAt", now()), kvp("pinnedBy", asB64(by)))));
-        auto result = coll.update_one(unpinned.view(), update.view());
-        if (!result || result->modified_count() == 0) return PinResult::Unchanged;
+        if (docseal::updateOne(coll, unpinned.view(), docseal::applyUpdate(update.view())) != docseal::Outcome::Done)
+            return PinResult::Unchanged;
         search_->setPinned(static_cast<uint64_t>(msgId), true);
         return PinResult::Done;
     });
@@ -1542,61 +1641,76 @@ MessageDatabase::ReactionResult MessageDatabase::setReaction(const QString& mess
         };
 
         const auto found = coll.find_one(base().view());
-        if (!found) return ReactionResult::NotFound;
+        if (!found || !docseal::verify(collName(), found->view())) return ReactionResult::NotFound;
         if (channelId) *channelId = getStr(found->view(), "channelId");
 
+        // Each change below is made on the message as it was checked, and
+        // written only if nothing else changed it meanwhile (else made again),
+        // so a race to start the same reaction ends with both in it.
         if (!on) {
-            auto withMine = base();
-            withMine.append(kvp("reactions", make_document(kvp("$elemMatch",
-                make_document(kvp("k", k), kvp("u", asB64(userId)))))));
-            auto result = coll.update_one(withMine.view(),
-                make_document(kvp("$pull", make_document(kvp("reactions.$.u", asB64(userId))))).view());
-            if (!result || result->modified_count() == 0) return ReactionResult::Unchanged;
-
-            // A reaction nobody holds any more goes.
-            coll.update_one(make_document(kvp("_id", asB64(static_cast<uint64_t>(msgId)))).view(),
-                make_document(kvp("$pull", make_document(kvp("reactions",
-                    make_document(kvp("u", make_document(kvp("$size", 0)))))))).view());
-            return ReactionResult::Done;
+            // Out of that reaction; a reaction nobody holds any more goes.
+            const auto outcome = docseal::updateOne(coll, base().view(), [&](docseal::Doc& d) {
+                docseal::Value* list = d.get("reactions");
+                return list && reactionsWithoutUser(*list, userId, &k);
+            });
+            if (outcome == docseal::Outcome::NotFound || outcome == docseal::Outcome::Broken) return ReactionResult::NotFound;
+            return outcome == docseal::Outcome::Done ? ReactionResult::Done : ReactionResult::Unchanged;
         }
 
-        // So many of one person's at most, leaving room for everyone else's.
-        int own = 0;
-        if (auto list = found->view()["reactions"]; list && list.type() == bsoncxx::type::k_array) {
-            for (const auto& r : list.get_array().value) {
-                if (r.type() != bsoncxx::type::k_document) continue;
-                const auto reaction = r.get_document().value;
-                if (getStr(reaction, "k").toStdString() == k) continue;
-                if (const auto users = reaction["u"]; users && users.type() == bsoncxx::type::k_array)
-                    for (const auto& u : users.get_array().value)
-                        if (u.type() == bsoncxx::type::k_int64 && static_cast<uint64_t>(u.get_int64().value) == userId) ++own;
+        // Why the Mutator wrote nothing, from its last run.
+        ReactionResult declined = ReactionResult::Unchanged;
+        const docseal::Value who(static_cast<int64_t>(userId));
+        const auto outcome = docseal::updateOne(coll, base().view(), [&](docseal::Doc& d) {
+            declined = ReactionResult::Unchanged;
+            if (!d.get("reactions") || !d.get("reactions")->isArray()) d.set("reactions", docseal::Value::array());
+            auto& reactions = d.get("reactions")->items();
+
+            // So many of one person's at most, leaving room for everyone else's.
+            int own = 0;
+            docseal::Value* mine = nullptr;
+            for (docseal::Value& reaction : reactions) {
+                const docseal::Value* key = reaction.field("k");
+                if (key && key->toString() == k) {
+                    if (!mine) mine = &reaction;
+                    continue;
+                }
+                if (const docseal::Value* users = reaction.field("u"); users && users->isArray())
+                    own += static_cast<int>(std::count(users->items().begin(), users->items().end(), who));
             }
-        }
-        if (own >= maxOwn) return ReactionResult::OwnFull;
+            if (own >= maxOwn) {
+                declined = ReactionResult::OwnFull;
+                return false;
+            }
 
-        // Joining a reaction that is there; each update is atomic, and a race
-        // to start the same one is settled by trying to join it again.
-        auto join = [&]() -> std::optional<ReactionResult> {
-            auto withKey = base();
-            withKey.append(kvp("reactions", make_document(kvp("$elemMatch", make_document(kvp("k", k))))));
-            auto result = coll.update_one(withKey.view(),
-                make_document(kvp("$addToSet", make_document(kvp("reactions.$.u", asB64(userId))))).view());
-            if (!result || result->matched_count() == 0) return std::nullopt;
-            return result->modified_count() > 0 ? ReactionResult::Done : ReactionResult::Unchanged;
-        };
-        if (auto joined = join()) return *joined;
+            // Joining a reaction that is there.
+            if (mine) {
+                docseal::Value* users = mine->field("u");
+                if (!users || !users->isArray()) {
+                    mine->setField("u", docseal::Value::array());
+                    users = mine->field("u");
+                }
+                if (std::find(users->items().begin(), users->items().end(), who) != users->items().end()) return false;
+                users->items().push_back(who);
+                return true;
+            }
 
-        // A new one, only while there are fewer than maxKinds.
-        auto fresh = base();
-        fresh.append(kvp("reactions.k", make_document(kvp("$ne", k))));
-        fresh.append(kvp("reactions." + std::to_string(std::max(0, maxKinds - 1)), make_document(kvp("$exists", false))));
-        bsoncxx::builder::basic::array users;
-        users.append(asB64(userId));
-        auto result = coll.update_one(fresh.view(), make_document(kvp("$push", make_document(kvp("reactions",
-            make_document(kvp("k", k), kvp("u", users)))))).view());
-        if (result && result->modified_count() > 0) return ReactionResult::Done;
-        if (auto joined = join()) return *joined;
-        return ReactionResult::Full;
+            // A new one, only while there are fewer than maxKinds.
+            if (reactions.size() > static_cast<size_t>(std::max(0, maxKinds - 1))) {
+                declined = ReactionResult::Full;
+                return false;
+            }
+            docseal::Value reaction = docseal::Value::document();
+            reaction.setField("k", k);
+            docseal::Value users = docseal::Value::array();
+            users.items().push_back(who);
+            reaction.setField("u", std::move(users));
+            reactions.push_back(std::move(reaction));
+            return true;
+        });
+        if (outcome == docseal::Outcome::Done) return ReactionResult::Done;
+        if (outcome == docseal::Outcome::NotFound || outcome == docseal::Outcome::Broken) return ReactionResult::NotFound;
+        if (outcome == docseal::Outcome::Unchanged) return declined;
+        return ReactionResult::Unchanged;
     });
 }
 
@@ -1610,46 +1724,32 @@ MessageDatabase::ReactionResult MessageDatabase::clearReaction(const QString& me
                                           kvp("channelId", make_document(kvp("$exists", true))),
                                           kvp("deleted", make_document(kvp("$ne", true))));
         const auto found = coll.find_one(filter.view());
-        if (!found) return ReactionResult::NotFound;
+        if (!found || !docseal::verify(collName(), found->view())) return ReactionResult::NotFound;
         if (channelId) *channelId = getStr(found->view(), "channelId");
 
-        auto result = coll.update_one(filter.view(),
-            make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("k", k)))))).view());
-        return result && result->modified_count() > 0 ? ReactionResult::Done : ReactionResult::Unchanged;
+        const auto outcome = docseal::updateOne(coll, filter.view(), docseal::applyUpdate(
+            make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("k", k)))))).view()));
+        return outcome == docseal::Outcome::Done ? ReactionResult::Done : ReactionResult::Unchanged;
     });
 }
 
 void MessageDatabase::removeReactionKey(const QString& key) {
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         const std::string k = key.toStdString();
-        coll.update_many(make_document(kvp("reactions.k", k)).view(),
-            make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("k", k)))))).view());
+        docseal::updateMany(coll, make_document(kvp("reactions.k", k)).view(), docseal::applyUpdate(
+            make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("k", k)))))).view()));
     });
 }
 
 void MessageDatabase::removeReactionsBy(uint64_t userId) {
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
-        // Only the messages they reacted to, found by the index of who reacted: the emptied reactions are cleared
-        // from those alone, a page at a time, and the rest of the collection is never read.
-        std::vector<uint64_t> reacted;
-        mongocxx::options::find opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : coll.find(make_document(kvp("reactions.u", asB64(userId))).view(), opts))
-            if (const uint64_t id = getU64(doc, "_id"); id != 0) reacted.push_back(id);
-
-        constexpr size_t kPage = 500;
-        for (size_t from = 0; from < reacted.size(); from += kPage) {
-            bsoncxx::builder::basic::array in;
-            for (size_t i = from; i < std::min(reacted.size(), from + kPage); ++i) in.append(asB64(reacted[i]));
-            coll.update_many(make_document(kvp("_id", make_document(kvp("$in", in.view()))), kvp("reactions.u", asB64(userId))).view(),
-                make_document(kvp("$pull", make_document(kvp("reactions.$[].u", asB64(userId))))).view());
-
-            coll.update_many(make_document(kvp("_id", make_document(kvp("$in", in.view()))),
-                                           kvp("reactions", make_document(kvp("$elemMatch", make_document(kvp("u", make_document(kvp("$size", 0)))))))).view(),
-                make_document(kvp("$pull", make_document(kvp("reactions", make_document(kvp("u", make_document(kvp("$size", 0)))))))).view());
-        }
+        // Only the messages they reacted to, found by the index of who reacted, each read, checked and written on
+        // its own: out of every reaction there, and the reactions nobody holds then go. The rest of the
+        // collection is never read.
+        docseal::updateMany(coll, make_document(kvp("reactions.u", asB64(userId))).view(), [userId](docseal::Doc& d) {
+            docseal::Value* list = d.get("reactions");
+            return list && reactionsWithoutUser(*list, userId);
+        });
     });
 }
 
@@ -1674,15 +1774,19 @@ std::vector<Message> MessageDatabase::pinnedMessages(const QString& channelIdStr
             filter.append(kvp("pinnedAt", make_document(kvp("$exists", true))));
         }
 
+        // Read on past any that fail their seal: a batch, not a limit.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("pinnedAt", -1), kvp("_id", -1)));
-        opts.limit(static_cast<int64_t>(limit + 1));
+        opts.batch_size(static_cast<int32_t>(limit + 1));
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<Message> messages;
-        for (const auto& doc : coll.find(filter.view(), opts))
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (!docseal::verify(collName(), doc)) continue;
             messages.push_back(messageFromDoc(doc));
+            if (static_cast<int>(messages.size()) > limit) break;
+        }
         if (more) *more = static_cast<int>(messages.size()) > limit;
         if (static_cast<int>(messages.size()) > limit) messages.pop_back();
         return messages;
@@ -1698,15 +1802,21 @@ std::vector<QString> MessageDatabase::removeNoticesAbout(const QString& messageI
         auto filter = make_document(kvp("target", messageId.toStdString()),
                                     kvp("kind", make_document(kvp("$exists", true))));
 
+        // Only the ones that carry their seal are named, so only those go.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1)));
+        opts.projection(messageReadWithoutText());
 SYNAPSYS_MONGO_OPTIONS_END
+        bsoncxx::builder::basic::array ids;
         for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (!docseal::verify(collName(), doc, messageTextProjectedAway())) continue;
             removed.push_back(getIdStr(doc));
             channels.insert(getStr(doc, "channelId"));
+            ids.append(asB64(getU64(doc, "_id")));
         }
-        if (!removed.empty()) coll.delete_many(filter.view());
+        if (!removed.empty())
+            coll.delete_many(make_document(kvp("_id", make_document(kvp("$in", ids))), kvp("target", messageId.toStdString()),
+                                           kvp("kind", make_document(kvp("$exists", true)))).view());
     });
 
     for (const QString& channel : channels) forgetNewest(channel);
@@ -1716,17 +1826,17 @@ SYNAPSYS_MONGO_OPTIONS_END
 uint64_t MessageDatabase::createCategory(const std::string& name) {
     return withCollection(*pool_, dbName(), "categories", [&](auto coll) -> uint64_t {
         auto filter = make_document(kvp("name", name));
-        if (coll.find_one(filter.view()))
-            throw std::runtime_error("Category name already exists");
+        for (const auto& doc : coll.find(filter.view()))
+            if (docseal::verify("categories", doc)) throw std::runtime_error("Category name already exists");
 
         uint64_t newId = generateSnowflake();
         auto doc = make_document(
             kvp("_id",        asB64(newId)),
             kvp("name",       name),
-            kvp("position",   bsoncxx::types::b_int64{nextPosition(coll, make_document().view())}),
+            kvp("position",   bsoncxx::types::b_int64{nextPosition(coll, "categories", make_document().view())}),
             kvp("created_at", now())
         );
-        if (!coll.insert_one(doc.view()))
+        if (!coll.insert_one(docseal::sealNew("categories", doc.view()).view()))
             throw std::runtime_error("Failed to insert category");
         return newId;
     });
@@ -1734,7 +1844,8 @@ uint64_t MessageDatabase::createCategory(const std::string& name) {
 
 uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& name, model::ChannelType type) {
     return withDb(*pool_, dbName(), [&](auto db) -> uint64_t {
-        if (!db["categories"].find_one(idFilter(categoryId).view()))
+        const auto parent = db["categories"].find_one(idFilter(categoryId).view());
+        if (!parent || !docseal::verify("categories", parent->view()))
             throw std::runtime_error("Parent category not found.");
 
         uint64_t newId = generateSnowflake();
@@ -1742,7 +1853,7 @@ uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& 
         randombytes_buf(&channelKey, sizeof(channelKey));
 
         auto channels = db["channels"];
-        const int64_t position = nextPosition(channels, make_document(kvp("categoryId", asB64(categoryId))).view());
+        const int64_t position = nextPosition(channels, "channels", make_document(kvp("categoryId", asB64(categoryId))).view());
         auto doc = make_document(
             kvp("_id",        asB64(newId)),
             kvp("categoryId", asB64(categoryId)),
@@ -1752,7 +1863,7 @@ uint64_t MessageDatabase::createChannel(uint64_t categoryId, const std::string& 
             kvp("position",   bsoncxx::types::b_int64{position}),
             kvp("created_at", now())
         );
-        if (!channels.insert_one(doc.view()))
+        if (!channels.insert_one(docseal::sealNew("channels", doc.view()).view()))
             throw std::runtime_error("Failed to insert channel.");
         return newId;
     });
@@ -1767,11 +1878,17 @@ uint32_t MessageDatabase::getChannelKey(uint64_t channelId) {
     }
 
     const uint32_t key = withDb(*pool_, dbName(), [&](auto db) -> uint32_t {
-        auto maybeDoc = db["channels"].find_one(idFilter(channelId).view());
+        // Checked: the key, and for a thread the channel it belongs to.
+        const auto checkedChannel = [&](uint64_t id) -> std::optional<bsoncxx::document::value> {
+            auto doc = db["channels"].find_one(idFilter(id).view());
+            if (doc && !docseal::verify("channels", doc->view())) return std::nullopt;
+            return doc;
+        };
+        auto maybeDoc = checkedChannel(channelId);
         // A thread's messages are sealed under its channel's key.
         if (!maybeDoc)
-            if (auto thread = db["threads"].find_one(idFilter(channelId).view()))
-                maybeDoc = db["channels"].find_one(idFilter(getU64(thread->view(), "channelId")).view());
+            if (auto thread = db["threads"].find_one(idFilter(channelId).view()); thread && docseal::verify("threads", thread->view()))
+                maybeDoc = checkedChannel(getU64(thread->view(), "channelId"));
         if (!maybeDoc) throw std::runtime_error("Channel not found");
 
         auto keyElem = maybeDoc->view()["key"];
@@ -1802,8 +1919,7 @@ bool MessageDatabase::updateItemName(uint64_t id, const std::string& newName, bo
                 kvp("updated_at", now())
             ))
         );
-        auto result = coll.update_one(idFilter(id).view(), update.view());
-        return result && result->modified_count() > 0;
+        return docseal::updateOne(coll, idFilter(id).view(), docseal::applyUpdate(update.view())) == docseal::Outcome::Done;
     });
 }
 
@@ -1815,7 +1931,7 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint6
         std::vector<uint64_t> channels;
         if (isCategory) {
             for (const auto& doc : db["channels"].find(make_document(kvp("categoryId", asB64(id))).view()))
-                if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
+                if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64 && docseal::verify("channels", doc))
                     channels.push_back(static_cast<uint64_t>(e.get_int64().value));
         } else {
             channels.push_back(id);
@@ -1833,7 +1949,8 @@ bool MessageDatabase::deleteItem(uint64_t id, bool isCategory, std::vector<uint6
             for (uint64_t c : channels) parents.append(asB64(c));
             const auto ofThem = make_document(kvp("channelId", make_document(kvp("$in", parents))));
             std::vector<uint64_t> threads;
-            for (const auto& doc : db["threads"].find(ofThem.view())) threads.push_back(getU64(doc, "_id"));
+            for (const auto& doc : db["threads"].find(ofThem.view()))
+                if (docseal::verify("threads", doc)) threads.push_back(getU64(doc, "_id"));
             db["threads"].delete_many(ofThem.view());
             channels.insert(channels.end(), threads.begin(), threads.end());
         }
@@ -1858,6 +1975,10 @@ std::vector<uint64_t> MessageDatabase::orphanedChannels(const QSet<uint64_t>& ex
             }
         }
     });
+    // A channel or thread whose seal fails is missing from the cache, not gone:
+    // its content waits for the operator rather than being deleted with it.
+    orphans.erase(std::remove_if(orphans.begin(), orphans.end(), [this](uint64_t id) { return holdsChannelDocument(id); }),
+                  orphans.end());
     return orphans;
 }
 
@@ -1871,12 +1992,14 @@ std::vector<uint64_t> MessageDatabase::deleteMessagesInChannels(const std::vecto
         for (uint64_t id : channelIds) ids.append(std::to_string(id));
         const auto filter = make_document(kvp("channelId", make_document(kvp("$in", ids))));
 
+        // Only ids that carry their seal: what goes with them (files, cards) is
+        // removed by id, and an id someone wrote in could name another's.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1)));
+        opts.projection(messageReadWithoutText());
 SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(filter.view(), opts))
-            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64 && docseal::verify(collName(), doc, messageTextProjectedAway()))
                 removed.push_back(static_cast<uint64_t>(e.get_int64().value));
 
         coll.delete_many(filter.view());
@@ -1898,15 +2021,19 @@ bool MessageDatabase::othersWroteIn(const std::vector<uint64_t>& channelIds, uin
         notOthers.append(asB64(author));
         notOthers.append(asB64(Message::kReflexAuthorId));
 
-        mongocxx::options::count opts{};
+        // Read and checked rather than counted: the answer lets their maker delete what is theirs.
+        mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.limit(1);
+        opts.projection(messageReadWithoutText());
+        opts.batch_size(4);
 SYNAPSYS_MONGO_OPTIONS_END
-        return coll.count_documents(make_document(
-            kvp("channelId", make_document(kvp("$in", ids))),
-            kvp("user_id", make_document(kvp("$nin", notOthers))),
-            kvp("deleted", make_document(kvp("$ne", true))),
-            kvp("kind", make_document(kvp("$ne", "pin")))).view(), opts) > 0;
+        for (const auto& doc : coll.find(make_document(
+                 kvp("channelId", make_document(kvp("$in", ids))),
+                 kvp("user_id", make_document(kvp("$nin", notOthers))),
+                 kvp("deleted", make_document(kvp("$ne", true))),
+                 kvp("kind", make_document(kvp("$ne", "pin")))).view(), opts))
+            if (docseal::verify(collName(), doc, messageTextProjectedAway())) return true;
+        return false;
     });
 }
 
@@ -1921,12 +2048,12 @@ std::vector<std::pair<uint64_t, uint64_t>> MessageDatabase::containersBy(uint64_
 
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1), kvp("channelId", 1)));
+        opts.projection(messageReadWithoutText());
 SYNAPSYS_MONGO_OPTIONS_END
         const auto filter = make_document(kvp("user_id", asB64(userId)), kvp("kind", make_document(kvp("$in", kinds))),
                                           kvp("deleted", make_document(kvp("$ne", true))));
         for (const auto& doc : coll.find(filter.view(), opts))
-            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64)
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_int64 && docseal::verify(collName(), doc, messageTextProjectedAway()))
                 found.emplace_back(static_cast<uint64_t>(e.get_int64().value), getStr(doc, "channelId").toULongLong());
     });
     return found;
@@ -1937,13 +2064,19 @@ std::vector<uint64_t> MessageDatabase::authorsIn(uint64_t channelId) {
     if (channelId == 0) return authors;
 
     withCollection(*pool_, dbName(), collName(), [&](auto coll) {
+        // Read and checked rather than asked for distinct values: the authors decide who may delete them all.
         const auto filter = make_document(kvp("channelId", std::to_string(channelId)),
                                           kvp("deleted", make_document(kvp("$ne", true))));
-        for (const auto& doc : coll.distinct("user_id", filter.view())) {
-            const auto values = doc["values"];
-            if (!values || values.type() != bsoncxx::type::k_array) continue;
-            for (const auto& v : values.get_array().value)
-                if (v.type() == bsoncxx::type::k_int64) authors.push_back(static_cast<uint64_t>(v.get_int64().value));
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(messageReadWithoutText());
+SYNAPSYS_MONGO_OPTIONS_END
+        std::set<uint64_t> seen;
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (!docseal::verify(collName(), doc, messageTextProjectedAway())) continue;
+            if (auto e = doc["user_id"]; e && e.type() == bsoncxx::type::k_int64)
+                if (seen.insert(static_cast<uint64_t>(e.get_int64().value)).second)
+                    authors.push_back(static_cast<uint64_t>(e.get_int64().value));
         }
     });
     return authors;
@@ -1953,6 +2086,7 @@ QJsonArray MessageDatabase::getChannelStructure() {
     return withDb(*pool_, dbName(), [&](auto db) {
         QJsonArray catArray;
         for (const auto& catDoc : db["categories"].find({}, shownOrder())) {
+            if (!docseal::verify("categories", catDoc)) continue;
             QJsonObject catObj;
             catObj["id"]   = getIdStr(catDoc);
             catObj["name"] = getStr(catDoc, "name");
@@ -1960,6 +2094,7 @@ QJsonArray MessageDatabase::getChannelStructure() {
             QJsonArray chArray;
             auto chFilter = make_document(kvp("categoryId", catDoc["_id"].get_int64()));
             for (const auto& chDoc : db["channels"].find(chFilter.view(), shownOrder())) {
+                if (!docseal::verify("channels", chDoc)) continue;
                 QJsonObject chObj;
                 chObj["id"]   = getIdStr(chDoc);
                 chObj["name"] = getStr(chDoc, "name");
@@ -1980,6 +2115,8 @@ QJsonArray MessageDatabase::getChannelStructure() {
 bool MessageDatabase::holdsChannelContent() {
     return withDb(*pool_, dbName(), [&](auto db) -> bool {
         // Conversations carry no channelId; everything said in a channel does.
+        // Not checked on purpose: whatever is there, sealed or not, keeps the
+        // tree from being replaced; only an empty one may be.
         const auto inChannel = make_document(kvp("channelId", make_document(kvp("$exists", true))));
         if (db[collName()].find_one(inChannel.view())) return true;
 
@@ -1992,7 +2129,8 @@ bool MessageDatabase::holdsChannelContent() {
 QString MessageDatabase::itemName(uint64_t id, bool isCategory) {
     return withCollection(*pool_, dbName(), isCategory ? "categories" : "channels", [&](auto coll) -> QString {
         auto doc = coll.find_one(idFilter(id).view());
-        return doc ? getStr(doc->view(), "name") : QString();
+        if (!doc || !docseal::verify(isCategory ? "categories" : "channels", doc->view())) return QString();
+        return getStr(doc->view(), "name");
     });
 }
 
@@ -2010,7 +2148,9 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
 
         std::vector<uint64_t> categories;
         QHash<uint64_t, int64_t> categoryPosition;
+        // Only what carries its seal: a layout naming anything else is refused below.
         for (const auto& doc : db["categories"].find({}, shownOrder())) {
+            if (!docseal::verify("categories", doc)) continue;
             categories.push_back(getU64(doc, "_id"));
             categoryPosition.insert(categories.back(), positionOf(doc));
         }
@@ -2018,6 +2158,7 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
         std::vector<std::pair<uint64_t, uint64_t>> channels; // id, category
         QHash<uint64_t, int64_t> channelPosition;
         for (const auto& doc : db["channels"].find({}, shownOrder())) {
+            if (!docseal::verify("channels", doc)) continue;
             channels.emplace_back(getU64(doc, "_id"), getU64(doc, "categoryId"));
             channelPosition.insert(channels.back().first, positionOf(doc));
         }
@@ -2064,8 +2205,8 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
             const uint64_t category = categoryOrder[i];
             const int64_t position = static_cast<int64_t>(i);
             if (categoryPosition.value(category) != position) {
-                categoryColl.update_one(idFilter(category).view(), make_document(kvp("$set", make_document(
-                    kvp("position", bsoncxx::types::b_int64{position})))).view());
+                docseal::updateOne(categoryColl, idFilter(category).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(
+                    kvp("position", bsoncxx::types::b_int64{position})))).view()));
                 if (reordered) *reordered = true;
             }
 
@@ -2077,9 +2218,9 @@ bool MessageDatabase::applyLayout(const std::vector<LayoutCategory>& layout, QSt
                 if (was == category && channelPosition.value(channel) == channelAt) continue;
                 if (was != category) { if (moves) moves->push_back({ channel, was, category }); }
                 else if (reordered) *reordered = true;
-                channelColl.update_one(idFilter(channel).view(), make_document(kvp("$set", make_document(
+                docseal::updateOne(channelColl, idFilter(channel).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(
                     kvp("categoryId", asB64(category)),
-                    kvp("position", bsoncxx::types::b_int64{channelAt})))).view());
+                    kvp("position", bsoncxx::types::b_int64{channelAt})))).view()));
             }
         }
         return true;
@@ -2097,12 +2238,15 @@ std::string MessageDatabase::collName() const {
 
 QHash<uint64_t, MessageDatabase::ChannelPlace> MessageDatabase::channelPlaces() {
     return withDb(*pool_, dbName(), [&](auto db) {
+        // Only what carries its seal: where a channel is and who is in a private thread decide who sees it.
         QHash<uint64_t, ChannelPlace> out;
         for (const auto& doc : db["channels"].find({}))
-            out.insert(getU64(doc, "_id"), { getU64(doc, "categoryId"), model::storedChannelType(getStr(doc, "type")), 0 });
+            if (docseal::verify("channels", doc))
+                out.insert(getU64(doc, "_id"), { getU64(doc, "categoryId"), model::storedChannelType(getStr(doc, "type")), 0 });
 
         // A thread is where its channel is, and is what its channel is; a private one also knows who is in it.
         for (const auto& doc : db["threads"].find({})) {
+            if (!docseal::verify("threads", doc)) continue;
             const uint64_t parent = getU64(doc, "channelId");
             const auto it = out.constFind(parent);
             if (it == out.constEnd() || it->parent != 0) continue;
@@ -2119,7 +2263,15 @@ QHash<uint64_t, MessageDatabase::ChannelPlace> MessageDatabase::channelPlaces() 
 
 bool MessageDatabase::channelExists(uint64_t channelId) {
     return withCollection(*pool_, dbName(), "channels", [&](auto coll) -> bool {
-        return static_cast<bool>(coll.find_one(idFilter(channelId).view()));
+        const auto doc = coll.find_one(idFilter(channelId).view());
+        return doc && docseal::verify("channels", doc->view());
+    });
+}
+
+bool MessageDatabase::holdsChannelDocument(uint64_t channelId) {
+    return withDb(*pool_, dbName(), [&](auto db) -> bool {
+        return db["channels"].count_documents(idFilter(channelId).view()) > 0
+            || db["threads"].count_documents(idFilter(channelId).view()) > 0;
     });
 }
 
@@ -2128,9 +2280,15 @@ QString MessageDatabase::getChannelIdForMessage(const QString& messageId) {
     if (!parseId(messageId, msgId)) return {};
 
     return withCollection(*pool_, dbName(), collName(), [&](auto coll) -> QString {
+        // Checked: the channel decides whose permissions apply to it.
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(messageReadWithoutText());
+SYNAPSYS_MONGO_OPTIONS_END
         auto filter = make_document(kvp("_id", asB64(msgId)));
-        auto result = coll.find_one(filter.view());
-        return result ? getStr(result->view(), "channelId") : QString();
+        auto result = coll.find_one(filter.view(), opts);
+        if (!result || !docseal::verify(collName(), result->view(), messageTextProjectedAway())) return QString();
+        return getStr(result->view(), "channelId");
     });
 }
 
@@ -2152,11 +2310,13 @@ void MessageDatabase::recountThreadMessages() {
         // Every thread, by the id its messages give as their channel.
         bsoncxx::builder::basic::array ids;
         std::vector<uint64_t> threads;
-        mongocxx::options::find onlyIds{};
+        // Without the name, checked by its hash. (The counts themselves are loose: written plain.)
+        mongocxx::options::find noName{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        onlyIds.projection(make_document(kvp("_id", 1)));
+        noName.projection(make_document(kvp("name", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : db["threads"].find({}, onlyIds)) {
+        for (const auto& doc : db["threads"].find({}, noName)) {
+            if (!docseal::verify("threads", doc, { "name" })) continue;
             threads.push_back(getU64(doc, "_id"));
             ids.append(std::to_string(threads.back()));
         }
@@ -2192,6 +2352,7 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
             return ThreadStart::Full;
 
         const uint64_t id = generateSnowflake();
+        auto messages = db[collName()];
 
         if (starterMessageId != 0) {
             // A message of this channel somebody wrote, not withdrawn, that
@@ -2200,12 +2361,13 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
             auto claimable = make_document(kvp("_id", asB64(starterMessageId)), kvp("channelId", std::to_string(channelId)),
                                            kvp("deleted", make_document(kvp("$ne", true))), kvp("kind", notANotice()),
                                            kvp("threadId", make_document(kvp("$exists", false))));
-            auto claimed = db[collName()].update_one(claimable.view(),
-                make_document(kvp("$set", make_document(kvp("threadId", asB64(id))))).view());
-            if (!claimed || claimed->modified_count() == 0) {
+            const auto claimed = docseal::updateOne(messages, claimable.view(), docseal::applyUpdate(
+                make_document(kvp("$set", make_document(kvp("threadId", asB64(id))))).view()));
+            if (claimed != docseal::Outcome::Done) {
                 const auto taken = make_document(kvp("_id", asB64(starterMessageId)), kvp("channelId", std::to_string(channelId)),
                                                  kvp("threadId", make_document(kvp("$exists", true))));
-                return db[collName()].find_one(taken.view()) ? ThreadStart::Taken : ThreadStart::NoStarter;
+                const auto holder = messages.find_one(taken.view());
+                return holder && docseal::verify(collName(), holder->view()) ? ThreadStart::Taken : ThreadStart::NoStarter;
             }
         }
 
@@ -2231,14 +2393,14 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
             doc.append(kvp("members", members));
         }
 
-        if (!db["threads"].insert_one(doc.view())) {
+        if (!db["threads"].insert_one(docseal::sealNew("threads", doc.view()).view())) {
             if (starterMessageId != 0)
-                db[collName()].update_one(make_document(kvp("_id", asB64(starterMessageId))).view(),
-                                          make_document(kvp("$unset", make_document(kvp("threadId", "")))).view());
+                docseal::updateOne(messages, make_document(kvp("_id", asB64(starterMessageId))).view(), docseal::applyUpdate(
+                    make_document(kvp("$unset", make_document(kvp("threadId", "")))).view()));
             return ThreadStart::NoStarter;
         }
 
-        if (auto stored = db["threads"].find_one(idFilter(id).view())) {
+        if (auto stored = db["threads"].find_one(idFilter(id).view()); stored && docseal::verify("threads", stored->view())) {
             *made = threadFromDoc(stored->view());
             made->messageCount = 0;
         }
@@ -2249,7 +2411,7 @@ MessageDatabase::ThreadStart MessageDatabase::createThread(uint64_t channelId, c
 std::optional<synapsys::model::Thread> MessageDatabase::thread(uint64_t id) {
     return withDb(*pool_, dbName(), [&](auto db) -> std::optional<model::Thread> {
         auto doc = db["threads"].find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("threads", doc->view())) return std::nullopt;
         model::Thread t = threadFromDoc(doc->view());
         return t;
     });
@@ -2263,7 +2425,8 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsStartedFrom(const s
         bsoncxx::builder::basic::array starters;
         for (uint64_t id : messageIds) starters.append(asB64(id));
         const auto filter = make_document(kvp("starterMessageId", make_document(kvp("$in", starters.view()))));
-        for (const auto& doc : db["threads"].find(filter.view())) out.push_back(threadFromDoc(doc));
+        for (const auto& doc : db["threads"].find(filter.view()))
+            if (docseal::verify("threads", doc)) out.push_back(threadFromDoc(doc));
     });
     return out;
 }
@@ -2315,12 +2478,14 @@ SYNAPSYS_MONGO_OPTIONS_END
         const auto filter = make_document(kvp("channelId", asB64(channelId)), kvp("$and", [&](bsoncxx::builder::basic::sub_array a) {
             a.append(audienceCondition(viewers));
         }));
+        // One that fails its seal is left out, and still holds its place, so the offsets of the pages stay put.
+        int read = 0;
         for (const auto& doc : db["threads"].find(filter.view(), opts)) {
-            out.push_back(threadFromDoc(doc));
+            if (++read > limit) break;
+            if (docseal::verify("threads", doc)) out.push_back(threadFromDoc(doc));
         }
 
-        if (more) *more = static_cast<int>(out.size()) > limit;
-        if (static_cast<int>(out.size()) > limit) out.pop_back();
+        if (more) *more = read > limit;
         return out;
     });
 }
@@ -2337,7 +2502,7 @@ std::vector<synapsys::model::Thread> MessageDatabase::threadsByIds(uint64_t chan
         // Of this channel only: an id from elsewhere is not one the asker was cleared to see.
         const auto filter = make_document(kvp("channelId", asB64(channelId)), kvp("_id", make_document(kvp("$in", in))));
         for (const auto& doc : db["threads"].find(filter.view())) {
-            out.push_back(threadFromDoc(doc));
+            if (docseal::verify("threads", doc)) out.push_back(threadFromDoc(doc));
         }
         return out;
     });
@@ -2374,7 +2539,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))),
                                           kvp("$and", [&](bsoncxx::builder::basic::sub_array a) { a.append(audienceCondition(viewers)); }));
         for (const auto& doc : db["threads"].find(filter.view(), opts)) {
-            out.push_back(threadFromDoc(doc));
+            if (docseal::verify("threads", doc)) out.push_back(threadFromDoc(doc));
         }
         return out;
     });
@@ -2414,7 +2579,8 @@ SYNAPSYS_MONGO_OPTIONS_END
         std::vector<model::Thread> out;
         const auto filter = make_document(kvp("$or", either), kvp("channelId", make_document(kvp("$nin", apart), kvp("$in", within))),
                                           kvp("$and", [&](bsoncxx::builder::basic::sub_array a) { a.append(audienceCondition(viewers)); }));
-        for (const auto& doc : db["threads"].find(filter.view(), opts)) out.push_back(threadFromDoc(doc));
+        for (const auto& doc : db["threads"].find(filter.view(), opts))
+            if (docseal::verify("threads", doc)) out.push_back(threadFromDoc(doc));
 
         if (out.size() >= static_cast<size_t>(kMaxThreadsRead))
             qWarning() << "The channel tree read" << kMaxThreadsRead << "threads; the oldest followed ones are left out of it";
@@ -2424,9 +2590,9 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 bool MessageDatabase::renameThread(uint64_t id, const QString& name) {
     return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
-        auto result = coll.update_one(idFilter(id).view(),
-            make_document(kvp("$set", make_document(kvp("name", sealed(bindId("threads", id), "name", name))))).view());
-        return result && result->matched_count() > 0;
+        const auto outcome = docseal::updateOne(coll, idFilter(id).view(), docseal::applyUpdate(
+            make_document(kvp("$set", make_document(kvp("name", sealed(bindId("threads", id), "name", name))))).view()));
+        return outcome == docseal::Outcome::Done || outcome == docseal::Outcome::Unchanged;
     });
 }
 
@@ -2437,19 +2603,24 @@ namespace {
         if (!on) return make_document(kvp("$unset", make_document(kvp(key, ""))));
         return make_document(kvp("$set", make_document(kvp(key, byManager ? "manager" : "starter"))));
     }
+
+    /** @brief Whether a checked write found its thread, changed or not, as matched_count() > 0 said. */
+    bool threadWriteMatched(docseal::Outcome outcome) {
+        return outcome == docseal::Outcome::Done || outcome == docseal::Outcome::Unchanged;
+    }
 }
 
 bool MessageDatabase::setThreadLock(uint64_t id, bool on, bool byManager) {
     return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
-        const auto result = coll.update_one(idFilter(id).view(), markUpdate("locked", on, byManager).view());
-        return result && result->matched_count() > 0;
+        return threadWriteMatched(docseal::updateOne(coll, idFilter(id).view(),
+                                                     docseal::applyUpdate(markUpdate("locked", on, byManager).view())));
     });
 }
 
 bool MessageDatabase::setThreadArchive(uint64_t id, bool on, bool byManager) {
     return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
-        const auto result = coll.update_one(idFilter(id).view(), markUpdate("archived", on, byManager).view());
-        return result && result->matched_count() > 0;
+        return threadWriteMatched(docseal::updateOne(coll, idFilter(id).view(),
+                                                     docseal::applyUpdate(markUpdate("archived", on, byManager).view())));
     });
 }
 
@@ -2457,23 +2628,25 @@ bool MessageDatabase::setThreadMoved(uint64_t id, uint64_t forumId, uint64_t pos
     return withCollection(*pool_, dbName(), "threads", [&](auto coll) {
         const auto moved = make_document(kvp("channelId", asB64(forumId)), kvp("postId", asB64(postId)));
         const auto update = make_document(kvp("$set", make_document(kvp("locked", "manager"), kvp("movedTo", moved.view()))));
-        const auto result = coll.update_one(idFilter(id).view(), update.view());
-        return result && result->matched_count() > 0;
+        return threadWriteMatched(docseal::updateOne(coll, idFilter(id).view(), docseal::applyUpdate(update.view())));
     });
 }
 
 std::optional<synapsys::model::Thread> MessageDatabase::deleteThread(uint64_t id) {
     return withDb(*pool_, dbName(), [&](auto db) -> std::optional<model::Thread> {
-        auto doc = db["threads"].find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
-        const model::Thread t = threadFromDoc(doc->view());
-        db["threads"].delete_one(idFilter(id).view());
+        // Deleted as it was checked, and what it was read from that.
+        auto threads = db["threads"];
+        docseal::Doc gone;
+        if (docseal::deleteOne(threads, idFilter(id).view(), {}, &gone) != docseal::Outcome::Done) return std::nullopt;
+        const model::Thread t = threadFromDoc(gone.toBson().view());
         forgetChannelKeys({ id });
 
         // Its first message stays in the channel, starting nothing now.
-        if (t.starterMessageId != 0)
-            db[collName()].update_one(make_document(kvp("_id", asB64(t.starterMessageId)), kvp("threadId", asB64(id))).view(),
-                                      make_document(kvp("$unset", make_document(kvp("threadId", "")))).view());
+        if (t.starterMessageId != 0) {
+            auto messages = db[collName()];
+            docseal::updateOne(messages, make_document(kvp("_id", asB64(t.starterMessageId)), kvp("threadId", asB64(id))).view(),
+                               docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("threadId", "")))).view()));
+        }
         return t;
     });
 }
@@ -2488,11 +2661,11 @@ std::optional<synapsys::model::Thread> MessageDatabase::setThreadAudience(uint64
         for (quint64 user : unfollow) gone.append(asB64(user));
 
         // Only a private one: a thread anyone there sees never gets a list of who.
+        // The audience is sealed and the followers loose: both in one checked write.
         const auto filter = make_document(kvp("_id", asB64(id)), kvp("private", true));
-        const auto result = coll.update_one(filter.view(), make_document(
+        return threadWriteMatched(docseal::updateOne(coll, filter.view(), docseal::applyUpdate(make_document(
             kvp("$set", make_document(kvp("roles", inRoles), kvp("members", inMembers))),
-            kvp("$pull", make_document(kvp("followers", make_document(kvp("$in", gone)))))).view());
-        return result && result->matched_count() > 0;
+            kvp("$pull", make_document(kvp("followers", make_document(kvp("$in", gone)))))).view())));
     });
     if (!found) return std::nullopt;
     return thread(id);
@@ -2530,6 +2703,66 @@ int MessageDatabase::pinnedCount(const QString& channelIdStr) {
 
 // --- Cards: polls and forms ---
 
+namespace {
+    /**
+     * @brief Says so when a card's counts could not follow an answer.
+     *
+     * The answer is kept either way; a count that kept losing to other votes
+     * on the same card, or a card whose seal fails, is left as it was.
+     */
+    void noteCardCount(docseal::Outcome outcome, uint64_t card) {
+        if (outcome == docseal::Outcome::Failed || outcome == docseal::Outcome::Broken)
+            qWarning() << "The counts of card" << card << "were not changed with its answers";
+    }
+}
+
+namespace {
+    /** @brief An id as a sealed document holds it: the stored, signed int64. */
+    docseal::Value featId(uint64_t id) {
+        return docseal::Value(static_cast<int64_t>(id));
+    }
+
+    /** @brief Sets an int32, as these collections keep their positions, votes and versions (their readers take no other). */
+    void featSetInt32(docseal::Doc& d, std::string_view path, int32_t v) {
+        d.set(path, docseal::Value(bsoncxx::types::bson_value::view{ bsoncxx::types::b_int32{ v } }));
+    }
+
+    /** @brief $inc on an int32 that stays one: Doc::inc writes an int64. */
+    void featIncInt32(docseal::Doc& d, std::string_view path, int32_t delta) {
+        const docseal::Value* at = d.get(path);
+        featSetInt32(d, path, static_cast<int32_t>((at ? at->toInt(0) : 0) + delta));
+    }
+
+    /** @brief replace_one's meaning: every field but `_id` and the seal's own comes from @p with. */
+    docseal::Mutator featReplaceAll(bsoncxx::document::view with) {
+        auto owned = std::make_shared<bsoncxx::document::value>(with);
+        return [owned](docseal::Doc& d) {
+            docseal::Doc next = docseal::Doc::from(owned->view());
+            for (const char* kept : { "_id", docseal::kVersion, docseal::kHashes, docseal::kSeal })
+                if (const docseal::Value* v = d.root().field(kept)) next.root().setField(kept, *v);
+            d = std::move(next);
+            return true;
+        };
+    }
+
+    /** @brief The ids @p filter matches, as stored, to be written or deleted one by one; nothing in them is trusted. */
+    std::vector<bsoncxx::types::bson_value::value> featIdsOf(mongocxx::collection& coll, bsoncxx::document::view filter) {
+        mongocxx::options::find opts{};
+SYNAPSYS_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("_id", 1)));
+SYNAPSYS_MONGO_OPTIONS_END
+        std::vector<bsoncxx::types::bson_value::value> ids;
+        for (const auto& doc : coll.find(filter, opts))
+            if (const auto e = doc["_id"]) ids.emplace_back(e.get_value());
+        return ids;
+    }
+
+    /** @brief The document was there and checked, changed or not: what matched_count() > 0 said before. */
+    bool featMatched(docseal::Outcome o) {
+        return o == docseal::Outcome::Done || o == docseal::Outcome::Unchanged;
+    }
+}
+
 void MessageDatabase::createCard(const Message& message, uint64_t id, const QJsonObject& spec, const QDateTime& closesAt) {
     withCollection(*pool_, dbName(), "cards", [&](auto coll) {
         bsoncxx::builder::basic::document doc;
@@ -2549,7 +2782,7 @@ void MessageDatabase::createCard(const Message& message, uint64_t id, const QJso
             doc.append(kvp("responses", 0));
         }
         doc.append(kvp("created", now()));
-        coll.insert_one(doc.view());
+        coll.insert_one(docseal::sealNew("cards", doc.view()).view());
     });
 
     // The card first: a message is never seen without the card it shows.
@@ -2580,7 +2813,7 @@ namespace {
 std::optional<MessageDatabase::CardRecord> MessageDatabase::card(uint64_t id) {
     return withCollection(*pool_, dbName(), "cards", [&](auto coll) -> std::optional<CardRecord> {
         auto doc = coll.find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("cards", doc->view())) return std::nullopt;
         return cardFromDoc(doc->view());
     });
 }
@@ -2596,6 +2829,7 @@ QHash<uint64_t, QJsonObject> MessageDatabase::cardStates(const std::vector<uint6
         const QDateTime at = QDateTime::currentDateTimeUtc();
         QHash<uint64_t, CardRecord> cards;
         for (const auto& doc : db["cards"].find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view())) {
+            if (!docseal::verify("cards", doc)) continue;
             const CardRecord c = cardFromDoc(doc);
             cards.insert(c.id, c);
         }
@@ -2608,7 +2842,7 @@ QHash<uint64_t, QJsonObject> MessageDatabase::cardStates(const std::vector<uint6
             for (uint64_t id : cards.keys()) found.append(asB64(id));
             const auto own = make_document(kvp("card", make_document(kvp("$in", found.view()))), kvp("user", asB64(viewer)));
             for (const auto& doc : db["card_answers"].find(own.view()))
-                mine.insert(getU64(doc, "card"), bsoncxx::document::value(doc));
+                if (docseal::verify("card_answers", doc)) mine.insert(getU64(doc, "card"), bsoncxx::document::value(doc));
         }
 
         for (const CardRecord& c : std::as_const(cards)) {
@@ -2636,10 +2870,12 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
                     opts.limit(static_cast<int64_t>(model::cards::kMaxVotersShown) * options);
 SYNAPSYS_MONGO_OPTIONS_END
 
-                    for (const auto& doc : db["card_answers"].find(make_document(kvp("card", asB64(c.id))).view(), opts))
+                    for (const auto& doc : db["card_answers"].find(make_document(kvp("card", asB64(c.id))).view(), opts)) {
+                        if (!docseal::verify("card_answers", doc)) continue;
                         for (int i : getIntArray(doc, "picks"))
                             if (i >= 0 && i < options && picks[i].size() < model::cards::kMaxVotersShown)
                                 picks[i].append(QString::number(getU64(doc, "user")));
+                    }
 
                     QJsonArray all;
                     for (const QJsonArray& p : picks) all.append(p);
@@ -2669,22 +2905,27 @@ MessageDatabase::CardAnswer MessageDatabase::vote(uint64_t id, uint64_t userId, 
     if (c->closed(QDateTime::currentDateTimeUtc())) return CardAnswer::Closed;
 
     return withDb(*pool_, dbName(), [&](auto db) {
+        auto answers = db["card_answers"];
         const auto who = make_document(kvp("card", asB64(id)), kvp("user", asB64(userId)));
         // What it was before, in the same step as what it is now: the counts move by the difference.
         std::optional<bsoncxx::document::value> before;
         if (picks.isEmpty()) {
-            before = db["card_answers"].find_one_and_delete(who.view());
+            // A vote that does not carry its seal is not there: nothing to take back.
+            docseal::Doc gone;
+            if (docseal::deleteOne(answers, who.view(), {}, &gone) == docseal::Outcome::Done) before = gone.toBson();
         } else {
             bsoncxx::builder::basic::array chosen;
             for (int i : picks) chosen.append(i);
-            mongocxx::options::find_one_and_update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            opts.upsert(true);
-            opts.return_document(mongocxx::options::return_document::k_before);
-SYNAPSYS_MONGO_OPTIONS_END
-            before = db["card_answers"].find_one_and_update(who.view(), make_document(
-                kvp("$set", make_document(kvp("picks", chosen.view()), kvp("at", now()))),
-                kvp("$setOnInsert", make_document(kvp("first", now())))).view(), opts);
+            docseal::Doc found;
+            docseal::WriteOptions opts;
+            opts.upsert = true;
+            opts.onInsert = docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("first", now())))).view());
+            opts.before = &found;
+            const docseal::Outcome written = docseal::updateOne(answers, who.view(), docseal::applyUpdate(make_document(
+                kvp("$set", make_document(kvp("picks", chosen.view()), kvp("at", now())))).view()), opts);
+            // Nothing written, nothing counted: one that is broken stays as it is.
+            if (!featMatched(written)) return CardAnswer::NotFound;
+            if (!found.root().fields().empty()) before = found.toBson();
         }
 
         const QVector<int> was = before ? getIntArray(before->view(), "picks") : QVector<int>{};
@@ -2703,7 +2944,8 @@ SYNAPSYS_MONGO_OPTIONS_END
         }
 
         if (voters != 0) { inc.append(kvp("voters", voters)); any = true; }
-        if (any) db["cards"].update_one(idFilter(id).view(), make_document(kvp("$inc", inc.view())).view());
+        auto cards = db["cards"];
+        if (any) noteCardCount(docseal::updateOne(cards, idFilter(id).view(), docseal::applyUpdate(make_document(kvp("$inc", inc.view())).view())), id);
         return CardAnswer::Done;
     });
 }
@@ -2714,38 +2956,40 @@ MessageDatabase::CardAnswer MessageDatabase::submit(uint64_t id, uint64_t userId
     if (c->closed(QDateTime::currentDateTimeUtc())) return CardAnswer::Closed;
 
     return withDb(*pool_, dbName(), [&](auto db) {
-        mongocxx::options::find_one_and_update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.upsert(true);
-        opts.return_document(mongocxx::options::return_document::k_before);
-SYNAPSYS_MONGO_OPTIONS_END
+        docseal::Doc before;
+        docseal::WriteOptions opts;
+        opts.upsert = true;
+        opts.onInsert = docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("first", now())))).view());
+        opts.before = &before;
 
-        const auto before = db["card_answers"].find_one_and_update(
+        auto responses = db["card_answers"];
+        const docseal::Outcome written = docseal::updateOne(responses,
             make_document(kvp("card", asB64(id)), kvp("user", asB64(userId))).view(),
-            make_document(
+            docseal::applyUpdate(make_document(
                 kvp("$set", make_document(kvp("answers", sealed(bindCardAnswers(id, userId), "answers", QJsonDocument(answers).toJson(QJsonDocument::Compact))),
-                                          kvp("at", now()))),
-                kvp("$setOnInsert", make_document(kvp("first", now())))).view(), opts);
+                                          kvp("at", now())))).view()), opts);
+        if (!featMatched(written)) return CardAnswer::NotFound;
 
         // A first response counts; a changed one was counted already.
-        if (!before) db["cards"].update_one(idFilter(id).view(), make_document(kvp("$inc", make_document(kvp("responses", 1)))).view());
+        auto cards = db["cards"];
+        if (before.root().fields().empty())
+            noteCardCount(docseal::updateOne(cards, idFilter(id).view(), docseal::applyUpdate(make_document(kvp("$inc", make_document(kvp("responses", 1)))).view())), id);
         return CardAnswer::Done;
     });
 }
 
 bool MessageDatabase::closeCard(uint64_t id) {
     return withCollection(*pool_, dbName(), "cards", [&](auto coll) {
-        auto result = coll.update_one(
-            make_document(kvp("_id", asB64(id)), kvp("closedAt", make_document(kvp("$exists", false)))).view(),
-            make_document(kvp("$set", make_document(kvp("closedAt", now())))).view());
-        return result && result->modified_count() > 0;
+        return docseal::updateOne(coll, make_document(kvp("_id", asB64(id)), kvp("closedAt", make_document(kvp("$exists", false)))).view(),
+                                  docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("closedAt", now())))).view()))
+               == docseal::Outcome::Done;
     });
 }
 
 std::optional<QJsonArray> MessageDatabase::answersBy(uint64_t id, uint64_t userId) {
     return withCollection(*pool_, dbName(), "card_answers", [&](auto coll) -> std::optional<QJsonArray> {
         auto doc = coll.find_one(make_document(kvp("card", asB64(id)), kvp("user", asB64(userId))).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("card_answers", doc->view())) return std::nullopt;
         return getSealedJsonArray("card_answers", doc->view(), "answers");
     });
 }
@@ -2764,6 +3008,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         QJsonArray out;
         for (const auto& doc : coll.find(make_document(kvp("card", asB64(id))).view(), opts)) {
             if (out.size() == limit) { if (more) *more = true; return out; }
+            if (!docseal::verify("card_answers", doc)) continue;
             out.append(QJsonObject{
                 {"userId", QString::number(getU64(doc, "user"))},
                 {"at", getDate(doc, "at").toUTC().toString(Qt::ISODateWithMs)},
@@ -2792,13 +3037,20 @@ void MessageDatabase::removeCards(const std::vector<uint64_t>& messageIds) {
 
 void MessageDatabase::removeCardAnswersBy(uint64_t userId) {
     withDb(*pool_, dbName(), [&](auto db) {
-        // Each taken off its card's counts as it goes.
-        for (;;) {
-            auto doc = db["card_answers"].find_one_and_delete(make_document(kvp("user", asB64(userId))).view());
-            if (!doc) break;
+        auto answers = db["card_answers"];
+        auto cards = db["cards"];
 
-            const uint64_t id = getU64(doc->view(), "card");
-            const QVector<int> picks = getIntArray(doc->view(), "picks");
+        // Each taken off its card's counts as it goes. One that does not carry its seal is left where it is,
+        // counted nowhere: what it says is not taken off anything.
+        for (const auto& answerId : featIdsOf(answers, make_document(kvp("user", asB64(userId))).view())) {
+            docseal::Doc gone;
+            if (docseal::deleteOne(answers, make_document(kvp("_id", answerId.view()), kvp("user", asB64(userId))).view(), {}, &gone)
+                != docseal::Outcome::Done)
+                continue;
+
+            const auto doc = gone.toBson();
+            const uint64_t id = getU64(doc.view(), "card");
+            const QVector<int> picks = getIntArray(doc.view(), "picks");
             bsoncxx::builder::basic::document inc;
             if (!picks.isEmpty()) {
                 for (int i : picks) if (i >= 0 && i < model::cards::kMaxPollOptions) inc.append(kvp("counts." + std::to_string(i), -1));
@@ -2807,7 +3059,7 @@ void MessageDatabase::removeCardAnswersBy(uint64_t userId) {
                 inc.append(kvp("responses", -1));
             }
 
-            db["cards"].update_one(idFilter(id).view(), make_document(kvp("$inc", inc.view())).view());
+            noteCardCount(docseal::updateOne(cards, idFilter(id).view(), docseal::applyUpdate(make_document(kvp("$inc", inc.view())).view())), id);
         }
     });
 }
@@ -2817,7 +3069,7 @@ void MessageDatabase::removeCardAnswersBy(uint64_t userId) {
 std::optional<MessageDatabase::RulesRecord> MessageDatabase::rules() {
     return withCollection(*pool_, dbName(), "rules", [&](auto coll) -> std::optional<RulesRecord> {
         auto doc = coll.find_one(make_document(kvp("_id", std::string("rules"))).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("rules", doc->view())) return std::nullopt;
         const auto v = doc->view();
         RulesRecord r;
         r.channelId = getU64(v, "channelId");
@@ -2846,14 +3098,16 @@ MessageDatabase::RulesRecord MessageDatabase::saveRules(uint64_t channelId, cons
     while (r.history.size() > model::rules::kMaxHistory) r.history.removeFirst();
 
     withCollection(*pool_, dbName(), "rules", [&](auto coll) {
-        mongocxx::options::update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
-            kvp("channelId", asB64(r.channelId)), kvp("version", r.version), kvp("requiredVersion", r.requiredVersion),
-            kvp("content", sealed(bindStringId("rules", "rules"), "content", r.content)), kvp("updatedBy", asB64(by)), kvp("updatedAt", dateOf(r.updatedAt)),
-            kvp("history", sealed(bindStringId("rules", "rules"), "history", QJsonDocument(r.history).toJson(QJsonDocument::Compact)))))).view(), opts);
+        docseal::WriteOptions opts;
+        opts.upsert = true;
+        // Rules that do not carry their seal are not written over: the operator sees them in the log.
+        const docseal::Outcome written = docseal::updateOne(coll, make_document(kvp("_id", std::string("rules"))).view(),
+            docseal::applyUpdate(make_document(kvp("$set", make_document(
+                kvp("channelId", asB64(r.channelId)), kvp("version", r.version), kvp("requiredVersion", r.requiredVersion),
+                kvp("content", sealed(bindStringId("rules", "rules"), "content", r.content)), kvp("updatedBy", asB64(by)), kvp("updatedAt", dateOf(r.updatedAt)),
+                kvp("history", sealed(bindStringId("rules", "rules"), "history", QJsonDocument(r.history).toJson(QJsonDocument::Compact)))))).view()),
+            opts);
+        if (!featMatched(written)) qWarning() << "rules: not saved; the stored rules do not carry their seal, or the database failed";
     });
     return r;
 }
@@ -2867,19 +3121,18 @@ void MessageDatabase::removeRules() {
 
 void MessageDatabase::agreeToRules(uint64_t userId, int version) {
     withCollection(*pool_, dbName(), "rule_agreements", [&](auto coll) {
-        mongocxx::options::update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        coll.update_one(idFilter(userId).view(),
-                        make_document(kvp("$set", make_document(kvp("version", version), kvp("at", now())))).view(), opts);
+        docseal::WriteOptions opts;
+        opts.upsert = true;
+        docseal::updateOne(coll, idFilter(userId).view(),
+                           docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("version", version), kvp("at", now())))).view()), opts);
     });
 }
 
 QHash<uint64_t, int> MessageDatabase::ruleAgreements() {
     return withCollection(*pool_, dbName(), "rule_agreements", [&](auto coll) {
         QHash<uint64_t, int> out;
-        for (const auto& doc : coll.find({})) out.insert(getU64(doc, "_id"), getInt(doc, "version"));
+        for (const auto& doc : coll.find({}))
+            if (docseal::verify("rule_agreements", doc)) out.insert(getU64(doc, "_id"), getInt(doc, "version"));
         return out;
     });
 }
@@ -2890,8 +3143,10 @@ void MessageDatabase::removeRuleAgreement(uint64_t userId) {
 
 uint64_t MessageDatabase::rulesChannel() {
     return withCollection(*pool_, dbName(), "channels", [&](auto coll) -> uint64_t {
-        auto doc = coll.find_one(make_document(kvp("type", model::channelTypeKey(model::ChannelType::Rules).toStdString())).view());
-        return doc ? getU64(doc->view(), "_id") : 0;
+        // The first that carries its seal: one made a rules channel behind the server's back is not it.
+        for (const auto& doc : coll.find(make_document(kvp("type", model::channelTypeKey(model::ChannelType::Rules).toStdString())).view()))
+            if (docseal::verify("channels", doc)) return getU64(doc, "_id");
+        return uint64_t{ 0 };
     });
 }
 
@@ -2948,6 +3203,7 @@ SYNAPSYS_MONGO_OPTIONS_END
                 more = true;
                 break;
             }
+            if (!docseal::verify(collName(), doc)) continue;
             items.push_back(messageFromDoc(doc));
         }
         return items;
@@ -2986,17 +3242,18 @@ namespace {
 
 void MessageDatabase::createForumPost(uint64_t id, uint64_t channelId, uint64_t threadId, uint64_t authorId, const QStringList& tags) {
     withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
-        coll.insert_one(make_document(kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("threadId", asB64(threadId)),
-                                      kvp("authorId", asB64(authorId)), kvp("tags", stringArray(tags)),
-                                      kvp("replies", bsoncxx::types::b_int32{0}), kvp("pinned", false),
-                                      kvp("createdAt", now()), kvp("lastActivity", now())).view());
+        coll.insert_one(docseal::sealNew("forum_posts", make_document(
+            kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("threadId", asB64(threadId)),
+            kvp("authorId", asB64(authorId)), kvp("tags", stringArray(tags)),
+            kvp("replies", bsoncxx::types::b_int32{0}), kvp("pinned", false),
+            kvp("createdAt", now()), kvp("lastActivity", now())).view()).view());
     });
 }
 
 std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::forumPost(uint64_t id) {
     return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) -> std::optional<ForumPostRecord> {
         const auto doc = coll.find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("forum_posts", doc->view())) return std::nullopt;
         return forumPostFromDoc(doc->view());
     });
 }
@@ -3004,7 +3261,7 @@ std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::forumPost(uint6
 std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::forumPostByThread(uint64_t threadId) {
     return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) -> std::optional<ForumPostRecord> {
         const auto doc = coll.find_one(make_document(kvp("threadId", asB64(threadId))).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("forum_posts", doc->view())) return std::nullopt;
         return forumPostFromDoc(doc->view());
     });
 }
@@ -3017,6 +3274,7 @@ QHash<uint64_t, QJsonObject> MessageDatabase::forumStates(const std::vector<uint
         bsoncxx::builder::basic::array in;
         for (uint64_t id : ids) in.append(asB64(id));
         for (const auto& doc : coll.find(make_document(kvp("_id", make_document(kvp("$in", in)))).view())) {
+            if (!docseal::verify("forum_posts", doc)) continue;
             const ForumPostRecord r = forumPostFromDoc(doc);
             out.insert(r.id, r.state.toJson());
         }
@@ -3048,11 +3306,13 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         else                        opts.sort(make_document(kvp("pinned", -1), kvp("_id", -1)));
         opts.skip(static_cast<int64_t>(std::max(0, offset)));
         opts.limit(static_cast<int64_t>(limit + 1));
-        opts.projection(make_document(kvp("_id", 1)));
+        // The rest is small: all of it but the words, so each can be checked.
+        opts.projection(make_document(kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<uint64_t> ids;
-        for (const auto& doc : coll.find(filter.view(), opts)) ids.push_back(getU64(doc, "_id"));
+        for (const auto& doc : coll.find(filter.view(), opts))
+            if (docseal::verify("forum_posts", doc, { "content" })) ids.push_back(getU64(doc, "_id"));
         if (more) *more = static_cast<int>(ids.size()) > limit;
         if (static_cast<int>(ids.size()) > limit) ids.pop_back();
         return ids;
@@ -3073,22 +3333,20 @@ bool MessageDatabase::setForumSolution(uint64_t postId, uint64_t solutionId, uin
         const auto change = solutionId != 0
             ? make_document(kvp("$set", make_document(kvp("solutionId", asB64(solutionId)), kvp("solvedBy", asB64(solvedBy)))))
             : make_document(kvp("$unset", make_document(kvp("solutionId", ""), kvp("solvedBy", ""))));
-        auto result = coll.update_one(idFilter(postId).view(), change.view());
-        return result && result->matched_count() > 0;
+        return featMatched(docseal::updateOne(coll, idFilter(postId).view(), docseal::applyUpdate(change.view())));
     });
 }
 
 bool MessageDatabase::setForumTags(uint64_t postId, const QStringList& tags) {
     return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
-        auto result = coll.update_one(idFilter(postId).view(),
-                                      make_document(kvp("$set", make_document(kvp("tags", stringArray(tags))))).view());
-        return result && result->matched_count() > 0;
+        return featMatched(docseal::updateOne(coll, idFilter(postId).view(),
+                                              docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("tags", stringArray(tags))))).view())));
     });
 }
 
 void MessageDatabase::setForumPinned(uint64_t postId, bool pinned) {
     withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
-        coll.update_one(idFilter(postId).view(), make_document(kvp("$set", make_document(kvp("pinned", pinned)))).view());
+        docseal::updateOne(coll, idFilter(postId).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("pinned", pinned)))).view()));
     });
 }
 
@@ -3096,68 +3354,60 @@ bool MessageDatabase::setForumLock(uint64_t postId, bool locked, std::optional<u
     return withCollection(*pool_, dbName(), "forum_posts", [&](auto coll) {
         // A post locked by hand, then closed as a duplicate, is locked again when reopened: what was set before
         // is kept with it. Closing again, as a duplicate of another post, keeps what was kept the first time.
-        bool lockedNow = locked;
-        std::optional<bool> keepBefore;
-        if (duplicateOf) {
-            mongocxx::options::find opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            opts.projection(make_document(kvp("locked", 1), kvp("duplicateOf", 1), kvp("lockedBefore", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
-            if (const auto before = coll.find_one(idFilter(postId).view(), opts)) {
-                const bool wasDuplicate = static_cast<bool>(before->view()["duplicateOf"]);
-                if (*duplicateOf != 0 && !wasDuplicate) keepBefore = getBool(before->view(), "locked");
-                if (*duplicateOf == 0) {
-                    lockedNow = wasDuplicate && getBool(before->view(), "lockedBefore");
-                }
+        // Read and written in one checked step.
+        const docseal::Mutator change = [&](docseal::Doc& d) {
+            const auto flag = [&d](std::string_view field) {
+                const docseal::Value* v = d.get(field);
+                return v && v->toBool();
+            };
+
+            bool lockedNow = locked;
+            std::optional<bool> keepBefore;
+            if (duplicateOf) {
+                const bool wasDuplicate = d.has("duplicateOf");
+                if (*duplicateOf != 0 && !wasDuplicate) keepBefore = flag("locked");
+                if (*duplicateOf == 0) lockedNow = wasDuplicate && flag("lockedBefore");
             }
-        }
 
-        bsoncxx::builder::basic::document set;
-        set.append(kvp("locked", lockedNow));
-        if (duplicateOf && *duplicateOf != 0) set.append(kvp("duplicateOf", asB64(*duplicateOf)));
-        if (keepBefore) set.append(kvp("lockedBefore", *keepBefore));
-
-        bsoncxx::builder::basic::document change;
-        change.append(kvp("$set", set.extract()));
-        if (duplicateOf && *duplicateOf == 0)
-            change.append(kvp("$unset", make_document(kvp("duplicateOf", ""), kvp("lockedBefore", ""))));
-
-        auto result = coll.update_one(idFilter(postId).view(), change.view());
-        return result && result->matched_count() > 0;
+            d.set("locked", lockedNow);
+            if (duplicateOf && *duplicateOf != 0) d.set("duplicateOf", featId(*duplicateOf));
+            if (keepBefore) d.set("lockedBefore", *keepBefore);
+            if (duplicateOf && *duplicateOf == 0) {
+                d.unset("duplicateOf");
+                d.unset("lockedBefore");
+            }
+            return true;
+        };
+        return featMatched(docseal::updateOne(coll, idFilter(postId).view(), change));
     });
 }
 
 std::optional<int> MessageDatabase::setForumVote(uint64_t replyId, uint64_t postId, uint64_t forumId, uint64_t voter, bool on) {
     return withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) -> std::optional<int> {
-        // Its record first, made by the first vote it gets.
-        if (on) {
-            mongocxx::options::update upsert{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            upsert.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-            coll.update_one(idFilter(replyId).view(),
-                            make_document(kvp("$setOnInsert", make_document(kvp("postId", asB64(postId)), kvp("forumId", asB64(forumId)),
-                                                                            kvp("votes", bsoncxx::types::b_int32{0}),
-                                                                            kvp("voters", bsoncxx::builder::basic::array{})))).view(),
-                            upsert);
-        }
+        // Its record made by the first vote it gets.
+        docseal::Doc after;
+        docseal::WriteOptions opts;
+        opts.upsert = on;
+        opts.after = &after;
+        opts.onInsert = [&](docseal::Doc& d) {
+            d.set("postId", featId(postId));
+            d.set("forumId", featId(forumId));
+            featSetInt32(d, "votes", 0);
+            d.set("voters", docseal::Value::array());
+            return true;
+        };
 
         // Counted only when it changes anything, as a list item's are.
-        const auto filter = on ? make_document(kvp("_id", asB64(replyId)), kvp("voters", make_document(kvp("$ne", asB64(voter)))))
-                               : make_document(kvp("_id", asB64(replyId)), kvp("voters", asB64(voter)));
-        const auto change = on ? make_document(kvp("$addToSet", make_document(kvp("voters", asB64(voter)))),
-                                               kvp("$inc", make_document(kvp("votes", 1))))
-                               : make_document(kvp("$pull", make_document(kvp("voters", asB64(voter)))),
-                                               kvp("$inc", make_document(kvp("votes", -1))));
-        coll.update_one(filter.view(), change.view());
+        const docseal::Value who = featId(voter);
+        const docseal::Outcome written = docseal::updateOne(coll, idFilter(replyId).view(), [&](docseal::Doc& d) {
+            if (on ? !d.addToSet("voters", who) : d.pullEqual("voters", who) == 0) return false;
+            featIncInt32(d, "votes", on ? 1 : -1);
+            return true;
+        }, opts);
 
-        mongocxx::options::find opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("votes", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
-        const auto doc = coll.find_one(idFilter(replyId).view(), opts);
-        if (!doc) return on ? std::nullopt : std::optional<int>(0);
-        return std::max(0, getInt(doc->view(), "votes"));
+        if (!featMatched(written)) return on ? std::nullopt : std::optional<int>(0);
+        const docseal::Value* votes = after.get("votes");
+        return std::max(0, static_cast<int>(votes ? votes->toInt(0) : 0));
     });
 }
 
@@ -3196,8 +3446,8 @@ void MessageDatabase::removeForumVotes(const std::vector<uint64_t>& replyIds) {
 
 void MessageDatabase::moveForumVotes(uint64_t fromPost, uint64_t toPost) {
     withCollection(*pool_, dbName(), "forum_answers", [&](auto coll) {
-        coll.update_many(make_document(kvp("postId", asB64(fromPost))).view(),
-                         make_document(kvp("$set", make_document(kvp("postId", asB64(toPost))))).view());
+        docseal::updateMany(coll, make_document(kvp("postId", asB64(fromPost))).view(),
+                            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("postId", asB64(toPost))))).view()));
     });
 }
 
@@ -3207,6 +3457,7 @@ void MessageDatabase::addThreadFollowers(uint64_t threadId, const QVector<quint6
     withCollection(*pool_, dbName(), "threads", [&](auto coll) {
         bsoncxx::builder::basic::array each;
         for (quint64 f : followers) each.append(asB64(f));
+        // Followers are loose, outside the seal: a plain write.
         coll.update_one(idFilter(threadId).view(),
                         make_document(kvp("$addToSet", make_document(kvp("followers", make_document(kvp("$each", each)))))).view());
     });
@@ -3219,15 +3470,16 @@ std::optional<MessageDatabase::ForumPostRecord> MessageDatabase::noteForumReplie
         bsoncxx::builder::basic::document set;
         set.append(kvp("replies", bsoncxx::types::b_int32{ std::max(0, replies) }));
         if (replied) set.append(kvp("lastActivity", now()));
+        // Loose fields only, outside the seal: a plain write on this hot path.
         coll.update_one(byThread.view(), make_document(kvp("$set", set.extract())).view());
 
         // The reply that solved it, deleted: it is open again.
         if (gone != 0)
-            coll.update_one(make_document(kvp("threadId", asB64(threadId)), kvp("solutionId", asB64(gone))).view(),
-                            make_document(kvp("$unset", make_document(kvp("solutionId", ""), kvp("solvedBy", "")))).view());
+            docseal::updateOne(coll, make_document(kvp("threadId", asB64(threadId)), kvp("solutionId", asB64(gone))).view(),
+                               docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("solutionId", ""), kvp("solvedBy", "")))).view()));
 
         const auto doc = coll.find_one(byThread.view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("forum_posts", doc->view())) return std::nullopt;
         return forumPostFromDoc(doc->view());
     });
 }
@@ -3243,8 +3495,9 @@ void MessageDatabase::removeForumPosts(const std::vector<uint64_t>& ids) {
         db["forum_answers"].delete_many(make_document(kvp("postId", make_document(kvp("$in", list.view())))).view());
 
         // Duplicates of a post that went stay closed; what they pointed at is no more.
-        db["forum_posts"].update_many(make_document(kvp("duplicateOf", make_document(kvp("$in", list.view())))).view(),
-                                      make_document(kvp("$unset", make_document(kvp("duplicateOf", "")))).view());
+        auto posts = db["forum_posts"];
+        docseal::updateMany(posts, make_document(kvp("duplicateOf", make_document(kvp("$in", list.view())))).view(),
+                            docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("duplicateOf", "")))).view()));
     });
 }
 
@@ -3263,7 +3516,7 @@ void MessageDatabase::removeForums(const std::vector<uint64_t>& channelIds) {
 std::optional<MessageDatabase::ForumSettingsRecord> MessageDatabase::forumSettings(uint64_t channelId) {
     return withCollection(*pool_, dbName(), "forum_settings", [&](auto coll) -> std::optional<ForumSettingsRecord> {
         const auto doc = coll.find_one(idFilter(channelId).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("forum_settings", doc->view())) return std::nullopt;
         ForumSettingsRecord r;
         r.content = getSealed("forum_settings", doc->view(), "content");
         if (auto e = doc->view()["tagIds"]; e && e.type() == bsoncxx::type::k_array)
@@ -3276,18 +3529,21 @@ std::optional<MessageDatabase::ForumSettingsRecord> MessageDatabase::forumSettin
 
 void MessageDatabase::saveForumSettings(uint64_t channelId, const QString& content, const QStringList& tagIds, bool qa, uint64_t by) {
     withDb(*pool_, dbName(), [&](auto db) {
-        mongocxx::options::update upsert{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        upsert.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        db["forum_settings"].update_one(idFilter(channelId).view(),
-            make_document(kvp("$set", make_document(kvp("content", sealed(bindId("forum_settings", channelId), "content", content)), kvp("tagIds", stringArray(tagIds)),
-                                                    kvp("qa", qa), kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
+        docseal::WriteOptions upsert;
+        upsert.upsert = true;
+        auto settings = db["forum_settings"];
+        docseal::updateOne(settings, idFilter(channelId).view(),
+            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("content", sealed(bindId("forum_settings", channelId), "content", content)), kvp("tagIds", stringArray(tagIds)),
+                                                                         kvp("qa", qa), kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view()),
             upsert);
 
-        // A tag the forum no longer has comes off every post that had it.
-        db["forum_posts"].update_many(make_document(kvp("channelId", asB64(channelId))).view(),
-            make_document(kvp("$pull", make_document(kvp("tags", make_document(kvp("$nin", stringArray(tagIds))))))).view());
+        // A tag the forum no longer has comes off every post that had it ($pull of {$nin}, spelled out).
+        auto posts = db["forum_posts"];
+        docseal::updateMany(posts, make_document(kvp("channelId", asB64(channelId))).view(), [&tagIds](docseal::Doc& d) {
+            return d.pull("tags", [&tagIds](const docseal::Value& tag) {
+                return tag.scalar().type() != bsoncxx::type::k_string || !tagIds.contains(QString::fromStdString(tag.toString()));
+            }) > 0;
+        });
     });
 }
 
@@ -3375,9 +3631,10 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(static_cast<int64_t>(model::docs::kMaxPages) * 2);
 SYNAPSYS_MONGO_OPTIONS_END
 
+        const std::set<std::string> leftOut = withTitles ? std::set<std::string>{ "content" } : std::set<std::string>{ "content", "title" };
         std::vector<model::docs::PageInfo> pages;
         for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId))).view(), opts))
-            pages.push_back(docPageFromDoc(doc, withTitles));
+            if (docseal::verify("doc_pages", doc, leftOut)) pages.push_back(docPageFromDoc(doc, withTitles));
         return pages;
     });
 }
@@ -3390,7 +3647,8 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         const auto doc = coll.find_one(idFilter(id).view(), opts);
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("doc_pages", doc->view(), withContent ? std::set<std::string>{} : std::set<std::string>{ "content" }))
+            return std::nullopt;
 
         DocPageRecord r;
         r.info = docPageFromDoc(doc->view());
@@ -3402,13 +3660,14 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 uint64_t MessageDatabase::docPageChannel(uint64_t id) {
     return withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) -> uint64_t {
+        // All but the words, so it can be checked: the channel decides who may open the page.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("channelId", 1)));
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
 
         const auto doc = coll.find_one(idFilter(id).view(), opts);
-        return doc ? getU64(doc->view(), "channelId") : 0;
+        return doc && docseal::verify("doc_pages", doc->view(), { "title", "content" }) ? getU64(doc->view(), "channelId") : 0;
     });
 }
 
@@ -3418,7 +3677,7 @@ void MessageDatabase::setDocPageAccess(uint64_t id, const QVector<synapsys::mode
         for (const synapsys::model::docs::AccessRow& r : rows)
             kept.append(make_document(kvp("role", asB64(r.roleId)), kvp("read", bsoncxx::types::b_int32{ static_cast<int>(r.read) }),
                                       kvp("edit", bsoncxx::types::b_int32{ static_cast<int>(r.edit) })));
-        coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("access", kept)))).view());
+        docseal::updateOne(coll, idFilter(id).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("access", kept)))).view()));
     });
 }
 
@@ -3426,7 +3685,7 @@ void MessageDatabase::setDocPageLinks(uint64_t id, const QVector<quint64>& links
     withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
         bsoncxx::builder::basic::array kept;
         for (quint64 link : links) kept.append(asB64(link));
-        coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("links", kept)))).view());
+        docseal::updateOne(coll, idFilter(id).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("links", kept)))).view()));
     });
 }
 
@@ -3440,6 +3699,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<synapsys::model::docs::Template> out;
         for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId))).view(), opts)) {
+            if (!docseal::verify("doc_templates", doc)) continue;
             synapsys::model::docs::Template t;
             t.id = getU64(doc, "_id");
             t.title = getSealed("doc_templates", doc, "title");
@@ -3455,19 +3715,19 @@ uint64_t MessageDatabase::docTemplateChannel(uint64_t id) {
     return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) -> uint64_t {
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("channelId", 1)));
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
         const auto doc = coll.find_one(idFilter(id).view(), opts);
-        return doc ? getU64(doc->view(), "channelId") : 0;
+        return doc && docseal::verify("doc_templates", doc->view(), { "title", "content" }) ? getU64(doc->view(), "channelId") : 0;
     });
 }
 
 bool MessageDatabase::addDocTemplate(uint64_t id, uint64_t channelId, const QString& title, const QString& content, uint64_t by) {
     return withCollection(*pool_, dbName(), "doc_templates", [&](auto coll) -> bool {
         if (coll.count_documents(make_document(kvp("channelId", asB64(channelId))).view()) >= model::docs::kMaxTemplates) return false;
-        coll.insert_one(make_document(
+        coll.insert_one(docseal::sealNew("doc_templates", make_document(
             kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("title", sealed(bindId("doc_templates", id), "title", title)),
-            kvp("content", sealed(bindId("doc_templates", id), "content", content)), kvp("createdBy", asB64(by)), kvp("createdAt", now())).view());
+            kvp("content", sealed(bindId("doc_templates", id), "content", content)), kvp("createdBy", asB64(by)), kvp("createdAt", now())).view()).view());
         return true;
     });
 }
@@ -3507,7 +3767,7 @@ std::vector<synapsys::model::docs::Comment> MessageDatabase::docComments(uint64_
         // No more than a page keeps: every thread open and resolved, each full.
         mongocxx::options::find idOpts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        idOpts.projection(make_document(kvp("_id", 1), kvp("threadId", 1)));
+        idOpts.projection(make_document(kvp("content", 0)));
         idOpts.sort(make_document(kvp("threadId", 1), kvp("_id", 1)));
         idOpts.limit(static_cast<int64_t>(model::docs::kMaxOpenThreads + model::docs::kMaxResolvedThreads + 1)
                      * (model::docs::kMaxReplies + 1));
@@ -3517,6 +3777,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         std::vector<std::pair<uint64_t, std::vector<uint64_t>>> threads;
         for (const auto& doc : coll.find(make_document(kvp("pageId", asB64(pageId)),
                                                        kvp("threadId", make_document(kvp("$gt", asB64(afterThread))))).view(), idOpts)) {
+            if (!docseal::verify("doc_comments", doc, { "content" })) continue;
             const uint64_t thread = getU64(doc, "threadId");
             if (threads.empty() || threads.back().first != thread) threads.emplace_back(thread, std::vector<uint64_t>());
             threads.back().second.push_back(getU64(doc, "_id"));
@@ -3535,6 +3796,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
             std::map<uint64_t, std::vector<synapsys::model::docs::Comment>> byThread;
             for (const auto& doc : coll.find(make_document(kvp("_id", make_document(kvp("$in", ids)))).view(), mongocxx::options::find{})) {
+                if (!docseal::verify("doc_comments", doc)) continue;
                 synapsys::model::docs::Comment c = docCommentFrom(doc, true);
                 byThread[c.threadId].push_back(std::move(c));
             }
@@ -3578,12 +3840,13 @@ std::vector<uint64_t> MessageDatabase::docReplyAuthors(uint64_t threadId) {
     return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("authorId", 1)));
+        opts.projection(make_document(kvp("content", 0)));
         opts.limit(static_cast<int64_t>(model::docs::kMaxReplies) * 2);
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<uint64_t> authors;
         for (const auto& doc : coll.find(make_document(kvp("threadId", asB64(threadId)), kvp("thread", false)).view(), opts)) {
+            if (!docseal::verify("doc_comments", doc, { "content" })) continue;
             const uint64_t by = getU64(doc, "authorId");
             if (std::find(authors.begin(), authors.end(), by) == authors.end()) authors.push_back(by);
         }
@@ -3598,7 +3861,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
         const auto doc = coll.find_one(idFilter(id).view(), opts);
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("doc_comments", doc->view(), { "content" })) return std::nullopt;
         return docCommentFrom(doc->view(), false);
     });
 }
@@ -3617,13 +3880,13 @@ int64_t MessageDatabase::docReplies(uint64_t threadId) {
 
 void MessageDatabase::addDocComment(const synapsys::model::docs::Comment& c, uint64_t channelId) {
     withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) {
-        coll.insert_one(make_document(
+        coll.insert_one(docseal::sealNew("doc_comments", make_document(
             kvp("_id", asB64(c.id)), kvp("channelId", asB64(channelId)), kvp("pageId", asB64(c.pageId)),
             kvp("threadId", asB64(c.threadId)), kvp("thread", c.isThread()), kvp("authorId", asB64(c.authorId)),
             kvp("kind", bsoncxx::types::b_int32{ c.kind }), kvp("state", bsoncxx::types::b_int32{ c.state }),
             kvp("content", sealed(bindId("doc_comments", c.id), "content", c.content)),
             kvp("size", bsoncxx::types::b_int32{ static_cast<int32_t>(c.content.size()) }), kvp("createdAt", now()),
-            kvp("resolved", false)).view());
+            kvp("resolved", false)).view()).view());
     });
 }
 
@@ -3632,20 +3895,20 @@ bool MessageDatabase::setDocThreadResolved(uint64_t threadId, bool resolved, uin
         auto change = resolved
             ? make_document(kvp("$set", make_document(kvp("resolved", true), kvp("resolvedBy", asB64(by)), kvp("resolvedAt", now()))))
             : make_document(kvp("$set", make_document(kvp("resolved", false))), kvp("$unset", make_document(kvp("resolvedBy", ""), kvp("resolvedAt", ""))));
-        const auto r = coll.update_one(make_document(kvp("_id", asB64(threadId)), kvp("thread", true)).view(), change.view());
-        return r && r->matched_count() > 0;
+        return featMatched(docseal::updateOne(coll, make_document(kvp("_id", asB64(threadId)), kvp("thread", true)).view(),
+                                              docseal::applyUpdate(change.view())));
     });
 }
 
 bool MessageDatabase::settleDocSuggestion(uint64_t id, int state, uint64_t by) {
     return withCollection(*pool_, dbName(), "doc_comments", [&](auto coll) -> bool {
         // Only one still open: two settling it at once, the second finds it settled.
-        const auto r = coll.update_one(
+        return docseal::updateOne(coll,
             make_document(kvp("_id", asB64(id)), kvp("thread", true), kvp("kind", bsoncxx::types::b_int32{ synapsys::model::docs::Comment::Suggestion }),
                           kvp("state", bsoncxx::types::b_int32{ synapsys::model::docs::Comment::Open })).view(),
-            make_document(kvp("$set", make_document(kvp("state", bsoncxx::types::b_int32{ state }), kvp("resolved", true),
-                                                    kvp("resolvedBy", asB64(by)), kvp("resolvedAt", now())))).view());
-        return r && r->modified_count() > 0;
+            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("state", bsoncxx::types::b_int32{ state }), kvp("resolved", true),
+                                                                         kvp("resolvedBy", asB64(by)), kvp("resolvedAt", now())))).view()))
+               == docseal::Outcome::Done;
     });
 }
 
@@ -3663,15 +3926,16 @@ void MessageDatabase::pruneResolvedDocThreads(uint64_t pageId, int keep, std::op
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("_id", -1)));
         opts.skip(keep);
-        opts.projection(make_document(kvp("_id", 1)));
+        opts.projection(make_document(kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
 
+        // Only threads that carry their seal: one marked resolved behind the server's back is not pruned.
         std::vector<uint64_t> old;
         bsoncxx::builder::basic::document filter;
         filter.append(kvp("pageId", asB64(pageId)), kvp("thread", true), kvp("resolved", true));
         if (onlyBy) filter.append(kvp("authorId", asB64(*onlyBy)));
         for (const auto& doc : coll.find(filter.view(), opts))
-            old.push_back(getU64(doc, "_id"));
+            if (docseal::verify("doc_comments", doc, { "content" })) old.push_back(getU64(doc, "_id"));
         if (!old.empty()) coll.delete_many(make_document(kvp("threadId", make_document(kvp("$in", pageIdArray(old))))).view());
     });
 }
@@ -3679,46 +3943,51 @@ SYNAPSYS_MONGO_OPTIONS_END
 void MessageDatabase::createDocPage(uint64_t id, uint64_t channelId, const DocPlace& place, const QString& title,
                                     const QString& content, uint64_t by) {
     withDb(*pool_, dbName(), [&](auto db) {
-        db["doc_pages"].insert_one(make_document(
+        db["doc_pages"].insert_one(docseal::sealNew("doc_pages", make_document(
             kvp("_id", asB64(id)), kvp("channelId", asB64(channelId)), kvp("parentId", asB64(place.parentId)),
             kvp("position", bsoncxx::types::b_int32{ place.position }), kvp("title", sealed(bindId("doc_pages", id), "title", title)),
             kvp("content", sealed(bindId("doc_pages", id), "content", content)), kvp("version", bsoncxx::types::b_int32{ 1 }),
-            kvp("createdBy", asB64(by)), kvp("createdAt", now()), kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
+            kvp("createdBy", asB64(by)), kvp("createdAt", now()), kvp("editedBy", asB64(by)), kvp("editedAt", now())).view()).view());
 
-        db["doc_versions"].insert_one(make_document(
+        db["doc_versions"].insert_one(docseal::sealNew("doc_versions", make_document(
             kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)), kvp("version", bsoncxx::types::b_int32{ 1 }),
             kvp("title", sealed(bindDocVersion(id, 1), "title", title)), kvp("content", sealed(bindDocVersion(id, 1), "content", content)),
-            kvp("editedBy", asB64(by)), kvp("editedAt", now())).view());
+            kvp("editedBy", asB64(by)), kvp("editedAt", now())).view()).view());
     });
 }
 
 int MessageDatabase::saveDocPage(uint64_t id, int baseVersion, const QString& title, const QString& content, uint64_t by,
                                  int restoredFrom) {
     return withDb(*pool_, dbName(), [&](auto db) -> int {
-        // Only over the version its writer started from: two saves from one base cannot both land.
-        mongocxx::options::find_one_and_update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.return_document(mongocxx::options::return_document::k_after);
-        opts.projection(make_document(kvp("version", 1), kvp("channelId", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
+        // Only over the version its writer started from: two saves from one base cannot both land. The
+        // version is checked again on the page as read, and written only over that read.
+        docseal::Doc after;
+        docseal::WriteOptions opts;
+        opts.after = &after;
 
-        const auto after = db["doc_pages"].find_one_and_update(
+        const docseal::Mutator setWords = docseal::applyUpdate(make_document(kvp("$set", make_document(
+            kvp("title", sealed(bindId("doc_pages", id), "title", title)), kvp("content", sealed(bindId("doc_pages", id), "content", content)),
+            kvp("editedBy", asB64(by)), kvp("editedAt", now())))).view());
+        auto pages = db["doc_pages"];
+        const docseal::Outcome written = docseal::updateOne(pages,
             make_document(kvp("_id", asB64(id)), kvp("version", bsoncxx::types::b_int32{ baseVersion })).view(),
-            make_document(kvp("$set", make_document(kvp("title", sealed(bindId("doc_pages", id), "title", title)), kvp("content", sealed(bindId("doc_pages", id), "content", content)),
-                                                    kvp("editedBy", asB64(by)), kvp("editedAt", now()))),
-                          kvp("$inc", make_document(kvp("version", 1)))).view(),
-            opts);
-        if (!after) return 0;
+            [&](docseal::Doc& d) {
+                if (!setWords(d)) return false;
+                featIncInt32(d, "version", 1);   // an int32, as it was made
+                return true;
+            }, opts);
+        if (written != docseal::Outcome::Done) return 0;
 
-        const int version = getInt32(after->view(), "version");
-        const uint64_t channelId = getU64(after->view(), "channelId");
+        const auto stored = after.toBson();
+        const int version = getInt32(stored.view(), "version");
+        const uint64_t channelId = getU64(stored.view(), "channelId");
 
         bsoncxx::builder::basic::document kept;
         kept.append(kvp("pageId", asB64(id)), kvp("channelId", asB64(channelId)),
                     kvp("version", bsoncxx::types::b_int32{ version }), kvp("title", sealed(bindDocVersion(id, version), "title", title)),
                     kvp("content", sealed(bindDocVersion(id, version), "content", content)), kvp("editedBy", asB64(by)), kvp("editedAt", now()));
         if (restoredFrom > 0) kept.append(kvp("restoredFrom", bsoncxx::types::b_int32{ restoredFrom }));
-        db["doc_versions"].insert_one(kept.view());
+        db["doc_versions"].insert_one(docseal::sealNew("doc_versions", kept.view()).view());
 
         // The oldest go once there are more than a page keeps.
         if (version > model::docs::kMaxVersions)
@@ -3734,19 +4003,13 @@ void MessageDatabase::setDocPlaces(const std::vector<DocPlace>& places) {
     if (places.empty()) return;
 
     withCollection(*pool_, dbName(), "doc_pages", [&](auto coll) {
-        // A bulk write holds views of its documents: they live until it is done.
-        std::vector<bsoncxx::document::value> filters, changes;
-        filters.reserve(places.size());
-        changes.reserve(places.size());
-
-        auto bulk = coll.create_bulk_write();
-        for (const DocPlace& p : places) {
-            filters.push_back(idFilter(p.id));
-            changes.push_back(make_document(kvp("$set", make_document(kvp("parentId", asB64(p.parentId)),
-                                                                      kvp("position", bsoncxx::types::b_int32{ p.position })))));
-            bulk.append(mongocxx::model::update_one(filters.back().view(), changes.back().view()));
-        }
-        bulk.execute();
+        // One checked write per page: each is read, checked and sealed again on its own.
+        for (const DocPlace& p : places)
+            docseal::updateOne(coll, idFilter(p.id).view(), [&p](docseal::Doc& d) {
+                d.set("parentId", featId(p.parentId));
+                featSetInt32(d, "position", p.position);
+                return true;
+            });
     });
 }
 
@@ -3764,12 +4027,15 @@ bool MessageDatabase::docsEditedByOthers(const std::vector<uint64_t>& ids, uint6
     if (ids.empty()) return false;
 
     return withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) {
-        mongocxx::options::count opts{};
+        // Read and checked, not counted: the answer decides whether the pages may go.
+        mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.limit(1);
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        return coll.count_documents(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids)))),
-                                                  kvp("editedBy", make_document(kvp("$ne", asB64(by))))).view(), opts) > 0;
+        for (const auto& doc : coll.find(make_document(kvp("pageId", make_document(kvp("$in", pageIdArray(ids)))),
+                                                       kvp("editedBy", make_document(kvp("$ne", asB64(by))))).view(), opts))
+            if (docseal::verify("doc_versions", doc, { "title", "content" })) return true;
+        return false;
     });
 }
 
@@ -3782,9 +4048,10 @@ std::vector<uint64_t> MessageDatabase::removeDocs(const std::vector<uint64_t>& c
 
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1)));
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : db["doc_pages"].find(inChannels.view(), opts)) pages.push_back(getU64(doc, "_id"));
+        for (const auto& doc : db["doc_pages"].find(inChannels.view(), opts))
+            if (docseal::verify("doc_pages", doc, { "title", "content" })) pages.push_back(getU64(doc, "_id"));
 
         db["doc_pages"].delete_many(inChannels.view());
         db["doc_versions"].delete_many(inChannels.view());
@@ -3810,7 +4077,8 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<model::docs::VersionInfo> versions;
-        for (const auto& doc : coll.find(byPage.view(), opts)) versions.push_back(docVersionFromDoc(doc));
+        for (const auto& doc : coll.find(byPage.view(), opts))
+            if (docseal::verify("doc_versions", doc, { "title", "content" })) versions.push_back(docVersionFromDoc(doc));
 
         if (more) *more = static_cast<int>(versions.size()) > limit;
         if (static_cast<int>(versions.size()) > limit) versions.pop_back();
@@ -3823,7 +4091,7 @@ std::optional<MessageDatabase::DocVersionRecord> MessageDatabase::docVersion(uin
     return withCollection(*pool_, dbName(), "doc_versions", [&](auto coll) -> std::optional<DocVersionRecord> {
         const auto doc = coll.find_one(make_document(kvp("pageId", asB64(pageId)),
                                                      kvp("version", bsoncxx::types::b_int32{ version })).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("doc_versions", doc->view())) return std::nullopt;
 
         DocVersionRecord r;
         r.info = docVersionFromDoc(doc->view());
@@ -3837,17 +4105,17 @@ void MessageDatabase::anonymizeDocs(uint64_t userId, uint64_t anonymousId) {
     if (userId == 0) return;
 
     withDb(*pool_, dbName(), [&](auto db) {
-        for (const std::string field : { "createdBy", "editedBy" })
-            db["doc_pages"].update_many(make_document(kvp(field, asB64(userId))).view(),
-                                        make_document(kvp("$set", make_document(kvp(field, asB64(anonymousId))))).view());
+        // Each document read, checked and sealed again with the new name.
+        const auto rename = [&](const char* collection, const std::string& field) {
+            auto coll = db[collection];
+            docseal::updateMany(coll, make_document(kvp(field, asB64(userId))).view(),
+                                docseal::applyUpdate(make_document(kvp("$set", make_document(kvp(field, asB64(anonymousId))))).view()));
+        };
 
-        db["doc_versions"].update_many(make_document(kvp("editedBy", asB64(userId))).view(),
-                                       make_document(kvp("$set", make_document(kvp("editedBy", asB64(anonymousId))))).view());
-        db["doc_templates"].update_many(make_document(kvp("createdBy", asB64(userId))).view(),
-                                        make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
-        for (const std::string field : { "authorId", "resolvedBy" })
-            db["doc_comments"].update_many(make_document(kvp(field, asB64(userId))).view(),
-                                           make_document(kvp("$set", make_document(kvp(field, asB64(anonymousId))))).view());
+        for (const std::string field : { "createdBy", "editedBy" }) rename("doc_pages", field);
+        rename("doc_versions", "editedBy");
+        rename("doc_templates", "createdBy");
+        for (const std::string field : { "authorId", "resolvedBy" }) rename("doc_comments", field);
     });
 }
 
@@ -3860,30 +4128,37 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
     };
 
     withDb(*pool_, dbName(), [&](auto db) {
-        const auto pinned = renamed("pinnedBy");
-        db[collName()].update_many(pinned.first.view(), pinned.second.view());
+        // Each document read, checked and sealed again with the new name.
+        const auto sweep = [&](const std::string& collection, const std::pair<bsoncxx::document::value, bsoncxx::document::value>& change) {
+            auto coll = db[collection];
+            docseal::updateMany(coll, change.first.view(), docseal::applyUpdate(change.second.view()));
+        };
+
+        sweep(collName(), renamed("pinnedBy"));
 
         // Who used the command a reflex answered.
         // The words they typed into it go too: option values can name anyone.
-        db[collName()].update_many(make_document(kvp("invocation.user", asB64(userId))).view(),
-                                   make_document(kvp("$set", make_document(kvp("invocation.user", asB64(anonymousId)),
-                                                                           kvp("invocation.args", std::string())))).view());
+        sweep(collName(), std::make_pair(make_document(kvp("invocation.user", asB64(userId))),
+                                         make_document(kvp("$set", make_document(kvp("invocation.user", asB64(anonymousId)),
+                                                                                 kvp("invocation.args", std::string()))))));
 
-        const auto started = renamed("createdBy");
-        db["threads"].update_many(started.first.view(), started.second.view());
+        sweep("threads", renamed("createdBy"));
+        // Followers are loose, outside the seal: a plain write.
         db["threads"].update_many(make_document(kvp("followers", asB64(userId))).view(),
                                   make_document(kvp("$pull", make_document(kvp("followers", asB64(userId))))).view());
 
-        const auto solved = renamed("solvedBy");
-        db["forum_posts"].update_many(solved.first.view(), solved.second.view());
+        sweep("forum_posts", renamed("solvedBy"));
 
         // Their votes on answers: taken back, as a list item's are.
-        db["forum_answers"].update_many(make_document(kvp("voters", asB64(userId))).view(),
-                                        make_document(kvp("$pull", make_document(kvp("voters", asB64(userId)))),
-                                                      kvp("$inc", make_document(kvp("votes", -1)))).view());
+        const docseal::Value voter = featId(userId);
+        auto answers = db["forum_answers"];
+        docseal::updateMany(answers, make_document(kvp("voters", asB64(userId))).view(), [&voter](docseal::Doc& d) {
+            if (d.pullEqual("voters", voter) == 0) return false;
+            featIncInt32(d, "votes", -1);
+            return true;
+        });
 
-        const auto rulesBy = renamed("updatedBy");
-        db["rules"].update_many(rulesBy.first.view(), rulesBy.second.view());
+        sweep("rules", renamed("updatedBy"));
     });
 
     // The rules' history is kept as one piece of text: read, changed and put back.
@@ -3900,8 +4175,8 @@ void MessageDatabase::anonymizeMetadata(uint64_t userId, uint64_t anonymousId) {
 
         if (changed) {
             withCollection(*pool_, dbName(), "rules", [&](auto coll) {
-                coll.update_one(make_document(kvp("_id", std::string("rules"))).view(), make_document(kvp("$set", make_document(
-                    kvp("history", sealed(bindStringId("rules", "rules"), "history", QJsonDocument(r->history).toJson(QJsonDocument::Compact)))))).view());
+                docseal::updateOne(coll, make_document(kvp("_id", std::string("rules"))).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(
+                    kvp("history", sealed(bindStringId("rules", "rules"), "history", QJsonDocument(r->history).toJson(QJsonDocument::Compact)))))).view()));
             });
         }
     }
@@ -3986,9 +4261,11 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.limit(static_cast<int64_t>(lists::kMaxItems) * 2);
 SYNAPSYS_MONGO_OPTIONS_END
 
+        const std::set<std::string> leftOut = withTitles ? std::set<std::string>{ "content", "activity" }
+                                                         : std::set<std::string>{ "content", "activity", "title" };
         std::vector<ListItemRecord> items;
         for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId))).view(), opts))
-            items.push_back(listItemFromDoc(doc, false, withTitles));
+            if (docseal::verify("list_items", doc, leftOut)) items.push_back(listItemFromDoc(doc, false, withTitles));
         return items;
     });
 }
@@ -4001,7 +4278,8 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         const auto doc = coll.find_one(idFilter(id).view(), opts);
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("list_items", doc->view(), full ? std::set<std::string>{} : std::set<std::string>{ "content", "activity" }))
+            return std::nullopt;
         return listItemFromDoc(doc->view(), full);
     });
 }
@@ -4016,7 +4294,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         const auto doc = coll.find_one(make_document(kvp("threadId", asB64(threadId))).view(), opts);
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("list_items", doc->view(), { "content", "activity" })) return std::nullopt;
         return listItemFromDoc(doc->view(), false);
     });
 }
@@ -4039,7 +4317,7 @@ void MessageDatabase::createListItem(const ListItemRecord& item) {
     for (const lists::Activity& a : item.activity) activity.append(activityDoc(bindId("list_items", i.id), a));
     d.append(kvp("activity", activity));
 
-    withCollection(*pool_, dbName(), "list_items", [&](auto coll) { coll.insert_one(d.view()); });
+    withCollection(*pool_, dbName(), "list_items", [&](auto coll) { coll.insert_one(docseal::sealNew("list_items", d.view()).view()); });
 }
 
 bool MessageDatabase::editListItem(uint64_t id, const ListEdit& edit, const QVector<lists::Activity>& activity) {
@@ -4073,8 +4351,7 @@ bool MessageDatabase::editListItem(uint64_t id, const ListEdit& edit, const QVec
     if (!activity.isEmpty()) change.append(kvp("$push", pushActivity(bindId("list_items", id), activity)));
 
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
-        const auto result = coll.update_one(idFilter(id).view(), change.view());
-        return result && result->matched_count() > 0;
+        return featMatched(docseal::updateOne(coll, idFilter(id).view(), docseal::applyUpdate(change.view())));
     });
 }
 
@@ -4082,25 +4359,17 @@ void MessageDatabase::setListPlaces(const std::vector<ListPlace>& places, uint64
     if (places.empty() && activity.isEmpty()) return;
 
     withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
-        // A bulk write holds views of its documents: they live until it is done.
-        std::vector<bsoncxx::document::value> filters, changes;
-        filters.reserve(places.size() + 1);
-        changes.reserve(places.size() + 1);
-
-        auto bulk = coll.create_bulk_write();
-        for (const ListPlace& p : places) {
-            filters.push_back(idFilter(p.id));
-            changes.push_back(make_document(kvp("$set", make_document(kvp("column", p.column.toStdString()),
-                                                                      kvp("position", bsoncxx::types::b_int32{ p.position })))));
-            bulk.append(mongocxx::model::update_one(filters.back().view(), changes.back().view()));
-        }
-        if (logged != 0 && !activity.isEmpty()) {
-            filters.push_back(idFilter(logged));
-            changes.push_back(make_document(kvp("$set", make_document(kvp("updatedAt", now()))),
-                                            kvp("$push", pushActivity(bindId("list_items", logged), activity))));
-            bulk.append(mongocxx::model::update_one(filters.back().view(), changes.back().view()));
-        }
-        bulk.execute();
+        // One checked write per item: each is read, checked and sealed again on its own.
+        for (const ListPlace& p : places)
+            docseal::updateOne(coll, idFilter(p.id).view(), [&p](docseal::Doc& d) {
+                d.set("column", p.column.toStdString());
+                featSetInt32(d, "position", p.position);
+                return true;
+            });
+        if (logged != 0 && !activity.isEmpty())
+            docseal::updateOne(coll, idFilter(logged).view(),
+                               docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("updatedAt", now()))),
+                                                                  kvp("$push", pushActivity(bindId("list_items", logged), activity))).view()));
     });
 }
 
@@ -4110,48 +4379,44 @@ bool MessageDatabase::setListCheck(uint64_t id, int index, bool done, const list
 
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
         // Only an entry it has: setting one past its end would make one.
-        const auto result = coll.update_one(
+        return featMatched(docseal::updateOne(coll,
             make_document(kvp("_id", asB64(id)), kvp(field, make_document(kvp("$exists", true)))).view(),
-            make_document(kvp("$set", make_document(kvp(field, done), kvp("updatedAt", now()))),
-                          kvp("$push", pushActivity(bindId("list_items", id), { activity }))).view());
-        return result && result->matched_count() > 0;
+            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp(field, done), kvp("updatedAt", now()))),
+                                               kvp("$push", pushActivity(bindId("list_items", id), { activity }))).view())));
     });
 }
 
 std::optional<int> MessageDatabase::setListVote(uint64_t id, uint64_t userId, bool on) {
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) -> std::optional<int> {
         // Counted only when it changes anything: a vote given twice is one.
-        const auto filter = on ? make_document(kvp("_id", asB64(id)), kvp("voters", make_document(kvp("$ne", asB64(userId)))))
-                               : make_document(kvp("_id", asB64(id)), kvp("voters", asB64(userId)));
-        const auto change = on ? make_document(kvp("$addToSet", make_document(kvp("voters", asB64(userId)))),
-                                               kvp("$inc", make_document(kvp("votes", 1))))
-                               : make_document(kvp("$pull", make_document(kvp("voters", asB64(userId)))),
-                                               kvp("$inc", make_document(kvp("votes", -1))));
-        coll.update_one(filter.view(), change.view());
+        docseal::Doc after;
+        docseal::WriteOptions opts;
+        opts.after = &after;
+        const docseal::Value who = featId(userId);
+        const docseal::Outcome written = docseal::updateOne(coll, idFilter(id).view(), [&](docseal::Doc& d) {
+            if (on ? !d.addToSet("voters", who) : d.pullEqual("voters", who) == 0) return false;
+            featIncInt32(d, "votes", on ? 1 : -1);   // an int32, as the item was made with
+            return true;
+        }, opts);
 
-        mongocxx::options::find opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("votes", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
-
-        const auto doc = coll.find_one(idFilter(id).view(), opts);
-        if (!doc) return std::nullopt;
-        return std::max(0, getInt32(doc->view(), "votes"));
+        if (!featMatched(written)) return std::nullopt;
+        return std::max(0, getInt32(after.toBson().view(), "votes"));
     });
 }
 
 uint64_t MessageDatabase::setEventThread(uint64_t id, uint64_t threadId) {
     return withCollection(*pool_, dbName(), "events", [&](auto coll) -> uint64_t {
-        coll.update_one(make_document(kvp("_id", asB64(id)), kvp("threadId", make_document(kvp("$exists", false)))).view(),
-                        make_document(kvp("$set", make_document(kvp("threadId", asB64(threadId))))).view());
+        docseal::updateOne(coll, make_document(kvp("_id", asB64(id)), kvp("threadId", make_document(kvp("$exists", false)))).view(),
+                           docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("threadId", asB64(threadId))))).view()));
 
+        // The one it has now, ours or one set first: all but the large fields, so it can be checked.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("threadId", 1)));
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0), kvp("spec", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
 
         const auto doc = coll.find_one(idFilter(id).view(), opts);
-        return doc ? getU64(doc->view(), "threadId") : 0;
+        return doc && docseal::verify("events", doc->view(), { "title", "content", "spec" }) ? getU64(doc->view(), "threadId") : 0;
     });
 }
 
@@ -4159,29 +4424,29 @@ uint64_t MessageDatabase::clearEventThread(uint64_t threadId) {
     if (threadId == 0) return 0;
 
     return withCollection(*pool_, dbName(), "events", [&](auto coll) -> uint64_t {
-        mongocxx::options::find_one_and_update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
-
-        const auto doc = coll.find_one_and_update(make_document(kvp("threadId", asB64(threadId))).view(),
-                                                  make_document(kvp("$unset", make_document(kvp("threadId", "")))).view(), opts);
-        return doc ? getU64(doc->view(), "_id") : 0;
+        docseal::Doc before;
+        docseal::WriteOptions opts;
+        opts.before = &before;
+        const docseal::Outcome written = docseal::updateOne(coll, make_document(kvp("threadId", asB64(threadId))).view(),
+            docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("threadId", "")))).view()), opts);
+        const docseal::Value* id = before.get("_id");
+        return written == docseal::Outcome::Done && id ? static_cast<uint64_t>(id->toInt(0)) : 0;
     });
 }
 
 uint64_t MessageDatabase::setListThread(uint64_t id, uint64_t threadId) {
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) -> uint64_t {
-        coll.update_one(make_document(kvp("_id", asB64(id)), kvp("threadId", make_document(kvp("$exists", false)))).view(),
-                        make_document(kvp("$set", make_document(kvp("threadId", asB64(threadId))))).view());
+        docseal::updateOne(coll, make_document(kvp("_id", asB64(id)), kvp("threadId", make_document(kvp("$exists", false)))).view(),
+                           docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("threadId", asB64(threadId))))).view()));
 
+        // The one it has now, ours or one set first: all but the large fields, so it can be checked.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("threadId", 1)));
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0), kvp("activity", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
 
         const auto doc = coll.find_one(idFilter(id).view(), opts);
-        return doc ? getU64(doc->view(), "threadId") : 0;
+        return doc && docseal::verify("list_items", doc->view(), { "title", "content", "activity" }) ? getU64(doc->view(), "threadId") : 0;
     });
 }
 
@@ -4189,14 +4454,13 @@ uint64_t MessageDatabase::clearListThread(uint64_t threadId) {
     if (threadId == 0) return 0;
 
     return withCollection(*pool_, dbName(), "list_items", [&](auto coll) -> uint64_t {
-        mongocxx::options::find_one_and_update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1)));
-SYNAPSYS_MONGO_OPTIONS_END
-
-        const auto doc = coll.find_one_and_update(make_document(kvp("threadId", asB64(threadId))).view(),
-                                                  make_document(kvp("$unset", make_document(kvp("threadId", "")))).view(), opts);
-        return doc ? getU64(doc->view(), "_id") : 0;
+        docseal::Doc before;
+        docseal::WriteOptions opts;
+        opts.before = &before;
+        const docseal::Outcome written = docseal::updateOne(coll, make_document(kvp("threadId", asB64(threadId))).view(),
+            docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("threadId", "")))).view()), opts);
+        const docseal::Value* id = before.get("_id");
+        return written == docseal::Outcome::Done && id ? static_cast<uint64_t>(id->toInt(0)) : 0;
     });
 }
 
@@ -4215,12 +4479,16 @@ std::vector<uint64_t> MessageDatabase::removeLists(const std::vector<uint64_t>& 
     withDb(*pool_, dbName(), [&](auto db) {
         const auto inChannels = make_document(kvp("channelId", make_document(kvp("$in", pageIdArray(channelIds)))));
 
+        // The threads to remove with them, from items that carry their seal only: a thread named behind the
+        // server's back is not removed.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("threadId", 1)));
+        opts.projection(make_document(kvp("title", 0), kvp("content", 0), kvp("activity", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : db["list_items"].find(inChannels.view(), opts))
+        for (const auto& doc : db["list_items"].find(inChannels.view(), opts)) {
+            if (!docseal::verify("list_items", doc, { "title", "content", "activity" })) continue;
             if (const uint64_t t = getU64(doc, "threadId"); t != 0) threads.push_back(t);
+        }
 
         db["list_items"].delete_many(inChannels.view());
         db["list_settings"].delete_many(make_document(kvp("_id", make_document(kvp("$in", pageIdArray(channelIds))))).view());
@@ -4231,7 +4499,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 std::optional<MessageDatabase::ListSettingsRecord> MessageDatabase::listSettings(uint64_t channelId) {
     return withCollection(*pool_, dbName(), "list_settings", [&](auto coll) -> std::optional<ListSettingsRecord> {
         const auto doc = coll.find_one(idFilter(channelId).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("list_settings", doc->view())) return std::nullopt;
 
         auto strings = [&doc](const char* field) {
             QStringList out;
@@ -4251,22 +4519,22 @@ std::optional<MessageDatabase::ListSettingsRecord> MessageDatabase::listSettings
 
 void MessageDatabase::saveListSettings(uint64_t channelId, const ListSettingsRecord& settings, uint64_t by) {
     withDb(*pool_, dbName(), [&](auto db) {
-        mongocxx::options::update upsert{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        upsert.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        db["list_settings"].update_one(idFilter(channelId).view(),
-            make_document(kvp("$set", make_document(kvp("content", sealed(bindId("list_settings", channelId), "content", settings.content)),
-                                                    kvp("columnIds", stringArray(settings.columnIds)),
-                                                    kvp("labelIds", stringArray(settings.labelIds)),
-                                                    kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view(),
+        docseal::WriteOptions upsert;
+        upsert.upsert = true;
+        auto stored = db["list_settings"];
+        docseal::updateOne(stored, idFilter(channelId).view(),
+            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("content", sealed(bindId("list_settings", channelId), "content", settings.content)),
+                                                                         kvp("columnIds", stringArray(settings.columnIds)),
+                                                                         kvp("labelIds", stringArray(settings.labelIds)),
+                                                                         kvp("updatedBy", asB64(by)), kvp("updatedAt", now())))).view()),
             upsert);
 
         // A label the list no longer has comes off every item that had it.
-        db["list_items"].update_many(
+        auto items = db["list_items"];
+        docseal::updateMany(items,
             make_document(kvp("channelId", asB64(channelId)),
                           kvp("label", make_document(kvp("$exists", true), kvp("$nin", stringArray(settings.labelIds))))).view(),
-            make_document(kvp("$unset", make_document(kvp("label", "")))).view());
+            docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("label", "")))).view()));
     });
 }
 
@@ -4287,29 +4555,47 @@ namespace {
         return p;
     }
 
-    std::vector<uint64_t> removedScheduled(mongocxx::collection& coll, const bsoncxx::document::view& filter) {
+    /**
+     * @param byOwner The filter names whose they are (an author): only those that carry their seal go, each as it
+     *                was checked. Otherwise it names what goes (a group, a channel), and all of it does.
+     * @return The ids removed that carried their seal.
+     */
+    std::vector<uint64_t> removedScheduled(mongocxx::collection& coll, const bsoncxx::document::view& filter, bool byOwner = false) {
         std::vector<uint64_t> ids;
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1)));
+        opts.projection(make_document(kvp("content", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (const auto& doc : coll.find(filter, opts)) ids.push_back(getU64(doc, "_id"));
-        if (!ids.empty()) coll.delete_many(filter);
-        return ids;
+        for (const auto& doc : coll.find(filter, opts))
+            if (docseal::verify("scheduled_posts", doc, { "content" })) ids.push_back(getU64(doc, "_id"));
+
+        if (!byOwner) {
+            coll.delete_many(filter);
+            return ids;
+        }
+
+        std::vector<uint64_t> removed;
+        for (uint64_t id : ids) {
+            bsoncxx::builder::basic::array both;
+            both.append(idFilter(id), bsoncxx::types::b_document{ filter });
+            if (docseal::deleteOne(coll, make_document(kvp("$and", both)).view()) == docseal::Outcome::Done) removed.push_back(id);
+        }
+        return removed;
     }
 }
 
 void MessageDatabase::createPostAck(uint64_t messageId, uint64_t channelId, uint64_t authorId) {
     withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
-        coll.insert_one(make_document(kvp("_id", asB64(messageId)), kvp("channelId", asB64(channelId)), kvp("authorId", asB64(authorId)),
-                                      kvp("ackers", bsoncxx::builder::basic::array{}), kvp("remindedAt", bsoncxx::types::b_int64{ 0 })).view());
+        coll.insert_one(docseal::sealNew("post_acks", make_document(
+            kvp("_id", asB64(messageId)), kvp("channelId", asB64(channelId)), kvp("authorId", asB64(authorId)),
+            kvp("ackers", bsoncxx::builder::basic::array{}), kvp("remindedAt", bsoncxx::types::b_int64{ 0 })).view()).view());
     });
 }
 
 std::optional<MessageDatabase::PostAck> MessageDatabase::postAck(uint64_t messageId) {
     return withCollection(*pool_, dbName(), "post_acks", [&](auto coll) -> std::optional<PostAck> {
         const auto doc = coll.find_one(idFilter(messageId).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("post_acks", doc->view())) return std::nullopt;
         PostAck a;
         a.messageId = messageId;
         a.channelId = getU64(doc->view(), "channelId");
@@ -4322,9 +4608,9 @@ std::optional<MessageDatabase::PostAck> MessageDatabase::postAck(uint64_t messag
 
 bool MessageDatabase::addPostAcker(uint64_t messageId, uint64_t userId) {
     const bool added = withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
-        const auto r = coll.update_one(make_document(kvp("_id", asB64(messageId)), kvp("ackers", make_document(kvp("$ne", asB64(userId))))).view(),
-                                       make_document(kvp("$addToSet", make_document(kvp("ackers", asB64(userId))))).view());
-        return r && r->modified_count() > 0;
+        return docseal::updateOne(coll, make_document(kvp("_id", asB64(messageId)), kvp("ackers", make_document(kvp("$ne", asB64(userId))))).view(),
+                                  docseal::applyUpdate(make_document(kvp("$addToSet", make_document(kvp("ackers", asB64(userId))))).view()))
+               == docseal::Outcome::Done;
     });
     withCollection(*pool_, dbName(), "post_reminders", [&](auto coll) {
         coll.delete_many(make_document(kvp("messageId", asB64(messageId)), kvp("userId", asB64(userId))).view());
@@ -4334,11 +4620,12 @@ bool MessageDatabase::addPostAcker(uint64_t messageId, uint64_t userId) {
 
 bool MessageDatabase::takeRemindTurn(uint64_t messageId, qint64 nowMs, qint64 everyMs) {
     return withCollection(*pool_, dbName(), "post_acks", [&](auto coll) {
-        // The filter is the check: two at once, only one finds the turn free.
-        const auto r = coll.update_one(make_document(kvp("_id", asB64(messageId)),
-                                                     kvp("remindedAt", make_document(kvp("$lte", bsoncxx::types::b_int64{ nowMs - everyMs })))).view(),
-                                       make_document(kvp("$set", make_document(kvp("remindedAt", bsoncxx::types::b_int64{ nowMs })))).view());
-        return r && r->modified_count() > 0;
+        // The filter is the check: two at once, only one finds the turn free (the second, on the version the
+        // first wrote, no longer matches).
+        return docseal::updateOne(coll, make_document(kvp("_id", asB64(messageId)),
+                                                      kvp("remindedAt", make_document(kvp("$lte", bsoncxx::types::b_int64{ nowMs - everyMs })))).view(),
+                                  docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("remindedAt", bsoncxx::types::b_int64{ nowMs })))).view()))
+               == docseal::Outcome::Done;
     });
 }
 
@@ -4387,8 +4674,9 @@ void MessageDatabase::removePostAcksIn(const std::vector<uint64_t>& channelIds) 
 
 void MessageDatabase::forgetPostAcker(uint64_t userId) {
     withDb(*pool_, dbName(), [&](auto db) {
-        db["post_acks"].update_many(make_document(kvp("ackers", asB64(userId))).view(),
-                                    make_document(kvp("$pull", make_document(kvp("ackers", asB64(userId))))).view());
+        auto acks = db["post_acks"];
+        docseal::updateMany(acks, make_document(kvp("ackers", asB64(userId))).view(),
+                            docseal::applyUpdate(make_document(kvp("$pull", make_document(kvp("ackers", asB64(userId))))).view()));
         db["post_reminders"].delete_many(make_document(kvp("userId", asB64(userId))).view());
     });
 }
@@ -4401,7 +4689,8 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
         std::vector<synapsys::model::posts::ScheduledPost> out;
         const auto filter = channelId != 0 ? make_document(kvp("channelId", asB64(channelId))) : make_document();
-        for (const auto& doc : coll.find(filter.view(), opts)) out.push_back(scheduledFrom(doc));
+        for (const auto& doc : coll.find(filter.view(), opts))
+            if (docseal::verify("scheduled_posts", doc)) out.push_back(scheduledFrom(doc));
         return out;
     });
 }
@@ -4409,7 +4698,8 @@ SYNAPSYS_MONGO_OPTIONS_END
 std::vector<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledGroup(uint64_t groupId) {
     return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
         std::vector<synapsys::model::posts::ScheduledPost> out;
-        for (const auto& doc : coll.find(make_document(kvp("groupId", asB64(groupId))).view())) out.push_back(scheduledFrom(doc));
+        for (const auto& doc : coll.find(make_document(kvp("groupId", asB64(groupId))).view()))
+            if (docseal::verify("scheduled_posts", doc)) out.push_back(scheduledFrom(doc));
         return out;
     });
 }
@@ -4417,7 +4707,7 @@ std::vector<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledGro
 std::optional<synapsys::model::posts::ScheduledPost> MessageDatabase::scheduledPost(uint64_t id) {
     return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) -> std::optional<synapsys::model::posts::ScheduledPost> {
         const auto doc = coll.find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("scheduled_posts", doc->view())) return std::nullopt;
         return scheduledFrom(doc->view());
     });
 }
@@ -4438,19 +4728,18 @@ bool MessageDatabase::saveScheduledPost(const synapsys::model::posts::ScheduledP
     for (quint64 r : p.mentionRoles) roles.append(asB64(r));
 
     return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) -> bool {
-        mongocxx::options::replace upsert{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        upsert.upsert(!mustExist);
-SYNAPSYS_MONGO_OPTIONS_END
-        const auto result = coll.replace_one(idFilter(p.id).view(),
+        docseal::WriteOptions upsert;
+        upsert.upsert = !mustExist;
+        const docseal::Outcome written = docseal::updateOne(coll, idFilter(p.id).view(), featReplaceAll(
             make_document(kvp("_id", asB64(p.id)), kvp("groupId", asB64(p.groupId)), kvp("channelId", asB64(p.channelId)),
                           kvp("authorId", asB64(p.authorId)), kvp("publishAt", bsoncxx::types::b_int64{ p.publishAtMs }),
                           kvp("content", sealed(bindId("scheduled_posts", p.id), "content", p.content)),
-                          kvp("attachments", attachments.extract()), kvp("mentionRoles", roles.extract()), kvp("confirm", p.confirm)).view(),
+                          kvp("attachments", attachments.extract()), kvp("mentionRoles", roles.extract()), kvp("confirm", p.confirm)).view()),
             upsert);
 
         // An edit of one that went out, or was cancelled, meanwhile has nothing to land on: it is not made again.
-        return !mustExist || (result && result->matched_count() > 0);
+        // One that does not carry its seal is not written over either.
+        return featMatched(written);
     });
 }
 
@@ -4476,7 +4765,7 @@ std::vector<uint64_t> MessageDatabase::removeScheduledIn(const std::vector<uint6
 
 std::vector<uint64_t> MessageDatabase::removeScheduledBy(uint64_t authorId) {
     return withCollection(*pool_, dbName(), "scheduled_posts", [&](auto coll) {
-        return removedScheduled(coll, make_document(kvp("authorId", asB64(authorId))).view());
+        return removedScheduled(coll, make_document(kvp("authorId", asB64(authorId))).view(), true);
     });
 }
 
@@ -4490,7 +4779,8 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<ListTemplateRecord> out;
         for (const auto& doc : coll.find({}, opts))
-            out.push_back({ getU64(doc, "_id"), getSealed("list_templates", doc, "content"), getU64(doc, "createdBy") });
+            if (docseal::verify("list_templates", doc))
+                out.push_back({ getU64(doc, "_id"), getSealed("list_templates", doc, "content"), getU64(doc, "createdBy") });
         return out;
     });
 }
@@ -4498,7 +4788,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 std::optional<MessageDatabase::ListTemplateRecord> MessageDatabase::listTemplate(uint64_t id) {
     return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> std::optional<ListTemplateRecord> {
         const auto doc = coll.find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("list_templates", doc->view())) return std::nullopt;
         return ListTemplateRecord{ id, getSealed("list_templates", doc->view(), "content"), getU64(doc->view(), "createdBy") };
     });
 }
@@ -4513,9 +4803,9 @@ bool MessageDatabase::addListTemplate(const ListTemplateRecord& record) {
     return withCollection(*pool_, dbName(), "list_templates", [&](auto coll) -> bool {
         if (coll.count_documents({}) >= lists::kMaxTemplates) return false;
         if (coll.count_documents(make_document(kvp("createdBy", asB64(record.createdBy))).view()) >= kMaxTemplatesPerMaker) return false;
-        coll.insert_one(make_document(kvp("_id", asB64(record.id)),
-                                      kvp("content", sealed(bindId("list_templates", record.id), "content", record.content)),
-                                      kvp("createdBy", asB64(record.createdBy)), kvp("createdAt", now())).view());
+        coll.insert_one(docseal::sealNew("list_templates", make_document(
+            kvp("_id", asB64(record.id)), kvp("content", sealed(bindId("list_templates", record.id), "content", record.content)),
+            kvp("createdBy", asB64(record.createdBy)), kvp("createdAt", now())).view()).view());
         return true;
     });
 }
@@ -4530,37 +4820,44 @@ bool MessageDatabase::removeListTemplate(uint64_t id) {
 void MessageDatabase::anonymizeLists(uint64_t userId, uint64_t anonymousId, bool removeMetadata) {
     if (userId == 0) return;
 
+    const docseal::Value was = featId(userId);
+    const docseal::Value anonymous = featId(anonymousId);
+
     withCollection(*pool_, dbName(), "list_items", [&](auto coll) {
         // Nothing is assigned to an account that is gone.
-        coll.update_many(make_document(kvp("assignee", asB64(userId))).view(),
-                         make_document(kvp("$unset", make_document(kvp("assignee", "")))).view());
+        docseal::updateMany(coll, make_document(kvp("assignee", asB64(userId))).view(),
+                            docseal::applyUpdate(make_document(kvp("$unset", make_document(kvp("assignee", "")))).view()));
         if (!removeMetadata) return;
 
-        coll.update_many(make_document(kvp("createdBy", asB64(userId))).view(),
-                         make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
+        docseal::updateMany(coll, make_document(kvp("createdBy", asB64(userId))).view(),
+                            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view()));
 
-        // Their entries in each item's activity. The options hold a view of the filter: it outlives the call.
-        bsoncxx::builder::basic::array who;
-        who.append(make_document(kvp("who.by", asB64(userId))));
-        const bsoncxx::array::value filters = who.extract();
-        mongocxx::options::update renamed{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        renamed.array_filters(filters.view());
-SYNAPSYS_MONGO_OPTIONS_END
-        coll.update_many(make_document(kvp("activity.by", asB64(userId))).view(),
-                         make_document(kvp("$set", make_document(kvp("activity.$[who].by", asB64(anonymousId))))).view(),
-                         renamed);
+        // Their entries in each item's activity (activity.$[who].by, spelled out).
+        docseal::updateMany(coll, make_document(kvp("activity.by", asB64(userId))).view(), [&](docseal::Doc& d) {
+            docseal::Value* activity = d.get("activity");
+            if (!activity || !activity->isArray()) return false;
+            bool any = false;
+            for (docseal::Value& entry : activity->items()) {
+                docseal::Value* by = entry.isDocument() ? entry.field("by") : nullptr;
+                if (!by || *by != was) continue;
+                *by = anonymous;
+                any = true;
+            }
+            return any;
+        });
 
-        coll.update_many(make_document(kvp("voters", asB64(userId))).view(),
-                             make_document(kvp("$pull", make_document(kvp("voters", asB64(userId)))),
-                                           kvp("$inc", make_document(kvp("votes", -1)))).view());
+        docseal::updateMany(coll, make_document(kvp("voters", asB64(userId))).view(), [&](docseal::Doc& d) {
+            if (d.pullEqual("voters", was) == 0) return false;
+            featIncInt32(d, "votes", -1);
+            return true;
+        });
     });
 
     // The templates they kept for the server.
     if (removeMetadata)
         withCollection(*pool_, dbName(), "list_templates", [&](auto coll) {
-            coll.update_many(make_document(kvp("createdBy", asB64(userId))).view(),
-                             make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
+            docseal::updateMany(coll, make_document(kvp("createdBy", asB64(userId))).view(),
+                                docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view()));
         });
 }
 
@@ -4653,7 +4950,10 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<model::events::EventInfo> out;
-        for (const auto& doc : coll.find(filter.view(), opts)) out.push_back(eventFromDoc(doc));
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (!docseal::verify("events", doc, { "content" })) continue;
+            out.push_back(eventFromDoc(doc));
+        }
         return out;
     });
 }
@@ -4679,7 +4979,10 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<model::events::EventInfo> out;
-        for (const auto& doc : coll.find(filter.view(), opts)) out.push_back(eventFromDoc(doc));
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (!docseal::verify("events", doc, { "title", "content", "spec" })) continue;
+            out.push_back(eventFromDoc(doc));
+        }
         return out;
     });
 }
@@ -4687,7 +4990,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 std::optional<MessageDatabase::EventRecord> MessageDatabase::event(uint64_t id) {
     return withCollection(*pool_, dbName(), "events", [&](auto coll) -> std::optional<EventRecord> {
         const auto doc = coll.find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("events", doc->view())) return std::nullopt;
         return EventRecord{ eventFromDoc(doc->view()), getSealed("events", doc->view(), "content") };
     });
 }
@@ -4705,7 +5008,7 @@ void MessageDatabase::createEvent(const EventRecord& event) {
     if (event.info.byReflex) d.append(kvp("byReflex", true));
     appendEventFields(d, event);
 
-    withCollection(*pool_, dbName(), "events", [&](auto coll) { coll.insert_one(d.view()); });
+    withCollection(*pool_, dbName(), "events", [&](auto coll) { coll.insert_one(docseal::sealNew("events", d.view()).view()); });
 }
 
 bool MessageDatabase::editEvent(const EventRecord& event) {
@@ -4713,8 +5016,9 @@ bool MessageDatabase::editEvent(const EventRecord& event) {
     appendEventFields(fields, event);
 
     return withCollection(*pool_, dbName(), "events", [&](auto coll) {
-        const auto result = coll.update_one(idFilter(event.info.id).view(), make_document(kvp("$set", fields.view())).view());
-        return result && result->matched_count() > 0;
+        const auto outcome = docseal::updateOne(coll, idFilter(event.info.id).view(),
+                                                docseal::applyUpdate(make_document(kvp("$set", fields.view())).view()));
+        return outcome == docseal::Outcome::Done || outcome == docseal::Outcome::Unchanged;
     });
 }
 
@@ -4780,7 +5084,10 @@ std::vector<MessageDatabase::RsvpRecord> MessageDatabase::rsvpsBy(uint64_t userI
         const auto filter = make_document(kvp("userId", asB64(userId)), kvp("eventId", make_document(kvp("$in", pageIdArray(eventIds)))),
                                           kvp("occurrence", make_document(kvp("$gte", asI64(fromMs - model::events::kMaxDurationMs)),
                                                                           kvp("$lt", asI64(toMs)))));
-        for (const auto& doc : coll.find(filter.view())) out.push_back(rsvpFromDoc(doc, true));
+        for (const auto& doc : coll.find(filter.view())) {
+            if (!docseal::verify("event_rsvps", doc)) continue;
+            out.push_back(rsvpFromDoc(doc, true));
+        }
         return out;
     });
 }
@@ -4800,7 +5107,11 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
 SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<RsvpRecord> out;
-        for (const auto& doc : coll.find(filter.view(), opts)) out.push_back(rsvpFromDoc(doc, withAnswers));
+        for (const auto& doc : coll.find(filter.view(), opts)) {
+            if (!docseal::verify("event_rsvps", doc, withAnswers ? std::set<std::string>{} : std::set<std::string>{ "answers" }))
+                continue;
+            out.push_back(rsvpFromDoc(doc, withAnswers));
+        }
         return out;
     });
 }
@@ -4810,20 +5121,20 @@ void MessageDatabase::setRsvp(uint64_t eventId, uint64_t channelId, qint64 occur
     withCollection(*pool_, dbName(), "event_rsvps", [&](auto coll) {
         const auto who = make_document(kvp("eventId", asB64(eventId)), kvp("occurrence", asI64(occurrence)), kvp("userId", asB64(userId)));
         if (status.isEmpty()) {
-            coll.delete_one(who.view());
+            // Checked: the member it names is whose answer goes.
+            docseal::deleteOne(coll, who.view());
             return;
         }
 
         // When first said is when it counts from; what is said can change.
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        mongocxx::options::update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        coll.update_one(who.view(), make_document(
+        docseal::WriteOptions opts;
+        opts.upsert = true;
+        opts.onInsert = docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("at", asI64(now))))).view());
+        const auto change = make_document(
             kvp("$set", make_document(kvp("status", status.toStdString()), kvp("channelId", asB64(channelId)),
-                                      kvp("answers", sealed(bindRsvp(eventId, occurrence, userId), "answers", QString::fromUtf8(QJsonDocument(answers).toJson(QJsonDocument::Compact)))))),
-            kvp("$setOnInsert", make_document(kvp("at", asI64(now))))).view(), opts);
+                                      kvp("answers", sealed(bindRsvp(eventId, occurrence, userId), "answers", QString::fromUtf8(QJsonDocument(answers).toJson(QJsonDocument::Compact)))))));
+        docseal::updateOne(coll, who.view(), docseal::applyUpdate(change.view()), opts);
     });
 }
 
@@ -4835,8 +5146,9 @@ void MessageDatabase::anonymizeEvents(uint64_t userId, uint64_t anonymousId, boo
         db["event_rsvps"].delete_many(make_document(kvp("userId", asB64(userId))).view());
         if (!removeMetadata) return;
 
-        db["events"].update_many(make_document(kvp("organizerId", asB64(userId))).view(),
-                                 make_document(kvp("$set", make_document(kvp("organizerId", asB64(anonymousId))))).view());
+        auto events = db["events"];
+        docseal::updateMany(events, make_document(kvp("organizerId", asB64(userId))).view(),
+                            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("organizerId", asB64(anonymousId))))).view()));
     });
 }
 
@@ -4863,7 +5175,7 @@ namespace {
 std::optional<synapsys::model::scheduling::PollInfo> MessageDatabase::currentPoll(uint64_t channelId) {
     return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) -> std::optional<model::scheduling::PollInfo> {
         const auto doc = coll.find_one(make_document(kvp("channelId", asB64(channelId)), kvp("current", true)).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("sched_polls", doc->view())) return std::nullopt;
         return pollFromDoc(doc->view());
     });
 }
@@ -4871,7 +5183,7 @@ std::optional<synapsys::model::scheduling::PollInfo> MessageDatabase::currentPol
 std::optional<synapsys::model::scheduling::PollInfo> MessageDatabase::poll(uint64_t id) {
     return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) -> std::optional<model::scheduling::PollInfo> {
         const auto doc = coll.find_one(idFilter(id).view());
-        if (!doc) return std::nullopt;
+        if (!doc || !docseal::verify("sched_polls", doc->view())) return std::nullopt;
         return pollFromDoc(doc->view());
     });
 }
@@ -4888,20 +5200,20 @@ void MessageDatabase::startPoll(const model::scheduling::PollInfo& poll, uint64_
         if (replacedId != 0) {
             QJsonArray best;
             for (const sc::Best& b : replacedBest) best.append(b.toJson());
-            polls.update_one(idFilter(replacedId).view(), make_document(kvp("$set", make_document(
+            docseal::updateOne(polls, idFilter(replacedId).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(
                 kvp("current", false), kvp("closed", true), kvp("answered", bsoncxx::types::b_int32{ replacedAnswered }),
-                kvp("best", QString::fromUtf8(QJsonDocument(best).toJson(QJsonDocument::Compact)).toStdString())))).view());
+                kvp("best", QString::fromUtf8(QJsonDocument(best).toJson(QJsonDocument::Compact)).toStdString())))).view()));
             answers.delete_many(make_document(kvp("pollId", asB64(replacedId))).view());
         }
 
-        polls.insert_one(make_document(
+        polls.insert_one(docseal::sealNew("sched_polls", make_document(
             kvp("_id", asB64(poll.id)), kvp("channelId", asB64(poll.channelId)), kvp("current", true),
             kvp("title", sealed(bindId("sched_polls", poll.id), "title", poll.title)), kvp("zone", poll.zone.toStdString()),
             kvp("runs", QString::fromUtf8(QJsonDocument(sc::runsToJson(poll.runs)).toJson(QJsonDocument::Compact)).toStdString()),
             kvp("closesAt", asI64(poll.closesAtMs)), kvp("closed", false), kvp("createdBy", asB64(poll.createdBy)),
-            kvp("createdAt", asI64(poll.createdAtMs)), kvp("remindedAt", asI64(0))).view());
+            kvp("createdAt", asI64(poll.createdAtMs)), kvp("remindedAt", asI64(0))).view()).view());
 
-        // Only the few latest earlier ones are remembered.
+        // Only the few latest earlier ones are remembered. Only their ids are read: what is past them goes.
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
         opts.projection(make_document(kvp("_id", 1)));
@@ -4921,17 +5233,20 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 bool MessageDatabase::closePoll(uint64_t id) {
     return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) {
-        const auto result = coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("closed", true)))).view());
-        return result && result->matched_count() > 0;
+        const auto outcome = docseal::updateOne(coll, idFilter(id).view(),
+                                                docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("closed", true)))).view()));
+        return outcome == docseal::Outcome::Done || outcome == docseal::Outcome::Unchanged;
     });
 }
 
 bool MessageDatabase::markPollReminded(uint64_t id, qint64 nowMs, qint64 everyMs) {
     return withCollection(*pool_, dbName(), "sched_polls", [&](auto coll) {
-        // One update that only matches when it is time: two at once cannot both pass.
+        // One update that only matches when it is time: two at once cannot both pass, as it is written only on
+        // the version it was found with.
         const auto filter = make_document(kvp("_id", asB64(id)), kvp("remindedAt", make_document(kvp("$lte", asI64(nowMs - everyMs)))));
-        const auto result = coll.update_one(filter.view(), make_document(kvp("$set", make_document(kvp("remindedAt", asI64(nowMs))))).view());
-        return result && result->modified_count() > 0;
+        return docseal::updateOne(coll, filter.view(),
+                                  docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("remindedAt", asI64(nowMs))))).view()))
+            == docseal::Outcome::Done;
     });
 }
 
@@ -4947,6 +5262,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<sc::PastPoll> out;
         for (const auto& doc : coll.find(make_document(kvp("channelId", asB64(channelId)), kvp("current", false)).view(), opts)) {
+            if (!docseal::verify("sched_polls", doc)) continue;
             sc::PastPoll p;
             p.id = getU64(doc, "_id");
             p.title = getSealed("sched_polls", doc, "title");
@@ -4971,6 +5287,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 
         std::vector<PollAnswer> out;
         for (const auto& doc : coll.find(make_document(kvp("pollId", asB64(pollId))).view(), opts)) {
+            if (!docseal::verify("sched_answers", doc)) continue;
             PollAnswer a;
             a.userId = getU64(doc, "userId");
             a.free = QByteArray::fromBase64(getSealed("sched_answers", doc, "free").toLatin1());
@@ -4985,13 +5302,12 @@ void MessageDatabase::setPollAnswer(uint64_t pollId, uint64_t channelId, uint64_
     withCollection(*pool_, dbName(), "sched_answers", [&](auto coll) {
         const auto who = make_document(kvp("pollId", asB64(pollId)), kvp("userId", asB64(userId)));
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        mongocxx::options::update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        coll.update_one(who.view(), make_document(
-            kvp("$set", make_document(kvp("free", sealed(bindPollAnswer(pollId, userId), "free", free.toBase64())), kvp("channelId", asB64(channelId)))),
-            kvp("$setOnInsert", make_document(kvp("at", asI64(now))))).view(), opts);
+        docseal::WriteOptions opts;
+        opts.upsert = true;
+        opts.onInsert = docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("at", asI64(now))))).view());
+        const auto change = make_document(
+            kvp("$set", make_document(kvp("free", sealed(bindPollAnswer(pollId, userId), "free", free.toBase64())), kvp("channelId", asB64(channelId)))));
+        docseal::updateOne(coll, who.view(), docseal::applyUpdate(change.view()), opts);
     });
 }
 
@@ -5013,8 +5329,9 @@ void MessageDatabase::anonymizeScheduling(uint64_t userId, uint64_t anonymousId,
         db["sched_answers"].delete_many(make_document(kvp("userId", asB64(userId))).view());
         if (!removeMetadata) return;
 
-        db["sched_polls"].update_many(make_document(kvp("createdBy", asB64(userId))).view(),
-                                      make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view());
+        auto polls = db["sched_polls"];
+        docseal::updateMany(polls, make_document(kvp("createdBy", asB64(userId))).view(),
+                            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("createdBy", asB64(anonymousId))))).view()));
     });
 }
 
@@ -5059,6 +5376,8 @@ std::vector<MessageDatabase::ReflexRecord> MessageDatabase::reflexes() {
     return withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
         std::vector<ReflexRecord> out;
         for (const auto& v : coll.find({})) {
+            // A reflex that does not carry its seal is not loaded at all; the control note below is checked besides.
+            if (!docseal::verify("reflexes", v)) continue;
             ReflexRecord r;
             r.id = getU64(v, "_id");
             if (r.id == 0) continue;
@@ -5097,11 +5416,9 @@ std::vector<MessageDatabase::ReflexRecord> MessageDatabase::reflexes() {
 
 void MessageDatabase::saveReflex(const ReflexRecord& r) {
     withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
-        mongocxx::options::update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-        coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
+        docseal::WriteOptions opts;
+        opts.upsert = true;
+        const auto change = make_document(kvp("$set", make_document(
             kvp("sealed", sealed(bindId("reflexes", r.id), "sealed", r.sealed)), kvp("enabled", r.enabled), kvp("deleted", r.deleted),
             kvp(std::string(rc::kField), sealed(bindId("reflexes", r.id), rc::kField, rc::ofReflex(r.enabled, r.saver, r.deleted))),
             kvp("persona", sealed(bindId("reflexes", r.id), "persona", r.persona)), kvp("picture", sealed(bindId("reflexes", r.id), "picture", r.picture)),
@@ -5109,7 +5426,8 @@ SYNAPSYS_MONGO_OPTIONS_END
             kvp("pausedUntil", asI64(r.pausedUntil)), kvp("pauseReason", sealed(bindId("reflexes", r.id), "pauseReason", r.pauseReason)),
             kvp("pauseArgs", sealed(bindId("reflexes", r.id), "pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
             kvp("lastRunMs", asI64(r.lastRunMs)),
-            kvp("runs", sealed(bindId("reflexes", r.id), "runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view(), opts);
+            kvp("runs", sealed(bindId("reflexes", r.id), "runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact))))));
+        docseal::updateOne(coll, idFilter(r.id).view(), docseal::applyUpdate(change.view()), opts);
     });
 }
 
@@ -5117,6 +5435,7 @@ std::vector<MessageDatabase::ReflexWait> MessageDatabase::reflexWaits() {
     return withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
         std::vector<ReflexWait> out;
         for (const auto& v : coll.find({})) {
+            if (!docseal::verify("reflex_waits", v)) continue;
             ReflexWait w{ getU64(v, "_id"), getU64(v, "reflex"), getU64(v, "user"), getU64(v, "role"), getI64(v, "due") };
             if (w.id != 0 && w.userId != 0 && w.roleId != 0) out.push_back(w);
         }
@@ -5128,8 +5447,9 @@ void MessageDatabase::addReflexWait(const ReflexWait& w) {
     withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
         // One per member and role: giving it again for a while starts the time over.
         coll.delete_many(make_document(kvp("user", asB64(w.userId)), kvp("role", asB64(w.roleId))).view());
-        coll.insert_one(make_document(kvp("_id", asB64(w.id)), kvp("reflex", asB64(w.reflex)), kvp("user", asB64(w.userId)),
-                                      kvp("role", asB64(w.roleId)), kvp("due", asI64(w.dueMs))).view());
+        coll.insert_one(docseal::sealNew("reflex_waits", make_document(kvp("_id", asB64(w.id)), kvp("reflex", asB64(w.reflex)),
+                                                                       kvp("user", asB64(w.userId)), kvp("role", asB64(w.roleId)),
+                                                                       kvp("due", asI64(w.dueMs))).view()).view());
     });
 }
 
@@ -5143,8 +5463,10 @@ std::vector<MessageDatabase::ReflexWait> MessageDatabase::removeReflexWaitsOf(ui
     return withCollection(*pool_, dbName(), "reflex_waits", [&](auto coll) {
         std::vector<ReflexWait> gone;
         const auto theirs = make_document(kvp("user", asB64(userId)));
+        // Only those that carry their seal are handed back to be undone; all of theirs go.
         for (const auto& v : coll.find(theirs.view()))
-            gone.push_back({ getU64(v, "_id"), getU64(v, "reflex"), getU64(v, "user"), getU64(v, "role"), getI64(v, "due") });
+            if (docseal::verify("reflex_waits", v))
+                gone.push_back({ getU64(v, "_id"), getU64(v, "reflex"), getU64(v, "user"), getU64(v, "role"), getI64(v, "due") });
         coll.delete_many(theirs.view());
         return gone;
     });
@@ -5153,14 +5475,15 @@ std::vector<MessageDatabase::ReflexWait> MessageDatabase::removeReflexWaitsOf(ui
 void MessageDatabase::saveReflexState(const ReflexRecord& r) {
     // What a run or a pause changes; the definition, persona and picture are written only by a save.
     withCollection(*pool_, dbName(), "reflexes", [&](auto coll) {
-        coll.update_one(idFilter(r.id).view(), make_document(kvp("$set", make_document(
+        const auto change = make_document(kvp("$set", make_document(
             kvp("enabled", r.enabled), kvp("deleted", r.deleted), kvp("saver", asB64(r.saver)),
             kvp(std::string(rc::kField), sealed(bindId("reflexes", r.id), rc::kField, rc::ofReflex(r.enabled, r.saver, r.deleted))),
             kvp("updatedMs", asI64(r.updatedMs)), kvp("pausedUntil", asI64(r.pausedUntil)),
             kvp("pauseReason", sealed(bindId("reflexes", r.id), "pauseReason", r.pauseReason)),
             kvp("pauseArgs", sealed(bindId("reflexes", r.id), "pauseArgs", QJsonDocument(r.pauseArgs).toJson(QJsonDocument::Compact))),
             kvp("lastRunMs", asI64(r.lastRunMs)),
-            kvp("runs", sealed(bindId("reflexes", r.id), "runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact)))))).view());
+            kvp("runs", sealed(bindId("reflexes", r.id), "runs", QJsonDocument(r.runs).toJson(QJsonDocument::Compact))))));
+        docseal::updateOne(coll, idFilter(r.id).view(), docseal::applyUpdate(change.view()));
     });
 }
 
@@ -5192,10 +5515,14 @@ namespace {
     }
 
     /**
-     * @return A row as kept, with what a run, a wait or a post keeps beside its data; nothing for a waiting run or
-     *         a post whose owner, definition or shape was changed outside the server: it is not served.
+     * @return A row as kept, with what a run, a wait or a post keeps beside its data; nothing for a row that does not
+     *         carry its seal, or a waiting run or a post whose owner, definition or shape was changed outside the
+     *         server: it is not served.
+     * @param projectedAway The hashed fields the read left out.
      */
-    std::optional<MessageDatabase::ReflexRow> reflexRowFrom(const std::string& collection, const bsoncxx::document::view& v) {
+    std::optional<MessageDatabase::ReflexRow> reflexRowFrom(const std::string& collection, const bsoncxx::document::view& v,
+                                                            const std::set<std::string>& projectedAway = {}) {
+        if (!docseal::verify(collection, v, projectedAway)) return std::nullopt;
         if (bindsOwner(collection) && reflexControlRequired.load()) {
             const uint64_t id = getU64(v, "_id");
             if (!rowControlHolds(collection, v, id, getU64(v, "owner"), getU64(v, "def"), getInt(v, "v"))) {
@@ -5214,10 +5541,11 @@ namespace {
         return r;
     }
 
-    std::vector<MessageDatabase::ReflexRow> reflexRowsFrom(const std::string& collection, mongocxx::cursor cursor) {
+    std::vector<MessageDatabase::ReflexRow> reflexRowsFrom(const std::string& collection, mongocxx::cursor cursor,
+                                                           const std::set<std::string>& projectedAway = {}) {
         std::vector<MessageDatabase::ReflexRow> out;
         for (const auto& v : cursor) {
-            std::optional<MessageDatabase::ReflexRow> r = reflexRowFrom(collection, v);
+            std::optional<MessageDatabase::ReflexRow> r = reflexRowFrom(collection, v, projectedAway);
             if (r && r->id != 0) out.push_back(std::move(*r));
         }
         return out;
@@ -5273,7 +5601,7 @@ SYNAPSYS_MONGO_OPTIONS_END
 std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexPostDecisions(const std::vector<uint64_t>& ids) {
     if (ids.empty()) return {};
 
-    // Only who decided each: the steps and what set it off stay in the database.
+    // Only who decided each: the steps and what set it off (the data) stay in the database.
     std::vector<ReflexRow> out;
     std::vector<uint64_t> whole;
     withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
@@ -5281,9 +5609,10 @@ std::vector<MessageDatabase::ReflexRow> MessageDatabase::reflexPostDecisions(con
         for (uint64_t id : ids) in.append(asB64(id));
         mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("_id", 1), kvp("owner", 1), kvp("decided", 1), kvp("v", 1), kvp("def", 1), kvp(std::string(rc::kField), 1)));
+        opts.projection(make_document(kvp("data", 0)));
 SYNAPSYS_MONGO_OPTIONS_END
-        for (ReflexRow& r : reflexRowsFrom(reflexRowsCollection(ReflexRows::Posts), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts))) {
+        for (ReflexRow& r : reflexRowsFrom(reflexRowsCollection(ReflexRows::Posts), coll.find(make_document(kvp("_id", make_document(kvp("$in", in.view())))).view(), opts),
+                                           { "data" })) {
             if (r.v == 0) whole.push_back(r.id);
             else out.push_back(std::move(r));
         }
@@ -5296,19 +5625,17 @@ SYNAPSYS_MONGO_OPTIONS_END
 
 void MessageDatabase::setReflexPostDecided(uint64_t id, const QString& decided) {
     withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
-        if (decided.isEmpty())
-            coll.update_one(idFilter(id).view(), make_document(kvp("$unset", make_document(kvp("decided", "")))).view());
-        else
-            coll.update_one(idFilter(id).view(), make_document(kvp("$set", make_document(kvp("decided", sealed(bindId(reflexRowsCollection(ReflexRows::Posts), id), "decided", decided))))).view());
+        const auto change = decided.isEmpty()
+            ? make_document(kvp("$unset", make_document(kvp("decided", ""))))
+            : make_document(kvp("$set", make_document(kvp("decided", sealed(bindId(reflexRowsCollection(ReflexRows::Posts), id), "decided", decided)))));
+        docseal::updateOne(coll, idFilter(id).view(), docseal::applyUpdate(change.view()));
     });
 }
 
 void MessageDatabase::saveReflexRow(ReflexRows where, const ReflexRow& r) {
     withCollection(*pool_, dbName(), reflexRowsCollection(where), [&](auto coll) {
-        mongocxx::options::update opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
+        docseal::WriteOptions opts;
+        opts.upsert = true;
         bsoncxx::builder::basic::document set;
         set.append(kvp("owner", asB64(r.owner)), kvp("at", asI64(r.at)), kvp("data", sealed(bindId(reflexRowsCollection(where), r.id), "data", r.data)));
         if (r.v > 0) set.append(kvp("v", r.v));
@@ -5337,7 +5664,7 @@ SYNAPSYS_MONGO_OPTIONS_END
         }
         update.append(kvp("$set", set.extract()));
         if (auto taken = unset.extract(); !taken.view().empty()) update.append(kvp("$unset", std::move(taken)));
-        coll.update_one(idFilter(r.id).view(), update.view(), opts);
+        docseal::updateOne(coll, idFilter(r.id).view(), docseal::applyUpdate(update.view()), opts);
     });
 }
 
@@ -5348,7 +5675,9 @@ void MessageDatabase::removeReflexRow(ReflexRows where, uint64_t id) {
 }
 
 int MessageDatabase::removeReflexPostsWithoutMessage() {
-    // The post rows a page at a time, each page against the messages still there and not withdrawn.
+    // The post rows a page at a time, each page against the messages still there and not withdrawn. These reads
+    // only pick what to delete, by id, and are not checked: a message whose seal is broken is not taken as gone,
+    // so a post is never removed for it.
     std::vector<uint64_t> ids;
     QSet<uint64_t> defsUsed;
     withCollection(*pool_, dbName(), reflexRowsCollection(ReflexRows::Posts), [&](auto coll) {
@@ -5575,6 +5904,17 @@ namespace {
         return Standing::Legacy;
     }
 
+    /**
+     * @return Whether the document @p doc (read by its id and the field being sealed only) carries its document
+     *         seal: one that does not is never served, so what it holds is not counted as left to seal.
+     */
+    bool storedTextDocSealHolds(mongocxx::collection& coll, const bsoncxx::document::view& doc) {
+        const auto id = doc["_id"];
+        if (!id) return false;
+        const auto whole = coll.find_one(make_document(kvp("_id", id.get_value())).view());
+        return whole && docseal::verify(std::string(coll.name()), whole->view());
+    }
+
     /** @brief Says, a few times per start, which stored value could not be sealed again, by its document. */
     void sayUnreadable(const std::string& collection, const char* path, const bsoncxx::document::view& doc) {
         static int said = 0;
@@ -5671,18 +6011,18 @@ void MessageDatabase::sealStoredText() {
     constexpr const char* kDone = "sealed-text-v2";
     const auto markerSet = [&](const std::string& name) {
         return withDb(*pool_, dbName(), [&](auto db) {
-            return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", name)).view()));
+            const auto marker = db["meta"].find_one(make_document(kvp("_id", name)).view());
+            return marker && docseal::verify("meta", marker->view());
         });
     };
     const auto setMarker = [&](const std::string& name) {
         withDb(*pool_, dbName(), [&](auto db) {
-            mongocxx::options::update upsert{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            upsert.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-            db["meta"].update_one(make_document(kvp("_id", name)).view(),
-                                  make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
-                                      std::chrono::system_clock::now() })))).view(), upsert);
+            docseal::WriteOptions upsert;
+            upsert.upsert = true;
+            auto meta = db["meta"];
+            docseal::updateOne(meta, make_document(kvp("_id", name)).view(),
+                               docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
+                                   std::chrono::system_clock::now() })))).view()), upsert);
         });
     };
     // The note beside the key file decides it; the database's own marker only
@@ -5729,6 +6069,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             std::cout << "[INFO] Sealing stored text to its documents: " << f.collection << "." << f.path << ", "
                       << total << " values" << std::endl;
 
+            // Only what picks the values out is read here; each write reads its document whole and checks its seal.
             bsoncxx::builder::basic::document projection;
             projection.append(kvp("_id", 1), kvp(std::string(f.path), 1));
             for (const char* k : identityFields(f.collection)) projection.append(kvp(std::string(k), 1));
@@ -5738,23 +6079,7 @@ SYNAPSYS_MONGO_OPTIONS_BEGIN
             opts.batch_size(static_cast<std::int32_t>(kBatch));
 SYNAPSYS_MONGO_OPTIONS_END
 
-            std::vector<bsoncxx::document::value> filters, changes;
-            filters.reserve(kBatch);
-            changes.reserve(kBatch);
             std::int64_t done = 0;
-
-            const auto flush = [&] {
-                if (filters.empty()) return;
-                auto bulk = coll.create_bulk_write();
-                for (std::size_t i = 0; i < filters.size(); ++i)
-                    bulk.append(mongocxx::model::update_one(filters[i].view(), changes[i].view()));
-                bulk.execute();
-                done += static_cast<std::int64_t>(filters.size());
-                filters.clear();
-                changes.clear();
-                if (done % 5000 < static_cast<std::int64_t>(kBatch))
-                    std::cout << "[INFO]   " << f.collection << "." << f.path << ": " << done << " / " << total << std::endl;
-            };
 
             std::string text;
             for (const auto& doc : coll.find(filter.view(), opts)) {
@@ -5775,16 +6100,17 @@ SYNAPSYS_MONGO_OPTIONS_END
                     continue;
                 }
 
-                // Only where it is still this value, compared as stored.
+                // Only where it is still this value, compared as stored, one document at a time. A document that
+                // does not carry its seal is refused (and logged) and left as it is: it is never served.
                 bsoncxx::builder::basic::document match;
                 match.append(kvp("_id", doc["_id"].get_value()), kvp(std::string(f.path), e.get_value()));
-                filters.push_back(match.extract());
-                changes.push_back(make_document(kvp("$set", make_document(kvp(std::string(f.path), sealed(binding, f.path, text))))));
+                const auto change = make_document(kvp("$set", make_document(kvp(std::string(f.path), sealed(binding, f.path, text)))));
                 sodium_memzero(text.data(), text.size());
+                if (docseal::updateOne(coll, match.view(), docseal::applyUpdate(change.view())) != docseal::Outcome::Done) continue;
 
-                if (filters.size() >= kBatch) flush();
+                if (++done % 5000 == 0)
+                    std::cout << "[INFO]   " << f.collection << "." << f.path << ": " << done << " / " << total << std::endl;
             }
-            flush();
             sealedTotal += done;
         });
         setMarker(marker);
@@ -5839,9 +6165,10 @@ SYNAPSYS_MONGO_OPTIONS_END
                 }
                 if (!changed) continue;
 
-                coll.update_one(make_document(kvp("_id", doc["_id"].get_value()), kvp("activity", activity.get_value())).view(),
-                                make_document(kvp("$set", make_document(kvp("activity", rebuilt.extract())))).view());
-                ++sealedTotal;
+                const auto change = make_document(kvp("$set", make_document(kvp("activity", rebuilt.extract()))));
+                if (docseal::updateOne(coll, make_document(kvp("_id", doc["_id"].get_value()), kvp("activity", activity.get_value())).view(),
+                                       docseal::applyUpdate(change.view())) == docseal::Outcome::Done)
+                    ++sealedTotal;
             }
         });
         setMarker(activityMarker);
@@ -5863,7 +6190,7 @@ SYNAPSYS_MONGO_OPTIONS_END
             std::string text;
             for (const auto& doc : coll.find(textFilter(f.path).view(), opts)) {
                 const Standing standing = standingOf(elementAt(doc, f.path), f.oldField, text);
-                if (standing == Standing::Plain || standing == Standing::Legacy) ++left;
+                if ((standing == Standing::Plain || standing == Standing::Legacy) && storedTextDocSealHolds(coll, doc)) ++left;
                 sodium_memzero(text.data(), text.size());
             }
         });
@@ -5879,14 +6206,16 @@ SYNAPSYS_MONGO_OPTIONS_END
         for (const auto& doc : coll.find(make_document(kvp("activity.0", make_document(kvp("$exists", true)))).view(), opts)) {
             const auto activity = doc["activity"];
             if (!activity || activity.type() != bsoncxx::type::k_array) continue;
+            std::int64_t inItem = 0;
             for (const auto& entry : activity.get_array().value) {
                 if (entry.type() != bsoncxx::type::k_document) continue;
                 for (const char* key : { "from", "to" }) {
                     const Standing standing = standingOf(entry.get_document().view()[key], key, text);
-                    if (standing == Standing::Plain || standing == Standing::Legacy) ++left;
+                    if (standing == Standing::Plain || standing == Standing::Legacy) ++inItem;
                     sodium_memzero(text.data(), text.size());
                 }
             }
+            if (inItem > 0 && storedTextDocSealHolds(coll, doc)) left += inItem;
         }
     });
 
@@ -5923,18 +6252,18 @@ void MessageDatabase::bindReflexControl() {
 
     const auto markerSet = [&](const std::string& name) {
         return withDb(*pool_, dbName(), [&](auto db) {
-            return static_cast<bool>(db["meta"].find_one(make_document(kvp("_id", name)).view()));
+            const auto marker = db["meta"].find_one(make_document(kvp("_id", name)).view());
+            return marker && docseal::verify("meta", marker->view());
         });
     };
     const auto setMarker = [&](const std::string& name) {
         withDb(*pool_, dbName(), [&](auto db) {
-            mongocxx::options::update upsert{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-            upsert.upsert(true);
-SYNAPSYS_MONGO_OPTIONS_END
-            db["meta"].update_one(make_document(kvp("_id", name)).view(),
-                                  make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
-                                      std::chrono::system_clock::now() })))).view(), upsert);
+            docseal::WriteOptions upsert;
+            upsert.upsert = true;
+            auto meta = db["meta"];
+            docseal::updateOne(meta, make_document(kvp("_id", name)).view(),
+                               docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("at", bsoncxx::types::b_date{
+                                   std::chrono::system_clock::now() })))).view()), upsert);
         });
     };
 
@@ -5953,20 +6282,6 @@ SYNAPSYS_MONGO_OPTIONS_END
         withCollection(*pool_, dbName(), t.collection, [&](auto coll) {
             const bool ofReflex = std::string(t.collection) == "reflexes";
             const auto without = make_document(kvp(std::string(rc::kField), make_document(kvp("$exists", false))));
-
-            std::vector<bsoncxx::document::value> filters, changes;
-            filters.reserve(kBatch);
-            changes.reserve(kBatch);
-            const auto flush = [&] {
-                if (filters.empty()) return;
-                auto bulk = coll.create_bulk_write();
-                for (std::size_t i = 0; i < filters.size(); ++i)
-                    bulk.append(mongocxx::model::update_one(filters[i].view(), changes[i].view()));
-                bulk.execute();
-                bound += static_cast<std::int64_t>(filters.size());
-                filters.clear();
-                changes.clear();
-            };
 
             mongocxx::options::find opts{};
 SYNAPSYS_MONGO_OPTIONS_BEGIN
@@ -5994,16 +6309,22 @@ SYNAPSYS_MONGO_OPTIONS_END
                     continue;
                 }
 
-                const std::string note = ofReflex
-                    ? rc::ofReflex(getBool(doc, "enabled"), getU64(doc, "saver"), getBool(doc, "deleted"))
-                    : rc::ofRow(getU64(doc, "owner"), getU64(doc, "def"), getInt(doc, "v"));
+                // One document at a time, its note made from the fields of the document the write checked; one that
+                // does not carry its seal is refused (and logged) and stays without a note, so it is never served.
                 bsoncxx::builder::basic::document match;
                 match.append(kvp("_id", doc["_id"].get_value()), kvp(std::string(rc::kField), make_document(kvp("$exists", false))));
-                filters.push_back(match.extract());
-                changes.push_back(make_document(kvp("$set", make_document(kvp(std::string(rc::kField), sealed(bindId(t.collection, id), rc::kField, note))))));
-                if (filters.size() >= kBatch) flush();
+                const std::string collection = t.collection;
+                const auto outcome = docseal::updateOne(coll, match.view(), [&](docseal::Doc& d) {
+                    const auto found = d.toBson();
+                    const auto f = found.view();
+                    const std::string note = ofReflex
+                        ? rc::ofReflex(getBool(f, "enabled"), getU64(f, "saver"), getBool(f, "deleted"))
+                        : rc::ofRow(getU64(f, "owner"), getU64(f, "def"), getInt(f, "v"));
+                    d.set(rc::kField, docseal::Value(sealed(bindId(collection, id), rc::kField, note).view()));
+                    return true;
+                });
+                if (outcome == docseal::Outcome::Done) ++bound;
             }
-            flush();
         });
         setMarker(marker);
     }

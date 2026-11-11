@@ -77,6 +77,8 @@ namespace synapsys::services {
         /**
          * @brief Makes the first category and channel, on the server's first run only.
          */
+        /** @brief Seals every document at the first start, and checks the seals belong to this database; throws if not. */
+        void startDocumentSeals();
         void initializeDefaultStructure();
 
         /**
@@ -484,6 +486,14 @@ namespace synapsys::services {
          * @return true if there is such a channel.
          */
         bool channelExists(uint64_t channelId);
+
+        /**
+         * @brief Whether a channel or thread document with this id is there at all, sealed or not.
+         *
+         * For deciding that something is gone, which deletes what was in it:
+         * one whose seal fails is not served, but it is not gone either.
+         */
+        bool holdsChannelDocument(uint64_t channelId);
 
         /** @brief Who is in a private thread, besides whoever manages private threads where it is. */
         struct ThreadAudience {

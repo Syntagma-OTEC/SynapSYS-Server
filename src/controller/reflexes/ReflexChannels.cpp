@@ -392,8 +392,10 @@ namespace synapsys::controller {
             if (stopping_) return;
             const uint64_t channel = row.id;
 
-            // A channel that went some other way: nothing to keep a row for.
+            // A channel that went some other way: nothing to keep a row for. One only
+            // failing its seal is not served, but its row stays.
             if (!ctx_.messageController.channelExists(channel)) {
+                if (ctx_.messageController.channelDocumentExists(channel)) continue;
                 ctx_.messageController.reflexStore().removeReflexRow(Rows::Made, channel);
                 ctx_.messageController.setReflexChannel(channel, 0);
                 continue;

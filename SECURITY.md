@@ -1286,27 +1286,30 @@ that fingerprint out-of-band with the operator the first time if you can.
 These are real and currently unaddressed. They are listed because you should
 be able to make an informed decision, not because they are acceptable forever.
 
-**Someone who can write to the database can still change what is not sealed.**
-Every row of the account database (MariaDB) now carries a seal over all of
-its columns: accounts and their bans, passwords and remembered logins, roles,
-who holds them, permission overrides, time-outs, locks, voice and role-menu
-settings, blocks and the audit log. A row changed, moved or made up there by
-someone without the key is ignored by the server, and named in its console
-when it is found at start. The message database (MongoDB) is not covered yet:
-there sealing keeps the words unreadable and stops them being moved or
-forged, but it does not cover ids, times, authors, channels or permissions.
-With write access but no key, someone could delete things in either
-database, put back an older version of a row or document, move a whole
-document to another channel, or reorder the entries of one list inside a
-single document. Keep the databases where only the server can write to them.
+**Someone who can write to the databases can still delete, or put back an older copy.**
+Every row of the account database (MariaDB) and every document of the
+message database (MongoDB) now carries a seal over what it says. In MariaDB
+that is accounts and their bans, passwords and remembered logins, roles, who
+holds them, permission overrides, time-outs, locks, voice and role-menu
+settings, blocks and the audit log; in MongoDB, channels and categories,
+messages and who wrote them, threads and who may see them, rules, forums,
+docs, lists, calendars, polls, reflexes, and files and who may fetch them. A
+row or document changed, moved or made up there by someone without the key is
+ignored by the server, and named in its console when it is found at start.
+Left out are the bytes of files (the clients seal those), reminders, and a few
+counts the server keeps up itself: how many messages a thread has, when it was
+last active and who follows it. With write access but no key, someone could
+still delete things in either database, or put back an older version of a
+row or document. Keep the databases where only the server can write to them.
 Pictures are checked against their sealed hashes, and the server icon is
-sealed with its row. The seals were added to existing rows at the first start
-of this version; a file `integrity-rows-v1` beside the key file records that
-it is done, which database it was done for, and which columns each table is
-sealed over. Keep it with the key file. Rows edited by hand in MariaDB after
-that are ignored. If the database is not the one that file names (replaced,
-or restored from a backup made before seals), the server does not start; to
-put such a database back on purpose, remove the file, and every row is sealed
+sealed with its row. The seals were added to existing rows and documents at
+the first start of this version; the files `integrity-rows-v1` and
+`integrity-docs-v1` beside the key file record that it is done, which
+database it was done for, and how each table and collection is sealed. Keep
+them with the key file. Rows and documents edited by hand after that are
+ignored. If a database is not the one its file names (replaced, or restored
+from a backup made before seals), the server does not start; to put such a
+database back on purpose, remove that file, and everything in it is sealed
 again as it stands at the next start.
 
 **DM identities are pinned, but first contact is unverified.** The client

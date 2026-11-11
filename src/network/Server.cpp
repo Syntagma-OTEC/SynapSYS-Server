@@ -10,6 +10,7 @@
 #include "src/utils/ImageUtils.h"
 #include "src/utils/LoginCredential.h"
 #include "src/services/CredentialVerifier.h"
+#include "src/services/DocSeal.h"
 #include "src/services/RowSeal.h"
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
@@ -148,8 +149,9 @@ int Server::run(QCoreApplication& app) {
     // read can carry off. Forgotten rather than only erased, because the
     // databases constructed later reload the .env.
     dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
-    if (!synapsys::auth::prepareKeys() || !synapsys::services::rowseal::prepareKeys()) {
-        std::cerr << "FATAL: the keys for login credentials and row seals could not be made\n";
+    if (!synapsys::auth::prepareKeys() || !synapsys::services::rowseal::prepareKeys()
+        || !synapsys::services::docseal::prepareKeys()) {
+        std::cerr << "FATAL: the keys for login credentials and database seals could not be made\n";
         return -1;
     }
     synapsys::services::FieldCipher::forgetDataKey();
@@ -462,6 +464,11 @@ int Server::run(QCoreApplication& app) {
         console.log("[WARN] [INTEGRITY] " + std::to_string(broken)
                     + " database row(s) do not carry this server's seal and are ignored: "
                     + synapsys::services::rowseal::failedRows().join(QStringLiteral(", ")).toStdString());
+    }
+    if (const int broken = synapsys::services::docseal::failures(); broken > 0) {
+        console.log("[WARN] [INTEGRITY] " + std::to_string(broken)
+                    + " database document(s) do not carry this server's seal and are ignored: "
+                    + synapsys::services::docseal::failedDocs().join(QStringLiteral(", ")).toStdString());
     }
 
     // To the screen only. A one-time password has no business in a log file.

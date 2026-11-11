@@ -1,4 +1,5 @@
 #include "AttachmentDatabase.h"
+#include "DocSeal.h"
 #include "../utils/ThreadCounts.h"
 #include "../utils/dotenv.h"
 
@@ -7,7 +8,6 @@
 #include <bsoncxx/types.hpp>
 #include <mongocxx/client.hpp>
 #include <mongocxx/options/index.hpp>
-#include <mongocxx/options/update.hpp>
 #include <mongocxx/pipeline.hpp>
 #include <mongocxx/uri.hpp>
 
@@ -20,6 +20,7 @@ using synapsys::services::AttachmentRecord;
 using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_array;
 using bsoncxx::builder::basic::make_document;
+namespace docseal = synapsys::services::docseal;
 
 namespace {
     constexpr const char* kFiles  = "attachments";
@@ -57,6 +58,27 @@ namespace {
             make_document(kvp("expiresAt", make_document(kvp("$exists", false)))),
             make_document(kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))))
         )));
+    }
+
+    // Records and uses are sealed; chunks are not (the clients seal their bytes).
+    // A record or use that fails its seal is treated as not there.
+
+    /** @brief The ids of the records @p filter matches that carry their seal. */
+    QVector<QString> checkedIds(mongocxx::collection& files, bsoncxx::document::view filter) {
+        QVector<QString> ids;
+        for (const auto& doc : files.find(filter)) {
+            if (!docseal::verify(kFiles, doc)) continue;
+            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+                ids.append(QString::fromStdString(std::string(e.get_string().value)));
+        }
+        return ids;
+    }
+
+    /** @brief Whether @p filter matches a use that carries its seal. */
+    bool anyCheckedUse(mongocxx::collection& uses, bsoncxx::document::view filter) {
+        for (const auto& doc : uses.find(filter))
+            if (docseal::verify(kUses, doc)) return true;
+        return false;
     }
 }
 
@@ -152,7 +174,7 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
         doc.append(kvp("chunkCount", static_cast<int32_t>(record.chunkCount)));
         doc.append(kvp("createdAt", asDate(QDateTime::currentDateTimeUtc())));
         if (record.expiresAt.isValid()) doc.append(kvp("expiresAt", asDate(record.expiresAt)));
-        db[kFiles].insert_one(doc.view());
+        db[kFiles].insert_one(docseal::sealNew(kFiles, doc.view()).view());
 
         // From an orphan's day to the file's own lifetime.
         const auto chunks = make_document(kvp("attachmentId", id));
@@ -183,7 +205,8 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
     auto filter = make_document(kvp("$and", make_array(
         make_document(kvp("_id", id.toStdString())), notExpired())));
     auto doc = coll.find_one(filter.view());
-    if (!doc) return std::nullopt;
+    // Checked: the record decides who may fetch the file. A broken one is no such file.
+    if (!doc || !docseal::verify(kFiles, doc->view())) return std::nullopt;
 
     const auto v = doc->view();
     AttachmentRecord r;
@@ -231,7 +254,8 @@ bool AttachmentDatabase::areUnsentChannelUploads(const QVector<QString>& ids, ui
             kvp("scope", "channel"),
             kvp("messageId", make_document(kvp("$exists", false)))),
         notExpired())));
-    return coll.count_documents(filter.view()) == ids.size();
+    // Counted on checked records: the answer lets a message name these files.
+    return checkedIds(coll, filter.view()).size() == ids.size();
 }
 
 bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId) {
@@ -242,13 +266,16 @@ bool AttachmentDatabase::bindToMessage(const QVector<QString>& ids, uint64_t own
 
     try {
         // Only what no message has claimed: the filter is the check, so two
-        // sends racing for one blob cannot both match it.
-        auto result = db[kFiles].update_many(
+        // sends racing for one blob cannot both match it. Each record is
+        // checked and written on the version it was read with, so the check
+        // still holds when it is written.
+        auto files = db[kFiles];
+        const auto result = docseal::updateMany(files,
             make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(owner)),
                           kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false)))).view(),
-            make_document(kvp("$set", make_document(kvp("messageId", asB64(messageId)))),
-                          kvp("$unset", make_document(kvp("expiresAt", "")))).view());
-        if (!result || result->matched_count() != static_cast<std::int64_t>(ids.size())) return false;
+            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("messageId", asB64(messageId)))),
+                                               kvp("$unset", make_document(kvp("expiresAt", "")))).view()));
+        if (!result.ok || result.changed != static_cast<std::int64_t>(ids.size())) return false;
 
         db[kChunks].update_many(
             make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view(),
@@ -265,9 +292,9 @@ bool AttachmentDatabase::rebindMessage(uint64_t from, uint64_t to) {
     auto db = (*entry)[dbName_];
 
     try {
-        db[kFiles].update_many(make_document(kvp("messageId", asB64(from))).view(),
-                               make_document(kvp("$set", make_document(kvp("messageId", asB64(to))))).view());
-        return true;
+        auto files = db[kFiles];
+        return docseal::updateMany(files, make_document(kvp("messageId", asB64(from))).view(),
+                                   docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("messageId", asB64(to))))).view())).ok;
     } catch (const std::exception& e) {
         qWarning() << "Moving the files of" << from << "to message" << to << "failed:" << e.what();
         return false;
@@ -279,6 +306,11 @@ qint64 AttachmentDatabase::bytesStoredForOwner(uint64_t owner) {
     auto coll = (*entry)[dbName_][kFiles];
 
     try {
+        // Summed by MongoDB, unchecked: an account's files have no limit in
+        // number (sent ones live as long as their messages), so reading and
+        // checking each of them on every upload would grow without bound. The
+        // sum only decides a storage quota, and whoever could change a record's
+        // size outside the server could as well delete records.
         mongocxx::pipeline stages;
         stages.match(make_document(kvp("owner", asB64(owner))));
         stages.group(make_document(kvp("_id", bsoncxx::types::b_null{}),
@@ -306,10 +338,10 @@ int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
     for (uint64_t id : messageIds) msgs.append(asB64(id));
     auto filter = make_document(kvp("messageId", make_document(kvp("$in", msgs))));
 
-    QVector<QString> ids;
-    for (const auto& doc : db[kFiles].find(filter.view()))
-        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
-            ids.append(QString::fromStdString(std::string(e.get_string().value)));
+    // Only checked records go with the messages: a message id written into
+    // a record outside the server deletes nothing.
+    auto files = db[kFiles];
+    const QVector<QString> ids = checkedIds(files, filter.view());
     if (!ids.isEmpty()) {
         db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
         db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
@@ -318,11 +350,13 @@ int AttachmentDatabase::removeForMessages(const QVector<uint64_t>& messageIds) {
     // A reflex's blobs these messages showed: no longer kept by them, and gone if nothing else keeps them.
     QVector<QString> shown;
     const auto uses = make_document(kvp("m", make_document(kvp("$in", msgs.view()))));
-    for (const auto& doc : db[kUses].find(uses.view()))
+    for (const auto& doc : db[kUses].find(uses.view())) {
+        if (!docseal::verify(kUses, doc)) continue;
         if (auto e = doc["a"]; e && e.type() == bsoncxx::type::k_string) {
             const QString id = QString::fromStdString(std::string(e.get_string().value));
             if (!shown.contains(id)) shown.append(id);
         }
+    }
     if (!shown.isEmpty()) {
         db[kUses].delete_many(uses.view());
         collectUnheld(shown);
@@ -342,7 +376,8 @@ bool AttachmentDatabase::areShowableByReflex(const QVector<QString>& ids, uint64
     auto filter = make_document(
         kvp("_id", make_document(kvp("$in", idArray(ids)))),
         kvp("$or", make_array(make_document(kvp("scope", "reflex"), kvp("reflex", asB64(reflexId))), unsent.view())));
-    return coll.count_documents(filter.view()) == ids.size();
+    // Counted on checked records: the answer lets a reflex show these files.
+    return checkedIds(coll, filter.view()).size() == ids.size();
 }
 
 bool AttachmentDatabase::takeForReflex(const QVector<QString>& ids, uint64_t saver, uint64_t reflexId) {
@@ -356,16 +391,15 @@ bool AttachmentDatabase::takeForReflex(const QVector<QString>& ids, uint64_t sav
             make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(saver)),
                           kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false)))),
             notExpired())));
-        db[kFiles].update_many(unsent.view(),
-            make_document(kvp("$set", make_document(kvp("scope", "reflex"), kvp("reflex", asB64(reflexId)), kvp("held", true))),
-                          kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+        auto files = db[kFiles];
+        docseal::updateMany(files, unsent.view(),
+            docseal::applyUpdate(make_document(
+                kvp("$set", make_document(kvp("scope", "reflex"), kvp("reflex", asB64(reflexId)), kvp("held", true))),
+                kvp("$unset", make_document(kvp("expiresAt", "")))).view()));
 
         // Its chunks live as long as it now: only those of blobs that are the reflex's.
-        QVector<QString> owned;
-        for (const auto& doc : db[kFiles].find(make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))),
-                                                             kvp("scope", "reflex"), kvp("reflex", asB64(reflexId))).view()))
-            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
-                owned.append(QString::fromStdString(std::string(e.get_string().value)));
+        const QVector<QString> owned = checkedIds(files, make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))),
+                                                                       kvp("scope", "reflex"), kvp("reflex", asB64(reflexId))).view());
         if (!owned.isEmpty())
             db[kChunks].update_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(owned))))).view(),
                                     make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
@@ -386,14 +420,15 @@ void AttachmentDatabase::setHeldByReflex(uint64_t reflexId, const QSet<QString>&
             return make_document(kvp("scope", "reflex"), kvp("reflex", asB64(reflexId)),
                                  kvp("_id", make_document(kvp(std::string(kept ? "$in" : "$nin"), idArray(keep)))));
         };
-        db[kFiles].update_many(mine(true).view(), make_document(kvp("$set", make_document(kvp("held", true)))).view());
-        db[kFiles].update_many(mine(false).view(), make_document(kvp("$set", make_document(kvp("held", false)))).view());
+        // Only those whose flag changes: a sweep reads and checks each record it touches.
+        const auto flip = [&](bool kept) {
+            return make_document(kvp("$and", make_array(mine(kept), make_document(kvp("held", make_document(kvp("$ne", kept)))))));
+        };
+        auto files = db[kFiles];
+        docseal::updateMany(files, flip(true).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("held", true)))).view()));
+        docseal::updateMany(files, flip(false).view(), docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("held", false)))).view()));
 
-        QVector<QString> letGo;
-        for (const auto& doc : db[kFiles].find(mine(false).view()))
-            if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
-                letGo.append(QString::fromStdString(std::string(e.get_string().value)));
-        collectUnheld(letGo);
+        collectUnheld(checkedIds(files, mine(false).view()));
     } catch (const std::exception& e) {
         // What is not collected now is collected with the next save, or when its messages go.
         qWarning() << "Updating what reflex" << reflexId << "holds failed:" << e.what();
@@ -406,16 +441,14 @@ void AttachmentDatabase::collectUnheld(const QVector<QString>& ids) {
     auto entry = pool_->acquire();
     auto db = (*entry)[dbName_];
 
-    QVector<QString> unheld;
-    for (const auto& doc : db[kFiles].find(make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))),
-                                                         kvp("scope", "reflex"), kvp("held", false)).view()))
-        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
-            unheld.append(QString::fromStdString(std::string(e.get_string().value)));
+    auto files = db[kFiles];
+    auto uses = db[kUses];
+    const QVector<QString> unheld = checkedIds(files, make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))),
+                                                                    kvp("scope", "reflex"), kvp("held", false)).view());
 
     for (const QString& id : unheld) {
-        const auto shownByMessage = db[kUses].find_one(
-            make_document(kvp("a", id.toStdString()), kvp("m", make_document(kvp("$gt", asB64(0))))).view());
-        if (shownByMessage) continue;
+        if (anyCheckedUse(uses, make_document(kvp("a", id.toStdString()), kvp("m", make_document(kvp("$gt", asB64(0))))).view()))
+            continue;
 
         remove(id);
         db[kUses].delete_many(make_document(kvp("a", id.toStdString())).view());
@@ -430,7 +463,8 @@ bool AttachmentDatabase::noteShown(const QVector<QString>& ids, uint64_t channel
 
     try {
         for (const QString& id : ids)
-            db[kUses].insert_one(make_document(kvp("a", id.toStdString()), kvp("c", asB64(channelId)), kvp("m", asB64(messageId))).view());
+            db[kUses].insert_one(docseal::sealNew(kUses, make_document(kvp("a", id.toStdString()), kvp("c", asB64(channelId)),
+                                                                       kvp("m", asB64(messageId))).view()).view());
         return true;
     } catch (const std::exception& e) {
         qWarning() << "Noting where reflex attachments are shown failed:" << e.what();
@@ -443,12 +477,15 @@ void AttachmentDatabase::grantTo(const QVector<QString>& ids, uint64_t userId) {
     auto db = (*entry)[dbName_];
 
     try {
-        // Once per person, however often they are answered with it.
-        mongocxx::options::update upsert;
-        upsert.upsert(true);
+        // Once per person, however often they are answered with it: an
+        // existing grant is left as it is, a missing one inserted sealed.
+        auto uses = db[kUses];
         for (const QString& id : ids) {
             const auto grant = make_document(kvp("a", id.toStdString()), kvp("u", asB64(userId)), kvp("m", asB64(0)));
-            db[kUses].update_one(grant.view(), make_document(kvp("$setOnInsert", grant.view())).view(), upsert);
+            docseal::WriteOptions upsert;
+            upsert.upsert = true;
+            upsert.onInsert = docseal::applyUpdate(make_document(kvp("$set", grant.view())).view());
+            docseal::updateOne(uses, grant.view(), [](docseal::Doc&) { return true; }, upsert);
         }
     } catch (const std::exception& e) {
         qWarning() << "Granting reflex attachments to" << userId << "failed:" << e.what();
@@ -458,7 +495,8 @@ void AttachmentDatabase::grantTo(const QVector<QString>& ids, uint64_t userId) {
 bool AttachmentDatabase::isGrantedTo(const QString& id, uint64_t userId) {
     auto entry = pool_->acquire();
     auto coll = (*entry)[dbName_][kUses];
-    return static_cast<bool>(coll.find_one(make_document(kvp("a", id.toStdString()), kvp("u", asB64(userId))).view()));
+    // Checked: a grant lets this person fetch the file.
+    return anyCheckedUse(coll, make_document(kvp("a", id.toStdString()), kvp("u", asB64(userId))).view());
 }
 
 QVector<uint64_t> AttachmentDatabase::channelsShowing(const QString& id) {
@@ -467,11 +505,13 @@ QVector<uint64_t> AttachmentDatabase::channelsShowing(const QString& id) {
     auto coll = (*entry)[dbName_][kUses];
 
     try {
-        for (const auto& doc : coll.distinct("c", make_document(kvp("a", id.toStdString()), kvp("m", make_document(kvp("$gt", asB64(0))))).view())) {
-            const auto values = doc["values"];
-            if (!values || values.type() != bsoncxx::type::k_array) continue;
-            for (const auto& v : values.get_array().value)
-                if (v.type() == bsoncxx::type::k_int64) out.append(static_cast<uint64_t>(v.get_int64().value));
+        // Read whole and checked, not by distinct: a channel here lets its readers fetch the file.
+        for (const auto& doc : coll.find(make_document(kvp("a", id.toStdString()), kvp("m", make_document(kvp("$gt", asB64(0))))).view())) {
+            if (!docseal::verify(kUses, doc)) continue;
+            if (auto c = doc["c"]; c && c.type() == bsoncxx::type::k_int64) {
+                const auto channel = static_cast<uint64_t>(c.get_int64().value);
+                if (!out.contains(channel)) out.append(channel);
+            }
         }
     } catch (const std::exception& e) {
         qWarning() << "Reading where attachment" << id << "is shown failed:" << e.what();
@@ -485,13 +525,14 @@ bool AttachmentDatabase::bindToAlbum(const QString& id, uint64_t owner, uint64_t
 
     try {
         // Only an upload nothing has claimed: the filter is the check, as in bindToMessage().
-        auto result = db[kFiles].update_one(
+        auto files = db[kFiles];
+        const auto outcome = docseal::updateOne(files,
             make_document(kvp("_id", id.toStdString()), kvp("owner", asB64(owner)), kvp("scope", "channel"),
                           kvp("messageId", make_document(kvp("$exists", false))), kvp("reflex", make_document(kvp("$exists", false))),
                           kvp("album", make_document(kvp("$exists", false)))).view(),
-            make_document(kvp("$set", make_document(kvp("album", asB64(albumId)))),
-                          kvp("$unset", make_document(kvp("expiresAt", "")))).view());
-        if (!result || result->matched_count() != 1) return false;
+            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("album", asB64(albumId)))),
+                                               kvp("$unset", make_document(kvp("expiresAt", "")))).view()));
+        if (outcome != docseal::Outcome::Done) return false;
 
         db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
                                 make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
@@ -510,10 +551,8 @@ void AttachmentDatabase::removeForAlbums(const QVector<uint64_t>& albumIds) {
 
     bsoncxx::builder::basic::array albums;
     for (uint64_t id : albumIds) albums.append(asB64(id));
-    QVector<QString> ids;
-    for (const auto& doc : db[kFiles].find(make_document(kvp("album", make_document(kvp("$in", albums)))).view()))
-        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
-            ids.append(QString::fromStdString(std::string(e.get_string().value)));
+    auto files = db[kFiles];
+    const QVector<QString> ids = checkedIds(files, make_document(kvp("album", make_document(kvp("$in", albums)))).view());
     if (ids.isEmpty()) return;
     db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
     db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
@@ -529,7 +568,11 @@ int AttachmentDatabase::countOfMessage(uint64_t messageId, const QVector<QString
         if (!ids.isEmpty()) {
             filter.append(kvp("_id", make_document(kvp("$in", idArray(ids)))));
             filter.append(kvp("owner", asB64(owner)));
+
+            // Counted on checked records: what the owner lets go makes room for files an edit adds.
+            return static_cast<int>(checkedIds(coll, filter.view()).size());
         }
+        // A limit: a record added outside the server only makes it hit sooner.
         return static_cast<int>(coll.count_documents(filter.view()));
     } catch (const std::exception& e) {
         qWarning() << "Counting the files of message" << messageId << "failed:" << e.what();
@@ -544,14 +587,15 @@ int AttachmentDatabase::removeOwnedOfMessage(const QVector<QString>& ids, uint64
     auto db = (*entry)[dbName_];
 
     // Only what the message holds and its owner uploaded: nothing of anyone else's, nothing elsewhere.
+    // Checked: the owner decides who may delete, so each record goes only as it was checked.
     QVector<QString> found;
-    const auto filter = make_document(kvp("_id", make_document(kvp("$in", idArray(ids)))), kvp("owner", asB64(owner)),
-                                      kvp("messageId", asB64(messageId)));
-    for (const auto& doc : db[kFiles].find(filter.view()))
-        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
-            found.append(QString::fromStdString(std::string(e.get_string().value)));
+    auto files = db[kFiles];
+    for (const QString& id : ids) {
+        const auto filter = make_document(kvp("_id", id.toStdString()), kvp("owner", asB64(owner)),
+                                          kvp("messageId", asB64(messageId)));
+        if (docseal::deleteOne(files, filter.view()) == docseal::Outcome::Done) found.append(id);
+    }
     if (found.isEmpty()) return 0;
-    db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(found))))).view());
     db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(found))))).view());
     return static_cast<int>(found.size());
 }
@@ -575,18 +619,19 @@ int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t ano
         make_document(kvp("owner", asB64(userId)), kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false))))
     )));
 
+    // Checked: the owner and recipient fields decide what goes, so each record goes only as it was checked.
+    auto files = db[kFiles];
     QVector<QString> ids;
-    for (const auto& doc : db[kFiles].find(filter.view()))
-        if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
-            ids.append(QString::fromStdString(std::string(e.get_string().value)));
-    if (!ids.isEmpty()) {
-        db[kFiles].delete_many(make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
-        db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+    for (const QString& id : checkedIds(files, filter.view())) {
+        const auto one = make_document(kvp("$and", make_array(make_document(kvp("_id", id.toStdString())), filter.view())));
+        if (docseal::deleteOne(files, one.view()) == docseal::Outcome::Done) ids.append(id);
     }
+    if (!ids.isEmpty())
+        db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
 
     if (anonymize)
-        db[kFiles].update_many(make_document(kvp("owner", asB64(userId))).view(),
-                               make_document(kvp("$set", make_document(kvp("owner", asB64(anonymousId))))).view());
+        docseal::updateMany(files, make_document(kvp("owner", asB64(userId))).view(),
+                            docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("owner", asB64(anonymousId))))).view()));
 
     return static_cast<int>(ids.size());
 }
