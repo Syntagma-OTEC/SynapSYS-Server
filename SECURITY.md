@@ -804,7 +804,7 @@ is what the software does, not a promise about any particular server.
 
 | What | How long | What for |
 |---|---|---|
-| Your account: user id, account id, username (encrypted, see below), an Argon2 hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
+| Your account: user id, account id, username (encrypted, see below), a keyed hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | A media channel's album: its sealed name, who made it, its cover (one of its items, a picture of the channel, or a picture uploaded for it, whose file is the album's own and whose token is sealed) and the items it holds in order, each with its kind | Until deleted, or the channel is. A deleted item leaves every album, and stops being a cover; an uploaded cover goes when it is replaced or the album goes | Showing albums. Visible to everyone who can see the channel; the name and an uploaded cover only to those who hold its key |
@@ -1013,17 +1013,37 @@ server's user alone. Delete it once the owner has logged in.
 
 ## Your password
 
-The password never leaves your device. What the server is sent, and keeps an
-Argon2 hash of, is a credential derived from it with Argon2id, salted with a
-salt of the account's own mixed with the server's identity key. The salt is
+The password never leaves your device. What the server is sent is a
+credential derived from it with Argon2id at the moderate setting (256 MiB),
+salted with a salt of the account's own mixed with the server's identity key.
+The server keeps only a keyed hash of that credential, under a key derived
+from its data key: checking it costs the server almost nothing, so many
+addresses cannot crowd out logins, and a copy of the database without the key
+is no help in guessing passwords. The salt is
 chosen by your client when the account is made or recovered, and the server
 tells it to a login before the password is checked; for a name nobody has, it
 answers with a salt too, so the answer does not say whether an account exists.
 
 Because the server's key is in it, what one server is sent logs in nowhere
 else, not even to an account with the same name and password on another
-server, and a server that has it still has to pay an Argon2 for every guess at
-the password behind it.
+server, and anyone who has it still has to pay an Argon2 for every guess at
+the password behind it. Accounts made before this kept an Argon2 hash of an
+older credential; the first login after the update sends both, and the server
+replaces the old hash with the keyed one.
+
+**Logging in from your own device.** After a password login the server hands
+your device a cookie that says it has logged in to this account before. It is
+not a credential and opens nothing; it only lets that device's next password
+login skip the limits that strangers' attempts share, so a flood of logins
+from elsewhere never locks you out. While such a flood is going on, logins
+from devices without one are asked to do a little work first, up to about a
+second, before the password is checked.
+
+**If the operator thinks your password was learned** by someone else, they can
+take it away (`/forcepw` in the server console). Every session and remembered
+login ends, and the old password opens nothing any more: you sign in again
+with a backup code or your recovery phrase, which sets a new password. An
+account with neither keeps its password and must change it at its next login.
 
 **What a new password has to be.** At least 8 characters, an upper-case and a
 lower-case letter, a digit, a character that is neither (a space counts), not
@@ -1073,7 +1093,7 @@ under Settings → Privacy. Choosing your own is recommended, because a code
 you made up is easier to type from memory under pressure. It can't be your
 password or close to it. Like the password, the code never leaves your device.
 The server is sent a credential derived from it in the same way, and keeps only
-an Argon2 hash of that.
+a keyed hash of that.
 
 **They do nothing until the operator arms them.** `SYNAPSYS_APOPTOSIS=on` in
 the server's settings file arms them. It is read once at start, so arming or
@@ -1317,17 +1337,6 @@ sends every account's name to every other account, and writes names to its log
 at login. The encryption is for the database's copies, not a way to be
 anonymous on a server.
 
-**A console password reset trusts the old password.** `/forcepw` makes an
-account choose a new password at its next login, which takes the old one. If
-the old password is what was stolen, whoever stole it chooses the new one:
-reset such an account by recovery instead, or delete and recreate it.
-
-**Many addresses can still crowd out logins.** Each address may open only so
-many connections, so fast, and try only so many passwords, and every password
-check waits its turn. Someone with hundreds of addresses can still keep those
-turns busy for a while, making logins slow or busy; logged-in members and
-remembered logins, which check no password, are not held up.
-
 **A docs page's files are freed only with the page.** The server cannot tell
 which files an older version of a page used without reading it, so they stay,
 counted against their uploader, until the page is deleted.
@@ -1355,4 +1364,6 @@ well. What is kept, for how long and why is listed in full under
   behaviour, not a vulnerability.
 - Denial of service through resource exhaustion by an authenticated user on an
   instance you control. Report it anyway if it is trivial to trigger.
+- A large botnet slowing down logins for devices that never logged in to their
+  account before. Devices that have, and remembered logins, are not held up.
 - Anything requiring physical access to the server host.

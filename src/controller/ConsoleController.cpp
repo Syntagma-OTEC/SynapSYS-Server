@@ -1,4 +1,5 @@
 #include "ConsoleController.h"
+#include "../services/CredentialVerifier.h"
 #include "handlers/HandlerSupport.h"
 #include "handlers/RoleHandler.h"
 #include "reflexes/ReflexEngine.h"
@@ -124,7 +125,7 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         { "promote",     "/promote <user> <role>",    "Give a user a role, by name",                [&](const QStringList& args) { promoteUser(args); } },
         { "demote",      "/demote <user> <role>",     "Take a role away from a user",               [&](const QStringList& args) { demoteUser(args); } },
         { "owner",       "/owner <user>",             "Make a user the owner, taking it from the current one", [&](const QStringList& args) { setOwner(args); } },
-        { "forcepw",     "/forcepw <user>",           "Require a new password at next login",       [&](const QStringList& args) { forcePasswordChange(args); } },
+        { "forcepw",     "/forcepw <user>",           "Revoke the password; recover with a code",   [&](const QStringList& args) { forcePasswordChange(args); } },
         { "invite",      "/invite [hours]",           "Generate a one-time invite code",            [&](const QStringList& args) { generateInvite(args); } },
         { "invites",     "/invites",                  "List unused and recently used codes",        [&](const QStringList&)      { listInvites(); } },
         { "revoke",      "/revoke <code>",            "Withdraw an unused invite code",             [&](const QStringList& args) { revokeInvite(args); } },
@@ -1188,6 +1189,7 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
     // a worker stuck in a query could hold that off for as long as it likes.
     synapsys::services::content::forget();
     synapsys::services::FieldCipher::wipeAll();
+    synapsys::auth::wipeKeys();
     if (ctx_.reflexes) ctx_.reflexes->wipeKeys();
 
     // And the identity: no handshake from here on proves this server is the one devices know.
@@ -1779,18 +1781,33 @@ void ConsoleController::forcePasswordChange(const QStringList& args) {
     if (args.isEmpty()) { log("[ERR] Usage: /forcepw <user>"); return; }
     const model::User u = resolveUser(args.first());
     if (u.userId() == 0) { logSensitive("[ERR] User not found: " + args.first().toStdString()); return; }
+    const uint64_t userId = static_cast<uint64_t>(u.userId());
 
-    if (!ctx_.userDatabase.setMustChangePassword(static_cast<uint64_t>(u.userId()), true)) {
-        log("[ERR] Could not flag " + u.username().toStdString());
+    // A password someone else may know is not asked for again: it is taken
+    // away, and the member comes back with a backup code or their recovery
+    // phrase, which whoever learned the password does not have. An account
+    // with neither keeps its password and must change it at its next login,
+    // as before; the operator is told why.
+    // Read strictly: an account whose phrase cannot be read is taken as having none.
+    const bool recoverable = !ctx_.userDatabase.getRecoveryKey(u.accountId()).isEmpty();
+    const bool done = recoverable ? ctx_.userDatabase.revokePassword(userId)
+                                  : ctx_.userDatabase.setMustChangePassword(userId, true);
+    if (!done) {
+        log("[ERR] Could not reset the password of " + u.username().toStdString());
         return;
     }
 
-    // The flag is read into the session at login, so live sessions would
-    // carry on unaffected. Ending them sends the user through the gate.
-    const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "KICKED_BY_ADMIN");
-    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberForcePassword, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));
-    log("[INFO] " + u.username().toStdString() + " must change password at next login ("
-        + std::to_string(n) + " session(s) ended)");
+    // Ends every session and every remembered login, so nothing signed in
+    // with the old password stays.
+    const int n = disconnectUserSessions(ctx_, userId, "KICKED_BY_ADMIN");
+    recordAudit(ctx_, model::kAuditConsole, model::audit::MemberForcePassword, model::AuditTarget::User, userId);
+    if (recoverable) {
+        log("[INFO] The password of " + u.username().toStdString() + " is revoked (" + std::to_string(n)
+            + " session(s) ended). Tell them to sign in with their recovery phrase or a backup code.");
+    } else {
+        log("[WARN] " + u.username().toStdString() + " has no recovery phrase, so the password "
+            "was kept: it must be changed at the next login (" + std::to_string(n) + " session(s) ended).");
+    }
 }
 
 void ConsoleController::messageUser(const QStringList& args) {
@@ -1869,6 +1886,8 @@ namespace {
             { "transfer",  &s.transferLimiter },
             { "password",  &s.passwordOpLimiter },
             { "login-attempt", &s.loginAttemptLimiter },
+            { "login-net", &s.loginNetLimiter },
+            { "login-attempt-net", &s.loginAttemptNetLimiter },
             { "accept",    &s.acceptLimiter },
             { "login-name", &s.loginNameLimiter },
         };

@@ -354,7 +354,7 @@ TURN over TLS is only the way out for the others, and slower.
 | `/promote <user> <role>` | Give a user a role, by name |
 | `/demote <user> <role>` | Take a role away |
 | `/owner <user>` | Make a user the owner, taking it from the current one |
-| `/forcepw <user>` | Require a new password at next login |
+| `/forcepw <user>` | Revoke the password and end every session; the member signs in again with a backup code or recovery phrase (or, without either, must change it at next login) |
 | `/invite [hours]` | Single-use registration code |
 | `/invites`, `/revoke <code>` | List codes; withdraw an unused one |
 | `/lockouts`, `/unlock <key>` | Rate-limited usernames and addresses; clear one |

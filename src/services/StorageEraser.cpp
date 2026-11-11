@@ -107,16 +107,9 @@ Capability checkCapability() {
                     QSqlQuery q(conn);
                     if (q.exec(QStringLiteral("SHOW GRANTS FOR CURRENT_USER()"))) {
                         cap.mysqlChecked = true;
-                        const QString schema = QString::fromStdString(dbName).toUpper();
+                        const QString schema = QString::fromStdString(dbName);
                         while (q.next()) {
-                            const QString grant = q.value(0).toString().toUpper();
-                            if (!grant.startsWith(QLatin1String("GRANT"))) continue;
-                            if (!grant.contains(QLatin1String("DROP")) && !grant.contains(QLatin1String("ALL PRIVILEGES")))
-                                continue;
-                            // Scoped to everything, or to this schema by name.
-                            if (grant.contains(QStringLiteral("ON *.*"))
-                                || grant.contains(QStringLiteral("ON `") + schema + QStringLiteral("`.*"))
-                                || grant.contains(QStringLiteral("ON ") + schema + QStringLiteral(".*"))) {
+                            if (grantAllowsDrop(q.value(0).toString(), schema)) {
                                 cap.mysqlCanDrop = true;
                                 break;
                             }

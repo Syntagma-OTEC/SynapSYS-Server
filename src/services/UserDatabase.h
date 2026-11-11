@@ -482,9 +482,31 @@ namespace synapsys::services {
         ApoptosisSlot apoptosisOf(uint64_t userId, bool* ok = nullptr);
 
         /**
+         * @brief Replaces what an account keeps of its password, if it is still @p expected.
+         *
+         * For converting a hash from before protocol 53 once its password was
+         * proved: a password changed meanwhile is left alone.
+         *
+         * @param replacement A keyed verifier (CredentialVerifier.h).
+         * @return false if nothing was written.
+         */
+        bool replaceHashedPassword(uint64_t userId, const QString& expected, const QString& replacement);
+
+        /**
+         * @brief Replaces what the account's Apoptosis Code slot keeps, if it is still @p expected.
+         *
+         * For converting a code from before protocol 53 once it was proved;
+         * the slot's kind, chooser and time of use stay as they are.
+         *
+         * @param replacement A keyed verifier (CredentialVerifier.h).
+         * @return false if nothing was written.
+         */
+        bool replaceApoptosisHash(uint64_t userId, const QString& expected, const QString& replacement);
+
+        /**
          * @brief Sets an account's Apoptosis Code, replacing whatever the slot held.
          * @param userId The account.
-         * @param hash The Argon2 hash of the code's credential.
+         * @param hash What is kept of the code's credential: a keyed verifier.
          * @param own Whether its holder chose it.
          * @return false if nothing was written.
          */
@@ -578,6 +600,17 @@ namespace synapsys::services {
          */
 
         bool setMustChangePassword(uint64_t userId, bool value);
+
+        /**
+         * @brief Takes an account's password away: no login with it works any more.
+         *
+         * For an operator who thinks it was learned by someone else. The
+         * account comes back only through recovery, with a backup code or
+         * its recovery phrase, which sets a new one.
+         *
+         * @return false if the row was not updated.
+         */
+        bool revokePassword(uint64_t userId);
 
 
         /**

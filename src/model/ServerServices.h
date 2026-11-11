@@ -124,14 +124,26 @@ namespace synapsys::model {
         /**
          * @brief Wrong passwords per name, over every address.
          *
-         * Never a lockout (loginLimiter locks out per name and address, so a
-         * stranger cannot lock a holder out): past its limit, each further
-         * try for that name waits a moment before it is checked.
+         * Past its limit, devices the account does not know are turned away
+         * for a while; its known devices and remembered logins are not, so a
+         * stranger cannot lock its holder out.
          */
         RateLimiter& loginNameLimiter;
 
         /** @brief Throttles saves of the server's profile: ten an hour, each one sent to everyone. */
         RateLimiter& profileLimiter;
+
+        /**
+         * @brief Wrong passwords per network, one tier above loginIpLimiter.
+         *
+         * An IPv4 /24 or an IPv6 /48 (see NetworkKeys.h), with room for several
+         * hosts: many addresses next to each other are one guesser more often
+         * than many people. Known devices skip it.
+         */
+        RateLimiter& loginNetLimiter;
+
+        /** @brief Password logins per network, one tier above loginAttemptLimiter; known devices skip it. */
+        RateLimiter& loginAttemptNetLimiter;
     };
 }
 

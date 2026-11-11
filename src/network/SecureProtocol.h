@@ -824,7 +824,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 52;
+    constexpr quint8 kProtocolVersion = 53;
 
     /**
      * @brief Largest body a frame may declare.

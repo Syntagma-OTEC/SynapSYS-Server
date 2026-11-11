@@ -1012,7 +1012,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
         case MAGIC_LOGIN:                  handleLoginCommand(messageStr, false);                                                break;
         case MAGIC_LOGIN_RESUME:           handleLoginCommand(messageStr, true);                                                 break;
-        case MAGIC_LOGIN_SALT:             auth_.handleLoginSalt(messageStr, socket, peerIp, secureLayer.get());                 break;
+        case MAGIC_LOGIN_SALT:             auth_.handleLoginSalt(messageStr, socket, peerIp, client, secureLayer.get());                 break;
         case MAGIC_SERVER_INFO_REQUEST:    answerServerInfo();                                                                   break;
         case MAGIC_UPDATE:                 handleUpdateCommand(messageStr);                                                      break;
         case MAGIC_ACCOUNT_DELETE:         if (!handleAccountDeleteCommand(messageStr)) return false;                           break;

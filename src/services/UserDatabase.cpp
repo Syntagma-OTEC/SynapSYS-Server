@@ -1,4 +1,5 @@
 #include "UserDatabase.h"
+#include "CredentialVerifier.h"
 #include "SchemaMigrations.h"
 #include "../utils/ThreadCounts.h"
 #include "../utils/AuthUtils.h"
@@ -25,6 +26,13 @@
 #include <optional>
 
 using synapsys::services::UserDatabase;
+
+namespace {
+    /** @brief Whether @p hash is a kept secret: a keyed verifier, or an Argon2 hash from before protocol 53. */
+    bool keepsSecret(const QString& hash) {
+        return synapsys::auth::isKeyedVerifier(hash) || synapsys::auth::isLegacyHash(hash);
+    }
+}
 
 namespace {
     static QString qSqlError(const QSqlQuery &query) {
@@ -1735,7 +1743,7 @@ UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok)
     const QString text = sealed ? openColumn(query, "apoptosis") : QString();
     const QStringList parts = text.split(QLatin1Char('|'));
     if (parts.size() == 4 && (parts[0] == QLatin1String("c") || parts[0] == QLatin1String("x"))
-        && parts[3].startsWith(QLatin1String("$argon2"))) {
+        && keepsSecret(parts[3])) {
         slot.kind   = parts[0] == QLatin1String("c") ? ApoptosisSlot::Kind::Code : ApoptosisSlot::Kind::Extra;
         slot.own    = parts[1] == QLatin1String("1");
         slot.usedMs = parts[2].toLongLong();
@@ -1777,8 +1785,45 @@ UserDatabase::ApoptosisSlot UserDatabase::apoptosisOf(uint64_t userId, bool* ok)
     return slot;
 }
 
+bool UserDatabase::replaceHashedPassword(uint64_t userId, const QString& expected, const QString& replacement) {
+    if (userId == 0 || expected.isEmpty() || !synapsys::auth::isKeyedVerifier(replacement)) return false;
+
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(QStringLiteral(
+        "UPDATE users SET hashed_password = :replacement WHERE user_id = :user_id AND hashed_password = :expected"));
+    update.bindValue(":replacement", replacement);
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    update.bindValue(":expected", expected);
+    if (!update.exec()) {
+        qWarning() << "replaceHashedPassword failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
+}
+
+bool UserDatabase::replaceApoptosisHash(uint64_t userId, const QString& expected, const QString& replacement) {
+    if (userId == 0 || expected.isEmpty() || !synapsys::auth::isKeyedVerifier(replacement)) return false;
+
+    bool ok = false;
+    const ApoptosisSlot slot = apoptosisOf(userId, &ok);
+    if (!ok || slot.kind == ApoptosisSlot::Kind::None || slot.hash != expected) return false;
+
+    auto guard = acquire();
+    QSqlQuery update(guard.db());
+    update.prepare(QStringLiteral("UPDATE users SET apoptosis = :slot WHERE user_id = :user_id AND is_active = 1"));
+    const char kind = slot.kind == ApoptosisSlot::Kind::Code ? 'c' : 'x';
+    update.bindValue(":slot", cipher_->seal(slotText(kind, slot.own, slot.usedMs, replacement), "apoptosis", static_cast<quint64>(userId)));
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!update.exec()) {
+        qWarning() << "replaceApoptosisHash failed:" << update.lastError().text();
+        return false;
+    }
+    return update.numRowsAffected() == 1;
+}
+
 bool UserDatabase::setApoptosisCode(uint64_t userId, const QString& hash, bool own) {
-    if (!hash.startsWith(QLatin1String("$argon2"))) return false;
+    if (!keepsSecret(hash)) return false;
 
     auto guard = acquire();
     QSqlQuery update(guard.db());
@@ -1793,7 +1838,7 @@ bool UserDatabase::setApoptosisCode(uint64_t userId, const QString& hash, bool o
 }
 
 bool UserDatabase::setFirstApoptosisCode(uint64_t userId, const QString& hash, bool own) {
-    if (!hash.startsWith(QLatin1String("$argon2"))) return false;
+    if (!keepsSecret(hash)) return false;
 
     auto guard = acquire();
     QSqlQuery update(guard.db());
@@ -1836,7 +1881,7 @@ bool UserDatabase::removeApoptosisExtra(uint64_t userId) {
 }
 
 bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profile) {
-    if (userId == 0 || !isWipeMark(profile.wipeMark) || !profile.extraHash.startsWith(QLatin1String("$argon2")))
+    if (userId == 0 || !isWipeMark(profile.wipeMark) || !keepsSecret(profile.extraHash))
         return false;
 
     // Whatever happens below, the account is read again when next wanted.
@@ -3435,6 +3480,25 @@ int UserDatabase::countUsers() {
     if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM users")) || !query.next())
         return -1;
     return query.value(0).toInt();
+}
+
+bool UserDatabase::revokePassword(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    // Neither a keyed verifier nor an Argon2 hash: nothing a client sends opens it.
+    query.prepare(R"SQL(
+        UPDATE users
+        SET hashed_password = 'revoked', must_change_password = 0
+        WHERE user_id = :user_id
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    if (!query.exec()) {
+        qWarning() << "revokePassword failed:" << query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() == 1;
 }
 
 bool UserDatabase::setMustChangePassword(uint64_t userId, bool value) {

@@ -33,6 +33,8 @@
 
 #pragma once
 
+#include <QRegularExpression>
+#include <QString>
 #include <string>
 
 namespace synapsys::services::storageeraser {
@@ -56,6 +58,51 @@ namespace synapsys::services::storageeraser {
      * Apoptosis will actually do while SECOND_APOPTOSIS_DROP is on.
      */
     Capability checkCapability();
+
+    /**
+     * @brief Whether one line of SHOW GRANTS lets its user drop tables in @p schema.
+     *
+     * DROP or ALL PRIVILEGES, on every database or on this one, by its name or
+     * by a pattern that takes it in ("synapsys\\_%", as GRANT ... ON `x`.* writes one).
+     */
+    inline bool grantAllowsDrop(const QString& grant, const QString& schema) {
+        const QString line = grant.trimmed();
+        if (!line.startsWith(QLatin1String("GRANT"), Qt::CaseInsensitive)) return false;
+
+        // What it is on: every database, or one named or matched by a pattern.
+        static const QRegularExpression on(QStringLiteral("\\sON\\s+(`(?:[^`]|``)*`|[^\\s.]+)\\.\\*"),
+                                           QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch m = on.match(line);
+        if (!m.hasMatch()) return false;
+
+        // The privileges are what comes before ON, so a database named "dropbox" grants nothing.
+        const QString privileges = line.left(m.capturedStart(0));
+        if (!privileges.contains(QLatin1String("DROP"), Qt::CaseInsensitive)
+            && !privileges.contains(QLatin1String("ALL PRIVILEGES"), Qt::CaseInsensitive))
+            return false;
+        QString target = m.captured(1);
+        if (target == QLatin1String("*")) return true;
+        if (target.startsWith(QLatin1Char('`'))) target = target.mid(1, target.size() - 2).replace(QLatin1String("``"), QLatin1String("`"));
+
+        // A grant's database is a LIKE pattern: % any run, _ any one, a backslash
+        // making either literal (shown doubled by some clients).
+        QString rx;
+        for (int i = 0; i < target.size(); ++i) {
+            const QChar c = target[i];
+            if (c == QLatin1Char('\\')) {
+                while (i + 1 < target.size() && target[i + 1] == QLatin1Char('\\')) ++i;
+                if (i + 1 < target.size()) rx += QRegularExpression::escape(QString(target[++i]));
+            } else if (c == QLatin1Char('%')) {
+                rx += QStringLiteral(".*");
+            } else if (c == QLatin1Char('_')) {
+                rx += QLatin1Char('.');
+            } else {
+                rx += QRegularExpression::escape(QString(c));
+            }
+        }
+        const QRegularExpression pattern(QRegularExpression::anchoredPattern(rx), QRegularExpression::CaseInsensitiveOption);
+        return pattern.match(schema).hasMatch();
+    }
 
     /** @brief Stores the result of checkCapability(), for cachedCapability() to hand back without reconnecting. */
     void cacheCapability(const Capability& cap);

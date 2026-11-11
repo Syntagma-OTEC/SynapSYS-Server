@@ -50,9 +50,10 @@ namespace synapsys::controller {
          * UserDatabase::loginSaltFor() and LoginCredential.h.
          *
          * @param peerIp The budget is per address.
+         * @param client The connection, which keeps any proof of work its next login is asked for.
          */
         void handleLoginSalt(const std::string& message, SocketType clientSocket, const QString& peerIp,
-                             SecureLayer* secureLayer);
+                             Client& client, SecureLayer* secureLayer);
 
         /**
          * @brief Authenticates a client and, on success, pushes the user
@@ -168,6 +169,7 @@ namespace synapsys::controller {
 
         /** @brief How a login proved its account, beyond which account it was. */
         struct Proof {
+            bool password = false; ///< With a password or code typed now, not a resume token.
             bool viaCode = false; ///< With the account's Apoptosis Code, a used one included.
             bool erased  = false; ///< And the code is erasing the account's data, as the answer says.
 
@@ -250,14 +252,15 @@ namespace synapsys::controller {
      * Throttled under the account's login key, and answered on @p responseMagic
      * when it fails, so the caller can simply return.
      *
-     * @param currentPwd The transport hash the client sent.
+     * @param request The request: its "current" credential, and "currentLegacy" beside it
+     *        while the account may still hold a hash from before protocol 53.
      * @param clientSocket The connection.
      * @param client The logged-in client.
      * @param secureLayer Its session crypto.
      * @param responseMagic Where a refusal goes.
      * @return true if the password is right and the request may go on.
      */
-    bool verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
+    bool verifyCurrentPassword(const QJsonObject& request, SocketType clientSocket, Client& client,
                                SecureLayer* secureLayer, quint32 responseMagic);
 
     /**

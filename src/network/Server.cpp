@@ -9,6 +9,7 @@
 #include "src/utils/CoreUtils.h"
 #include "src/utils/ImageUtils.h"
 #include "src/utils/LoginCredential.h"
+#include "src/services/CredentialVerifier.h"
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
 #include "src/controller/handlers/PostScheduleHandler.h"
@@ -146,6 +147,10 @@ int Server::run(QCoreApplication& app) {
     // read can carry off. Forgotten rather than only erased, because the
     // databases constructed later reload the .env.
     dotenv::config.forget("SERVER_IDENTITY_SEED_B64");
+    if (!synapsys::auth::prepareKeys()) {
+        std::cerr << "FATAL: the keys for login credentials could not be made\n";
+        return -1;
+    }
     synapsys::services::FieldCipher::forgetDataKey();
 
     std::cout << "[INFO] Server identity fingerprint: "
@@ -181,7 +186,8 @@ int Server::run(QCoreApplication& app) {
     // yields a few guesses an hour instead of a guess a minute for ever.
     loginLimiter_->escalateUpTo(60 * 60);
     // The same name from every address: past 10 wrong passwords in 5 minutes,
-    // each further try waits a moment, for 5 minutes; never a lockout.
+    // devices the account does not know are turned away for 5 minutes. Its
+    // known devices and remembered logins still get in.
     loginNameLimiter_ = std::make_unique<RateLimiter>(10, 300, 300);
     inviteLimiter_ = std::make_unique<RateLimiter>(10, 600, 300); // 10 fails / 10 min → 5 min lockout
 
@@ -240,6 +246,11 @@ int Server::run(QCoreApplication& app) {
     // failed: a household's devices, not a loop holding the hash slots.
     loginAttemptLimiter_ = budget("LOGIN_RATE_LIMIT", 30, 300);
 
+    // The same one tier up, an IPv4 /24 or an IPv6 /48: room for a few hosts
+    // side by side, not for hundreds of addresses taking turns.
+    loginNetLimiter_ = std::make_unique<RateLimiter>(80, 300, 300);   // 80 fails / 5 min -> 5 min lockout
+    loginAttemptNetLimiter_ = budget("LOGIN_NET_RATE_LIMIT", 120, 300);
+
     // Password changes and the checks before destructive actions, per account:
     // six in ten minutes is a person changing their mind, not a loop keeping
     // the hash slots busy with passwords that happen to be right.
@@ -294,7 +305,9 @@ int Server::run(QCoreApplication& app) {
         *passwordOpLimiter_,
         *acceptLimiter_,
         *loginNameLimiter_,
-        *profileLimiter_
+        *profileLimiter_,
+        *loginNetLimiter_,
+        *loginAttemptNetLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();
@@ -523,18 +536,18 @@ std::vector<std::string> Server::bootstrapOwnerIfEmpty() {
         password += alphabet[randombytes_uniform(30)];
     }
 
-    // What the client sends is the credential of LoginCredential.h for the
-    // typed password; the server stores Argon2 over that. Same two steps
-    // here, on the same string, under this server's identity key.
-    const QString loginSalt = synapsys::auth::newLoginSalt();
-    const QString credential = synapsys::auth::loginCredential(password, loginSalt, serverIdentity_->publicKeyBytes());
-    const std::string argon2 = hashPassword(credential.toStdString());
-
     unsigned char rawId[16];
     randombytes_buf(rawId, sizeof(rawId));
     QString accountId;
     for (unsigned char b : rawId) accountId += QString("%1").arg(b, 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
+
+    // What the client sends is the credential of LoginCredential.h for the
+    // typed password; the server keeps a keyed hash of that. Same two steps
+    // here, on the same string, under this server's identity key.
+    const QString loginSalt = synapsys::auth::newLoginSalt();
+    const QString credential = synapsys::auth::loginCredential(password, loginSalt, serverIdentity_->publicKeyBytes());
+    const std::string argon2 = synapsys::auth::keyedVerifier(accountId, credential).toStdString();
 
     // The owner's own picture: the accent red, a white crown on it.
     const QString ownerPicture = ownerAvatarBase64();

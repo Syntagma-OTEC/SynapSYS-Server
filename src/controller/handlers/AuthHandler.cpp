@@ -6,6 +6,8 @@
 #include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/ApoptosisSwitch.h"
+#include "../../services/CredentialVerifier.h"
+#include "../../utils/NetworkKeys.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/GifSanitizer.h"
@@ -31,6 +33,9 @@
 #include <QSet>
 #include <QStringList>
 
+#include <array>
+#include <cmath>
+
 using synapsys::services::InviteResult;
 
 namespace synapsys::controller {
@@ -48,14 +53,12 @@ namespace {
      *
      * Per address, so a stranger guessing at a name locks out only themselves
      * and never the name's holder; the name over every address only slows
-     * each try down (ServerServices::loginNameLimiter, kNameDelayMs).
+     * turns strangers away for a while (ServerServices::loginNameLimiter).
      */
     QString lockoutKeyFor(const QString& name, const QString& address) {
         return address + QLatin1Char('|') + name;
     }
 
-    /** @brief How long each try waits once a name is guessed at from too many places at once. */
-    constexpr int kNameDelayMs = 1000;
 
     /** @brief The budget key for password checks made from inside a session. */
     QString sessionLimiterKeyFor(const Client& client) {
@@ -80,6 +83,98 @@ namespace {
         profile.wipeMark = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(raw), sizeof(raw)).toHex());
         return profile;
     }
+
+    /**
+     * @brief Whether @p credential opens what an account keeps of a secret.
+     *
+     * A keyed verifier is checked against the credential; an Argon2 hash from
+     * before protocol 53 against the legacy one the client sent beside it, if
+     * any. Only the second costs a turn at the hash slots.
+     *
+     * @param stored What the account keeps: its password, or its Apoptosis Code.
+     * @param accountId The account, which a keyed verifier is bound to.
+     */
+    bool opens(const QString& stored, const QString& accountId, const QString& credential, const QString& legacy) {
+        // After Second Apoptosis nothing opens, the old hashes included.
+        if (synapsys::auth::keysWiped()) return false;
+
+        // What this costs depends on the request alone, never on the account:
+        // an old credential sent costs one Argon2, against the account's old
+        // hash or, for anything else, a hash of nothing. Otherwise a slow
+        // answer would tell which names exist unconverted, or keep an old code.
+        bool legacyMatch = false;
+        if (isTransportHash(legacy)) {
+            static const std::string decoyArgon2 = hashPassword(std::string());
+            const bool old = synapsys::auth::isLegacyHash(stored);
+            legacyMatch = validateUser(legacy.toStdString(), old ? stored.toStdString() : decoyArgon2) && old;
+        }
+        const bool keyedMatch = synapsys::auth::keyedMatches(stored, accountId, credential);
+        return legacyMatch || keyedMatch;
+    }
+
+    /**
+     * @brief Whether @p cookie is a known device of the account named @p username, under its present password.
+     *
+     * The database is asked only for a cookie that carries this server's MAC.
+     */
+    bool isKnownDevice(ServerContext& ctx, const QString& cookie, const QString& username) {
+        const auto known = synapsys::auth::readKnownDevice(cookie);
+        if (!known) return false;
+        const User owner = ctx.userDatabase.getUserForLogin(0, username.toStdString());
+        return owner.userId() != 0 && known->isFor(static_cast<uint64_t>(owner.userId()), owner.hashedPassword());
+    }
+
+    /** @brief What an unknown name is checked against: as much work as a real account, and never a match. */
+    const QString& decoyVerifier() {
+        static const QString decoy = synapsys::auth::kVerifierPrefix + QString(2 * crypto_generichash_BYTES, QLatin1Char('0'));
+        return decoy;
+    }
+
+    /**
+     * @brief How many password logins from devices not known to their account came in lately.
+     *
+     * Over the last ten seconds, server-wide. Above LOGIN_POW_THRESHOLD (100 by
+     * default, 0 for never) such logins carry a proof of work, harder the more
+     * there are, so a crowd of strangers pays for the logins it crowds.
+     */
+    class StrangerLogins {
+    public:
+        static void note() {
+            std::lock_guard<std::mutex> lock(mutex());
+            bucketFor(nowSeconds()) += 1;
+        }
+
+        /** @return The leading zero bits to ask for now; 0 for none. */
+        static int powBits() {
+            static const int threshold = std::clamp(dotenv::config.get<int>("LOGIN_POW_THRESHOLD", 100), 0, 1000000);
+            if (threshold == 0) return 0;
+
+            int total = 0;
+            {
+                std::lock_guard<std::mutex> lock(mutex());
+                const qint64 now = nowSeconds();
+                for (int i = 0; i < kSeconds; ++i)
+                    if (now - seconds()[i] < kSeconds) total += counts()[i];
+            }
+            if (total < threshold) return 0;
+
+            // 16 bits at the threshold, two more each time it doubles, up to the cap.
+            const int doublings = static_cast<int>(std::log2(double(total) / threshold));
+            return std::min(synapsys::auth::kMaxPowBits, 16 + 2 * doublings);
+        }
+
+    private:
+        static constexpr int kSeconds = 10;
+        static qint64 nowSeconds() { return QDateTime::currentSecsSinceEpoch(); }
+        static std::mutex& mutex() { static std::mutex m; return m; }
+        static std::array<int, kSeconds>& counts() { static std::array<int, kSeconds> c{}; return c; }
+        static std::array<qint64, kSeconds>& seconds() { static std::array<qint64, kSeconds> s{}; return s; }
+        static int& bucketFor(qint64 now) {
+            const int i = static_cast<int>(now % kSeconds);
+            if (seconds()[i] != now) { seconds()[i] = now; counts()[i] = 0; }
+            return counts()[i];
+        }
+    };
 
     /** @brief Longer than any account's name: the policy allows 32, an account id is 32. */
     constexpr int kMaxLoginNameLength = 64;
@@ -174,7 +269,7 @@ AuthHandler::AuthHandler(ServerContext& context)
     : ctx(context) {}
 
 void AuthHandler::handleLoginSalt(const std::string& message, SocketType clientSocket, const QString& peerIp,
-                                  SecureLayer* secureLayer) {
+                                  Client& client, SecureLayer* secureLayer) {
     // Asked before anyone has logged in, so budgeted by address.
     if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("salt:") + peerIp, clientSocket, secureLayer, MAGIC_LOGIN_SALT_RESPONSE)) return;
 
@@ -186,7 +281,22 @@ void AuthHandler::handleLoginSalt(const std::string& message, SocketType clientS
         return;
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_SALT_RESPONSE, 0, {{"salt", ctx.userDatabase.loginSaltFor(username)}});
+    QJsonObject answer{ {"salt", ctx.userDatabase.loginSaltFor(username)} };
+
+    // While strangers crowd the logins, the next one on this connection carries
+    // a proof of work. A known device of the account named is spared, as its
+    // login is (see handleLogin()).
+    client.powChallenge.clear();
+    client.powBits = 0;
+    const int bits = isKnownDevice(ctx, doc.object().value("device").toString(), username) ? 0 : StrangerLogins::powBits();
+    if (bits > 0) {
+        client.powChallenge = QByteArray(synapsys::auth::kPowChallengeBytes, 0);
+        randombytes_buf(client.powChallenge.data(), client.powChallenge.size());
+        client.powBits = bits;
+        answer["pow"] = QJsonObject{ {"challenge", QString::fromLatin1(client.powChallenge.toBase64())}, {"bits", bits} };
+    }
+
+    secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_SALT_RESPONSE, 0, answer);
 }
 
 bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocket, const QString& peerIp,
@@ -209,6 +319,8 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     QJsonObject obj = doc.object();
     QString username = obj["username"].toString().trimmed();
     QString passwordHash = obj["password"].toString().trimmed();
+    // The credential from before protocol 53, beside it while the account may still hold a hash of that one.
+    const QString legacyHash = obj["legacy"].toString().trimmed();
     // Whether the device wants to log back in later without the password.
     const bool wantsResume = obj["resume"].toBool(false);
     // The Apoptosis Code a new account chose before it first signed in, set
@@ -229,30 +341,77 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         return false;
     }
 
-    if (!ctx.services.loginIpLimiter.isAllowed(peerIp)) {
-        int wait = ctx.services.loginIpLimiter.secondsUntilUnlocked(peerIp);
-        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
-        return false;
-    }
-
-    // Every password check costs a hash, passed or failed.
-    if (!ctx.services.loginAttemptLimiter.isAllowed(peerIp)) {
-        const int wait = ctx.services.loginAttemptLimiter.secondsUntilUnlocked(peerIp);
-        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
-        return false;
-    }
-    ctx.services.loginAttemptLimiter.recordFailure(peerIp);
-
     const QString nameKey = limiterKeyFor(username);
-    const QString limiterKey = lockoutKeyFor(nameKey, peerIp);
+    const synapsys::net::NetworkKeys network = synapsys::net::networkKeysFor(peerIp);
+
+    // A device this account logged in on before, by the cookie it was handed
+    // then: it skips the budgets strangers share and any proof of work, so a
+    // crowd of them never locks a member out. Only a cookie of this server's,
+    // for the account named, makes a known device; the lookup is spent only
+    // on a cookie that is that.
+    // A changed, revoked or recovered password makes every cookie handed out before useless.
+    const bool knownDevice = isKnownDevice(ctx, obj["device"].toString(), username);
+
+    // The proof of work this connection was asked for, spent either way: each
+    // guess needs a fresh one. Asked for now and never fetched, it is still
+    // owed: a login sent without asking for the salt first does not skip it.
+    // POW_REQUIRED sends the client back for the salt, which carries one.
+    const QByteArray challenge = client.powChallenge;
+    const int powBits = client.powBits;
+    client.powChallenge.clear();
+    client.powBits = 0;
+    if (!knownDevice && (powBits > 0 || StrangerLogins::powBits() > 0)) {
+        const QByteArray nonce = QByteArray::fromBase64(obj["pow"].toString().toLatin1());
+        if (powBits == 0 || nonce.size() != synapsys::auth::kPowNonceBytes
+            || synapsys::auth::powZeroBits(challenge, nonce) < powBits) {
+            // Not counted as a login: refused before anything was checked, it costs
+            // nothing, and counting it would let junk keep the work at its hardest.
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "POW_REQUIRED"}});
+            return false;
+        }
+    }
+
+    if (!knownDevice) {
+        StrangerLogins::note();
+
+        // Wrong passwords, by host and by its network.
+        for (auto* limiter : { &ctx.services.loginIpLimiter, &ctx.services.loginNetLimiter }) {
+            const QString& key = limiter == &ctx.services.loginIpLimiter ? network.host : network.net;
+            if (!limiter->isAllowed(key)) {
+                secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1,
+                    {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", limiter->secondsUntilUnlocked(key)}});
+                return false;
+            }
+        }
+
+        // Every password check, passed or failed, by host and by its network.
+        if (!ctx.services.loginAttemptLimiter.isAllowed(network.host)
+            || !ctx.services.loginAttemptNetLimiter.isAllowed(network.net)) {
+            const int wait = std::max(ctx.services.loginAttemptLimiter.secondsUntilUnlocked(network.host),
+                                      ctx.services.loginAttemptNetLimiter.secondsUntilUnlocked(network.net));
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
+            return false;
+        }
+        ctx.services.loginAttemptLimiter.recordFailure(network.host);
+        ctx.services.loginAttemptNetLimiter.recordFailure(network.net);
+    }
+
+    // The account's known devices share one budget of their own, wherever they are.
+    const QString limiterKey = lockoutKeyFor(nameKey, knownDevice ? QStringLiteral("known-devices") : network.host);
 
     // By name only. Naming the account by id as well would let the limiter's
     // key, the name, be varied freely while the guesses all land on one account.
     //
-    // A name guessed at from many addresses: each try waits, before it takes
-    // its turn at the hash, so the account's holder is slowed, not locked out.
-    if (!ctx.services.loginNameLimiter.isAllowed(nameKey))
-        std::this_thread::sleep_for(std::chrono::milliseconds(kNameDelayMs));
+    // A name guessed at from many addresses: further tries from devices it
+    // does not know are turned away for a while, at once. Waiting instead would
+    // hold a login worker per try, and a crowd holding them all keeps everyone
+    // out, the account's own devices included. Those, and remembered logins,
+    // still get in: the account's holder is not locked out.
+    if (!knownDevice && !ctx.services.loginNameLimiter.isAllowed(nameKey)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1,
+            {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", ctx.services.loginNameLimiter.secondsUntilUnlocked(nameKey)}});
+        return false;
+    }
     //
     // One answer for an unknown name and a wrong password, and one cost: an
     // unknown name is checked against a hash of nothing, so the time taken
@@ -268,6 +427,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     User storedUser;
     UserDatabase::ApoptosisSlot slot;
     Proof proof;
+    proof.password = true;
     {
         // Asking the limiter, checking the password and telling the limiter
         // happen as one step per account.
@@ -286,7 +446,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         // takes, must not depend on what the account keeps.
         storedUser = ctx.userDatabase.getUserForLogin(0, username.toStdString());
         const bool known = !storedUser.username().isEmpty() && storedUser.isActive();
-        static const std::string decoyHash = hashPassword(std::string());
+        const QString accountId = known ? storedUser.accountId() : QString();
 
         // Read before either hash, so nothing between them depends on the account.
         // An unknown name reads a row that is not there, so both cost one query.
@@ -305,14 +465,11 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
         bool valid = false;
         bool codeMatched = false;
         try {
-            valid = validateUser(passwordHash.toStdString(),
-                                 known ? storedUser.hashedPassword().toStdString() : decoyHash) && known;
-            if (synapsys::services::apoptosis::armed()) {
-                codeMatched = validateUser(passwordHash.toStdString(),
-                                           hasCode ? slot.hash.toStdString() : decoyHash) && hasCode;
-            }
+            valid = opens(known ? storedUser.hashedPassword() : decoyVerifier(), accountId, passwordHash, legacyHash) && known;
+            if (synapsys::services::apoptosis::armed())
+                codeMatched = opens(hasCode ? slot.hash : decoyVerifier(), accountId, passwordHash, legacyHash) && hasCode;
         } catch (const synapsys::auth_detail::HashGateBusy&) {
-            ctx.services.loginIpLimiter.recordFailure(peerIp);
+            ctx.services.loginIpLimiter.recordFailure(network.host);
             throw;
         }
 
@@ -326,14 +483,44 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
             valid = true;
             proof.viaCode = true;
             proof.erased  = slot.kind == UserDatabase::ApoptosisSlot::Kind::Code;
+
+            // A code from before protocol 53, right once more: kept from now on as
+            // the keyed verifier of the new credential, in the slot or, when it
+            // erases, in what the erase leaves (erasedProfileFor() takes slot.hash).
+            if (synapsys::auth::isLegacyHash(slot.hash)) {
+                try {
+                    const QString keyed = synapsys::auth::keyedVerifier(accountId, passwordHash);
+                    if (!proof.erased)
+                        ctx.userDatabase.replaceApoptosisHash(static_cast<uint64_t>(storedUser.userId()), slot.hash, keyed);
+                    slot.hash = keyed;
+                } catch (const std::exception& e) {
+                    qWarning() << "An Apoptosis Code from before protocol 53 was not converted:" << e.what();
+                }
+            }
         }
 
         if (!valid) {
             ctx.services.loginLimiter.recordFailure(limiterKey);
             ctx.services.loginNameLimiter.recordFailure(nameKey);
-            ctx.services.loginIpLimiter.recordFailure(peerIp);
+            if (!knownDevice) {
+                ctx.services.loginIpLimiter.recordFailure(network.host);
+                ctx.services.loginNetLimiter.recordFailure(network.net);
+            }
             secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "CREDENTIALS"}});
             return false;
+        }
+
+        // A password from before protocol 53, right once more: what is kept of
+        // it is replaced by the keyed verifier of the new credential. Only if
+        // nothing changed it meanwhile; not converted, it is checked the old
+        // way again next time.
+        if (!proof.viaCode && synapsys::auth::isLegacyHash(storedUser.hashedPassword())) {
+            try {
+                ctx.userDatabase.replaceHashedPassword(static_cast<uint64_t>(storedUser.userId()), storedUser.hashedPassword(),
+                                                       synapsys::auth::keyedVerifier(accountId, passwordHash));
+            } catch (const std::exception& e) {
+                qWarning() << "A password from before protocol 53 was not converted:" << e.what();
+            }
         }
 
         // The account's own budget is cleared by its holder logging in; the
@@ -377,7 +564,7 @@ bool AuthHandler::handleLogin(const std::string& message, SocketType clientSocke
     if (!proof.viaCode && slot.kind == UserDatabase::ApoptosisSlot::Kind::None && isTransportHash(firstCode)
         && firstCode != passwordHash) {
         try {
-            if (!ctx.userDatabase.setFirstApoptosisCode(userId, QString::fromStdString(hashPassword(firstCode.toStdString())),
+            if (!ctx.userDatabase.setFirstApoptosisCode(userId, synapsys::auth::keyedVerifier(storedUser.accountId(), firstCode),
                                                         firstCodeOwn))
                 qWarning() << "A first Apoptosis Code was not stored";
         } catch (const std::exception& e) {
@@ -442,14 +629,19 @@ bool AuthHandler::handleResume(const std::string& message, SocketType clientSock
     // The address's budget is the one a wrong password spends. A token cannot
     // be guessed, but one that is refused still costs, so trying is no cheaper
     // here than at the password.
-    if (!ctx.services.loginIpLimiter.isAllowed(peerIp)) {
-        int wait = ctx.services.loginIpLimiter.secondsUntilUnlocked(peerIp);
-        secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", wait}});
-        return false;
+    const synapsys::net::NetworkKeys network = synapsys::net::networkKeysFor(peerIp);
+    for (auto* limiter : { &ctx.services.loginIpLimiter, &ctx.services.loginNetLimiter }) {
+        const QString& key = limiter == &ctx.services.loginIpLimiter ? network.host : network.net;
+        if (!limiter->isAllowed(key)) {
+            secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1,
+                {{"error", "TOO_MANY_ATTEMPTS"}, {"retryAfterSeconds", limiter->secondsUntilUnlocked(key)}});
+            return false;
+        }
     }
 
     const auto refuse = [&] {
-        ctx.services.loginIpLimiter.recordFailure(peerIp);
+        ctx.services.loginIpLimiter.recordFailure(network.host);
+        ctx.services.loginNetLimiter.recordFailure(network.net);
         secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 1, {{"error", "RESUME_REFUSED"}});
         return false;
     };
@@ -581,6 +773,18 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
 
     // What the device logs back in with next time, instead of its password.
     if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;
+
+    // Whether the account still keeps something from before protocol 53, its
+    // password or its code: until it does not, the device sends the old
+    // credential beside the new one. Told only to the account's own session.
+    payload["legacyCredential"] = synapsys::auth::isLegacyHash(storedUser.hashedPassword())
+                               || synapsys::auth::isLegacyHash(slot.hash);
+
+    // A device that proved the password is known from now on; see handleLogin().
+    if (proof.password) {
+        const QString cookie = synapsys::auth::issueKnownDevice(userId, storedUser.hashedPassword());
+        if (!cookie.isEmpty()) payload["knownDevice"] = cookie;
+    }
 
     secureLayer->sendSecure(clientSocket, MAGIC_LOGIN_RESPONSE, 0, payload);
 
@@ -725,7 +929,7 @@ void AuthHandler::handleApoptosisSet(const std::string& message, SocketType clie
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
-    if (!verifyCurrentPassword(current, clientSocket, client, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
+    if (!verifyCurrentPassword(obj, clientSocket, client, secureLayer, MAGIC_APOPTOSIS_SET_RESPONSE)) return;
 
     // The password just checked is the account's: a code equal to it would
     // never be told apart at sign-in. Both credentials are derived the same
@@ -737,9 +941,10 @@ void AuthHandler::handleApoptosisSet(const std::string& message, SocketType clie
 
     QString hash;
     try {
-        hash = QString::fromStdString(hashPassword(code.toStdString()));
-    } catch (const synapsys::auth_detail::HashGateBusy&) {
-        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_SET_RESPONSE, 1, {{"error", "SERVER_BUSY"}});
+        hash = synapsys::auth::keyedVerifier(client.user.accountId(), code);
+    } catch (const std::exception& e) {
+        qWarning() << "An Apoptosis Code could not be kept:" << e.what();
+        secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_SET_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
 
@@ -767,7 +972,7 @@ void AuthHandler::handleApoptosisRemove(const std::string& message, SocketType c
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
-    if (!verifyCurrentPassword(current, clientSocket, client, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
+    if (!verifyCurrentPassword(doc.object(), clientSocket, client, secureLayer, MAGIC_APOPTOSIS_REMOVE_RESPONSE)) return;
 
     if (!ctx.userDatabase.removeApoptosisExtra(userId)) {
         secureLayer->sendSecure(clientSocket, MAGIC_APOPTOSIS_REMOVE_RESPONSE, 1, {{"error", "NOTHING_TO_REMOVE"}});
@@ -870,17 +1075,6 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         return;
     }
 
-    // Hash password with Argon2 for storage
-    std::string argon2Hash;
-    try {
-        argon2Hash = hashPassword(passwordHash.toStdString());
-    } catch (const std::exception& e) {
-        qWarning() << "Password hashing failed: " << e.what() << "\n";
-        const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
-        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
-        return;
-    }
-
     // Account id: 16 random bytes as 32 hex characters.
     unsigned char rawId[16];
     randombytes_buf(rawId, sizeof(rawId));
@@ -888,6 +1082,16 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
     for (int i = 0; i < 16; i++)
         accountId += QString("%1").arg(rawId[i], 2, 16, QLatin1Char('0'));
     accountId = accountId.toUpper();
+
+    // What is kept of the credential: a keyed hash, bound to the account; see CredentialVerifier.h.
+    std::string argon2Hash;
+    try {
+        argon2Hash = synapsys::auth::keyedVerifier(accountId, passwordHash).toStdString();
+    } catch (const std::exception& e) {
+        qWarning() << "A new account's credential could not be kept:" << e.what();
+        secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+        return;
+    }
 
     QStringList storedCodes;
     for (const QString& verifier : *verifiers) storedCodes << UserDatabase::backupCodeDigest(verifier);
@@ -1132,12 +1336,14 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     // pooled connection or row lock waits on a hashing slot. updateUser()
     // then writes only while the hash checked here is still the stored one.
     std::string checkedHash;
+    QString accountId;
     if (!newPwd.isEmpty()) {
         const User current = ctx.userDatabase.getUserForLogin(userId);
+        accountId = current.accountId();
         bool matches = false;
         try {
             matches = !currentPwd.isEmpty() && !current.hashedPassword().isEmpty()
-                      && validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString());
+                      && opens(current.hashedPassword(), accountId, currentPwd, obj.value("currentLegacy").toString());
         } catch (const std::exception& e) {
             const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
@@ -1154,13 +1360,14 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     std::string argon2NewPwd = "";
     if (!newPwd.isEmpty()) {
         try {
-            argon2NewPwd = hashPassword(newPwd.toStdString());
+            argon2NewPwd = synapsys::auth::keyedVerifier(accountId, newPwd).toStdString();
 
             // A password equal to the account's Apoptosis Code would leave the
-            // code unable to be told apart at sign-in, and so do nothing.
+            // code unable to be told apart at sign-in, and so do nothing. A code
+            // from before protocol 53 is compared with the new password's old credential.
             const UserDatabase::ApoptosisSlot slot = ctx.userDatabase.apoptosisOf(static_cast<uint64_t>(userId));
             if (slot.kind != UserDatabase::ApoptosisSlot::Kind::None
-                && validateUser(newPwd.toStdString(), slot.hash.toStdString())) {
+                && opens(slot.hash, accountId, newPwd, obj.value("newLegacy").toString())) {
                 secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "PASSWORD_IS_CODE"}});
                 return false;
             }
@@ -1383,8 +1590,10 @@ bool AuthHandler::spendPasswordOp(const Client& client, SocketType clientSocket,
     return false;
 }
 
-bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType clientSocket, Client& client,
+bool AuthHandler::verifyCurrentPassword(const QJsonObject& request, SocketType clientSocket, Client& client,
                                         SecureLayer* secureLayer, quint32 responseMagic) {
+    const QString currentPwd = request.value("current").toString();
+    const QString currentLegacy = request.value("currentLegacy").toString();
     const QString limiterKey = sessionLimiterKeyFor(client);
     const OneCheckAtATime oneAtATime(limiterKey);
     if (!oneAtATime.held()) {
@@ -1404,10 +1613,21 @@ bool AuthHandler::verifyCurrentPassword(const QString& currentPwd, SocketType cl
     // Read fresh: the login snapshot predates a password changed on this session.
     const User current = ctx.userDatabase.getUserForLogin(static_cast<qint64>(client.user.userId()));
     if (!isTransportHash(currentPwd) || current.hashedPassword().isEmpty()
-        || !validateUser(currentPwd.toStdString(), current.hashedPassword().toStdString())) {
+        || !opens(current.hashedPassword(), current.accountId(), currentPwd, currentLegacy)) {
         ctx.services.loginLimiter.recordFailure(limiterKey);
         secureLayer->sendSecure(clientSocket, responseMagic, 1, {{"error", "WRONG_PASSWORD"}});
         return false;
+    }
+
+    // An account still on its password from before protocol 53, signed in by a
+    // remembered login: converted here, as a login would have.
+    if (synapsys::auth::isLegacyHash(current.hashedPassword())) {
+        try {
+            ctx.userDatabase.replaceHashedPassword(static_cast<uint64_t>(current.userId()), current.hashedPassword(),
+                                                   synapsys::auth::keyedVerifier(current.accountId(), currentPwd));
+        } catch (const std::exception& e) {
+            qWarning() << "A password from before protocol 53 was not converted:" << e.what();
+        }
     }
 
     ctx.services.loginLimiter.recordSuccess(limiterKey);
@@ -1429,7 +1649,7 @@ void AuthHandler::handleAccountDelete(const std::string& message, SocketType cli
         secureLayer->sendSecure(clientSocket, MAGIC_ACCOUNT_DELETE_RESPONSE, 1, {{"error", "OWNER_CANNOT_DELETE"}});
         return;
     }
-    if (!verifyCurrentPassword(obj.value("current").toString(), clientSocket, client, secureLayer, MAGIC_ACCOUNT_DELETE_RESPONSE)) return;
+    if (!verifyCurrentPassword(obj, clientSocket, client, secureLayer, MAGIC_ACCOUNT_DELETE_RESPONSE)) return;
 
     AccountDeletion options;
     options.removeMessages = obj.value("removeMessages").toBool(false);
@@ -1477,7 +1697,7 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
     }
 
     if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
-    if (!verifyCurrentPassword(obj.value("current").toString(), clientSocket, client, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
+    if (!verifyCurrentPassword(obj, clientSocket, client, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
 
     if (!ctx.userDatabase.replaceBackupCodes(client.user.userId(), *verifiers)) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
@@ -1510,7 +1730,7 @@ void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
-    if (!verifyCurrentPassword(currentPwd, clientSocket, client, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
+    if (!verifyCurrentPassword(obj, clientSocket, client, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
 
     // The phrase and the codes are one set: both are written or neither is.
     if (!ctx.userDatabase.provisionRecovery(userId, recoveryKey, recoverySalt, *verifiers)) {

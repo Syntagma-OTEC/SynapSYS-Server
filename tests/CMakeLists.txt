@@ -53,6 +53,11 @@ synapsys_add_test(tst_forward)          # header-only
 synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
+# What is kept of a credential, the known-device cookie, and how addresses are grouped for limits.
+# Whether a SHOW GRANTS line lets the database user drop its tables, for Second Apoptosis.
+synapsys_add_test(tst_dropgrant)          # header-only
+synapsys_add_test(tst_credentialverifier ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
+target_link_libraries(tst_credentialverifier PRIVATE Qt6::Network)
 synapsys_add_test(tst_serverkey ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 synapsys_add_test(tst_secondapoptosis ${CMAKE_SOURCE_DIR}/src/services/SecondApoptosis.cpp
                                        ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)

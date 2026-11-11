@@ -10,7 +10,10 @@
  * account's own salt mixed with the server's identity key. What one server is
  * sent therefore logs in nowhere else, not even to an account with the same
  * name and password on another server, and a server that has it still pays
- * an Argon2 for every guess at the password behind it.
+ * an Argon2 for every guess at the password behind it. Since protocol 53 it
+ * runs at the moderate limits, and the server keeps only a keyed hash of it
+ * (CredentialVerifier.h): the cost of a guess is paid here, once.
+ * The interactive one from before is still made while an account converts.
  *
  * A backup code is generated on the device and never sent. What the server
  * holds and is sent is a verifier, Argon2id over the code; the local vault is
@@ -56,20 +59,25 @@ namespace synapsys::auth {
         }
 
         /**
-         * @brief Argon2id at the interactive limits, into kCredentialBytes.
+         * @brief Argon2id into kCredentialBytes, at the interactive limits unless told otherwise.
          * @throws std::runtime_error if libsodium fails, which is running out of memory.
          */
-        inline QByteArray argon2id(const QByteArray& secret, const unsigned char* salt) {
+        inline QByteArray argon2id(const QByteArray& secret, const unsigned char* salt,
+                                   unsigned long long ops = crypto_pwhash_OPSLIMIT_INTERACTIVE,
+                                   size_t mem = crypto_pwhash_MEMLIMIT_INTERACTIVE) {
             if (sodium_init() < 0) throw std::runtime_error("libsodium init failed");
 
             QByteArray out(kCredentialBytes, Qt::Uninitialized);
             if (crypto_pwhash(reinterpret_cast<unsigned char*>(out.data()), static_cast<unsigned long long>(out.size()),
                               secret.constData(), static_cast<unsigned long long>(secret.size()), salt,
-                              crypto_pwhash_OPSLIMIT_INTERACTIVE, crypto_pwhash_MEMLIMIT_INTERACTIVE,
-                              crypto_pwhash_ALG_ARGON2ID13) != 0)
+                              ops, mem, crypto_pwhash_ALG_ARGON2ID13) != 0)
                 throw std::runtime_error("Argon2id failed (out of memory?)");
             return out;
         }
+
+        /** @brief A login credential under one tag and one set of limits; see loginCredential(). */
+        inline QString credential(const QString& password, const QString& saltHex, const QByteArray& serverIdentityKey,
+                                  const QByteArray& tag, unsigned long long ops, size_t mem);
     }
 
     /**
@@ -127,6 +135,26 @@ namespace synapsys::auth {
      * @throws std::runtime_error if Argon2id fails.
      */
     inline QString loginCredential(const QString& password, const QString& saltHex, const QByteArray& serverIdentityKey) {
+        static const QByteArray tag("SynapSYS-login-v3", 18);   // with its terminating zero
+        return detail::credential(password, saltHex, serverIdentityKey, tag,
+                                  crypto_pwhash_OPSLIMIT_MODERATE, crypto_pwhash_MEMLIMIT_MODERATE);
+    }
+
+    /**
+     * @brief The credential from before protocol 53: interactive limits, under its own tag.
+     *
+     * Sent beside loginCredential() while an account may still hold a server
+     * hash of it, so that hash can be checked once and replaced; see
+     * AuthHandler::handleLogin().
+     */
+    inline QString legacyLoginCredential(const QString& password, const QString& saltHex, const QByteArray& serverIdentityKey) {
+        static const QByteArray tag("SynapSYS-login-v2", 18);   // with its terminating zero
+        return detail::credential(password, saltHex, serverIdentityKey, tag,
+                                  crypto_pwhash_OPSLIMIT_INTERACTIVE, crypto_pwhash_MEMLIMIT_INTERACTIVE);
+    }
+
+    inline QString detail::credential(const QString& password, const QString& saltHex, const QByteArray& serverIdentityKey,
+                                      const QByteArray& tag, unsigned long long ops, size_t mem) {
         if (!isLoginSalt(saltHex)) throw std::invalid_argument("not a login salt");
         if (serverIdentityKey.size() != crypto_sign_PUBLICKEYBYTES) throw std::invalid_argument("not an identity key");
         if (sodium_init() < 0) throw std::runtime_error("libsodium init failed");
@@ -134,7 +162,6 @@ namespace synapsys::auth {
         // The account's salt alone would let a server hand out another
         // server's salt and be sent that server's credential. Mixed with the
         // identity key the handshake proved, it cannot.
-        static const QByteArray tag("SynapSYS-login-v2", 18);   // with its terminating zero
         const QByteArray salt = QByteArray::fromHex(saltHex.toLatin1());
 
         unsigned char mixed[crypto_pwhash_SALTBYTES];
@@ -148,16 +175,56 @@ namespace synapsys::auth {
         QByteArray secret = password.toUtf8();
         QByteArray out;
         try {
-            out = detail::argon2id(secret, mixed);
+            out = argon2id(secret, mixed, ops, mem);
         } catch (...) {
-            detail::wipe(secret);
+            wipe(secret);
             throw;
         }
-        detail::wipe(secret);
+        wipe(secret);
 
         const QString hex = QString::fromLatin1(out.toHex());
-        detail::wipe(out);
+        wipe(out);
         return hex;
+    }
+
+    // --- Proof of work, asked of strangers' logins only while logins are crowded ---------
+
+    /** @brief The most leading zero bits a login is ever asked for: about a second of one core. */
+    constexpr int kMaxPowBits = 22;
+
+    /** @brief Bytes in a proof-of-work challenge and in its answer. */
+    constexpr int kPowChallengeBytes = 16;
+    constexpr int kPowNonceBytes = 8;
+
+    /** @return The leading zero bits of BLAKE2b("SynapSYS-login-pow-v1", challenge, nonce). */
+    inline int powZeroBits(const QByteArray& challenge, const QByteArray& nonce) {
+        QByteArray in = QByteArrayLiteral("SynapSYS-login-pow-v1");
+        network::appendFramed(in, challenge);
+        network::appendFramed(in, nonce);
+        unsigned char digest[crypto_generichash_BYTES];
+        crypto_generichash(digest, sizeof(digest), reinterpret_cast<const unsigned char*>(in.constData()),
+                           static_cast<unsigned long long>(in.size()), nullptr, 0);
+        int bits = 0;
+        for (unsigned char byte : digest) {
+            if (byte == 0) { bits += 8; continue; }
+            for (int b = 7; b >= 0 && !(byte & (1u << b)); --b) ++bits;
+            break;
+        }
+        return bits;
+    }
+
+    /**
+     * @brief Finds a nonce whose proof has at least @p bits leading zero bits.
+     * @param bits At most kMaxPowBits.
+     * @return The nonce, kPowNonceBytes; empty for a challenge of the wrong shape.
+     */
+    inline QByteArray solvePow(const QByteArray& challenge, int bits) {
+        if (challenge.size() != kPowChallengeBytes || bits < 0 || bits > kMaxPowBits) return {};
+        QByteArray nonce(kPowNonceBytes, 0);
+        for (quint64 n = 0;; ++n) {
+            for (int i = 0; i < kPowNonceBytes; ++i) nonce[i] = static_cast<char>((n >> (8 * i)) & 0xFF);
+            if (powZeroBits(challenge, nonce) >= bits) return nonce;
+        }
     }
 
     /**

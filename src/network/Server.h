@@ -158,6 +158,8 @@ private:
     std::unique_ptr<RateLimiter> prekeyLimiter_;
     std::unique_ptr<RateLimiter> loginIpLimiter_;
     std::unique_ptr<RateLimiter> loginAttemptLimiter_;
+    std::unique_ptr<RateLimiter> loginNetLimiter_;
+    std::unique_ptr<RateLimiter> loginAttemptNetLimiter_;
     std::unique_ptr<RateLimiter> recoveryLimiter_;
     std::unique_ptr<RateLimiter> passwordOpLimiter_;
     std::unique_ptr<RateLimiter> uploadLimiter_;

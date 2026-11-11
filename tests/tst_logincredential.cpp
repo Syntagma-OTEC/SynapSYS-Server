@@ -15,7 +15,8 @@ using namespace synapsys::auth;
 // Computed apart from this header, with libsodium called directly on the
 // same composition: BLAKE2b-128 over tag, key and salt, then Argon2id13 at
 // the interactive limits (2 passes, 64 MiB).
-#define KAT_CREDENTIAL "4b72e1338caa6315edd0257b09f34ea1459accf80bf935f1b2c23dbd49c16563"
+#define KAT_CREDENTIAL "5621b25221192cc1149d7cd0a3b124c68eebc1ccd253e61272618078954ed802"
+#define KAT_LEGACY     "4b72e1338caa6315edd0257b09f34ea1459accf80bf935f1b2c23dbd49c16563"
 #define KAT_VERIFIER   "cb70e3ed543f96d9ae06b737a1e5b83dd2290d5737cc37b387697b9d4432d9b7"
 
 namespace {
@@ -28,6 +29,8 @@ class TestLoginCredential : public QObject {
 
 private slots:
     void theCredentialIsAKnownAnswer();
+    void theLegacyCredentialIsTheOneFromBefore53();
+    void aProofOfWorkIsFoundAndChecked();
     void theCredentialIsBoundToTheServerAndTheSalt();
     void thePasswordIsTakenExactlyAsTyped();
     void malformedInputIsRefused();
@@ -43,6 +46,25 @@ void TestLoginCredential::theCredentialIsAKnownAnswer() {
     const QString c = loginCredential(QStringLiteral("correct horse"), kSalt, identity('\x07'));
     QCOMPARE(c.size(), 64);
     QCOMPARE(c, QStringLiteral(KAT_CREDENTIAL));
+}
+
+// What an account from before protocol 53 was registered with, unchanged, and
+// never the same as the credential of now.
+void TestLoginCredential::theLegacyCredentialIsTheOneFromBefore53() {
+    const QString legacy = legacyLoginCredential(QStringLiteral("correct horse"), kSalt, identity('\x07'));
+    QCOMPARE(legacy, QStringLiteral(KAT_LEGACY));
+    QVERIFY(legacy != loginCredential(QStringLiteral("correct horse"), kSalt, identity('\x07')));
+}
+
+void TestLoginCredential::aProofOfWorkIsFoundAndChecked() {
+    const QByteArray challenge(kPowChallengeBytes, '\x2a');
+    const QByteArray nonce = solvePow(challenge, 12);
+    QCOMPARE(nonce.size(), kPowNonceBytes);
+    QVERIFY(powZeroBits(challenge, nonce) >= 12);
+
+    // Refused for a challenge of the wrong shape, or past the cap.
+    QVERIFY(solvePow(QByteArray(3, 'x'), 8).isEmpty());
+    QVERIFY(solvePow(challenge, kMaxPowBits + 1).isEmpty());
 }
 
 void TestLoginCredential::theCredentialIsBoundToTheServerAndTheSalt() {

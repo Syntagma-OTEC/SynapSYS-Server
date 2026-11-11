@@ -4,6 +4,7 @@
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/LoginCredential.h"
+#include "../../services/CredentialVerifier.h"
 
 #include <sodium.h>
 #include <QJsonDocument>
@@ -165,10 +166,10 @@ void RecoveryHandler::handleRecoveryVerify(const std::string &message, SocketTyp
 
     std::string argon2Hash;
     try {
-        argon2Hash = hashPassword(newPasswordHash.toStdString());
+        argon2Hash = synapsys::auth::keyedVerifier(accountId, newPasswordHash).toStdString();
     } catch (const std::exception& e) {
-        const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
+        qWarning() << "A recovered credential could not be kept:" << e.what();
+        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
 
@@ -233,10 +234,10 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
     // the user one of their codes for nothing.
     std::string argon2Hash;
     try {
-        argon2Hash = hashPassword(newPasswordHash.toStdString());
+        argon2Hash = synapsys::auth::keyedVerifier(accountId, newPasswordHash).toStdString();
     } catch (const std::exception& e) {
-        const bool busy = dynamic_cast<const synapsys::auth_detail::HashGateBusy*>(&e) != nullptr;
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", busy ? "SERVER_BUSY" : "SERVER_ERROR"}});
+        qWarning() << "A recovered credential could not be kept:" << e.what();
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
 

@@ -42,6 +42,8 @@ namespace synapsys::model {
         QString servedPictureHash; ///< The server's animated picture this connection was sent already; sent once.
         uint64_t viewing = 0; ///< The channel this session shows, as it last said (MAGIC_VIEWING); 0 for none. Typing there reaches it.
         bool viaCode = false; ///< Signed in with the account's Apoptosis Code, or resumed a chain that was; see AuthHandler::apoptosisJson().
+        QByteArray powChallenge; ///< The proof of work the next password login on this connection must carry; empty for none.
+        int powBits = 0;         ///< How many leading zero bits it asks for.
 
         /**
          * @brief Constructs a Client object.
