@@ -43,6 +43,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace synapsys::services::anchor {
@@ -232,6 +233,55 @@ namespace synapsys::services::anchor {
      * so what they leave is the server's.
      */
     void repin(Store store, const std::string& collection);
+
+    /**
+     * @brief The key log's latest signed head (17b-2), kept in the anchor file from the next checkpoint.
+     *
+     * Only ever moves forward: a head smaller than the one held is ignored,
+     * unless @p replace says the log checked itself against the one held
+     * (or its schema was made at this start) and this is its first head since.
+     */
+    void pinKeyLogHead(uint64_t size, const std::string& root, bool replace = false);
+
+    /**
+     * @brief As pinKeyLogHead(), and the anchor file written and synced before it returns.
+     *
+     * A head is served only once this said true for it (or for a larger
+     * one): a head served and then lost to a crash would let the log roll
+     * back unnoticed. Writes nothing if the file already holds this head or
+     * a larger one. Before the anchor first holds the databases there is no
+     * file to write: true, and the head goes in with the anchor's first
+     * write (anchor::start() for an anchor already there, before any
+     * connection; the first pin for a new one). False while the key log is
+     * held (holdKeyLog()) or if the file could not be written.
+     */
+    bool writeKeyLogHead(uint64_t size, const std::string& root, bool replace = false);
+
+    /** @brief Whether the key log is held: it lost the anchored head and the operator has not accepted it yet. */
+    bool keyLogHeld();
+
+    /** @brief Called after /integrity-accept took the key log as it stands (set by KeyLog; empty to clear). */
+    void onKeyLogAccepted(std::function<void()> accepted);
+
+    /**
+     * @brief The key log's head the anchor file held when open() read it; nullopt for none.
+     *
+     * The log checks itself against it at start: shorter, or another root at
+     * that size, is a log rolled back or rewritten behind the server's back.
+     */
+    std::optional<std::pair<uint64_t, std::string>> pinnedKeyLogHead();
+
+    /**
+     * @brief The key log no longer holds the anchored head: its tables (@p parts) go read-only.
+     *
+     * As for a scrub's finding, the server keeps running and the operator
+     * decides (/integrity-accept). Until then the anchored head stays pinned,
+     * the log signs no head, and writes that would add a leaf (DM setups,
+     * device-list changes) are refused; accepting the key log's tables drops
+     * the anchored head and tells the log (onKeyLogAccepted()), which pins
+     * its latest head again at once.
+     */
+    void holdKeyLog(const std::vector<Part>& parts, const std::string& why);
 
     /** @brief A line or two per read-only part, the last scrub and the journal, for /integrity show. */
     QStringList report();

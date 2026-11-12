@@ -86,6 +86,10 @@ namespace {
             { QStringLiteral("role_menu_roles"),        { {"channel_id", "role_id"}, {} } },
             { QStringLiteral("media_albums"),           { {"album_id"}, {} } },
             { QStringLiteral("media_album_items"),      { {"album_id", "item_id"}, {} } },
+            // The key log (17b-2): its leaves, the hashes of its perfect subtrees, its signed heads.
+            { QStringLiteral("keylog_leaves"),          { {"idx"}, {} } },
+            { QStringLiteral("keylog_nodes"),           { {"level", "idx"}, {} } },
+            { QStringLiteral("keylog_heads"),           { {"size"}, {} } },
         };
         return all;
     }

@@ -1057,6 +1057,64 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                46,
+                "key log",
+                {
+                    // Every DM identity key and device list the server stored, one
+                    // leaf each, never removed (services/KeyLog.h): its index in the
+                    // log, its hash, its kind (1 identity, 2 device list), the account,
+                    // its bytes (public keys and lists only) and its time in ms. No
+                    // foreign key: a leaf outlives its account. Filled at the first
+                    // start from what is on file. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS keylog_leaves (
+                            idx        BIGINT UNSIGNED  NOT NULL,
+                            leaf_hash  BINARY(32)       NOT NULL,
+                            kind       TINYINT UNSIGNED NOT NULL,
+                            user_id    BIGINT UNSIGNED  NOT NULL,
+                            payload    BLOB             NOT NULL,
+                            created_at BIGINT UNSIGNED  NOT NULL,
+                            row_mac    VARBINARY(32)    NULL,
+                            PRIMARY KEY (idx),
+                            KEY idx_keylog_leaves_user (user_id, kind, idx)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The hash of every perfect subtree of the log: level L, index k
+                    // covers the leaves [k * 2^L, (k + 1) * 2^L). A proof reads
+                    // O(log n) of them. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS keylog_nodes (
+                            `level` TINYINT UNSIGNED NOT NULL,
+                            idx     BIGINT UNSIGNED  NOT NULL,
+                            `hash`  BINARY(32)       NOT NULL,
+                            row_mac VARBINARY(32)    NULL,
+                            PRIMARY KEY (`level`, idx)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The heads the server signed: the log's size, its root, when, and
+                    // the server identity's signature. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS keylog_heads (
+                            `size`      BIGINT UNSIGNED NOT NULL,
+                            root        BINARY(32)      NOT NULL,
+                            `timestamp` BIGINT UNSIGNED NOT NULL,
+                            signature   BINARY(64)      NOT NULL,
+                            row_mac     VARBINARY(32)   NULL,
+                            PRIMARY KEY (`size`)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

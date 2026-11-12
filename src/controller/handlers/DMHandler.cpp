@@ -8,6 +8,7 @@
 #include "../../model/AuditEntry.h"
 #include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/KeyLog.h"
 
 #include <algorithm>
 #include <exception>
@@ -339,7 +340,13 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
         // keys again are no change. Asked again in the write's transaction,
         // so two first devices uploading at once cannot both set theirs.
         if (same) return;
-        switch (ctx.userDatabase.setFirstDmIdentityKeys(userId, dhPubKeyHex, signPubKeyB64)) {
+
+        // Tried twice: the write can lose a deadlock to other writes of the row or of the key log, and the
+        // device's first list follows right behind it. A second failure is said, so the device does not wait on keys never kept.
+        UserDatabase::KeyWrite written = ctx.userDatabase.setFirstDmIdentityKeys(userId, dhPubKeyHex, signPubKeyB64);
+        if (written == UserDatabase::KeyWrite::Failed)
+            written = ctx.userDatabase.setFirstDmIdentityKeys(userId, dhPubKeyHex, signPubKeyB64);
+        switch (written) {
             case UserDatabase::KeyWrite::Stored:
             case UserDatabase::KeyWrite::Same:
                 break;
@@ -348,6 +355,7 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
                 break;
             case UserDatabase::KeyWrite::Failed:
                 qWarning() << "Could not store the DM identity of" << userId;
+                secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "SERVER_ERROR"}});
                 break;
         }
         return;
@@ -492,11 +500,9 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
 
     qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
 
-    const QByteArray payload = synapsys::network::dmIdentityTranscript(
-        userIdStr.toUtf8(),
-        QByteArray::fromHex(identity.dhPublicKey.toLatin1()),
-        QByteArray::fromBase64(identity.signPublicKey.toLatin1()),
-        timestampMs);
+    const QByteArray dhPublicKey = QByteArray::fromHex(identity.dhPublicKey.toLatin1());
+    const QByteArray signPublicKey = QByteArray::fromBase64(identity.signPublicKey.toLatin1());
+    const QByteArray payload = synapsys::network::dmIdentityTranscript(userIdStr.toUtf8(), dhPublicKey, signPublicKey, timestampMs);
     QByteArray signature = ctx.services.identity.sign(payload);
 
     QJsonObject out;
@@ -506,6 +512,12 @@ void DMHandler::handleDmIdentityRequest(const std::string& message, SocketType c
     out["signPublicKey"]   = identity.signPublicKey;              // base64
     out["timestamp"]       = QString::number(timestampMs);
     out["serverSignature"] = QString::fromLatin1(signature.toBase64());
+
+    // Where these keys are in the key log, under a head that covers them: without it the asker refuses them.
+    if (ctx.keyLog) {
+        const QJsonObject log = ctx.keyLog->identityProof(targetUserId, dhPublicKey, signPublicKey);
+        if (!log.isEmpty()) out["log"] = log;
+    }
 
     secureLayer->sendSecure(clientSocket, MAGIC_DM_IDENTITY_RESPONSE, 0, out);
 }
@@ -594,26 +606,34 @@ void DMHandler::handlePrekeyBundleRequest(const std::string& message, SocketType
     }
 
     const qint64 timestampMs = QDateTime::currentMSecsSinceEpoch();
+    const QByteArray dhPublicKey = QByteArray::fromHex(bundles.dhPublicKey.toLatin1());
+    const QByteArray signPublicKey = QByteArray::fromBase64(bundles.signPublicKey.toLatin1());
+    const QByteArray listSignature = QByteArray::fromBase64(list.signature.toLatin1());
     const QByteArray transcript = synapsys::network::dmBundleTranscript(
-        userIdStr.toUtf8(),
-        QByteArray::fromHex(bundles.dhPublicKey.toLatin1()),
-        QByteArray::fromBase64(bundles.signPublicKey.toLatin1()),
-        list.version,
-        QByteArray::fromBase64(list.signature.toLatin1()),
-        framed,
-        timestampMs);
+        userIdStr.toUtf8(), dhPublicKey, signPublicKey, list.version, listSignature, framed, timestampMs);
+
+    // Where the keys and the list are in the key log, both under one head: without them the asker refuses the bundle.
+    QJsonObject listJson{ {"version", static_cast<qint64>(list.version)},
+                          {"devices", QJsonArray::fromStringList(list.devices)},
+                          {"signature", list.signature} };
+    QJsonObject identityLog;
+    if (ctx.keyLog) {
+        const auto [keysLog, listLog] =
+            ctx.keyLog->bundleProofs(targetUserId, dhPublicKey, signPublicKey, list.version, list.devices, listSignature);
+        identityLog = keysLog;
+        if (!listLog.isEmpty()) listJson["log"] = listLog;
+    }
 
     QJsonObject out;
     out["status"]          = "success";
     out["userId"]          = userIdStr;
     out["dhPublicKey"]     = bundles.dhPublicKey;
     out["signPublicKey"]   = bundles.signPublicKey;
-    out["list"]            = QJsonObject{ {"version", static_cast<qint64>(list.version)},
-                                          {"devices", QJsonArray::fromStringList(list.devices)},
-                                          {"signature", list.signature} };
+    out["list"]            = listJson;
     out["bundles"]         = parts;
     out["timestamp"]       = QString::number(timestampMs);
     out["serverSignature"] = QString::fromLatin1(ctx.services.identity.sign(transcript).toBase64());
+    if (!identityLog.isEmpty()) out["log"] = identityLog;
 
     secureLayer->sendSecure(clientSocket, MAGIC_PREKEY_BUNDLE_RESPONSE, 0, out);
 }

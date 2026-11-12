@@ -101,6 +101,7 @@ ClientController::ClientController(
     chat_(context),
     dm_(context),
     devices_(context),
+    keyLogs_(context),
     links_(context),
     sync_(context),
     gifs_(context),
@@ -288,6 +289,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DEVICE_HELLO:            return MAGIC_DEVICE_HELLO_RESPONSE;
         case MAGIC_DEVICE_LIST_PUBLISH:     return MAGIC_DEVICE_LIST_PUBLISH_RESPONSE;
         case MAGIC_DEVICE_LIST_FETCH:       return MAGIC_DEVICE_LIST_FETCH_RESPONSE;
+        case MAGIC_KEYLOG_HEAD:             return MAGIC_KEYLOG_HEAD_RESPONSE;
+        case MAGIC_KEYLOG_CONSISTENCY:      return MAGIC_KEYLOG_CONSISTENCY_RESPONSE;
         case MAGIC_LINK_WAIT:               return MAGIC_LINK_WAIT_RESPONSE;
         case MAGIC_LINK_JOIN:               return MAGIC_LINK_JOIN_RESPONSE;
         case MAGIC_SYNC_APPEND:             return MAGIC_SYNC_APPEND_RESPONSE;
@@ -576,6 +579,11 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_LINK_JOIN:
         case MAGIC_LINK_END:
         case MAGIC_LINK_WAIT:
+            return 4 * KiB;
+
+        // Nothing; two sizes.
+        case MAGIC_KEYLOG_HEAD:
+        case MAGIC_KEYLOG_CONSISTENCY:
             return 4 * KiB;
 
         // A signed list of five devices and those that leave it.
@@ -1170,6 +1178,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
                 dm_.sendDmPostLoginData(socket, client, secureLayer.get());
             break;
         case MAGIC_DEVICE_LIST_FETCH:      devices_.handleFetch(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_KEYLOG_HEAD:            keyLogs_.handleHead(messageStr, socket, client, secureLayer.get());                   break;
+        case MAGIC_KEYLOG_CONSISTENCY:     keyLogs_.handleConsistency(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_LINK_WAIT:              links_.handleWait(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_LINK_JOIN:              links_.handleJoin(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_LINK_MSG:               links_.handleMessage(messageStr, socket, client, secureLayer.get());                  break;

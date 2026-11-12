@@ -315,6 +315,11 @@ namespace {
         std::vector<Record> carried;  ///< MariaDB writes that may still commit, with their own seqs.
         std::map<Store, StoreAccess> stores;
         QString lastScrub;
+        uint64_t keyLogSize = 0;     ///< The key log's latest head (17b-2): its size and root.
+        std::string keyLogRoot;
+        bool keyLogMoved = false;    ///< Moved since the anchor file was last written.
+        std::optional<std::pair<uint64_t, std::string>> keyLogAtOpen;  ///< What the anchor file held at open().
+        bool keyLogHeld = false;     ///< The log lost the anchored head; its tables wait for the operator.
         bool made = false;     ///< An anchor file was read this run.
         bool ready = false;    ///< The anchor holds the databases: checkpoints may settle into it.
         bool foreign = false;  ///< The anchor file there is not this server's.
@@ -323,6 +328,8 @@ namespace {
         std::function<void(const std::vector<Part>&)> notify;
 
         std::mutex settleMutex;  ///< One checkpoint, scrub or accept at a time.
+        std::mutex fileMutex;    ///< One write of the anchor file at a time, from its snapshot to its end.
+        std::function<void()> keyLogAccepted;  ///< Under notifyMutex.
         std::mutex threadMutex;
         std::condition_variable wake;
         std::atomic<bool> stopping{false};
@@ -424,6 +431,8 @@ namespace {
         uint64_t settledThrough = 0;
         std::vector<Record> carried;
         std::set<std::pair<Store, std::string>> repin;
+        uint64_t keyLogSize = 0;
+        std::string keyLogRoot;
     };
 
     std::string encodeAnchor(const Snapshot& a) {
@@ -446,6 +455,9 @@ namespace {
             body.push_back(static_cast<char>(store));
             putStr(body, collection);
         }
+        // The key log's latest head, last: an anchor written before it has none.
+        putU64(body, a.keyLogSize);
+        putStr(body, a.keyLogRoot);
         const std::string seal = keyed("SynapSYS-anchor-file-v1" + body);
         if (seal.empty()) return {};
         return body + seal;
@@ -479,11 +491,15 @@ namespace {
             const auto store = static_cast<Store>(r.byte());
             a->repin.insert({ store, r.str() });
         }
+        if (r.ok && r.at < body.size()) {
+            a->keyLogSize = r.u64();
+            a->keyLogRoot = r.str();
+        }
         return r.ok;
     }
 
     Snapshot snapshotLocked(const State& s) {
-        return Snapshot{ s.sums, s.settledThrough, s.carried, s.repin };
+        return Snapshot{ s.sums, s.settledThrough, s.carried, s.repin, s.keyLogSize, s.keyLogRoot };
     }
 
     bool saveAnchor(const Snapshot& a) {
@@ -494,6 +510,7 @@ namespace {
 
     bool saveState() {
         State& s = state();
+        std::lock_guard<std::mutex> file(s.fileMutex);
         Snapshot a;
         {
             std::lock_guard<std::mutex> lock(s.mutex);
@@ -736,15 +753,48 @@ namespace {
         return true;
     }
 
+    /**
+     * @brief Writes the anchor file if the key log's head moved since it was last written.
+     * @return false if it could not be written; it is then still to be written.
+     */
+    bool saveKeyLogHead() {
+        State& s = state();
+        std::lock_guard<std::mutex> file(s.fileMutex);
+
+        // Cleared only under the file's lock: whoever sees it clear knows the file holds the head.
+        Snapshot a;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            if (!s.keyLogMoved) return true;
+            a = snapshotLocked(s);
+            s.keyLogMoved = false;
+        }
+        if (saveAnchor(a)) return true;
+
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.keyLogMoved = true;
+        return false;
+    }
+
     /** @brief Takes @p settled as the anchor: saved first, then in memory. */
     bool adopt(const Settled& settled) {
         State& s = state();
         Snapshot next = settled.next;
+
+        // Saved and taken in one go: a key log head written meanwhile must not save the sums from before.
+        std::unique_lock<std::mutex> file(s.fileMutex);
         {
             std::lock_guard<std::mutex> lock(s.mutex);
             next.repin = s.repin;  // Asked for meanwhile: kept.
+            next.keyLogSize = s.keyLogSize;
+            next.keyLogRoot = s.keyLogRoot;
+            s.keyLogMoved = false;
         }
         if (!saveAnchor(next)) {
+            {
+                std::lock_guard<std::mutex> lock(s.mutex);
+                s.keyLogMoved = true;
+            }
             say("[WARN] [INTEGRITY] The anchor file could not be written; the journal is settled again at the next checkpoint");
             return false;
         }
@@ -754,6 +804,8 @@ namespace {
             s.settledThrough = next.settledThrough;
             s.carried = std::move(next.carried);
         }
+        file.unlock();
+
         std::lock_guard<std::mutex> lock(s.outcomeMutex);
         for (uint64_t seq : settled.done) s.outcomes.erase(seq);
         return true;
@@ -833,6 +885,11 @@ namespace {
             return false;
         }
         const std::vector<Record> records = toSettle(*settling);
+
+        // A new head of the key log with nothing else to settle is written all the same.
+        if (records.empty() && !saveKeyLogHead())
+            say("[WARN] [INTEGRITY] The anchor file could not be written; the key log's head is written at the next checkpoint");
+
         if (!records.empty()) {
             waitForWritesInFlight(records);
             Settled settled;
@@ -1176,6 +1233,9 @@ bool open(QString* why) {
             s.settledThrough = a.settledThrough;
             s.carried = std::move(a.carried);
             s.repin = std::move(a.repin);
+            s.keyLogSize = a.keyLogSize;
+            s.keyLogRoot = a.keyLogRoot;
+            if (a.keyLogSize > 0) s.keyLogAtOpen = std::make_pair(a.keyLogSize, a.keyLogRoot);
             s.made = true;
         } else {
             // Said at start(), once the databases had their say: data under another key is
@@ -1444,8 +1504,103 @@ bool accept(const std::vector<Part>& parts, QString* why) {
     }
     bool ok = false;
     scrubAll(parts.empty(), pins, &ok);
-    if (!ok) *why = QStringLiteral("a database could not be read; nothing is certain to be accepted");
-    return ok;
+    if (!ok) {
+        *why = QStringLiteral("a database could not be read; nothing is certain to be accepted");
+        return false;
+    }
+
+    // The key log taken as it stands, all three tables of it: the head it lost is no longer the one to keep.
+    const bool keyLogTaken = parts.empty() || std::any_of(parts.begin(), parts.end(), [](const Part& p) {
+        return p.store == Store::Sql && p.collection.rfind("keylog_", 0) == 0;
+    });
+    if (keyLogTaken) {
+        State& s = state();
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            const bool stillReadOnly = std::any_of(s.readOnly.begin(), s.readOnly.end(), [](const Part& p) {
+                return p.store == Store::Sql && p.collection.rfind("keylog_", 0) == 0;
+            });
+            if (stillReadOnly) return true;
+            if (s.keyLogHeld) {
+                s.keyLogHeld = false;
+                s.keyLogSize = 0;
+                s.keyLogRoot.clear();
+                s.keyLogMoved = true;
+            }
+        }
+
+        // The log pins its latest head again now, rather than at its next append.
+        std::function<void()> accepted;
+        {
+            std::lock_guard<std::mutex> lock(s.notifyMutex);
+            accepted = s.keyLogAccepted;
+        }
+        if (accepted) accepted();
+    }
+    return true;
+}
+
+void pinKeyLogHead(uint64_t size, const std::string& root, bool replace) {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.keyLogHeld) return;
+    if (!replace && size <= s.keyLogSize) return;
+    s.keyLogSize = size;
+    s.keyLogRoot = root;
+    s.keyLogMoved = true;
+}
+
+bool writeKeyLogHead(uint64_t size, const std::string& root, bool replace) {
+    State& s = state();
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.keyLogHeld) return false;
+        if (replace || size > s.keyLogSize) {
+            s.keyLogSize = size;
+            s.keyLogRoot = root;
+            s.keyLogMoved = true;
+        }
+
+        // No anchor yet: its first write takes the head along.
+        if (!s.ready) return true;
+    }
+
+    // Written now unless the file holds it, or a larger one, already.
+    return saveKeyLogHead();
+}
+
+bool keyLogHeld() {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    return s.keyLogHeld;
+}
+
+void onKeyLogAccepted(std::function<void()> accepted) {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.notifyMutex);
+    s.keyLogAccepted = std::move(accepted);
+}
+
+std::optional<std::pair<uint64_t, std::string>> pinnedKeyLogHead() {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    return s.keyLogAtOpen;
+}
+
+void holdKeyLog(const std::vector<Part>& parts, const std::string& why) {
+    State& s = state();
+    std::vector<Part> fresh;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.keyLogHeld = true;
+        for (const Part& part : parts)
+            if (markReadOnlyLocked(s, part)) fresh.push_back(part);
+        rebuildChannelsLocked(s);
+    }
+
+    say("[WARN] [INTEGRITY] " + why + " The key log is read-only until the operator accepts it (/integrity shows it): "
+        "until then new DM setups (first keys, Start over) and device-list changes are refused.");
+    notifyReadOnly(fresh);
 }
 
 void repin(Store store, const std::string& collection) {

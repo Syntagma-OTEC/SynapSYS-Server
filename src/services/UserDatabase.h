@@ -42,6 +42,8 @@ using synapsys::model::User;
 
 namespace synapsys::services {
 
+    class KeyLog;
+
     /**
      * @struct ProfileExtras
      * @brief The member-card fields a profile update may carry.
@@ -164,6 +166,16 @@ namespace synapsys::services {
          */
         bool sealedUnderAnotherKey() const { return sealedUnderAnotherKey_; }
 
+        /** @brief Whether the migrations created the schema at this start. */
+        bool freshSchema() const { return freshSchema_; }
+
+        /**
+         * @brief The key log every identity key and device list write appends to (17b-2).
+         *
+         * Set once at start, before any connection. Without it those writes fail.
+         */
+        void setKeyLog(KeyLog* log) { keyLog_ = log; }
+
         /**
         * @brief Applies every migration newer than the recorded version.
         *
@@ -182,6 +194,7 @@ namespace synapsys::services {
         /** @brief Set by initializeDatabase() when opensUnderThisKey() said no. */
         bool sealedUnderAnotherKey_ = false;
         bool freshSchema_ = false;  ///< The migrations created the schema at this start.
+        KeyLog* keyLog_ = nullptr;  ///< See setKeyLog().
 
         // --- User operations ---
         /**

@@ -127,7 +127,11 @@ private slots:
         QVERIFY(rowseal::isSealed("dm_code_wraps"));
         QVERIFY(rowseal::isSealed("dm_keyring_wrap"));
         QVERIFY(rowseal::isSealed("dm_admit_tokens"));
-        QCOMPARE(rowseal::sealedTables().size(), 37);
+        // The key log's leaves, subtrees and heads, since protocol 58.
+        QVERIFY(rowseal::isSealed("keylog_leaves"));
+        QVERIFY(rowseal::isSealed("keylog_nodes"));
+        QVERIFY(rowseal::isSealed("keylog_heads"));
+        QCOMPARE(rowseal::sealedTables().size(), 40);
     }
 };
 

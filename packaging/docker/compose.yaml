@@ -48,6 +48,8 @@ services:
   mariadb:
     image: mariadb:11.8
     restart: unless-stopped
+    # Every commit on disk before it returns (the server's key log relies on it; see SECURITY.md).
+    command: ["--innodb-flush-log-at-trx-commit=1", "--sync-binlog=1"]
     environment:
       MARIADB_DATABASE: synapsys
       MARIADB_USER: synapsys

@@ -1,6 +1,7 @@
 #include "UserDatabase.h"
 #include "CredentialVerifier.h"
 #include "IntegrityAnchor.h"
+#include "KeyLog.h"
 #include "RowSeal.h"
 #include "SchemaMigrations.h"
 #include "../utils/ThreadCounts.h"
@@ -3495,7 +3496,19 @@ UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 e
         }
     }
 
+    // Its leaf in the key log, last: the log's lock is held to the end of the commit.
+    if (!keyLog_) {
+        db.rollback();
+        return ListWrite::Failed;
+    }
+    KeyLog::Append leaf(*keyLog_);
+    if (!leaf.addDeviceList(db, userId, version, devices, QByteArray::fromBase64(signatureB64.toLatin1())) || !leaf.sealed(db)) {
+        db.rollback();
+        return ListWrite::Failed;
+    }
+
     if (!commitTransaction(db, "storeDeviceList")) return ListWrite::Failed;
+    leaf.committed();
     if (codesCleared) *codesCleared = clearCodes;
     return ListWrite::Stored;
 }
@@ -3578,7 +3591,20 @@ bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, con
         return false;
     }
 
+    // The new keys' leaf in the key log, last: the log's lock is held to the end of the commit.
+    if (!keyLog_) {
+        db.rollback();
+        return false;
+    }
+    KeyLog::Append leaf(*keyLog_);
+    if (!leaf.addIdentity(db, userId, QByteArray::fromHex(dhPubKeyHex.toLatin1()), QByteArray::fromBase64(signPubKeyB64.toLatin1()))
+        || !leaf.sealed(db)) {
+        db.rollback();
+        return false;
+    }
+
     if (!commitTransaction(db, "resetDevices")) return false;
+    leaf.committed();
     if (syncPins) *syncPins = pinned;
     return true;
 }
@@ -3594,6 +3620,7 @@ UserDatabase::KeyWrite UserDatabase::setFirstDmIdentityKeys(uint64_t userId, con
     // The row locked first: what it holds now is what decides.
     rowseal::Hold hold;
     if (!holdUser(hold, db, userId) || hold.held() == 0) {
+        qWarning() << "setFirstDmIdentityKeys: the account's row could not be held:" << db.lastError().text();
         db.rollback();
         return KeyWrite::Failed;
     }
@@ -3606,6 +3633,7 @@ UserDatabase::KeyWrite UserDatabase::setFirstDmIdentityKeys(uint64_t userId, con
     )SQL");
     current.bindValue(":user_id", user);
     if (!current.exec() || !current.next()) {
+        qWarning() << "setFirstDmIdentityKeys: the account's keys could not be read:" << current.lastError().text();
         db.rollback();
         return KeyWrite::Failed;
     }
@@ -3632,7 +3660,22 @@ UserDatabase::KeyWrite UserDatabase::setFirstDmIdentityKeys(uint64_t userId, con
         return KeyWrite::Failed;
     }
 
-    return commitTransaction(db, "setFirstDmIdentityKeys") ? KeyWrite::Stored : KeyWrite::Failed;
+    // Their leaf in the key log, last: the log's lock is held to the end of the commit.
+    if (!keyLog_) {
+        db.rollback();
+        return KeyWrite::Failed;
+    }
+    KeyLog::Append leaf(*keyLog_);
+    if (!leaf.addIdentity(db, userId, QByteArray::fromHex(dhPubKeyHex.toLatin1()), QByteArray::fromBase64(signPubKeyB64.toLatin1()))
+        || !leaf.sealed(db)) {
+        qWarning() << "setFirstDmIdentityKeys: the key log's leaf could not be added";
+        db.rollback();
+        return KeyWrite::Failed;
+    }
+
+    if (!commitTransaction(db, "setFirstDmIdentityKeys")) return KeyWrite::Failed;
+    leaf.committed();
+    return KeyWrite::Stored;
 }
 
 void UserDatabase::touchDevice(uint64_t userId, const QString &deviceId) {

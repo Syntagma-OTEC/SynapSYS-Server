@@ -170,6 +170,17 @@ int Server::run(QCoreApplication& app) {
               << synapsys::network::identityFingerprint(serverIdentity_->publicKeyBytes()).toStdString()
               << "\n";
 
+    // The key log, checked against the anchor and filled the first time, before any key is written.
+    keyLog_ = std::make_unique<synapsys::services::KeyLog>(userDatabase_, *serverIdentity_);
+    userDatabase_.setKeyLog(keyLog_.get());
+    {
+        QString why;
+        if (!keyLog_->start(userDatabase_.freshSchema(), &why)) {
+            std::cerr << "FATAL: the key log could not be started: " << why.toStdString() << "\n";
+            return -1;
+        }
+    }
+
     std::vector<std::string> bootstrapNotice;
     try {
         bootstrapNotice = bootstrapOwnerIfEmpty();
@@ -395,6 +406,7 @@ int Server::run(QCoreApplication& app) {
     serverContext_->mediaAlbums = mediaAlbums_.get();
     watchSessions_ = std::make_unique<synapsys::services::WatchSessions>();
     serverContext_->watchSessions = watchSessions_.get();
+    serverContext_->keyLog = keyLog_.get();
     messageController_->setMediaItemsGone([ctx = &*serverContext_](const std::vector<uint64_t>& ids) {
         synapsys::controller::watch::itemsGone(*ctx, ids);
     });
@@ -543,6 +555,8 @@ int Server::run(QCoreApplication& app) {
     if (reactor_) reactor_->stop();
     loginWorkers_.waitForDone();
     workers_.waitForDone();
+    // Nothing appends any more: the last head, which the anchor's last checkpoint keeps.
+    if (keyLog_) keyLog_->stop();
     // Nothing writes any more: a last checkpoint, so the next start has nothing to settle.
     // The console it speaks to goes when this returns.
     synapsys::services::anchor::stop();

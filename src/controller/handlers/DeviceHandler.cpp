@@ -6,6 +6,7 @@
 #include "LinkHandler.h"
 #include "../../model/AuditEntry.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/KeyLog.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -45,6 +46,12 @@ namespace {
             case services::BlockList::Between::None:   break;
         }
         return {};
+    }
+
+    /** @brief Where @p list is in the key log, under a head that covers it; empty if it is not there (the client refuses it then). */
+    QJsonObject listLog(ServerContext& ctx, uint64_t userId, const UserDatabase::DeviceList& list) {
+        if (!ctx.keyLog) return {};
+        return ctx.keyLog->deviceListProof(userId, list.version, list.devices, QByteArray::fromBase64(list.signature.toLatin1()));
     }
 
     /** @brief A decimal account id of at most twenty digits, or 0. */
@@ -176,6 +183,7 @@ bool DeviceHandler::bindHello(const std::string& message, SocketType clientSocke
         out["listVersion"] = static_cast<qint64>(list.version);
         out["devices"] = QJsonArray::fromStringList(list.devices);
         out["signature"] = list.signature;
+        if (const QJsonObject log = listLog(ctx, userId, list); !log.isEmpty()) out["log"] = log;
     }
     if (devices::helloCarriesLastActive(state)) out["lastActive"] = lastActiveOf(ctx, userId);
 
@@ -255,10 +263,15 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
     }
 
     // A removed device is gone at once: its connections end, as its chains did with the list. It is
-    // handed the list that left it out, signed by the account, so it can tell it was removed and erase.
-    const QJsonObject removedBy{ {"version", static_cast<qint64>(publish.version)},
-                                 {"devices", QJsonArray::fromStringList(publish.devices)},
-                                 {"signature", QString::fromLatin1(publish.signature.toBase64())} };
+    // handed the list that left it out, signed by the account and proven in the key log, so it can tell
+    // it was removed and erase.
+    QJsonObject removedBy{ {"version", static_cast<qint64>(publish.version)},
+                           {"devices", QJsonArray::fromStringList(publish.devices)},
+                           {"signature", QString::fromLatin1(publish.signature.toBase64())} };
+    if (!removed.isEmpty() && ctx.keyLog) {
+        const QJsonObject log = ctx.keyLog->deviceListProof(userId, publish.version, publish.devices, publish.signature);
+        if (!log.isEmpty()) removedBy["log"] = log;
+    }
     disconnectDeviceSessions(ctx, userId, removed, QStringLiteral("DEVICE_REMOVED"), true, {{"list", removedBy}});
 
     // A device being linked that the list now holds is linked: its relay is done.
@@ -363,6 +376,7 @@ void DeviceHandler::handleFetch(const std::string& message, SocketType clientSoc
         {"serverSignature", QString::fromLatin1(ctx.services.identity.sign(transcript).toBase64())},
     };
     if (target == userId) out["lastActive"] = lastActiveOf(ctx, userId);
+    if (const QJsonObject log = listLog(ctx, target, list); !log.isEmpty()) out["log"] = log;
 
     secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_FETCH_RESPONSE, 0, out);
 }

@@ -134,6 +134,65 @@ of the other person's devices and with its own siblings, and its own mailbox.
   every other device's connection and its sessions, which none of them can
   miss, and gives nobody the old conversations.
 
+### The key log: every key the server hands out, on the record
+
+A server that wanted to read someone's direct messages could hand you a key
+of its own making in place of theirs, and everyone else the real one. The
+key log makes that visible instead of silent.
+
+- **What it holds.** Every DM identity key the server stores (an account's
+  first keys, and the new ones of every Start over) and every device list it
+  accepts is a leaf of an append-only Merkle tree (RFC 6962's shape, with
+  BLAKE2b-256): the account id, the public keys or the list of device ids with
+  its version and the identity key's signature, and the day (UTC, not the
+  time of day). Public keys and lists only; nothing secret and nothing about
+  messages. A leaf is never removed, not even when its account is deleted.
+  Anyone signed in can fetch leaves, so the log shows which day an account
+  set or reset its keys or changed its devices.
+- **Every answer proves its key is in it.** An answer that hands out an
+  identity key or a device list (an identity fetch, a prekey bundle, a device
+  list fetch, a device's own list at sign-in) carries the leaf's place in the
+  log and the proof, a few hashes, that it is there under a head the server
+  signed with its identity key: the log's size, its root and the time. A
+  client refuses a key or list without a proof that checks out, as it refuses
+  a wrong signature.
+- **The log only grows.** Clients keep the latest head they saw and ask the
+  server to prove each larger one extends it; in verified conversations the
+  two sides also send each other their heads. Two heads that cannot both be
+  true (two roots for one size, both signed, or a proof that does not check
+  out) are the server's own signature on having shown different people
+  different logs. The app shows that in every conversation with that server's
+  people and keeps the two heads, so it can be shown to anyone.
+- **What it does not do.** It does not stop a substituted key. It puts the
+  substitution on the record: a key handed out is in the one log everyone is
+  shown, or the server has shown someone a log of their own, which apps that
+  compare heads catch. Comparing safety words, or opening a contact link, is
+  still what proves a first key is the right one.
+- **On the server**, the log is three sealed tables (its leaves, the hashes
+  of its complete subtrees, and the newest 16 heads it signed). A head is
+  signed at most once a second while keys come in, and an answer whose key is
+  newer than the latest head waits for the next one (briefly) rather than
+  having one signed for it. A head is handed out only after the integrity
+  anchor's file holds it, written and synced to disk, so a crash cannot take
+  back a head someone already saw. A log found shorter than the anchored
+  head, or with another root at that size (a backup put back, rows cut
+  outside the server), makes the log's tables read-only at start, as for any
+  part the anchor finds changed: the server keeps running, the console says
+  why, the log signs no new head and hands out only the head it had stored,
+  new DM setups (first keys, Start over) and device-list changes are refused,
+  and members' apps that saw the later head report a split log until the
+  operator decides (`/integrity accept`). At every start, any identity key or
+  device list on file that the log does not hold as that account's newest
+  leaf goes in (at the first start of the version that brought it, all of
+  them).
+- **The database must not lose a commit.** Run MariaDB with
+  `innodb_flush_log_at_trx_commit=1` and, if the binary log is on,
+  `sync_binlog=1` (the Docker setup sets both). A key's leaf is committed
+  before a head covering it is signed and handed out; a database that drops
+  the last commits in a crash comes back with a log shorter than heads
+  members already hold, and their apps cannot tell that from a server
+  showing them a split log.
+
 ### Your sealed history on the server (sync log)
 
 Your devices keep each other up to date through a log on the server that
@@ -990,6 +1049,7 @@ is what the software does, not a promise about any particular server.
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
 | Your public DM keys: identity key, and for each device a signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced, or the device is removed. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with each of your devices while you are offline. These are public keys, nothing secret |
 | Your device list: each device's random id, the version, the identity key's signature over them, and when each device was last active | Until changed, starting over, or the account is deleted | Deciding which devices are yours. The list is served to anyone who may fetch your keys; when each was last active, only to your own devices |
+| The key log: for every DM identity key stored and every device list accepted, the account id, those public keys or that list (device ids, version, signature) and the day (UTC) it happened, which anyone signed in can see; the hashes of the log's subtrees; and the newest 16 heads the server signed (size, root, time, signature) | For good: a leaf outlives a key that replaced it and the account it belongs to | Proving that every key and list the server hands out is the one everyone else is shown (see [The key log](#the-key-log-every-key-the-server-hands-out-on-the-record)). Public keys only |
 | Your backup codes' wraps of the account's code key (each a nonce, the sealed key and the salt of the key that seals it, by the code's place in the set and the set's hash) and the keyring wrap (every sync key, sealed under the code key) with its version | Until new codes replace them, a recovery spends the codes, starting over, Apoptosis, or the account is deleted; a code opened on its own takes its wrap with it | Recovering on any device (see [Recovering on any device with a backup code](#recovering-on-any-device-with-a-backup-code)). The server cannot open them without a code |
 | An admit token's hash, after a backup code opened its wrap | Until used, 15 minutes, or a fifth is made | Letting the device the code was typed on add itself to the device list once |
 | Your sync log: sealed entries, each with its number, the device that wrote it, when, its size (one of seven), its kind, its key version and its tag (a keyed hash); which direct-message files it keeps (pins) and their sizes; whether the history switch is on; and, while a device folds the log, which device and until when | Until a fold replaces entries, the switch is turned off (message entries and pins), you start over, or the account is deleted. At most MAX_SYNC_LOG_MB per account, pins included | Keeping your devices up to date with each other (see [Your sealed history on the server](#your-sealed-history-on-the-server-sync-log)). The server cannot open an entry |
@@ -1515,6 +1575,13 @@ keys. Read it to the other person over something the server does not control; if
 you both see the same number, no key was substituted, and you can mark the
 conversation verified. Verified conversations show a tick in the list, and
 accepting a key change clears it.
+
+The key log (see [The key log](#the-key-log-every-key-the-server-hands-out-on-the-record))
+narrows this: a key substituted at first contact has to be in the log, under
+heads the server signed, that everyone is shown. It does not prevent the
+substitution, and a server that keeps one person on a log of their own is
+caught only once that person's app compares heads with someone on the real
+one, which happens in verified conversations.
 
 **Channel messages are readable by the operator.** Covered above. This is a
 design property, not a bug, but it is easy to assume otherwise.

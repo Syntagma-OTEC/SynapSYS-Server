@@ -279,6 +279,12 @@ private slots:
         QCOMPARE(QString::fromLatin1(devices::gateRefusal(MAGIC_DM_MESSAGE_SEND, DeviceState::None)), QStringLiteral("DEVICE_REQUIRED"));
         QCOMPARE(QString::fromLatin1(devices::gateRefusal(MAGIC_PREKEY_UPLOAD, DeviceState::None)), QStringLiteral("DEVICE_REQUIRED"));
 
+        // The key log's heads and proofs are public: any state may ask (17b-2).
+        for (const DeviceState state : { DeviceState::None, DeviceState::First, DeviceState::Unlinked, DeviceState::Linked }) {
+            QVERIFY(devices::gateRefusal(MAGIC_KEYLOG_HEAD, state) == nullptr);
+            QVERIFY(devices::gateRefusal(MAGIC_KEYLOG_CONSISTENCY, state) == nullptr);
+        }
+
         // Other categories are never this rule's.
         QVERIFY(devices::gateRefusal(MAGIC_CHAT_SEND, DeviceState::None) == nullptr);
         QVERIFY(devices::gateRefusal(MAGIC_BLOCK_SET, DeviceState::Unlinked) == nullptr);

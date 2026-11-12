@@ -839,6 +839,12 @@
 #define MAGIC_SYNC_PEER_MSG               0x00EE001F  // either device -> server, relayed as the same magic: {pairId, payload} or {pairId, ack}
 #define MAGIC_SYNC_PEER_END               0x00EE0020  // either device -> server, relayed as the same magic: {pairId, reason?}
 
+// Key log (17b-2): every identity key and device list the server hands out, in an append-only Merkle log.
+#define MAGIC_KEYLOG_HEAD                 0x00EE0021  // client -> server, {}
+#define MAGIC_KEYLOG_HEAD_RESPONSE        0x10EE0021  // server -> client, {sth:{size, root, timestamp, signature}} or {error}
+#define MAGIC_KEYLOG_CONSISTENCY          0x00EE0022  // client -> server, {from, to}
+#define MAGIC_KEYLOG_CONSISTENCY_RESPONSE 0x10EE0022  // server -> client, {from, to, proof:[hash]} or {error}
+
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients
 
@@ -868,7 +874,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 57;
+    constexpr quint8 kProtocolVersion = 58;
 
     /**
      * @brief Largest body a frame may declare.
@@ -1058,6 +1064,28 @@ namespace synapsys::network {
         appendFramed(out, QByteArray::number(version));
         appendFramed(out, QByteArray::number(deviceIds.size()));
         for (const QByteArray& id : deviceIds) appendFramed(out, id);
+        return out;
+    }
+
+    /**
+     * @brief The bytes the server signs for a head of its key log.
+     *
+     * Bound to the server, so a head of one server's log cannot pass for
+     * another's; framed field by field like every signed transcript here.
+     *
+     * @param serverIdentityKey The Ed25519 identity key of the server.
+     * @param size How many leaves the log holds.
+     * @param root The log's Merkle root, 32 bytes.
+     * @param timestampMs When the server signed it.
+     * @return The message to sign or verify.
+     */
+    inline QByteArray keyLogHeadMessage(const QByteArray& serverIdentityKey, quint64 size, const QByteArray& root,
+                                        qint64 timestampMs) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/keylog/sth/v1");
+        appendFramed(out, serverIdentityKey);
+        appendFramed(out, QByteArray::number(size));
+        appendFramed(out, root);
+        appendFramed(out, QByteArray::number(timestampMs));
         return out;
     }
 

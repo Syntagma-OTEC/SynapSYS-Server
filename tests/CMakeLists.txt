@@ -58,6 +58,8 @@ synapsys_add_test(tst_devicerules)      # header-only
 synapsys_add_test(tst_syncrules)        # header-only
 # Recovery on any device: code wraps and the keyring wrap, verifier set ids and slots, admit tokens, the admitted publish.
 synapsys_add_test(tst_coderules)        # header-only
+# The key log's tree: leaf bytes, roots, inclusion and consistency proofs against independent vectors, signed heads.
+synapsys_add_test(tst_keylog)           # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 # What is kept of a credential, the known-device cookie, and how addresses are grouped for limits.
 # Whether a SHOW GRANTS line lets the database user drop its tables, for Second Apoptosis.

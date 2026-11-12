@@ -350,7 +350,9 @@ namespace synapsys::controller::devices {
      * @brief Why a connection in @p state may not send @p magic, if it may not.
      *
      * Only for direct-message requests; anything else is not this rule's.
-     * Naming the device and the mailbox switch are always allowed. A device
+     * Naming the device, the mailbox switch and the key log's heads and
+     * proofs (public, and needed to check the device's own list) are always
+     * allowed. A device
      * the account has no list for may set itself up; one the list does not
      * hold may only link, look at its own account's list, start over, or
      * publish a list with a backup code's admit token (the handler refuses
@@ -362,6 +364,7 @@ namespace synapsys::controller::devices {
     inline const char* gateRefusal(quint32 magic, DeviceState state) {
         if (!isDmRequest(magic)) return nullptr;
         if (magic == MAGIC_DEVICE_HELLO || magic == MAGIC_DM_MAILBOX_PREF_UPDATE) return nullptr;
+        if (magic == MAGIC_KEYLOG_HEAD || magic == MAGIC_KEYLOG_CONSISTENCY) return nullptr;
 
         switch (state) {
             case DeviceState::None:

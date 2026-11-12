@@ -36,6 +36,7 @@
 #include "handlers/ChatHandler.h"
 #include "handlers/DMHandler.h"
 #include "handlers/DeviceHandler.h"
+#include "handlers/KeyLogHandler.h"
 #include "handlers/LinkHandler.h"
 #include "handlers/SyncHandler.h"
 #include "handlers/GifHandler.h"
@@ -361,6 +362,7 @@ private:
     ChatHandler chat_;
     DMHandler dm_;
     DeviceHandler devices_;
+    KeyLogHandler keyLogs_;
     LinkHandler links_;
     SyncHandler sync_;
     GifHandler gifs_;
