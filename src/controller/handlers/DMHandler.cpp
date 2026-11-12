@@ -4,6 +4,7 @@
 #include "DeviceRules.h"
 #include "HandlerSupport.h"
 #include "LinkHandler.h"
+#include "SyncHandler.h"
 #include "../../model/AuditEntry.h"
 #include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
@@ -352,8 +353,16 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
         return;
     }
 
-    // Start over: new keys, and nothing left of any device. The caller is the first device of the account now.
-    if (!ctx.userDatabase.resetDevices(userId, dhPubKeyHex, signPubKeyB64)) {
+    // Start over: new keys, and nothing left of any device, its sync log included. The caller is the first device of the account now.
+    // The files the old log kept are its no more, let go of in the same turn of the account's pins.
+    bool cleared = false;
+    {
+        const auto pinLock = lockSyncPins(userId);
+        QStringList syncPins;
+        cleared = ctx.userDatabase.resetDevices(userId, dhPubKeyHex, signPubKeyB64, &syncPins);
+        if (cleared) releaseSyncPins(ctx, userId, syncPins);
+    }
+    if (!cleared) {
         secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 1,
                                 {{"error", "SERVER_ERROR"}, {"deviceNonce", QString::fromLatin1(client.deviceNonce.toBase64())}});
         return;
@@ -362,6 +371,7 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
     // Every other connection and every other way back in without the password ends with the old devices.
     disconnectUserSessions(ctx, userId, QStringLiteral("DEVICE_REMOVED"), clientSocket);
     endAccountLink(userId, nullptr, QStringLiteral("RESET"));
+    endAccountSyncPeers(userId, QStringLiteral("RESET"));
 
     bindDevice(ctx, client, client.deviceId, DeviceState::First);
     ctx.userDatabase.bindResumeChainDevice(client.resumeChain, userId, client.deviceId);

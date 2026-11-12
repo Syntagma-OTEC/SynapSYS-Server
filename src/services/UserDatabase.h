@@ -797,15 +797,17 @@ namespace synapsys::services {
          * @brief Gives an account new identity keys and nothing else of its devices.
          *
          * For Start over, and for a first device that made its keys anew: the
-         * list, every dm_devices row, every prekey and every mailbox row held
-         * for the account go, in the transaction that writes the keys.
+         * list, every dm_devices row, every prekey, every mailbox row held for
+         * the account and its whole sync log (entries, pins and state) go, in
+         * the transaction that writes the keys.
          *
          * @param userId The account.
          * @param dhPubKeyHex X25519 public key, hex.
          * @param signPubKeyB64 Ed25519 public key, base64.
+         * @param syncPins Filled, once it is done, with the attachments the sync log kept, for the caller to let go of.
          * @return false on a write error, with nothing changed.
          */
-        bool resetDevices(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyB64);
+        bool resetDevices(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyB64, QStringList* syncPins = nullptr);
 
         /** @brief What setFirstDmIdentityKeys() did. */
         enum class KeyWrite {

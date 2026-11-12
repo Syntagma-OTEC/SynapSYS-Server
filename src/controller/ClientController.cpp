@@ -102,6 +102,7 @@ ClientController::ClientController(
     dm_(context),
     devices_(context),
     links_(context),
+    sync_(context),
     gifs_(context),
     moderation_(context),
     recovery_(context),
@@ -285,6 +286,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DEVICE_LIST_FETCH:       return MAGIC_DEVICE_LIST_FETCH_RESPONSE;
         case MAGIC_LINK_WAIT:               return MAGIC_LINK_WAIT_RESPONSE;
         case MAGIC_LINK_JOIN:               return MAGIC_LINK_JOIN_RESPONSE;
+        case MAGIC_SYNC_APPEND:             return MAGIC_SYNC_APPEND_RESPONSE;
+        case MAGIC_SYNC_READ:               return MAGIC_SYNC_READ_RESPONSE;
+        case MAGIC_SYNC_COMPACT_BEGIN:      return MAGIC_SYNC_COMPACT_BEGIN_RESPONSE;
+        case MAGIC_SYNC_COMPACT_COMMIT:     return MAGIC_SYNC_COMPACT_COMMIT_RESPONSE;
+        case MAGIC_SYNC_SET_ENABLED:        return MAGIC_SYNC_SET_ENABLED_RESPONSE;
+        case MAGIC_SYNC_PEER_OFFER:         return MAGIC_SYNC_PEER_OFFER_RESPONSE;
         case MAGIC_ATTACH_BEGIN:            return MAGIC_ATTACH_BEGIN_RESPONSE;
         case MAGIC_ATTACH_CHUNK:            return MAGIC_ATTACH_CHUNK_RESPONSE;
         case MAGIC_ATTACH_FETCH:            return MAGIC_ATTACH_FETCH_RESPONSE;
@@ -562,6 +569,26 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // One payload of a device link: 192 KiB, in base64.
         case MAGIC_LINK_MSG:
             return 260 * KiB;
+
+        // Sync log entries: up to 2.75 MiB sealed, in base64 beside their tags and pins.
+        case MAGIC_SYNC_APPEND:
+            return kLargestRequestBody;
+
+        // A sequence number and a count; nothing; a flag; a device id; a pair id and a reason.
+        case MAGIC_SYNC_READ:
+        case MAGIC_SYNC_COMPACT_BEGIN:
+        case MAGIC_SYNC_SET_ENABLED:
+        case MAGIC_SYNC_PEER_OFFER:
+        case MAGIC_SYNC_PEER_END:
+            return 4 * KiB;
+
+        // A compaction's commit: up to 16,384 page numbers and as many attachment ids to let go of.
+        case MAGIC_SYNC_COMPACT_COMMIT:
+            return 1024 * KiB;
+
+        // One catch-up payload: 256 KiB, in base64, and its pair id.
+        case MAGIC_SYNC_PEER_MSG:
+            return 352 * KiB;
 
         // A body of up to 96 KiB, in base64, and a sealed key for each of up to eleven devices.
         case MAGIC_DM_MESSAGE_SEND:
@@ -1131,6 +1158,14 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_LINK_JOIN:              links_.handleJoin(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_LINK_MSG:               links_.handleMessage(messageStr, socket, client, secureLayer.get());                  break;
         case MAGIC_LINK_END:               links_.handleEnd(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_SYNC_APPEND:            sync_.handleAppend(messageStr, socket, client, secureLayer.get());                    break;
+        case MAGIC_SYNC_READ:              sync_.handleRead(messageStr, socket, client, secureLayer.get());                      break;
+        case MAGIC_SYNC_COMPACT_BEGIN:     sync_.handleCompactBegin(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_SYNC_COMPACT_COMMIT:    sync_.handleCompactCommit(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_SYNC_SET_ENABLED:       sync_.handleSetEnabled(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_SYNC_PEER_OFFER:        sync_.handlePeerOffer(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_SYNC_PEER_MSG:          sync_.handlePeerMessage(messageStr, socket, client, secureLayer.get());               break;
+        case MAGIC_SYNC_PEER_END:          sync_.handlePeerEnd(messageStr, socket, client, secureLayer.get());                   break;
 
         case MAGIC_USER_MGMT_ACTION:       handleUserManagementCommand(messageStr);                                              break;
 
@@ -1508,8 +1543,9 @@ void ClientController::finish() {
         QThreadPool::globalInstance()->start([&ctx, unlocked] { ctx.messageController.announceDocUnlocks(unlocked); });
     }
 
-    // A device link it was part of ends with it; the other side is told.
+    // A device link it was part of ends with it, and so does every catch-up; the other sides are told.
     linkConnectionClosed(socket);
+    syncConnectionClosed(socket);
 
     // Their call ends with the connection they joined it from, on a worker: it talks to LiveKit.
     if (context.calls && client.user.userId() > 0)

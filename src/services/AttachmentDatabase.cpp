@@ -7,6 +7,7 @@
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/types.hpp>
 #include <mongocxx/client.hpp>
+#include <mongocxx/options/find.hpp>
 #include <mongocxx/options/index.hpp>
 #include <mongocxx/pipeline.hpp>
 #include <mongocxx/uri.hpp>
@@ -18,6 +19,7 @@
 
 using synapsys::services::AttachmentDatabase;
 using synapsys::services::AttachmentRecord;
+using synapsys::services::PinResult;
 using bsoncxx::builder::basic::kvp;
 using bsoncxx::builder::basic::make_array;
 using bsoncxx::builder::basic::make_document;
@@ -59,6 +61,20 @@ namespace {
             make_document(kvp("expiresAt", make_document(kvp("$exists", false)))),
             make_document(kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))))
         )));
+    }
+
+    // A DM file no sync log keeps: no syncPins, or none left in it.
+    bsoncxx::document::value unpinned() {
+        return make_document(kvp("$or", make_array(
+            make_document(kvp("syncPins", make_document(kvp("$exists", false)))),
+            make_document(kvp("syncPins", make_document(kvp("$size", 0))))
+        )));
+    }
+
+    /** @brief Whether a checked record is kept by no sync log. */
+    bool keptByNone(const docseal::Doc& doc) {
+        const docseal::Value* pins = doc.get("syncPins");
+        return !pins || !pins->isArray() || pins->items().empty();
     }
 
     // Records and uses are sealed; chunks are not (the clients seal their bytes).
@@ -260,6 +276,9 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
     };
     r.devices = strings("devices");
     r.fetched = strings("fetched");
+    if (auto e = v["syncPins"]; e && e.type() == bsoncxx::type::k_array)
+        for (const auto& item : e.get_array().value)
+            if (item.type() == bsoncxx::type::k_int64) r.syncPins << static_cast<uint64_t>(item.get_int64().value);
     if (auto e = v["size"]; e && e.type() == bsoncxx::type::k_int64)
         r.size = e.get_int64().value;
     if (auto e = v["chunkCount"]; e && e.type() == bsoncxx::type::k_int32)
@@ -353,7 +372,7 @@ qint64 AttachmentDatabase::bytesStoredForOwner(uint64_t owner) {
         // sum only decides a storage quota, and whoever could change a record's
         // size outside the server could as well delete records.
         mongocxx::pipeline stages;
-        stages.match(make_document(kvp("owner", asB64(owner))));
+        stages.match(make_document(kvp("$and", make_array(make_document(kvp("owner", asB64(owner))), unpinned()))));
         stages.group(make_document(kvp("_id", bsoncxx::types::b_null{}),
                                    kvp("total", make_document(kvp("$sum", "$size")))));
         for (const auto& doc : coll.aggregate(stages)) {
@@ -696,12 +715,18 @@ int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t ano
         make_document(kvp("owner", asB64(userId)), kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false))))
     )));
 
-    // Checked: the owner and recipient fields decide what goes, so each record goes only as it was checked.
+    // Its own sync log keeps nothing any more.
     auto files = db[kFiles];
+    docseal::updateMany(files, make_document(kvp("syncPins", asB64(userId))).view(), [userId](docseal::Doc& doc) {
+        return doc.pullEqual("syncPins", docseal::Value(static_cast<int64_t>(userId))) > 0;
+    });
+
+    // Checked: the owner and recipient fields decide what goes, so each record goes only as it was checked.
+    // One another account's sync log keeps stays: it is that account's history too.
     QVector<QString> ids;
     for (const QString& id : checkedIds(files, filter.view())) {
         const auto one = make_document(kvp("$and", make_array(make_document(kvp("_id", id.toStdString())), filter.view())));
-        if (docseal::deleteOne(files, one.view()) == docseal::Outcome::Done) ids.append(id);
+        if (docseal::deleteOne(files, one.view(), keptByNone) == docseal::Outcome::Done) ids.append(id);
     }
     if (!ids.isEmpty())
         db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
@@ -751,8 +776,8 @@ bool AttachmentDatabase::releaseByDevice(const QString& id, const QString& devic
         if (!has) return false;
     }
 
-    remove(id);
-    return true;
+    // Unless a sync log keeps it: then it stays, fetchable by that account's devices.
+    return removeUnlessPinned(id);
 }
 
 int AttachmentDatabase::parkedCountForRecipient(uint64_t recipient, uint64_t sender) {
@@ -764,4 +789,150 @@ int AttachmentDatabase::parkedCountForRecipient(uint64_t recipient, uint64_t sen
     if (sender != 0) filter.append(kvp("owner", asB64(sender)));
     filter.append(kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
     return static_cast<int>(coll.count_documents(filter.view()));
+}
+
+PinResult AttachmentDatabase::pinForAccount(const QString& id, uint64_t userId) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        auto files = db[kFiles];
+
+        // Checked as it is changed: a DM file only, not expired, and it no longer expires while kept.
+        const int64_t account = static_cast<int64_t>(userId);
+        docseal::Doc before;
+        docseal::WriteOptions options;
+        options.before = &before;
+        const auto filter = make_document(kvp("$and", make_array(
+            make_document(kvp("_id", id.toStdString()), kvp("scope", "dm")), notExpired())));
+        const auto outcome = docseal::updateOne(files, filter.view(), [account](docseal::Doc& doc) {
+            bool changed = doc.addToSet("syncPins", docseal::Value(account));
+            if (doc.has("expiresAt")) changed = doc.unset("expiresAt") || changed;
+            return changed;
+        }, options);
+        if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) return PinResult::Gone;
+
+        // Its chunks follow, or MongoDB's own index would take them at the old time.
+        db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
+                                make_document(kvp("$unset", make_document(kvp("expiresAt", "")))).view());
+
+        const docseal::Value* pins = before.get("syncPins");
+        const bool had = pins && pins->isArray()
+                      && std::any_of(pins->items().cbegin(), pins->items().cend(),
+                                     [account](const docseal::Value& v) { return v.toInt() == account; });
+        return had ? PinResult::Already : PinResult::Added;
+    } catch (const std::exception& e) {
+        qWarning() << "Pinning attachment" << id << "failed:" << e.what();
+        return PinResult::Gone;
+    }
+}
+
+void AttachmentDatabase::unpinForAccount(const QStringList& ids, uint64_t userId, qint64 lifetimeSecs) {
+    if (ids.isEmpty()) return;
+
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        auto files = db[kFiles];
+        const int64_t account = static_cast<int64_t>(userId);
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+
+        for (const QString& id : ids) {
+            docseal::Doc after;
+            docseal::WriteOptions options;
+            options.after = &after;
+            const auto outcome = docseal::updateOne(files, make_document(kvp("_id", id.toStdString()), kvp("scope", "dm")).view(),
+                [account](docseal::Doc& doc) { return doc.pullEqual("syncPins", docseal::Value(account)) > 0; }, options);
+            if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) continue;
+            if (!keptByNone(after)) continue;
+
+            // Nobody keeps it now: as if it had never been kept. Every device it was for has it,
+            // or its time is over: it goes. Otherwise it waits for them until then.
+            const docseal::Value* devices = after.get("devices");
+            const docseal::Value* fetched = after.get("fetched");
+            bool everyone = devices && fetched && devices->isArray() && fetched->isArray() && !devices->items().empty();
+            if (everyone)
+                for (const docseal::Value& d : devices->items())
+                    everyone = everyone && std::any_of(fetched->items().cbegin(), fetched->items().cend(),
+                                                       [&d](const docseal::Value& f) { return f.toString() == d.toString(); });
+
+            const docseal::Value* created = after.get("createdAt");
+            const qint64 untilMs = created && created->kind() == docseal::Value::Kind::Scalar && created->scalar().type() == bsoncxx::type::k_date
+                                 ? created->scalar().get_date().value.count() + lifetimeSecs * 1000 : nowMs;
+            if (everyone || untilMs <= nowMs) {
+                removeUnlessPinned(id);
+                continue;
+            }
+
+            const auto until = asDate(QDateTime::fromMSecsSinceEpoch(untilMs, QTimeZone::UTC));
+            const auto set = docseal::updateOne(files, make_document(kvp("_id", id.toStdString())).view(),
+                [untilMs](docseal::Doc& doc) {
+                    if (!keptByNone(doc)) return false;
+                    doc.set("expiresAt", docseal::Value::date(untilMs));
+                    return true;
+                });
+            if (set == docseal::Outcome::Done)
+                db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
+                                        make_document(kvp("$set", make_document(kvp("expiresAt", until)))).view());
+        }
+    } catch (const std::exception& e) {
+        qWarning() << "Letting go of kept attachments failed:" << e.what();
+    }
+}
+
+QVector<AttachmentRecord> AttachmentDatabase::syncPinnedFiles(const QString& afterId, int limit, QString* last) {
+    QVector<AttachmentRecord> out;
+    last->clear();
+    try {
+        auto entry = pool_->acquire();
+        auto files = (*entry)[dbName_][kFiles];
+
+        mongocxx::options::find page;
+        page.sort(make_document(kvp("_id", 1)));
+        page.limit(std::max(1, limit));
+
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("scope", "dm"), kvp("syncPins.0", make_document(kvp("$exists", true))));
+        if (!afterId.isEmpty()) filter.append(kvp("_id", make_document(kvp("$gt", afterId.toStdString()))));
+
+        int seen = 0;
+        QString lastId;
+        for (const auto& doc : files.find(filter.view(), page)) {
+            ++seen;
+            const auto id = doc["_id"];
+            if (!id || id.type() != bsoncxx::type::k_string) continue;
+            lastId = QString::fromStdString(std::string(id.get_string().value));
+
+            // Checked: a broken record keeps nothing, and is the scrub's to report.
+            if (!docseal::verify(kFiles, doc)) continue;
+            AttachmentRecord r;
+            r.id = lastId;
+            if (auto e = doc["syncPins"]; e && e.type() == bsoncxx::type::k_array)
+                for (const auto& item : e.get_array().value)
+                    if (item.type() == bsoncxx::type::k_int64) r.syncPins << static_cast<uint64_t>(item.get_int64().value);
+            if (!r.syncPins.isEmpty()) out << r;
+        }
+        if (seen >= std::max(1, limit)) *last = lastId;
+    } catch (const std::exception& e) {
+        qWarning() << "Listing kept attachments failed:" << e.what();
+        out.clear();
+        last->clear();
+    }
+    return out;
+}
+
+bool AttachmentDatabase::removeUnlessPinned(const QString& id) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+
+        // Record first, as in remove(), and only as it was checked: a pin taken meanwhile keeps it.
+        auto files = db[kFiles];
+        if (docseal::deleteOne(files, make_document(kvp("_id", id.toStdString())).view(), keptByNone) != docseal::Outcome::Done)
+            return false;
+        db[kChunks].delete_many(make_document(kvp("attachmentId", id.toStdString())).view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting attachment" << id << "failed:" << e.what();
+        return false;
+    }
 }

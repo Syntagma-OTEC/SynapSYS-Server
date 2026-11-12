@@ -815,6 +815,24 @@
 #define MAGIC_LINK_MSG                    0x00EE0017  // either device -> server, relayed as the same magic: {payload} or {ack}
 #define MAGIC_LINK_END                    0x00EE0018  // either device -> server, relayed as the same magic: {reason?}
 
+// Sync log (17d-2): the account's sealed log on the server, and catch-up between its devices.
+#define MAGIC_SYNC_APPEND                 0x00EE0019  // linked device -> server, {entries:[{skv, tag, once, kind, blob, pins?}]}
+#define MAGIC_SYNC_APPEND_RESPONSE        0x10EE0019  // server -> client, {status, results:[{seq} | {error}], used, cap}
+#define MAGIC_SYNC_APPENDED               0x20EE0019  // server -> the account's other linked devices, {seq, device}
+#define MAGIC_SYNC_READ                   0x00EE001A  // linked device -> server, {after, max}
+#define MAGIC_SYNC_READ_RESPONSE          0x10EE001A  // server -> client, {entries:[{seq, skv, tag, kind, blob, device}], more, used, cap, enabled}
+#define MAGIC_SYNC_COMPACT_BEGIN          0x00EE001B  // linked device -> server, {}
+#define MAGIC_SYNC_COMPACT_BEGIN_RESPONSE 0x10EE001B  // server -> client, {compactionId} or {error}
+#define MAGIC_SYNC_COMPACT_COMMIT         0x00EE001C  // linked device -> server, {compactionId, uptoSeq, pageSeqs, unpin?}
+#define MAGIC_SYNC_COMPACT_COMMIT_RESPONSE 0x10EE001C // server -> client, {status, used, cap} or {error}
+#define MAGIC_SYNC_SET_ENABLED            0x00EE001D  // linked device -> server, {enabled}
+#define MAGIC_SYNC_SET_ENABLED_RESPONSE   0x10EE001D  // server -> client, {status, enabled, used, cap} or {error}
+#define MAGIC_SYNC_PEER_OFFER             0x00EE001E  // linked device -> server, {toDeviceId}
+#define MAGIC_SYNC_PEER_OFFER_RESPONSE    0x10EE001E  // server -> client, {status} or {error}
+#define MAGIC_SYNC_PEER_PAIRED            0x20EE001E  // server -> both devices, {pairId, role: asker|giver, peerDeviceId}
+#define MAGIC_SYNC_PEER_MSG               0x00EE001F  // either device -> server, relayed as the same magic: {pairId, payload} or {pairId, ack}
+#define MAGIC_SYNC_PEER_END               0x00EE0020  // either device -> server, relayed as the same magic: {pairId, reason?}
+
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients
 
@@ -844,7 +862,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 55;
+    constexpr quint8 kProtocolVersion = 56;
 
     /**
      * @brief Largest body a frame may declare.

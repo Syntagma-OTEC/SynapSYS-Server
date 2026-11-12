@@ -56,6 +56,17 @@ namespace synapsys::services {
         uint64_t reflexId = 0;    ///< The reflex whose posts show it; 0 for any other file.
         uint64_t albumId = 0;     ///< The media album whose cover it is; 0 for any other file.
         QDateTime expiresAt;      ///< When it goes if nothing keeps it; invalid once kept.
+        QList<uint64_t> syncPins; ///< For a DM file, the accounts whose sync log keeps it: not deleted, and not expiring, while any does.
+    };
+
+    /** @brief How long a DM file waits for its devices, from its upload, unless a sync log keeps it. */
+    inline constexpr qint64 kDmFileLifetimeSecs = 30ll * 24 * 60 * 60;
+
+    /** @brief What pinForAccount() did. */
+    enum class PinResult {
+        Added,   ///< The account keeps it now.
+        Already, ///< The account kept it already.
+        Gone,    ///< No such DM file, or it could not be written.
     };
 
     /**
@@ -206,6 +217,9 @@ namespace synapsys::services {
 
         /**
          * @brief How many bytes of blobs one account has stored, sent or waiting.
+         *
+         * Not those a sync log keeps: they count against the cap of each log that keeps them.
+         *
          * @param owner The uploader.
          * @return The sum of their sizes.
          */
@@ -252,7 +266,8 @@ namespace synapsys::services {
          *
          * Direct-message files it sent or was to receive go, since the other
          * end of each is a mailbox that went with the account, and so do
-         * uploads it never sent. Files on channel messages stay with their
+         * uploads it never sent; but a DM file another account's sync log
+         * keeps stays, and only this account's hold on it goes. Files on channel messages stay with their
          * messages; with @p anonymize they no longer name who uploaded them.
          *
          * @param userId The deleted account.
@@ -288,7 +303,50 @@ namespace synapsys::services {
         int parkedCountForRecipient(uint64_t recipient, uint64_t sender = 0);
 
         /**
-         * @brief Notes that one of a DM file's devices has it, and deletes the file once every one has.
+         * @brief Keeps a DM file for an account's sync log: past the deletion after every device has it, and past its expiry.
+         *
+         * Whether the account may keep it (a file it sent or received) is the
+         * caller's to check first.
+         *
+         * @param id The file.
+         * @param userId The account.
+         */
+        PinResult pinForAccount(const QString& id, uint64_t userId);
+
+        /**
+         * @brief Lets go of DM files an account's sync log kept.
+         *
+         * A file nobody keeps any more goes at once if every device it was for
+         * has it, or if its lifetime from its upload is over; otherwise it
+         * expires at the end of that lifetime again.
+         *
+         * @param ids The files.
+         * @param userId The account.
+         * @param lifetimeSecs How long a DM file waits for its devices, from its upload.
+         */
+        void unpinForAccount(const QStringList& ids, uint64_t userId, qint64 lifetimeSecs);
+
+        /**
+         * @brief A page of the DM files some sync log keeps, by id, those whose record carries its seal.
+         *
+         * For the sync log's sweep, which checks each against the accounts' pins in SQL.
+         *
+         * @param afterId Only ids past this one; empty for the first page.
+         * @param limit Most records looked at.
+         * @param last Set to the last id looked at when there may be more; empty once the end is reached.
+         * @return The records, with their syncPins.
+         */
+        QVector<AttachmentRecord> syncPinnedFiles(const QString& afterId, int limit, QString* last);
+
+        /**
+         * @brief Deletes one attachment and its chunks, unless a sync log keeps it.
+         * @param id The attachment.
+         * @return true if it went.
+         */
+        bool removeUnlessPinned(const QString& id);
+
+        /**
+         * @brief Notes that one of a DM file's devices has it, and deletes the file once every one has, unless a sync log keeps it.
          * @param id The file.
          * @param device The device, "<userId>:<deviceId>"; must be one of the file's.
          * @return true if the file is gone now.

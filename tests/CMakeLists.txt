@@ -54,6 +54,8 @@ synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only
 # Linked devices: the list's rules, its signature, which frames each state may send, a message's keys.
 synapsys_add_test(tst_devicerules)      # header-only
+# The sync log: entry sizes and shapes, once tags, the cap, compaction leases and commits, pins.
+synapsys_add_test(tst_syncrules)        # header-only
 synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp)
 # What is kept of a credential, the known-device cookie, and how addresses are grouped for limits.
 # Whether a SHOW GRANTS line lets the database user drop its tables, for Second Apoptosis.

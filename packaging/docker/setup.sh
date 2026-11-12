@@ -121,6 +121,9 @@ MAX_CLIENTS=1000
 MAX_ATTACHMENT_MB=25
 MAX_ATTACHMENT_STORAGE_MB=2048
 
+# Most one account's sealed history on the server may hold, kept files included, in MB.
+MAX_SYNC_LOG_MB=1024
+
 # on arms the Apoptosis Codes; on for the drop also deletes both databases
 # once the key is destroyed by Second Apoptosis. Read once at start.
 SYNAPSYS_APOPTOSIS=off

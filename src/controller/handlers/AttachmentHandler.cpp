@@ -50,7 +50,7 @@ namespace {
     constexpr qint64 kUnsentLifetimeSecs = 60 * 60;
 
     /** @brief How long a DM file waits for its recipient. */
-    constexpr qint64 kParkedLifetimeSecs = 30ll * 24 * 60 * 60;
+    constexpr qint64 kParkedLifetimeSecs = services::kDmFileLifetimeSecs;
 
     /**
      * @brief How long the chunks of an unfinished upload last on their own.
@@ -348,11 +348,14 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     bool allowed = false;
     if (record->dm) {
-        // One of the devices it was sent to; a file from before devices, its recipient.
+        // One of the devices it was sent to; a file from before devices, its recipient;
+        // and any linked device of an account whose sync log keeps it, a device linked since among them.
         allowed = record->devices.isEmpty()
                 ? record->recipient == userId
                 : client.deviceState == model::DeviceState::Linked
                   && record->devices.contains(QString::number(userId) + QLatin1Char(':') + client.deviceId);
+        if (!allowed && client.deviceState == model::DeviceState::Linked && record->syncPins.contains(userId))
+            allowed = record->owner == userId || record->recipient == userId;
     } else if (record->owner == userId) {
         allowed = true;
     } else if (record->reflexId != 0) {
@@ -429,12 +432,12 @@ void AttachmentHandler::handleRelease(const std::string& message, SocketType cli
 
     // A DM file: withdrawn by the device that sent it; otherwise kept until
     // every device it was sent to has it. One from before devices goes with
-    // its recipient's release, or its sender's.
+    // its recipient's release, or its sender's. One a sync log keeps stays.
     if (record->dm) {
         const QString me = QString::number(userId) + QLatin1Char(':') + client.deviceId;
         const bool sender = record->owner == userId && (record->ownerDevice.isEmpty() || record->ownerDevice == client.deviceId);
         if (sender || (record->devices.isEmpty() && record->recipient == userId))
-            ctx.messageController.attachments().remove(id);
+            ctx.messageController.attachments().removeUnlessPinned(id);
         else if (!client.deviceId.isEmpty() && record->devices.contains(me))
             ctx.messageController.attachments().releaseByDevice(id, me);
         return;

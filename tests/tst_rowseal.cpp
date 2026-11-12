@@ -119,7 +119,11 @@ private slots:
         // The device list and its bookkeeping rows, since protocol 54.
         QVERIFY(rowseal::isSealed("dm_device_lists"));
         QVERIFY(rowseal::isSealed("dm_devices"));
-        QCOMPARE(rowseal::sealedTables().size(), 31);
+        // The sync log, its pins and its state, since protocol 56.
+        QVERIFY(rowseal::isSealed("sync_log"));
+        QVERIFY(rowseal::isSealed("sync_log_pins"));
+        QVERIFY(rowseal::isSealed("sync_log_state"));
+        QCOMPARE(rowseal::sealedTables().size(), 34);
     }
 };
 

@@ -15,7 +15,8 @@
  * Not sealed: the DM queues and the one-time prekeys, which are end-to-end
  * authenticated or harmless if swapped and rewritten constantly; pictures
  * fetched by a hash column, which is sealed instead and checked against the
- * picture when it is read; columns the database changes by itself (ON UPDATE
+ * picture when it is read, and a sync log entry's sealed bytes, likewise
+ * sealed by their hash; columns the database changes by itself (ON UPDATE
  * timestamps, a foreign key's SET NULL). The server icons and an album's
  * cover file are sealed with their rows.
  *

@@ -1,5 +1,7 @@
 #include "HandlerSupport.h"
 #include "DeviceRules.h"
+#include "SyncHandler.h"
+#include "SyncRules.h"
 
 #include <unordered_set>
 #include "../CallService.h"
@@ -221,6 +223,11 @@ namespace synapsys::controller {
 
     int maxDevices() {
         static const int cap = devices::maxDevicesFrom(dotenv::config.get<int>("MAX_DEVICES", devices::kDeviceCeiling));
+        return cap;
+    }
+
+    qint64 maxSyncLogBytes() {
+        static const qint64 cap = sync::capBytesFromMb(dotenv::config.get<int>("MAX_SYNC_LOG_MB", sync::kDefaultLogMb));
         return cap;
     }
 
@@ -799,6 +806,9 @@ namespace synapsys::controller {
         /** @brief Expired attachment records go within minutes; lookups skip them meanwhile. */
         constexpr qint64 kAttachmentSweepEveryMs = 5 * 60 * 1000;
 
+        /** @brief The sync log's sweep: as often as a compaction's lease lasts, so lapsed pages go within two of them. */
+        constexpr qint64 kSyncSweepEveryMs = sync::kLeaseMs;
+
         /** @brief Docs files no page or kept version names any more go once a day, the first ten minutes after start. */
         constexpr qint64 kDocFileSweepEveryMs = 24 * 3600 * 1000;
         constexpr qint64 kDocFileSweepFirstMs = 10 * 60 * 1000;
@@ -816,6 +826,7 @@ namespace synapsys::controller {
         std::atomic<bool> retentionSweeping{false};
         std::atomic<bool> attachmentSweeping{false};
         std::atomic<bool> docFileSweeping{false};
+        std::atomic<bool> syncSweeping{false};
         std::atomic<bool> retentionStopped{false};
 
         /**
@@ -890,6 +901,27 @@ namespace synapsys::controller {
             });
         }
 
+        /** @brief Settles the sync log's lapsed compactions and stray file pins, on the retention sweep's thread. */
+        void sweepSync(ServerContext& ctx) {
+            if (retentionStopped.load() || syncSweeping.exchange(true)) return;
+
+            retentionPool().start(QRunnable::create([&ctx] {
+                try {
+                    if (!retentionStopped.load()) sweepSyncLog(ctx);
+                } catch (const std::exception& e) {
+                    qWarning() << "The sync log sweep failed:" << e.what();
+                }
+                syncSweeping.store(false);
+            }));
+        }
+
+        void scheduleSyncSweep(ServerContext& ctx) {
+            ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSyncSweepEveryMs, QStringLiteral("sync-sweep"), [&ctx] {
+                scheduleSyncSweep(ctx);
+                sweepSync(ctx);
+            });
+        }
+
         void scheduleSlowModeSweep(ServerContext& ctx) {
             ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch() + kSlowSweepEveryMs, QStringLiteral("slow-sweep"), [&ctx] {
                 ctx.services.slowMode.sweep(QDateTime::currentMSecsSinceEpoch(), kSlowForgetAfterMs);
@@ -908,6 +940,7 @@ namespace synapsys::controller {
         scheduleSlowModeSweep(ctx);
         scheduleAttachmentSweep(ctx);
         scheduleDocFileSweep(ctx, kDocFileSweepFirstMs);
+        scheduleSyncSweep(ctx);
 
         // Once now, as the server starts, then hourly.
         ctx.services.scheduler.at(QDateTime::currentMSecsSinceEpoch(), QStringLiteral("retention-sweep"), [&ctx] {

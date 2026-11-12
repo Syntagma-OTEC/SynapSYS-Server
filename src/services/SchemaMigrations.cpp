@@ -909,6 +909,86 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                44,
+                "sync log",
+                {
+                    // The account's sealed log, which its devices write and read back
+                    // in order. sealed is opaque to the server; sealed_hash is the
+                    // server's own hash of it, sealed in its place. once_tag is the
+                    // tag of an entry that may be on file only once, NULL otherwise,
+                    // so the unique key holds only for those. pending marks a
+                    // compaction's page until its commit. Sealed but sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS sync_log (
+                            user_id       BIGINT UNSIGNED  NOT NULL,
+                            seq           BIGINT UNSIGNED  NOT NULL,
+                            skv           INT UNSIGNED     NOT NULL,
+                            tag           BINARY(32)       NOT NULL,
+                            once          TINYINT(1)       NOT NULL DEFAULT 0,
+                            once_tag      BINARY(32)       NULL,
+                            kind          TINYINT UNSIGNED NOT NULL,
+                            size          INT UNSIGNED     NOT NULL,
+                            sealed        MEDIUMBLOB       NOT NULL,
+                            sealed_hash   BINARY(32)       NOT NULL,
+                            device_id     CHAR(32)         CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                            pending       TINYINT(1)       NOT NULL DEFAULT 0,
+                            compaction_id CHAR(32)         CHARACTER SET ascii COLLATE ascii_bin NULL,
+                            created_at    DATETIME         NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            row_mac       VARBINARY(32)    NULL,
+                            PRIMARY KEY (user_id, seq),
+                            UNIQUE KEY uq_sync_log_once (user_id, once_tag),
+                            KEY idx_sync_log_compaction (user_id, compaction_id),
+                            CONSTRAINT fk_sync_log_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The DM attachments the log keeps for the account, past the
+                    // deletion after every device fetched them and past their expiry.
+                    // seq is the entry that pinned each, which orders them by age. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS sync_log_pins (
+                            user_id       BIGINT UNSIGNED NOT NULL,
+                            attachment_id CHAR(32)        CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                            seq           BIGINT UNSIGNED NOT NULL,
+                            size          BIGINT UNSIGNED NOT NULL,
+                            row_mac       VARBINARY(32)   NULL,
+                            PRIMARY KEY (user_id, attachment_id),
+                            KEY idx_sync_log_pins_age (user_id, seq),
+                            CONSTRAINT fk_sync_log_pins_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // One row per account with a log: the next sequence number, the
+                    // history switch, the bytes counted against the cap, and the
+                    // compaction lease (until in ms; bytes are its pages so far). Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS sync_log_state (
+                            user_id           BIGINT UNSIGNED NOT NULL,
+                            next_seq          BIGINT UNSIGNED NOT NULL DEFAULT 1,
+                            enabled           TINYINT(1)      NOT NULL DEFAULT 1,
+                            used_bytes        BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            compaction_id     CHAR(32)        CHARACTER SET ascii COLLATE ascii_bin NULL,
+                            compaction_device CHAR(32)        CHARACTER SET ascii COLLATE ascii_bin NULL,
+                            compaction_until  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            compaction_bytes  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                            row_mac           VARBINARY(32)   NULL,
+                            PRIMARY KEY (user_id),
+                            CONSTRAINT fk_sync_log_state_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

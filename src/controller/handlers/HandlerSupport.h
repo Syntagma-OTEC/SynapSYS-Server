@@ -185,6 +185,12 @@ namespace synapsys::controller {
     int maxDevices();
 
     /**
+     * @brief The most one account's sync log may hold, entries and kept attachments together, in bytes:
+     *        MAX_SYNC_LOG_MB, 1024 by default, held to 16..65536.
+     */
+    qint64 maxSyncLogBytes();
+
+    /**
      * @brief Binds a connection to the device it named, and ends any other connection of that device.
      *
      * Both @p client (the connection's own record) and its entry in

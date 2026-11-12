@@ -134,6 +134,53 @@ of the other person's devices and with its own siblings, and its own mailbox.
   every other device's connection and its sessions, which none of them can
   miss, and gives nobody the old conversations.
 
+### Your sealed history on the server (sync log)
+
+Your devices keep each other up to date through a log on the server that
+only they can read: settings and state (read positions, saved messages,
+favourites, member notes, notification settings, device names, which keys
+you verified) always, and, while "Keep a sealed history on the server" is on,
+the conversations whose agreement keeps history on both sides. A device that
+was away, or is new, reads what it missed from there. A device back after a
+while may also ask one of your other devices that is online for it directly,
+through a relay that keeps nothing.
+
+- **Every entry is sealed on your device** (XChaCha20-Poly1305) under a key
+  derived from a secret only your devices share, which the server never
+  holds, and bound to this server, your account, the key's version, the
+  entry's tag and its kind. The server cannot open an entry, change one
+  without your devices noticing, or move one to another account.
+- **What the server learns:** how many entries your account has and when each
+  was written, by which of your devices; each entry's size, rounded up to one
+  of seven sizes (256 bytes up to 1 MiB); its kind (a setting, a message, a
+  snapshot page or a deletion); whether two entries have the same tag, that
+  is, are about the same thing (a tag is a keyed hash, so it does not say
+  what that thing is); which of your direct-message files the log keeps
+  (pins); how much the log holds in all; whether the switch is on; and when a
+  device folds the log into snapshot pages.
+- **What it cannot learn:** what any entry says, which setting or which
+  message it is about, which conversation or which person a message entry
+  belongs to, or the keys of the files it keeps.
+- **Files.** A message entry carries the message, and with it each file's
+  key; the file itself is not copied. Instead the server keeps that
+  direct-message file for your account (a pin): it is not deleted after every
+  device fetched it, nor after 30 days, and any of your linked devices may
+  fetch it, a device linked later among them. Only a file your account sent or
+  received can be pinned.
+- **Bounds.** Each account's log holds at most MAX_SYNC_LOG_MB (1024 by
+  default), entries and pinned files together. Past it the oldest pins are let
+  go of first; then nothing more is taken until a device folds the log, which
+  drops the oldest messages. Settings are never dropped. Each device may write
+  only so much a second.
+- **Switching it off** (asked first) deletes every message entry and every pin
+  of your account at once; settings stay. Starting over, or deleting the
+  account, deletes the whole log, its pins and its state. The audit log
+  records that the switch was turned on or off, by the account itself.
+- **Residual:** whoever controls the server can withhold or delete entries;
+  your devices notice a gap in another device's numbered chain and show it,
+  but cannot get the entry back from the server. They can delete the log
+  outright as they can any other data.
+
 ### Channel messages — the server CAN read them
 
 Messages in channels are **not** end-to-end encrypted.
@@ -885,6 +932,7 @@ is what the software does, not a promise about any particular server.
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
 | Your public DM keys: identity key, and for each device a signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced, or the device is removed. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with each of your devices while you are offline. These are public keys, nothing secret |
 | Your device list: each device's random id, the version, the identity key's signature over them, and when each device was last active | Until changed, starting over, or the account is deleted | Deciding which devices are yours. The list is served to anyone who may fetch your keys; when each was last active, only to your own devices |
+| Your sync log: sealed entries, each with its number, the device that wrote it, when, its size (one of seven), its kind, its key version and its tag (a keyed hash); which direct-message files it keeps (pins) and their sizes; whether the history switch is on; and, while a device folds the log, which device and until when | Until a fold replaces entries, the switch is turned off (message entries and pins), you start over, or the account is deleted. At most MAX_SYNC_LOG_MB per account, pins included | Keeping your devices up to date with each other (see [Your sealed history on the server](#your-sealed-history-on-the-server-sync-log)). The server cannot open an entry |
 | Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
 | Channel messages: text, author, channel, time sent, whether and when it was edited, whom it mentions, whether, when and by whom it was pinned, and who reacted to it with what. A pin also leaves a notice in the channel saying who pinned which message | Until the message is deleted; its notices and reactions go with it. Reactions with a server emoji go when the emoji is removed | Channel history, pins and reactions |
 | The server's emoji and stickers: each picture, its name, whether it moves, who uploaded it (by user id) and when | Until removed; the uploader is forgotten when that account is deleted | Shown to every account on the server, which fetches the pictures by hash |
@@ -951,7 +999,7 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 |---|---|---|
 | A direct message sent while one of your devices was offline: the ciphertext, sender and sending device, recipient device, time sent, and that device's sealed key and ratchet header; a copy of a message you sent from another of your devices likewise | Until that device has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at its next sign-in. It does not otherwise expire | Delivering it when the device is back. At most 1,000 wait per device, 200 of them from any one person |
 | Conversation requests, acceptances, declines, edits, deletions and endings sent while one of your devices was offline | Until delivered to that device. A new request from the same device replaces the old one | The same. At most 2,000 or 32 MB wait per device, and at most 200 edits from any one person |
-| A direct-message attachment: the encrypted file, who sent it and from which device, which devices may fetch it (the recipient's and the sender's others), which of them have, and its size | Until every one of those devices has released it after fetching it, or 30 days | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
+| A direct-message attachment: the encrypted file, who sent it and from which device, which devices may fetch it (the recipient's and the sender's others), which of them have, its size, and which accounts' sync logs keep it | Until every one of those devices has released it after fetching it, or 30 days; while a sync log keeps it, until that log lets go of it | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
 | An upload that never made it into a message | One hour; one cut off by a restart, a day | Files are uploaded before the message that carries them is sent |
 
 The mailbox is handed over a page at a time, and a row goes only once your

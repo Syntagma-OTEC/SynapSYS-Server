@@ -37,6 +37,7 @@
 #include "handlers/DMHandler.h"
 #include "handlers/DeviceHandler.h"
 #include "handlers/LinkHandler.h"
+#include "handlers/SyncHandler.h"
 #include "handlers/GifHandler.h"
 #include "handlers/ModerationHandler.h"
 #include "handlers/RecoveryHandler.h"
@@ -311,7 +312,7 @@ private:
      */
     void handleUserManagementCommand(const std::string& messageStr);
 
-    /** @brief The largest body maxBodyFor() allows any request. */
+    /** @brief The largest body maxBodyFor() allows any request: a picture, a profile, a channel layout, a sync log append. */
     static constexpr quint32 kLargestRequestBody = 4u * 1024u * 1024u;
 
     /** @brief The most any frame may declare once logged in: the largest request, padded. */
@@ -360,6 +361,7 @@ private:
     DMHandler dm_;
     DeviceHandler devices_;
     LinkHandler links_;
+    SyncHandler sync_;
     GifHandler gifs_;
     ModerationHandler moderation_;
     RecoveryHandler recovery_;

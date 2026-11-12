@@ -2093,10 +2093,14 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     }
 
     // Its DM keys, its device list and everything waiting to or from it, its
-    // conversations, its blocks of others and every device's way back in
-    // without the password.
+    // sync log, its conversations, its blocks of others and every device's
+    // way back in without the password. The files its log kept were let go
+    // of with its others (AttachmentDatabase::purgeOwner()).
     const bool cleared =
-           drop("dm_device_lists", "user_id = :user_id", byUser)
+           drop("sync_log_pins", "user_id = :user_id", byUser)
+        && drop("sync_log", "user_id = :user_id", byUser)
+        && drop("sync_log_state", "user_id = :user_id", byUser)
+        && drop("dm_device_lists", "user_id = :user_id", byUser)
         && drop("dm_devices", "user_id = :user_id", byUser)
         && drop("dm_signed_prekeys", "user_id = :user_id", byUser)
         && run("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id")
@@ -2820,7 +2824,8 @@ UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 e
     return commitTransaction(db, "storeDeviceList") ? ListWrite::Stored : ListWrite::Failed;
 }
 
-bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, const QString &signPubKeyB64) {
+bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, const QString &signPubKeyB64, QStringList *syncPins) {
+    if (syncPins) syncPins->clear();
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
     if (!beginTransaction(db, "resetDevices")) return false;
@@ -2848,10 +2853,37 @@ bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, con
         return false;
     }
 
-    // Everything made under the old keys, for any of its devices.
+    // The files its sync log kept, for the caller to let go of once this is done: read under the log's
+    // state lock, which every write of the log takes first, so no append adds one after this list.
+    QStringList pinned;
+    {
+        QSqlQuery state(db);
+        state.prepare(QStringLiteral("SELECT user_id FROM sync_log_state WHERE user_id = :user_id FOR UPDATE"));
+        state.bindValue(":user_id", user);
+        if (!state.exec()) {
+            qWarning() << "resetDevices: the sync log's state could not be locked:" << state.lastError().text();
+            db.rollback();
+            return false;
+        }
+
+        QSqlQuery pins(db);
+        pins.prepare(QStringLiteral("SELECT attachment_id FROM sync_log_pins WHERE user_id = :user_id FOR UPDATE"));
+        pins.bindValue(":user_id", user);
+        if (!pins.exec()) {
+            qWarning() << "resetDevices: the sync log's pins could not be read:" << pins.lastError().text();
+            db.rollback();
+            return false;
+        }
+        while (pins.next()) pinned << pins.value(0).toString();
+    }
+
+    // Everything made under the old keys, for any of its devices, its sync log among it.
     const QVariantMap byUser{ { QStringLiteral(":user_id"), user } };
     const bool cleared =
-           rowseal::deleteRows(db, QStringLiteral("dm_device_lists"), QStringLiteral("user_id = :user_id"), byUser)
+           rowseal::deleteRows(db, QStringLiteral("sync_log_pins"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("sync_log"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("sync_log_state"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("dm_device_lists"), QStringLiteral("user_id = :user_id"), byUser)
         && rowseal::deleteRows(db, QStringLiteral("dm_devices"), QStringLiteral("user_id = :user_id"), byUser)
         && rowseal::deleteRows(db, QStringLiteral("dm_signed_prekeys"), QStringLiteral("user_id = :user_id"), byUser)
         && runBound(db, QStringLiteral("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id"), byUser, "resetDevices: one-time prekeys")
@@ -2862,7 +2894,9 @@ bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, con
         return false;
     }
 
-    return commitTransaction(db, "resetDevices");
+    if (!commitTransaction(db, "resetDevices")) return false;
+    if (syncPins) *syncPins = pinned;
+    return true;
 }
 
 UserDatabase::KeyWrite UserDatabase::setFirstDmIdentityKeys(uint64_t userId, const QString &dhPubKeyHex,

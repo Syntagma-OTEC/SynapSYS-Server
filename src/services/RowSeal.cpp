@@ -51,6 +51,10 @@ namespace {
             // last_seen is written at every login of the device: bookkeeping, not trust.
             { QStringLiteral("dm_devices"),             { {"user_id", "device_id"}, {"last_seen"} } },
             { QStringLiteral("dm_sessions"),            { {"user_lo", "user_hi"}, {"updated_at"} } },
+            // The sync log: the entry's bytes are sealed by their hash in sealed_hash, which a read checks them against.
+            { QStringLiteral("sync_log"),               { {"user_id", "seq"}, {"sealed"} } },
+            { QStringLiteral("sync_log_pins"),          { {"user_id", "attachment_id"}, {} } },
+            { QStringLiteral("sync_log_state"),         { {"user_id"}, {} } },
             { QStringLiteral("roles"),                  { {"role_id"}, {} } },
             { QStringLiteral("user_roles"),             { {"user_id", "role_id"}, {} } },
             { QStringLiteral("permission_overwrites"),  { {"target_id", "target_kind", "role_id"}, {} } },
