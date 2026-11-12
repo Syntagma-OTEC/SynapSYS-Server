@@ -105,6 +105,14 @@ namespace synapsys::services {
         static QString identityFor(uint64_t userId) { return QStringLiteral("u%1").arg(userId); }
 
         /**
+         * @return LiveKit's name for one device of an account, in a direct-message call:
+         *         each device of an account joins as itself, so two of them never take each other's place.
+         */
+        static QString identityForDevice(uint64_t userId, const QString& deviceId) {
+            return QStringLiteral("u%1.%2").arg(userId).arg(deviceId);
+        }
+
+        /**
          * @brief A ticket to join one call.
          * @param room The call's room (roomFor()).
          * @param identity Who joins (identityFor()).

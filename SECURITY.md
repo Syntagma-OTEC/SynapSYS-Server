@@ -87,6 +87,53 @@ ciphertext and has no key material capable of decrypting it.
   large each message is. What it keeps of that, and for how long, is listed
   under [What the server keeps](#what-the-server-keeps).
 
+### Linked devices
+
+One account runs on up to five devices (MAX_DEVICES). They share the
+account's identity key; each has its own prekeys, its own sessions with each
+of the other person's devices and with its own siblings, and its own mailbox.
+
+- **The account's identity key decides which devices are its own.** The list
+  of device ids is signed by that key, at a version that only goes up. The
+  server stores the list, checks the signature against the key it has on file
+  and refuses any other; it cannot add a device to an account, and a client
+  checks the signature again against the key it pinned for that person.
+- **Each device proves which device it is.** Besides the shared identity key,
+  every device has a signing key of its own that never leaves it, and its id
+  is a hash of that key's public half. After login a device names itself by
+  signing a fresh random value the server handed that connection, so a
+  signature works once, on that connection only. It is served direct messages
+  only if the list holds its id. The password alone names no device: it
+  cannot take a device's place, its waiting messages or its connection.
+- **Linking happens between your devices, not on the server.** The new device
+  shows six words; you type them on one of your linked devices. The two agree
+  on a key from those words (CPace) and send everything a new device needs,
+  identity key included, sealed under it through a relay that keeps nothing
+  and sees only sizes. A wrong word makes the key differ and the transfer
+  fails; five tries an hour per account, then a quarter of an hour's pause.
+  The linked device then signs the list with the new device in it.
+- **What the server stores** for this: each device's id (the hash), the signed
+  list, when each device was last active (shown only to the account's own
+  devices), each device's prekeys and mailbox, and which device each remembered
+  login belongs to. Device names and platforms never reach it; they travel
+  sealed between your own devices.
+- **Removing a device** publishes a list without it. The server deletes that
+  device's prekeys, waiting messages and remembered logins, and ends its
+  connections at once; contacts are told the list changed and stop sealing
+  messages for it. Adding or removing a device does not change your safety
+  words, which stay on the identity key.
+- **Residual: a removed device still holds the identity key.** It cannot get
+  back in by itself: the server takes a new list only from a device the
+  current list holds, and a removed device cannot pass for one that is still
+  listed, because each device proves its own key and the removed one holds
+  only its own. With the server's help it could: whoever controls the
+  server and has a removed device's copy of the key can sign a list naming it
+  again. Your other devices would see that list. Start over (a new identity
+  key, asked twice) makes every old copy of the key worthless. Anyone who can
+  sign in with the password can start over too, from any device: that ends
+  every other device's connection and its sessions, which none of them can
+  miss, and gives nobody the old conversations.
+
 ### Channel messages — the server CAN read them
 
 Messages in channels are **not** end-to-end encrypted.
@@ -836,7 +883,8 @@ is what the software does, not a promise about any particular server.
 | A Roles channel's page: its description, its groups and each group's rule, the roles in them and the line under each; and which roles members may pick | Until changed, or the channel is deleted. A deleted role goes from every page | Showing the page and checking picks. Visible to everyone who can see the channel; whether a role may be picked, to every account |
 | Server settings changed from the app, such as how many pins a channel may hold | Until changed again | Limits that outlast a restart. Every account is told the values |
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
-| Your public DM keys: identity key, signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with you while you are offline. These are public keys, nothing secret |
+| Your public DM keys: identity key, and for each device a signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced, or the device is removed. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with each of your devices while you are offline. These are public keys, nothing secret |
+| Your device list: each device's random id, the version, the identity key's signature over them, and when each device was last active | Until changed, starting over, or the account is deleted | Deciding which devices are yours. The list is served to anyone who may fetch your keys; when each was last active, only to your own devices |
 | Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
 | Channel messages: text, author, channel, time sent, whether and when it was edited, whom it mentions, whether, when and by whom it was pinned, and who reacted to it with what. A pin also leaves a notice in the channel saying who pinned which message | Until the message is deleted; its notices and reactions go with it. Reactions with a server emoji go when the emoji is removed | Channel history, pins and reactions |
 | The server's emoji and stickers: each picture, its name, whether it moves, who uploaded it (by user id) and when | Until removed; the uploader is forgotten when that account is deleted | Shown to every account on the server, which fetches the pictures by hash |
@@ -901,9 +949,9 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 
 | What | How long | What for |
 |---|---|---|
-| A direct message sent while you were offline: the ciphertext, sender, recipient, time sent, and the ratchet header needed to decrypt it | Until your client has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at the next sign-in. It does not otherwise expire | Delivering it when you are back. At most 1,000 wait per account, 200 of them from any one person |
-| Conversation requests, acceptances, declines, edits, deletions and endings sent while you were offline | Until delivered. A new request from the same person replaces the old one | The same. At most 2,000 or 32 MB wait per account, and at most 200 edits from any one person |
-| A direct-message attachment: the encrypted file, who sent it, who may fetch it, and its size | Until the recipient's client releases it after fetching it, or 30 days if it never does | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
+| A direct message sent while one of your devices was offline: the ciphertext, sender and sending device, recipient device, time sent, and that device's sealed key and ratchet header; a copy of a message you sent from another of your devices likewise | Until that device has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at its next sign-in. It does not otherwise expire | Delivering it when the device is back. At most 1,000 wait per device, 200 of them from any one person |
+| Conversation requests, acceptances, declines, edits, deletions and endings sent while one of your devices was offline | Until delivered to that device. A new request from the same device replaces the old one | The same. At most 2,000 or 32 MB wait per device, and at most 200 edits from any one person |
+| A direct-message attachment: the encrypted file, who sent it and from which device, which devices may fetch it (the recipient's and the sender's others), which of them have, and its size | Until every one of those devices has released it after fetching it, or 30 days | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
 | An upload that never made it into a message | One hour; one cut off by a restart, a day | Files are uploaded before the message that carries them is sent |
 
 The mailbox is handed over a page at a time, and a row goes only once your
@@ -940,7 +988,9 @@ it is written to disk or to the log.
   open, and the server holds only the latest, until the session ends.
   Your client tells the server when nobody has touched your computer for five
   minutes, and again when somebody does; that is all it says of what you do.
-  None of it is recorded: there is no "last seen" time and no login history.
+  None of it is recorded: there is no "last seen" time anyone else is shown
+  and no login history. Your own devices are shown when each of them was last
+  active, from the device list (see [Linked devices](#linked-devices)).
 - **Invisible** shows you to everyone else exactly as an account that is not
   connected, and your logins and logouts are not announced. The server still
   knows you are connected, and what you do still shows as always: a message

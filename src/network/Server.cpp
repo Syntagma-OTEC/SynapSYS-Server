@@ -269,6 +269,10 @@ int Server::run(QCoreApplication& app) {
     // the hash slots busy with passwords that happen to be right.
     passwordOpLimiter_ = budget("PASSWORD_OP_RATE_LIMIT", 6, 600);
 
+    // Joining a device link is a guess at the words the new device shows:
+    // five an hour per account, right or wrong, then a quarter of an hour.
+    linkJoinLimiter_ = std::make_unique<RateLimiter>(5, 3600, 900);
+
     gifSearch_ = std::make_unique<synapsys::services::GifSearch>();
     std::cout << (gifSearch_->enabled() ? "[INFO] GIF search is on (KLIPY).\n"
                                         : "[INFO] GIF search is off: no KLIPY_API_KEY in the .env.\n");
@@ -320,7 +324,8 @@ int Server::run(QCoreApplication& app) {
         *loginNameLimiter_,
         *profileLimiter_,
         *loginNetLimiter_,
-        *loginAttemptNetLimiter_
+        *loginAttemptNetLimiter_,
+        *linkJoinLimiter_
     });
 
     serverSocket_ = SocketUtils::createSocket();

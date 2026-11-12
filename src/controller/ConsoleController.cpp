@@ -1969,6 +1969,7 @@ namespace {
             { "login-attempt-net", &s.loginAttemptNetLimiter },
             { "accept",    &s.acceptLimiter },
             { "login-name", &s.loginNameLimiter },
+            { "link-join", &s.linkJoinLimiter },
         };
     }
 }

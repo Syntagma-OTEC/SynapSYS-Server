@@ -216,8 +216,24 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
             || ctx.messageController.attachments().parkedCountForRecipient(to, userId) >= kMaxParkedPerSender)
             return refuse("MAILBOX_FULL");
 
+        // Fetched by each device that can read the message naming it, as the
+        // message's keys reach them: the recipient's, and the sender's others.
+        // The sender's device as its list has it now: one removed since it said hello uploads nothing.
+        if (client.deviceState != model::DeviceState::Linked) return refuse("DEVICE_NOT_LINKED");
+        const UserDatabase::DeviceList ours = ctx.userDatabase.deviceList(userId, true);
+        if (!ours.found || !ours.devices.contains(client.deviceId)) return refuse("DEVICE_NOT_LINKED");
+
+        const UserDatabase::DeviceList theirs = ctx.userDatabase.deviceList(to, true);
+        if (theirs.reachable.isEmpty()) return refuse("NO_DEVICES");
+        QStringList fetchers;
+        for (const QString& d : theirs.reachable) fetchers << QString::number(to) + QLatin1Char(':') + d;
+        for (const QString& d : ours.reachable)
+            if (d != client.deviceId) fetchers << QString::number(userId) + QLatin1Char(':') + d;
+
         upload.dm = true;
         upload.recipient = to;
+        upload.ownerDevice = client.deviceId;
+        upload.devices = fetchers;
     }
 
     // The user's promise is bounded here; an upload begun and never fed
@@ -288,6 +304,8 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     record.owner = static_cast<uint64_t>(client.user.userId());
     record.dm = it->dm;
     record.recipient = it->recipient;
+    record.ownerDevice = it->ownerDevice;
+    record.devices = it->devices;
     record.size = it->size;
     record.chunkCount = it->chunkCount;
     record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(it->dm ? kParkedLifetimeSecs : kUnsentLifetimeSecs);
@@ -330,7 +348,11 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     bool allowed = false;
     if (record->dm) {
-        allowed = record->recipient == userId;
+        // One of the devices it was sent to; a file from before devices, its recipient.
+        allowed = record->devices.isEmpty()
+                ? record->recipient == userId
+                : client.deviceState == model::DeviceState::Linked
+                  && record->devices.contains(QString::number(userId) + QLatin1Char(':') + client.deviceId);
     } else if (record->owner == userId) {
         allowed = true;
     } else if (record->reflexId != 0) {
@@ -404,10 +426,23 @@ void AttachmentHandler::handleRelease(const std::string& message, SocketType cli
     if (!record) return;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+
+    // A DM file: withdrawn by the device that sent it; otherwise kept until
+    // every device it was sent to has it. One from before devices goes with
+    // its recipient's release, or its sender's.
+    if (record->dm) {
+        const QString me = QString::number(userId) + QLatin1Char(':') + client.deviceId;
+        const bool sender = record->owner == userId && (record->ownerDevice.isEmpty() || record->ownerDevice == client.deviceId);
+        if (sender || (record->devices.isEmpty() && record->recipient == userId))
+            ctx.messageController.attachments().remove(id);
+        else if (!client.deviceId.isEmpty() && record->devices.contains(me))
+            ctx.messageController.attachments().releaseByDevice(id, me);
+        return;
+    }
+
     // Never a reflex's: an editor closed after its save lets go of what it had attached, which the reflex now keeps.
-    const bool mayRelease = record->dm ? (record->recipient == userId || record->owner == userId)
-                                       : (record->owner == userId && record->messageId == 0 && record->reflexId == 0);
-    if (mayRelease) ctx.messageController.attachments().remove(id);
+    if (record->owner == userId && record->messageId == 0 && record->reflexId == 0)
+        ctx.messageController.attachments().remove(id);
 }
 
 }

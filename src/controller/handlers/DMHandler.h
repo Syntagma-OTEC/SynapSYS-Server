@@ -50,7 +50,13 @@ namespace synapsys::controller {
 
         /**
          * @brief Stores the caller's long-term DM identity public keys.
-         * @param message      Decrypted request body.
+         *
+         * Only while the account has no device list, or with reset: true
+         * (Start over), which also deletes the list and everything of every
+         * device, ends the account's other connections and answers with
+         * MAGIC_DEVICE_HELLO_RESPONSE in state "first".
+         *
+         * @param message      Decrypted request body: {publicKey, signPublicKey, reset?}.
          * @param clientSocket Socket the request arrived on.
          * @param client       This connection's client record.
          * @param secureLayer  Session crypto, used to reply.
@@ -58,7 +64,7 @@ namespace synapsys::controller {
         void handleDmIdentityUpload(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief Stores the caller's signed prekey and one-time prekeys.
+         * @brief Stores the signed prekey and one-time prekeys of the caller's device.
          * @param message      Decrypted request body.
          * @param clientSocket Socket the request arrived on.
          * @param client       This connection's client record.
@@ -78,10 +84,11 @@ namespace synapsys::controller {
         void handleDmIdentityRequest(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief Serves another user's prekey bundle, consuming one one-time
-         *        prekey.
+         * @brief Serves an account's prekey bundle: one part per listed device
+         *        with a signed prekey, each consuming one one-time prekey.
          *
-         * Signed by the server and rate limited per requester.
+         * Signed by the server and rate limited per requester. The caller's
+         * own account comes without the caller's device.
          * @param message      Decrypted request body.
          * @param clientSocket Socket the request arrived on.
          * @param client       This connection's client record.
@@ -92,10 +99,11 @@ namespace synapsys::controller {
         // --- Message relay -----------------------------------------------------
 
         /**
-         * @brief Relays ciphertext to the recipient, or mailboxes it.
+         * @brief Relays a message to each of the recipient's devices and the
+         *        sender's other devices, live or mailboxed per device.
          *
-         * The ratchet header is carried through unchanged; the server cannot
-         * read the message and the recipient cannot decrypt without it.
+         * Its keys must name exactly the devices that can read it, at the
+         * lists it was made for; otherwise DEVICES_CHANGED and nothing goes.
          * @param message      Decrypted request body.
          * @param clientSocket Socket the request arrived on.
          * @param client       This connection's client record.
@@ -151,7 +159,7 @@ namespace synapsys::controller {
         void handleDmSessionEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief Relays an edited direct message, ratchet header included.
+         * @brief Relays an edited direct message, shaped as a send, to the same devices.
          * @param message      Decrypted request body.
          * @param clientSocket Socket the request arrived on.
          * @param client       This connection's client record.
@@ -173,11 +181,13 @@ namespace synapsys::controller {
         void handleBlockSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief Called once after a successful login: pushes the remaining
-         *        one-time-prekey count and drains both offline mailboxes.
+         * @brief Called once the connection is a linked device: pushes the
+         *        device's remaining one-time-prekey count and drains its two
+         *        offline mailboxes.
          *
-         * Invoked directly by ClientController once login succeeds, rather
-         * than dispatched from a magic value of its own.
+         * Invoked directly by ClientController after a linked
+         * MAGIC_DEVICE_HELLO, or the first list, rather than dispatched from a
+         * magic value of its own.
          *
          * @param clientSocket Socket to push to.
          * @param client       This connection's client record.
@@ -188,7 +198,7 @@ namespace synapsys::controller {
         /**
          * @brief Deletes the mailbox rows the client says it has handled.
          *
-         * Only this account's rows up to the ids named, and the next page of a
+         * Only this device's rows up to the ids named, and the next page of a
          * login's delivery goes out once the one before has been acknowledged.
          * Nothing answers it.
          *
@@ -201,22 +211,29 @@ namespace synapsys::controller {
 
     private:
         /**
-         * @brief Delivers a control message live, or queues it for the
-         *        recipient's next login.
+         * @brief Delivers a control message to one device live, or queues it
+         *        for that device's next login.
          *
-         * Shared by the four session-lifecycle handlers and the two edit/delete
-         * handlers. Private here; it was public on CommandController but had no
-         * callers outside it.
+         * Shared by the session-lifecycle handlers and edits.
          *
          * @param toUserId      Recipient.
+         * @param toDeviceId    The recipient's device.
          * @param fromUserId    Sender.
+         * @param fromDeviceId  The sender's device.
          * @param kind          Mailbox kind, used to pick a magic on delivery.
-         * @param liveMagic     Magic to use when the recipient is online.
+         * @param liveMagic     Magic to use when the device is online.
          * @param relayPayload  Body to deliver.
+         * @param alwaysHold    Held whatever the recipient's mailbox switch says: for the sender's own devices.
          */
-        void relayOrQueueDmControl(uint64_t toUserId, uint64_t fromUserId,
-                                    const QString& kind, quint32 liveMagic,
-                                    const QJsonObject& relayPayload);
+        void relayOrQueueDmControl(uint64_t toUserId, const QString& toDeviceId, uint64_t fromUserId,
+                                   const QString& fromDeviceId, const QString& kind, quint32 liveMagic,
+                                   const QJsonObject& relayPayload, bool alwaysHold = false);
+
+        /**
+         * @brief A send or an edit: validated, then to each device.
+         * @param edit Whether it is an edit, which carries messageId and goes through the control mailbox.
+         */
+        void relayMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer, bool edit);
 
         /**
          * @brief Sends the next page of the mailbox, if the last one is acknowledged.
@@ -226,14 +243,16 @@ namespace synapsys::controller {
         void sendNextMailboxPage(SocketType clientSocket, SecureLayer* secureLayer);
 
         /**
-         * @brief Whether @p userId's DM identity key signed this prekey for this server.
+         * @brief Whether @p userId's DM identity key signed this prekey for this server and device.
          * @param userId     The uploader.
+         * @param deviceId   The uploading device.
          * @param keyId      The signed prekey's id.
          * @param publicKey  The signed prekey, base64.
          * @param signature  The signature over signedPrekeyMessage(), base64.
          * @return False also when the account has no DM identity on file yet.
          */
-        bool signedPrekeyIsValid(uint64_t userId, qint64 keyId, const QString& publicKey, const QString& signature) const;
+        bool signedPrekeyIsValid(uint64_t userId, const QString& deviceId, qint64 keyId, const QString& publicKey,
+                                 const QString& signature) const;
 
         /** @brief Shared server context: state, user DB, message handler, services. */
         ServerContext& ctx;

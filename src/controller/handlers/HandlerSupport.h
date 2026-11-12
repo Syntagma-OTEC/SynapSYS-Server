@@ -21,7 +21,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 
 #include <string>
 #include <utility>
@@ -176,6 +178,76 @@ namespace synapsys::controller {
      * @return How many connections were ended.
      */
     int disconnectResumeChain(ServerContext& ctx, const QString& chain, const QString& reasonCode);
+
+    /**
+     * @brief Most devices one account may have: MAX_DEVICES, 5 by default, held to 1..5.
+     */
+    int maxDevices();
+
+    /**
+     * @brief Binds a connection to the device it named, and ends any other connection of that device.
+     *
+     * Both @p client (the connection's own record) and its entry in
+     * ServerState::clients get the device, under one lock. A device runs
+     * one connection at a time: for a linked or first device, any other
+     * connection the account has open on it is ended with DEVICE_ELSEWHERE,
+     * in the same lock, so two binding at once leave the later one.
+     *
+     * @param ctx The server's shared state and services.
+     * @param client The connection's record.
+     * @param deviceId The device, checked by the caller.
+     * @param state Its standing in the account's list.
+     * @return How many other connections were ended.
+     */
+    int bindDevice(ServerContext& ctx, model::Client& client, const QString& deviceId, model::DeviceState state);
+
+    /** @brief Bytes of the nonce a connection's MAGIC_DEVICE_HELLO signs. */
+    inline constexpr int kDeviceNonceBytes = 32;
+
+    /**
+     * @brief Hands the connection the nonce its next MAGIC_DEVICE_HELLO is to sign, in place of any it had.
+     *
+     * Fresh per connection and spent by each hello, so a hello's signature is
+     * good for one hello on one connection. The login and resume answers carry
+     * the first, each hello answer the next. Only the connection's own record
+     * holds it: no other thread reads it.
+     *
+     * @param client The connection's record.
+     * @return The nonce, standard base64, for the answer that hands it out.
+     */
+    QString issueDeviceNonce(model::Client& client);
+
+    /**
+     * @brief Ends every connection of an account that runs on one of @p deviceIds, telling each why.
+     *
+     * As disconnectUserSessions(), but by device: for a device removed from
+     * its account's list, or a list started over.
+     *
+     * @param ctx The server's shared state and services.
+     * @param userId The account.
+     * @param deviceIds The devices.
+     * @param reasonCode What each is told.
+     * @param endChains Whether the chains of resume tokens those connections logged in on end too.
+     * @param notice More for each to be told with the reason (a removed device: the list that left it out).
+     * @return How many connections were ended.
+     */
+    int disconnectDeviceSessions(ServerContext& ctx, uint64_t userId, const QStringList& deviceIds, const QString& reasonCode,
+                                 bool endChains, const QJsonObject& notice = {});
+
+    /**
+     * @brief Sends a frame to the connection one linked device has open, if it has one.
+     *
+     * Looked up under the lock, sent outside it, as every fan-out here.
+     *
+     * @return Whether it took the frame.
+     */
+    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload);
+
+    /**
+     * @brief Sends a frame to every connection of every account in @p userIds, whatever device it is on.
+     * @return How many connections took it.
+     */
+    int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload);
 
     /**
      * @struct AccountDeletion

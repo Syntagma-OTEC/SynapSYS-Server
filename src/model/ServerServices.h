@@ -144,6 +144,13 @@ namespace synapsys::model {
 
         /** @brief Password logins per network, one tier above loginAttemptLimiter; known devices skip it. */
         RateLimiter& loginAttemptNetLimiter;
+
+        /**
+         * @brief Joins of a pending device link, per account: each is a guess at its six words.
+         *
+         * Five an hour, passed or failed, then a quarter of an hour's pause.
+         */
+        RateLimiter& linkJoinLimiter;
     };
 }
 

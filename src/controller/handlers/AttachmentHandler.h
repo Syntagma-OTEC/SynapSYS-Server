@@ -31,6 +31,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <mutex>
 #include <string>
@@ -150,6 +151,8 @@ namespace synapsys::controller {
         struct Upload {
             bool     dm = false;       ///< A DM file rather than a channel one.
             uint64_t recipient = 0;    ///< For a DM file, who it is for.
+            QString  ownerDevice;      ///< For a DM file, the device sending it.
+            QStringList devices;       ///< For a DM file, the devices that may fetch it, "<userId>:<deviceId>".
             uint64_t owner = 0;        ///< Who is sending it.
             qint64   size = 0;         ///< Announced size.
             int      received = 0;     ///< Chunks stored so far, which is the index of the next.

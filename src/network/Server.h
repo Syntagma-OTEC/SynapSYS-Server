@@ -162,6 +162,7 @@ private:
     std::unique_ptr<RateLimiter> loginAttemptNetLimiter_;
     std::unique_ptr<RateLimiter> recoveryLimiter_;
     std::unique_ptr<RateLimiter> passwordOpLimiter_;
+    std::unique_ptr<RateLimiter> linkJoinLimiter_;   ///< Joins of a pending device link, per account.
     std::unique_ptr<RateLimiter> uploadLimiter_;
     std::unique_ptr<RateLimiter> gifLimiter_;
     std::unique_ptr<RateLimiter> chatLimiter_;

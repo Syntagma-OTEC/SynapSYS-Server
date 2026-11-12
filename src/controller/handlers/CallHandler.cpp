@@ -1108,13 +1108,20 @@ void CallHandler::handleDmTicket(const std::string& message, SocketType clientSo
         return;
     }
 
+    // Joined as the device, not the account: two devices of one account in the call are two participants.
+    if (client.deviceState != model::DeviceState::Linked) {
+        fail(QStringLiteral("DEVICE_NOT_LINKED"));
+        return;
+    }
+
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     const quint8 sources = LiveKit::Microphone | LiveKit::ScreenShare | LiveKit::CameraVideo;
-    const QString token = ctx.calls->liveKit().joinToken(LiveKit::roomForDm(userId, peer), LiveKit::identityFor(userId),
-                                                         sources, true, now);
+    const QString identity = LiveKit::identityForDevice(userId, client.deviceId);
+    const QString token = ctx.calls->liveKit().joinToken(LiveKit::roomForDm(userId, peer), identity, sources, true, now);
     QJsonObject answer{
         {"status", "success"}, {"peerId", QString::number(peer)}, {"url", ctx.calls->liveKit().clientUrl()},
-        {"token", token}, {"expiresAt", (now + LiveKit::kTicketSeconds) * 1000}
+        {"token", token}, {"expiresAt", (now + LiveKit::kTicketSeconds) * 1000}, {"deviceId", client.deviceId},
+        {"identity", identity}
     };
     const QStringList pins = ctx.calls->liveKit().tlsPins();
     if (!pins.isEmpty()) answer["tlsPins"] = QJsonArray::fromStringList(pins);

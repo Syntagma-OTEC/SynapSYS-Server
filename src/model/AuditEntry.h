@@ -98,6 +98,11 @@ namespace synapsys::model {
         inline const QString MemberCallStageUp = QStringLiteral("member.call_stage_up");
         inline const QString MemberCallStageDown = QStringLiteral("member.call_stage_down");
         inline const QString MemberCallLowerHand = QStringLiteral("member.call_lower_hand");
+        // Linked devices, each by the account itself: a new list (details: version, added, removed, as counts),
+        // starting over with new keys, and a device the list no longer holds (details: version)
+        inline const QString DeviceList    = QStringLiteral("device.list");
+        inline const QString DeviceReset   = QStringLiteral("device.reset");
+        inline const QString DeviceRemoved = QStringLiteral("device.removed");
         // Roles
         inline const QString RoleCreate  = QStringLiteral("role.create");
         inline const QString RoleUpdate  = QStringLiteral("role.update");
@@ -232,6 +237,7 @@ namespace synapsys::model {
             MemberTimeout, MemberTimeoutEnd,
             MemberCallMute, MemberCallUnmute, MemberCallDeafen, MemberCallUndeafen, MemberCallDisconnect, MemberCallStopStream, MemberCallMove,
             MemberCallStageUp, MemberCallStageDown, MemberCallLowerHand,
+            DeviceList, DeviceReset, DeviceRemoved,
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder, PickAdd, PickDrop,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
@@ -279,7 +285,7 @@ namespace synapsys::model {
      */
     inline QStringList auditActionsIn(const QString& group) {
         static const QHash<QString, QStringList> prefixes = {
-            { QStringLiteral("members"),  { QStringLiteral("member.") } },
+            { QStringLiteral("members"),  { QStringLiteral("member."), QStringLiteral("device.") } },
             { QStringLiteral("roles"),    { QStringLiteral("role.") } },
             { QStringLiteral("picks"),    { QStringLiteral("pick.") } },
             { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("thread."),

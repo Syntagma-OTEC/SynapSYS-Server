@@ -1,4 +1,5 @@
 #include "HandlerSupport.h"
+#include "DeviceRules.h"
 
 #include <unordered_set>
 #include "../CallService.h"
@@ -18,6 +19,8 @@
 #include <QHash>
 #include <QRunnable>
 #include <QThreadPool>
+
+#include <sodium.h>
 
 #include <atomic>
 
@@ -142,6 +145,29 @@ namespace synapsys::controller {
 
     namespace {
         /**
+         * Tells each connection why it ends, and ends it once that has left.
+         *
+         * Queued, not waited for: whoever ends them (a moderator's worker,
+         * the console, a reflex) goes on at once. Each connection's queue
+         * shuts its socket once the notice has left, or after kFinalFlushMs,
+         * and takes no more requests meanwhile.
+         */
+        void endChannels(const std::vector<std::shared_ptr<model::ClientChannel>>& targets, const QString& reasonCode,
+                         QJsonObject notice = {}) {
+            notice["error"] = reasonCode;
+            for (const auto& target : targets) {
+                if (!target || target->socket() < 0) continue;
+                if (target->layer)
+                    target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, notice);
+
+                if (target->outbound)
+                    target->outbound->endAfterFlush(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
+                else
+                    ::shutdown(target->socket(), SHUT_RDWR);
+            }
+        }
+
+        /**
          * Ends every session @p ends picks out, telling each why. Collected
          * under the lock, told and shut outside it: sendSecure blocks on a
          * blocking socket, and the accept thread needs this mutex.
@@ -164,20 +190,7 @@ namespace synapsys::controller {
                 });
             }
 
-            // Queued, not waited for: whoever ends them (a moderator's worker,
-            // the console, a reflex) goes on at once. Each connection's queue
-            // shuts its socket once the notice has left, or after
-            // kFinalFlushMs, and takes no more requests meanwhile.
-            for (const auto& target : targets) {
-                if (!target || target->socket() < 0) continue;
-                if (target->layer)
-                    target->layer->sendSecure(target->socket(), MAGIC_ERROR, 1, {{"error", reasonCode}});
-
-                if (target->outbound)
-                    target->outbound->endAfterFlush(std::chrono::milliseconds(network::OutboundQueue::kFinalFlushMs));
-                else
-                    ::shutdown(target->socket(), SHUT_RDWR);
-            }
+            endChannels(targets, reasonCode);
             return static_cast<int>(targets.size());
         }
     }
@@ -204,6 +217,122 @@ namespace synapsys::controller {
     int disconnectResumeChain(ServerContext& ctx, const QString& chain, const QString& reasonCode) {
         if (chain.isEmpty()) return 0;
         return endSessions(ctx, reasonCode, [&chain](const model::Client& c) { return c.resumeChain == chain; });
+    }
+
+    int maxDevices() {
+        static const int cap = devices::maxDevicesFrom(dotenv::config.get<int>("MAX_DEVICES", devices::kDeviceCeiling));
+        return cap;
+    }
+
+    int bindDevice(ServerContext& ctx, model::Client& client, const QString& deviceId, model::DeviceState state) {
+        client.deviceId = deviceId;
+        client.deviceState = state;
+
+        const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+        const bool runs = state == model::DeviceState::Linked || state == model::DeviceState::First;
+
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (auto& c : ctx.state.clients) {
+                if (c.socket != client.socket) continue;
+                c.deviceId = deviceId;
+                c.deviceState = state;
+            }
+
+            // The connection this device had before: the one that named it last is the one that stays.
+            if (runs) {
+                ctx.state.eraseClientsIf([&](const model::Client& c) {
+                    const bool other = c.socket != client.socket && static_cast<uint64_t>(c.user.userId()) == userId
+                                    && c.deviceId == deviceId
+                                    && (c.deviceState == model::DeviceState::Linked || c.deviceState == model::DeviceState::First);
+                    if (!other) return false;
+
+                    auto ch = ctx.state.channels.find(c.socket);
+                    if (ch != ctx.state.channels.end()) targets.push_back(ch->second);
+                    return true;
+                });
+            }
+        }
+
+        endChannels(targets, QStringLiteral("DEVICE_ELSEWHERE"));
+        return static_cast<int>(targets.size());
+    }
+
+    QString issueDeviceNonce(model::Client& client) {
+        client.deviceNonce = QByteArray(kDeviceNonceBytes, '\0');
+        randombytes_buf(client.deviceNonce.data(), static_cast<size_t>(client.deviceNonce.size()));
+        return QString::fromLatin1(client.deviceNonce.toBase64());
+    }
+
+    int disconnectDeviceSessions(ServerContext& ctx, uint64_t userId, const QStringList& deviceIds, const QString& reasonCode,
+                                 bool endChains, const QJsonObject& notice) {
+        if (deviceIds.isEmpty()) return 0;
+
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        QStringList chains;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            // As every ending of sessions: a login checking its account right now finds out when it comes to register.
+            ++revocations;
+
+            ctx.state.eraseClientsIf([&](const model::Client& c) {
+                if (static_cast<uint64_t>(c.user.userId()) != userId || !deviceIds.contains(c.deviceId)) return false;
+
+                if (!c.resumeChain.isEmpty()) chains << c.resumeChain;
+                auto ch = ctx.state.channels.find(c.socket);
+                if (ch != ctx.state.channels.end()) targets.push_back(ch->second);
+                return true;
+            });
+        }
+
+        // Their way back in without the password goes before they are told.
+        if (endChains)
+            for (const QString& chain : chains) ctx.userDatabase.endResumeChain(chain);
+
+        endChannels(targets, reasonCode, notice);
+        return static_cast<int>(targets.size());
+    }
+
+    bool deliverToDevice(ServerContext& ctx, uint64_t userId, const QString& deviceId, quint32 magic, const QJsonObject& payload) {
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            for (const auto& c : ctx.state.clients) {
+                if (static_cast<uint64_t>(c.user.userId()) != userId || c.deviceId != deviceId
+                    || c.deviceState != model::DeviceState::Linked)
+                    continue;
+                auto it = ctx.state.channels.find(c.socket);
+                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
+            }
+        }
+
+        bool delivered = false;
+        for (const auto& target : targets)
+            delivered = target->layer->sendSecure(target->socket(), magic, 0, payload) || delivered;
+        return delivered;
+    }
+
+    int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload) {
+        if (userIds.isEmpty()) return 0;
+
+        std::vector<std::shared_ptr<model::ClientChannel>> targets;
+        {
+            std::lock_guard<std::mutex> lock(ctx.state.mutex);
+            std::unordered_set<SocketType> seen;
+            for (const auto& c : ctx.state.clients) {
+                if (!userIds.contains(static_cast<uint64_t>(c.user.userId())) || !seen.insert(c.socket).second) continue;
+                auto it = ctx.state.channels.find(c.socket);
+                if (it != ctx.state.channels.end() && it->second && it->second->usable()) targets.push_back(it->second);
+            }
+        }
+
+        // Serialised once, sealed for each.
+        const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+        int delivered = 0;
+        for (const auto& target : targets)
+            if (target->layer->sendSecureJson(target->socket(), magic, 0, json)) ++delivered;
+        return delivered;
     }
 
     bool deleteAccount(ServerContext& ctx, const model::User& user, const AccountDeletion& options,

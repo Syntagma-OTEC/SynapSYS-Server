@@ -4,6 +4,7 @@
 
 #include "../utils/AuthUtils.h"
 #include "../utils/SocketUtils.h"
+#include "handlers/DeviceRules.h"
 #include "handlers/HandlerSupport.h"
 #include "../services/ApoptosisSwitch.h"
 
@@ -55,6 +56,35 @@ namespace {
     // A buffer that held a large frame keeps its capacity after the frame is
     // consumed. Past this, and mostly empty, it is given back.
     constexpr int kSqueezeAbove = 256 * 1024;
+
+    // An account id as a request names it, or empty when it does not parse.
+    QString accountNamed(const QJsonObject& request, const char* key) {
+        const QString text = request.value(QLatin1String(key)).toString().trimmed();
+        bool ok = false;
+        const quint64 id = text.size() <= 20 ? text.toULongLong(&ok) : 0;
+        return ok && id != 0 ? QString::number(id) : QString();
+    }
+
+    // A refused DM send or edit names its conversation, and an edit its
+    // message, wherever it is refused: the sender matches the answers to its
+    // sends in order and fails only the one refused. An id that does not parse
+    // goes back empty; the sender then takes the oldest send it waits on. A
+    // refused device list fetch names the account asked about.
+    void nameDmSend(quint32 magic, const QByteArray& body, QJsonObject& refusal) {
+        if (magic == MAGIC_DEVICE_LIST_FETCH) {
+            refusal["userId"] = accountNamed(QJsonDocument::fromJson(body).object(), "userId");
+            return;
+        }
+        if (magic != MAGIC_DM_MESSAGE_SEND && magic != MAGIC_DM_MESSAGE_EDIT) return;
+
+        const QJsonObject request = QJsonDocument::fromJson(body).object();
+        refusal["toUserId"] = accountNamed(request, "toUserId");
+
+        if (magic == MAGIC_DM_MESSAGE_EDIT) {
+            const QString messageId = request.value(QLatin1String("messageId")).toString().trimmed();
+            refusal["messageId"] = messageId.size() <= 32 ? messageId : QString();
+        }
+    }
 }
 
 ClientController::ClientController(
@@ -70,6 +100,8 @@ ClientController::ClientController(
     auth_(context),
     chat_(context),
     dm_(context),
+    devices_(context),
+    links_(context),
     gifs_(context),
     moderation_(context),
     recovery_(context),
@@ -247,6 +279,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_DM_KEY_REQUEST:          return MAGIC_DM_KEY_RESPONSE;
         case MAGIC_DM_IDENTITY_REQUEST:     return MAGIC_DM_IDENTITY_RESPONSE;
         case MAGIC_DM_MESSAGE_SEND:         return MAGIC_DM_MESSAGE_SEND_RESPONSE;
+        case MAGIC_DM_MESSAGE_EDIT:         return MAGIC_DM_MESSAGE_SEND_RESPONSE;
+        case MAGIC_DEVICE_HELLO:            return MAGIC_DEVICE_HELLO_RESPONSE;
+        case MAGIC_DEVICE_LIST_PUBLISH:     return MAGIC_DEVICE_LIST_PUBLISH_RESPONSE;
+        case MAGIC_DEVICE_LIST_FETCH:       return MAGIC_DEVICE_LIST_FETCH_RESPONSE;
+        case MAGIC_LINK_WAIT:               return MAGIC_LINK_WAIT_RESPONSE;
+        case MAGIC_LINK_JOIN:               return MAGIC_LINK_JOIN_RESPONSE;
         case MAGIC_ATTACH_BEGIN:            return MAGIC_ATTACH_BEGIN_RESPONSE;
         case MAGIC_ATTACH_CHUNK:            return MAGIC_ATTACH_CHUNK_RESPONSE;
         case MAGIC_ATTACH_FETCH:            return MAGIC_ATTACH_FETCH_RESPONSE;
@@ -417,15 +455,16 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
     }
 }
 
-void ClientController::replyFailed(quint32 requestMagic, const char* code) {
+void ClientController::replyFailed(quint32 requestMagic, const char* code, const QByteArray& body) {
     // Only where the client is actually waiting for an answer. A fire-and-forget
     // request such as typing has nothing to answer, and MAGIC_ERROR is not a
     // substitute: the client reads that as being disconnected.
     const quint32 responseMagic = responseMagicFor(requestMagic);
     if (responseMagic == 0 || !secureLayer) return;
 
-    secureLayer->sendSecure(socket, responseMagic, 1,
-                            QJsonObject{{"error", QString::fromLatin1(code)}});
+    QJsonObject refusal{{"error", QString::fromLatin1(code)}};
+    nameDmSend(requestMagic, body, refusal);
+    secureLayer->sendSecure(socket, responseMagic, 1, refusal);
 }
 
 bool ClientController::allowedBeforeLogin(quint32 magic) {
@@ -507,6 +546,27 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_REACTION_SET:
         case MAGIC_DM_MAILBOX_ACK:
             return 4 * KiB;
+
+        // A device id; an account id; nothing; a reason; a link's id and platform.
+        case MAGIC_DEVICE_HELLO:
+        case MAGIC_DEVICE_LIST_FETCH:
+        case MAGIC_LINK_JOIN:
+        case MAGIC_LINK_END:
+        case MAGIC_LINK_WAIT:
+            return 4 * KiB;
+
+        // A signed list of five devices and those that leave it.
+        case MAGIC_DEVICE_LIST_PUBLISH:
+            return 8 * KiB;
+
+        // One payload of a device link: 192 KiB, in base64.
+        case MAGIC_LINK_MSG:
+            return 260 * KiB;
+
+        // A body of up to 96 KiB, in base64, and a sealed key for each of up to eleven devices.
+        case MAGIC_DM_MESSAGE_SEND:
+        case MAGIC_DM_MESSAGE_EDIT:
+            return 160 * KiB;
 
         // Ids, an offset, a flag, and a thread's name of up to a hundred characters.
         case MAGIC_THREAD_CREATE:
@@ -909,14 +969,14 @@ bool ClientController::consumeFrames() {
                 qWarning().nospace()
                     << "Handler for magic 0x" << Qt::hex << req.header.magic
                     << Qt::dec << " on socket " << socket << " gave up: " << e.what();
-            replyFailed(req.header.magic, "SERVER_BUSY");
+            replyFailed(req.header.magic, "SERVER_BUSY", decrypted);
         } catch (const synapsys::auth_detail::HashGateBusy& e) {
             // Every password hashing slot stayed taken: as transient as the pool.
             if (mayWarn())
                 qWarning().nospace()
                     << "Handler for magic 0x" << Qt::hex << req.header.magic
                     << Qt::dec << " on socket " << socket << " gave up: " << e.what();
-            replyFailed(req.header.magic, "SERVER_BUSY");
+            replyFailed(req.header.magic, "SERVER_BUSY", decrypted);
         } catch (const std::exception& e) {
             // Nothing above this catches, so an escaped exception would leave
             // the worker and call std::terminate, taking every client with it.
@@ -924,13 +984,13 @@ bool ClientController::consumeFrames() {
                 qWarning().nospace()
                     << "Handler for magic 0x" << Qt::hex << req.header.magic
                     << Qt::dec << " on socket " << socket << " threw: " << e.what();
-            replyFailed(req.header.magic, "SERVER_ERROR");
+            replyFailed(req.header.magic, "SERVER_ERROR", decrypted);
         } catch (...) {
             if (mayWarn())
                 qWarning().nospace()
                     << "Handler for magic 0x" << Qt::hex << req.header.magic
                     << Qt::dec << " on socket " << socket << " threw a non-standard exception";
-            replyFailed(req.header.magic, "SERVER_ERROR");
+            replyFailed(req.header.magic, "SERVER_ERROR", decrypted);
         }
         if (!keep) return false;
 
@@ -1003,8 +1063,19 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     if (client.user.mustChangePassword()
         && magic != MAGIC_UPDATE && magic != MAGIC_LOGOUT && magic != MAGIC_BACKUP_REGENERATE) {
         const quint32 responseMagic = responseMagicFor(magic);
-        secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1,
-                                {{"error", "PASSWORD_CHANGE_REQUIRED"}});
+        QJsonObject refusal{{"error", "PASSWORD_CHANGE_REQUIRED"}};
+        nameDmSend(magic, QByteArray::fromStdString(messageStr), refusal);
+        secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1, refusal);
+        return true;
+    }
+
+    // Direct messages are per device: a connection names its device first,
+    // and one the account's list does not hold only links or starts over.
+    if (const char* refusal = devices::gateRefusal(magic, client.deviceState); refusal && loggedIn()) {
+        const quint32 responseMagic = responseMagicFor(magic);
+        QJsonObject answer{{"error", QString::fromLatin1(refusal)}, {"refused", QString::number(magic, 16)}};
+        nameDmSend(magic, QByteArray::fromStdString(messageStr), answer);
+        secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1, answer);
         return true;
     }
 
@@ -1045,6 +1116,21 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_BLOCK_SET:              dm_.handleBlockSet(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_DM_SESSION_END:         dm_.handleDmSessionEnd(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_DM_MESSAGE_EDIT:        dm_.handleDmMessageEdit(messageStr, socket, client, secureLayer.get());               break;
+
+        case MAGIC_DEVICE_HELLO:
+            // A linked device's mailbox goes out once it is known which device it is.
+            if (devices_.handleHello(messageStr, socket, client, secureLayer.get()))
+                dm_.sendDmPostLoginData(socket, client, secureLayer.get());
+            break;
+        case MAGIC_DEVICE_LIST_PUBLISH:
+            if (devices_.handlePublish(messageStr, socket, client, secureLayer.get()))
+                dm_.sendDmPostLoginData(socket, client, secureLayer.get());
+            break;
+        case MAGIC_DEVICE_LIST_FETCH:      devices_.handleFetch(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_LINK_WAIT:              links_.handleWait(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_LINK_JOIN:              links_.handleJoin(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_LINK_MSG:               links_.handleMessage(messageStr, socket, client, secureLayer.get());                  break;
+        case MAGIC_LINK_END:               links_.handleEnd(messageStr, socket, client, secureLayer.get());                      break;
 
         case MAGIC_USER_MGMT_ACTION:       handleUserManagementCommand(messageStr);                                              break;
 
@@ -1262,10 +1348,8 @@ void ClientController::handleLoginCommand(const std::string& messageStr, bool re
 
     if (loggedIn) loggedIn_.store(true, std::memory_order_relaxed);
 
-    if (loggedIn && presenceController) {
-        presenceController->userConnected(client.user, socket);
-        dm_.sendDmPostLoginData(socket, client, secureLayer.get());
-    }
+    // The mailbox and the prekey count wait for MAGIC_DEVICE_HELLO: both are the device's, not the account's.
+    if (loggedIn && presenceController) presenceController->userConnected(client.user, socket);
 }
 
 void ClientController::handleUpdateCommand(const std::string& messageStr) {
@@ -1423,6 +1507,9 @@ void ClientController::finish() {
         ServerContext& ctx = context;
         QThreadPool::globalInstance()->start([&ctx, unlocked] { ctx.messageController.announceDocUnlocks(unlocked); });
     }
+
+    // A device link it was part of ends with it; the other side is told.
+    linkConnectionClosed(socket);
 
     // Their call ends with the connection they joined it from, on a worker: it talks to LiveKit.
     if (context.calls && client.user.userId() > 0)

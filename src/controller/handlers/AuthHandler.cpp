@@ -249,9 +249,13 @@ namespace {
         return claims;
     }
 
-    /** @brief Most sessions one account may have at once, from MAX_SESSIONS_PER_ACCOUNT (5 by default). */
+    /**
+     * @brief Most sessions one account may have at once, from MAX_SESSIONS_PER_ACCOUNT (5 by default).
+     *
+     * Never fewer than its devices may be: each linked device keeps a session open.
+     */
     int maxSessionsPerAccount() {
-        static const int cap = std::clamp(dotenv::config.get<int>("MAX_SESSIONS_PER_ACCOUNT", 5), 1, 50);
+        static const int cap = std::max(std::clamp(dotenv::config.get<int>("MAX_SESSIONS_PER_ACCOUNT", 5), 1, 50), maxDevices());
         return cap;
     }
 
@@ -774,6 +778,10 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // What the device logs back in with next time, instead of its password.
     if (!resuming.token.isEmpty()) payload["resumeToken"] = resuming.token;
 
+    // What this connection's MAGIC_DEVICE_HELLO is to sign with the device's
+    // own key: fresh per connection, so a hello is good on this one only.
+    payload["deviceNonce"] = issueDeviceNonce(client);
+
     // Whether the account still keeps something from before protocol 53, its
     // password or its code: until it does not, the device sends the old
     // credential beside the new one. Told only to the account's own session.
@@ -794,6 +802,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     // and the code stays armed for the next one.
     if (proof.erase && !proof.erase()) {
         if (resuming.started) ctx.userDatabase.endResumeChain(resuming.chain);
+        client.deviceNonce.clear();
         qWarning() << "A login was withdrawn: the account could not be erased";
         ::shutdown(clientSocket, SHUT_RDWR);
         return false;
@@ -840,6 +849,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
         client.user = User();
         client.resumeChain.clear();
         client.viaCode = false;
+        client.deviceNonce.clear();
         qInfo() << "A login was withdrawn: the account changed while it was being checked";
         ::shutdown(clientSocket, SHUT_RDWR);
         return false;

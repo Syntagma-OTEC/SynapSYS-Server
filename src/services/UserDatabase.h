@@ -23,6 +23,7 @@
 #include <QString>
 #include <QHash>
 #include <QSet>
+#include <QStringList>
 #include <vector>
 #include <mutex>
 #include <chrono>
@@ -713,41 +714,150 @@ namespace synapsys::services {
         QHash<uint64_t, User> getUsersByIds(const QSet<uint64_t>& userIds);
 
         /**
-         * @brief Stores a user's long-term DM identity keys.
-         * @param userId The account the keys belong to.
-         * @param dhPubKeyHex X25519 public key, hex.
-         * @param signPubKeyHex Ed25519 public key, base64.
-         * @return false on a write error.
+         * @struct DmDevicePrekeys
+         * @brief One device's part of a prekey bundle.
          */
-        bool setDmIdentityKeys(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyHex);
-
-        /**
-         * @struct DmBundle
-         * @brief Everything a caller needs to open a session with one user.
-         */
-        struct DmBundle {
-            bool found = false;        ///< false if the user has uploaded no keys.
-            QString dhPublicKey;       ///< Their X25519 identity key, hex.
-            QString signPublicKey;     ///< Their Ed25519 identity key, base64.
-            qint64 spkKeyId = 0;       ///< Signed prekey id.
-            QString spkPublicKey;      ///< Signed prekey, hex.
-            QString spkSignature;      ///< Signature over the signed prekey.
-            bool hasOpk = false;       ///< Whether a one-time prekey was available.
-            qint64 opkKeyId = 0;       ///< One-time prekey id, if any.
-            QString opkPublicKey;      ///< One-time prekey, hex, if any.
+        struct DmDevicePrekeys {
+            QString deviceId;          ///< The device.
+            qint64 spkKeyId = 0;       ///< Its signed prekey's id.
+            QString spkPublicKey;      ///< The signed prekey, base64.
+            QString spkSignature;      ///< The identity key's signature over it, base64.
+            bool hasOpk = false;       ///< Whether a one-time prekey was spent for it.
+            qint64 opkKeyId = 0;       ///< That key's id.
+            QString opkPublicKey;      ///< That key, base64.
         };
 
         /**
-         * @brief Reads a user's prekey bundle, consuming one one-time prekey.
-         *
-         * Atomic: the prekey is removed in the same transaction it is read in,
-         * so two callers never receive the same one.
-         *
-         * @param targetUserId The user whose bundle is wanted.
-         * @param withOpk false for a bundle without one, which spends nothing.
-         * @return The bundle, with found false if they have uploaded no keys.
+         * @struct DmBundles
+         * @brief Everything a caller needs to open sessions with one account's devices.
          */
-        DmBundle fetchDmBundleAndConsumeOpk(uint64_t targetUserId, bool withOpk = true);
+        struct DmBundles {
+            bool found = false;        ///< false if the account has no identity keys.
+            QString dhPublicKey;       ///< Their X25519 identity key, hex.
+            QString signPublicKey;     ///< Their Ed25519 identity key, base64.
+            QVector<DmDevicePrekeys> devices; ///< One per asked-for device with a signed prekey, in the order asked.
+        };
+
+        /**
+         * @brief Reads the identity keys and the prekeys of the named devices, spending one one-time prekey of each.
+         *
+         * Atomic: each one-time prekey is removed in the transaction it is
+         * read in, so two callers never receive the same one. A device with no
+         * signed prekey on file is left out.
+         *
+         * @param targetUserId The account whose bundle is wanted.
+         * @param deviceIds The devices, sorted; others it has are not read.
+         * @param withOpk false for a bundle without one-time prekeys, which spends nothing.
+         */
+        DmBundles fetchDmBundles(uint64_t targetUserId, const QStringList& deviceIds, bool withOpk);
+
+        // --- Linked devices ------------------------------------------------------
+
+        /**
+         * @struct DeviceList
+         * @brief An account's device list as the server has it on file.
+         */
+        struct DeviceList {
+            bool found = false;    ///< false while the account has none, or its row does not carry its seal.
+            quint32 version = 0;   ///< Its version, from 1.
+            QStringList devices;   ///< Its device ids, sorted.
+            QString signature;     ///< The identity key's signature over deviceListMessage(), base64.
+            QStringList reachable; ///< The listed devices with a signed prekey on file, sorted; only when asked for.
+        };
+
+        /**
+         * @brief Reads an account's device list.
+         * @param userId The account.
+         * @param withReachable Also which listed devices have a signed prekey on file.
+         */
+        DeviceList deviceList(uint64_t userId, bool withReachable = false);
+
+        /** @brief What storeDeviceList() did. */
+        enum class ListWrite { Stored, Stale, Failed };
+
+        /**
+         * @brief Replaces an account's device list, and everything that follows it, in one transaction.
+         *
+         * Stored only over the version the caller checked against (0 for
+         * none): another publish in between makes it Stale. The dm_devices
+         * rows follow the list; each removed device's prekeys, mailbox rows
+         * and resume chains go.
+         *
+         * @param userId The account.
+         * @param expectedVersion The version on file the publish was checked against; 0 for none.
+         * @param version The new version.
+         * @param devices The new list, sorted.
+         * @param signatureB64 The identity key's signature, base64.
+         * @param removed The devices that leave, sorted.
+         */
+        ListWrite storeDeviceList(uint64_t userId, quint32 expectedVersion, quint32 version, const QStringList& devices,
+                                  const QString& signatureB64, const QStringList& removed);
+
+        /**
+         * @brief Gives an account new identity keys and nothing else of its devices.
+         *
+         * For Start over, and for a first device that made its keys anew: the
+         * list, every dm_devices row, every prekey and every mailbox row held
+         * for the account go, in the transaction that writes the keys.
+         *
+         * @param userId The account.
+         * @param dhPubKeyHex X25519 public key, hex.
+         * @param signPubKeyB64 Ed25519 public key, base64.
+         * @return false on a write error, with nothing changed.
+         */
+        bool resetDevices(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyB64);
+
+        /** @brief What setFirstDmIdentityKeys() did. */
+        enum class KeyWrite {
+            Stored, ///< The account had no keys; these are its keys now.
+            Same,   ///< It had these very keys: nothing changed.
+            Exists, ///< It has other keys: nothing changed; only starting over replaces them.
+            Failed, ///< A write error, or a row without its seal: nothing changed.
+        };
+
+        /**
+         * @brief Gives an account its first identity keys, and only if it has none.
+         *
+         * Asked and written in one transaction, on the locked row, so two
+         * devices uploading at once cannot both give theirs. Nothing of any
+         * device list is touched: replacing keys is resetDevices(), for
+         * starting over.
+         *
+         * @param userId The account.
+         * @param dhPubKeyHex X25519 public key, hex.
+         * @param signPubKeyB64 Ed25519 public key, base64.
+         */
+        KeyWrite setFirstDmIdentityKeys(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyB64);
+
+        /**
+         * @brief Notes that a listed device is active now.
+         * @param userId The account.
+         * @param deviceId The device.
+         */
+        void touchDevice(uint64_t userId, const QString& deviceId);
+
+        /**
+         * @brief When each of an account's devices was last active.
+         * @param userId The account.
+         * @return Device id to milliseconds since the epoch; a device never seen has no entry.
+         */
+        QHash<QString, qint64> deviceLastSeen(uint64_t userId);
+
+        /**
+         * @brief Records which device a chain of resume tokens belongs to.
+         * @param chain The chain's id.
+         * @param userId The account it must belong to.
+         * @param deviceId The device its connection named.
+         * @return false on a write error.
+         */
+        bool bindResumeChainDevice(const QString& chain, uint64_t userId, const QString& deviceId);
+
+        /**
+         * @brief Every account that has an accepted conversation with @p userId.
+         * @param userId The account.
+         * @return Their ids; rows without their seal are left out.
+         */
+        QVector<uint64_t> acceptedDmPeers(uint64_t userId);
 
         /**
          * @struct DmIdentityKeys
@@ -767,41 +877,46 @@ namespace synapsys::services {
         DmIdentityKeys getDmIdentityKeys(uint64_t targetUserId);
 
         /**
-         * @brief Stores or replaces a user's signed prekey.
+         * @brief Stores or replaces one device's signed prekey.
          * @param userId The account the prekey belongs to.
+         * @param deviceId The device.
          * @param keyId The prekey's id.
          * @param pubKeyHex The prekey, hex.
          * @param sigHex Signature over the prekey.
          * @param createdAtMs When it was generated.
          * @return false on a write error.
          */
-        bool upsertSignedPrekey(uint64_t userId, qint64 keyId, const QString& pubKeyHex, const QString& sigHex, qint64 createdAtMs);
+        bool upsertSignedPrekey(uint64_t userId, const QString& deviceId, qint64 keyId, const QString& pubKeyHex,
+                                const QString& sigHex, qint64 createdAtMs);
 
         /**
-         * @brief Adds one-time prekeys to a user's pool.
+         * @brief Adds one-time prekeys to one device's pool.
          * @param userId The account they belong to.
+         * @param deviceId The device.
          * @param keys Key id and public key, per prekey.
          * @return false on a write error.
          */
-        bool insertOneTimePrekeys(uint64_t userId, const QVector<QPair<qint64, QString>>& keys);
+        bool insertOneTimePrekeys(uint64_t userId, const QString& deviceId, const QVector<QPair<qint64, QString>>& keys);
 
         /**
-         * @brief Drops every one-time prekey a user has on file.
+         * @brief Drops every one-time prekey one device has on file.
          *
          * For a device that made its keys anew: the ones before are keys it
          * no longer holds, and a request made with one could never be answered.
          *
          * @param userId The account they belong to.
+         * @param deviceId The device.
          * @return false on a write error.
          */
-        bool deleteOneTimePrekeys(uint64_t userId);
+        bool deleteOneTimePrekeys(uint64_t userId, const QString& deviceId);
 
         /**
-         * @brief How many one-time prekeys a user has left.
+         * @brief How many one-time prekeys one device has left.
          * @param userId The account to count for.
+         * @param deviceId The device.
          * @return The remaining count, which the client uses to top up.
          */
-        int  countOneTimePrekeys(uint64_t userId);
+        int  countOneTimePrekeys(uint64_t userId, const QString& deviceId);
 
         /**
          * @brief How many messages are queued for a recipient who is offline.
@@ -811,14 +926,21 @@ namespace synapsys::services {
         int  countDmMessageMailbox(uint64_t toUserId);
 
         /**
-         * @brief Holds a DM control message until the recipient connects.
+         * @brief Holds a DM control message until the recipient device connects.
+         *
+         * A request or an ending replaces the one before it from the same
+         * device to the same device.
+         *
          * @param toUserId Recipient.
+         * @param toDeviceId The recipient's device.
          * @param fromUserId Sender.
+         * @param fromDeviceId The sender's device.
          * @param kind Which control message this is, used to pick a magic.
          * @param payload Body to deliver unchanged.
          * @return The held row's id, which the recipient acknowledges; 0 on a write error.
          */
-        quint64 queueDmControl(uint64_t toUserId, uint64_t fromUserId, const QString& kind, const QJsonObject& payload);
+        quint64 queueDmControl(uint64_t toUserId, const QString& toDeviceId, uint64_t fromUserId, const QString& fromDeviceId,
+                               const QString& kind, const QJsonObject& payload);
 
         /**
          * @struct DmControlMessage
@@ -827,36 +949,40 @@ namespace synapsys::services {
         struct DmControlMessage {
             quint64 id = 0;          ///< Its row, which the recipient acknowledges.
             uint64_t fromUserId = 0; ///< Who sent it.
+            QString fromDeviceId;    ///< From which device.
             QString kind;            ///< Which control message it is.
             QJsonObject payload;     ///< The body, unchanged.
         };
 
         /**
-         * @brief Reads a page of the control messages held for a user, deleting nothing.
+         * @brief Reads a page of the control messages held for one device, deleting nothing.
          *
          * They stay until the recipient acknowledges them (acknowledgeDmMailbox()),
          * so a connection that ends mid-delivery loses none.
          *
          * @param toUserId The recipient.
+         * @param toDeviceId The recipient's device.
          * @param afterId Only rows with a higher id, so the next page starts where this one ended.
          * @param maxRows Most rows in the page.
          * @param maxBytes Most payload bytes in it, past its first row.
          * @return The messages, oldest first; empty when none are left.
          */
-        QVector<DmControlMessage> dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes);
+        QVector<DmControlMessage> dmControlPage(uint64_t toUserId, const QString& toDeviceId, quint64 afterId, int maxRows,
+                                                qint64 maxBytes);
 
         /**
          * @brief Deletes what a recipient has acknowledged.
          *
-         * Only rows held for @p userId, whatever ids are named: nobody can
-         * delete another account's mailbox.
+         * Only rows held for @p userId's device @p deviceId, whatever ids are
+         * named: nobody can delete another account's or another device's mailbox.
          *
          * @param userId The acknowledging account.
+         * @param deviceId The acknowledging device.
          * @param messagesUpTo Highest direct-message row handled, or 0 for none.
          * @param controlsUpTo Highest control-message row handled, or 0 for none.
          * @return false on a write error.
          */
-        bool acknowledgeDmMailbox(uint64_t userId, quint64 messagesUpTo, quint64 controlsUpTo);
+        bool acknowledgeDmMailbox(uint64_t userId, const QString& deviceId, quint64 messagesUpTo, quint64 controlsUpTo);
 
         /**
          * @brief The server settings set from the app.
@@ -1040,50 +1166,59 @@ namespace synapsys::services {
         enum class MailboxResult { Queued, Full, Failed };
 
         /**
-         * @brief Holds a direct message until the recipient next connects.
+         * @struct MailboxedDmMessage
+         * @brief One direct message held for one device, as it goes in and comes back out.
          *
-         * @p ratchetKeyB64, @p previousChainLength and @p messageNumber are the
-         * sender's Double Ratchet header. Opaque here - the server cannot read
-         * the message and does not try - but they have to come back out
-         * unchanged, or the recipient cannot tell which chain the ciphertext
-         * belongs to and the conversation stops decrypting.
+         * Opaque here: the body sealed under a key, and that key sealed for
+         * this one device with the ratchet header beside it. They come back
+         * out unchanged, or the device cannot open the message.
+         */
+        struct MailboxedDmMessage {
+            quint64 id = 0;                   ///< Its row, which the device acknowledges.
+            uint64_t fromUserId = 0;          ///< Who sent it.
+            QString fromDeviceId;             ///< From which device.
+            QString ciphertext;               ///< The body, base64.
+            QString nonce;                    ///< The body's nonce, base64.
+            qint64 timestampMs = 0;           ///< When the sender says it was sent.
+            QString ratchetKey;               ///< The key envelope's ratchet key, base64.
+            quint32 previousChainLength = 0;  ///< Its ratchet header's previous chain length.
+            quint32 messageNumber = 0;        ///< Its ratchet header's message number.
+            QString keyNonce;                 ///< The key envelope's nonce, base64.
+            QString keyCiphertext;            ///< The sealed message key, base64.
+            uint64_t copyTo = 0;              ///< For a copy of the sender's own message, the conversation's peer; 0 for a received one.
+        };
+
+        /**
+         * @brief Holds a direct message until the recipient device next connects.
          *
          * Counted and inserted under one lock, so two senders cannot both
          * slip in under the bounds at once.
          *
-         * @param maxTotal Most messages the mailbox holds for this recipient, from anyone.
-         * @param maxPerSender Most it holds from this one sender.
-         * @param rowId Set to the new row's id when it was queued, which the recipient acknowledges.
+         * @param toUserId The account it is held for.
+         * @param toDeviceId The device it is held for.
+         * @param message What to hold; its id is ignored.
+         * @param maxTotal Most messages the mailbox holds for this device, from anyone.
+         * @param maxPerSender Most it holds from this one sender; 0 for no such bound.
+         * @param rowId Set to the new row's id when it was queued, which the device acknowledges.
          * @return Queued, Full when either bound is reached, Failed on a database error.
          */
-        MailboxResult queueDmMessageMailbox(uint64_t toUserId, uint64_t fromUserId, const QString& ciphertextB64,
-                                            const QString& nonceB64, qint64 timestampMs,
-                                            const QString& ratchetKeyB64,
-                                            quint32 previousChainLength, quint32 messageNumber,
+        MailboxResult queueDmMessageMailbox(uint64_t toUserId, const QString& toDeviceId, const MailboxedDmMessage& message,
                                             int maxTotal, int maxPerSender, quint64* rowId = nullptr);
-        struct MailboxedDmMessage {
-            quint64 id = 0;
-            uint64_t fromUserId = 0;
-            QString ciphertext;
-            QString nonce;
-            qint64 timestampMs = 0;
-            QString ratchetKey;
-            quint32 previousChainLength = 0;
-            quint32 messageNumber = 0;
-        };
 
         /**
-         * @brief Reads a page of the direct messages held for a user, deleting nothing.
+         * @brief Reads a page of the direct messages held for one device, deleting nothing.
          *
          * See dmControlPage(): they stay until acknowledged.
          *
          * @param toUserId The recipient.
+         * @param toDeviceId The recipient's device.
          * @param afterId Only rows with a higher id.
          * @param maxRows Most rows in the page.
          * @param maxBytes Most ciphertext characters in it, past its first row.
          * @return The messages, oldest first; empty when none are left.
          */
-        QVector<MailboxedDmMessage> dmMessagePage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes);
+        QVector<MailboxedDmMessage> dmMessagePage(uint64_t toUserId, const QString& toDeviceId, quint64 afterId, int maxRows,
+                                                  qint64 maxBytes);
 
         // --- Audit log ---------------------------------------------------------
 
@@ -1389,17 +1524,17 @@ namespace synapsys::services {
         /** @brief Chains one account may hold: one per device it stays logged in on. */
         static constexpr int kMaxResumeChains = 10;
 
-        /** @brief Most held control messages for one recipient. */
+        /** @brief Most held control messages for one recipient device. */
         static constexpr int kMaxDmControlPerUser = 2000;
 
         /** @brief Most edits one sender may have waiting for one recipient: a tenth of the room, so one cannot take it all. */
         static constexpr int kMaxDmEditsPerSender = 200;
 
-        /** @brief Most bytes of control messages held for one recipient, all of which a login reads at once. */
+        /** @brief Most bytes of control messages held for one recipient device, all of which a login reads at once. */
         static constexpr qint64 kMaxDmControlBytesPerUser = 32 * 1024 * 1024;
 
-        /** @brief Largest control payload held for a recipient; a request or an ending is a few hundred bytes. */
-        static constexpr int kMaxDmControlPayloadBytes = 128 * 1024;
+        /** @brief Largest control payload held for a recipient; a request is a few hundred bytes, an edit a message's worth. */
+        static constexpr int kMaxDmControlPayloadBytes = 160 * 1024;
 
     };
 }

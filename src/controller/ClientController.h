@@ -35,6 +35,8 @@
 #include "handlers/AuthHandler.h"
 #include "handlers/ChatHandler.h"
 #include "handlers/DMHandler.h"
+#include "handlers/DeviceHandler.h"
+#include "handlers/LinkHandler.h"
 #include "handlers/GifHandler.h"
 #include "handlers/ModerationHandler.h"
 #include "handlers/RecoveryHandler.h"
@@ -241,8 +243,9 @@ private:
      * @brief Tells the client its request failed, rather than leaving it waiting.
      * @param requestMagic The request that failed.
      * @param code The error code to put in the payload.
+     * @param body The request, for a refusal that names it (a DM send or edit names its conversation).
      */
-    void replyFailed(quint32 requestMagic, const char* code);
+    void replyFailed(quint32 requestMagic, const char* code, const QByteArray& body = {});
 
     /**
      * @brief Routes one already-decrypted request body to the handler that
@@ -355,6 +358,8 @@ private:
     AuthHandler auth_;
     ChatHandler chat_;
     DMHandler dm_;
+    DeviceHandler devices_;
+    LinkHandler links_;
     GifHandler gifs_;
     ModerationHandler moderation_;
     RecoveryHandler recovery_;

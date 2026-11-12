@@ -30,6 +30,7 @@
 #include <QDateTime>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <memory>
 #include <optional>
@@ -44,8 +45,11 @@ namespace synapsys::services {
     struct AttachmentRecord {
         QString  id;              ///< 32 hex characters, chosen at random.
         uint64_t owner = 0;       ///< Who uploaded it.
-        bool     dm = false;      ///< A DM file, only for its recipient; otherwise a channel file.
-        uint64_t recipient = 0;   ///< For a DM file, the only account that may fetch it.
+        bool     dm = false;      ///< A DM file, only for its recipient's devices; otherwise a channel file.
+        uint64_t recipient = 0;   ///< For a DM file, the account it is for.
+        QString  ownerDevice;     ///< For a DM file, the device that uploaded it, which may withdraw it.
+        QStringList devices;      ///< For a DM file, the devices that may fetch it, each "<userId>:<deviceId>": the recipient's and the sender's others.
+        QStringList fetched;      ///< Of those, the ones that have released it; it goes when every one has.
         qint64   size = 0;        ///< Blob size in bytes.
         int      chunkCount = 0;  ///< How many chunks it is stored in.
         uint64_t messageId = 0;   ///< The channel message it belongs to, 0 until sent.
@@ -282,6 +286,14 @@ namespace synapsys::services {
          * @return The count.
          */
         int parkedCountForRecipient(uint64_t recipient, uint64_t sender = 0);
+
+        /**
+         * @brief Notes that one of a DM file's devices has it, and deletes the file once every one has.
+         * @param id The file.
+         * @param device The device, "<userId>:<deviceId>"; must be one of the file's.
+         * @return true if the file is gone now.
+         */
+        bool releaseByDevice(const QString& id, const QString& device);
 
     private:
         /** @brief Creates the chunks' TTL index and the lookup indexes, and drops the records' old TTL index; harmless when done. */

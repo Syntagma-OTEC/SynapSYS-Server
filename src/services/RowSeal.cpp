@@ -46,7 +46,10 @@ namespace {
     const QHash<QString, Spec>& specs() {
         static const QHash<QString, Spec> all{
             { QStringLiteral("users"),                  { {"user_id"}, {"profile_picture", "banner"} } },
-            { QStringLiteral("dm_signed_prekeys"),      { {"user_id"}, {} } },
+            { QStringLiteral("dm_signed_prekeys"),      { {"user_id", "device_id"}, {} } },
+            { QStringLiteral("dm_device_lists"),        { {"user_id"}, {"updated_at"} } },
+            // last_seen is written at every login of the device: bookkeeping, not trust.
+            { QStringLiteral("dm_devices"),             { {"user_id", "device_id"}, {"last_seen"} } },
             { QStringLiteral("dm_sessions"),            { {"user_lo", "user_hi"}, {"updated_at"} } },
             { QStringLiteral("roles"),                  { {"role_id"}, {} } },
             { QStringLiteral("user_roles"),             { {"user_id", "role_id"}, {} } },

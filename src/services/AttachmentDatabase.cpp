@@ -13,6 +13,7 @@
 
 #include <QDebug>
 #include <QTimeZone>
+#include <algorithm>
 #include <chrono>
 
 using synapsys::services::AttachmentDatabase;
@@ -185,7 +186,14 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
         doc.append(kvp("_id", id));
         doc.append(kvp("owner", asB64(record.owner)));
         doc.append(kvp("scope", std::string(record.dm ? "dm" : "channel")));
-        if (record.dm) doc.append(kvp("recipient", asB64(record.recipient)));
+        if (record.dm) {
+            doc.append(kvp("recipient", asB64(record.recipient)));
+            doc.append(kvp("ownerDevice", record.ownerDevice.toStdString()));
+            bsoncxx::builder::basic::array devices;
+            for (const QString& d : record.devices) devices.append(d.toStdString());
+            doc.append(kvp("devices", devices.extract()));
+            doc.append(kvp("fetched", make_array()));
+        }
         doc.append(kvp("size", bsoncxx::types::b_int64{record.size}));
         doc.append(kvp("chunkCount", static_cast<int32_t>(record.chunkCount)));
         doc.append(kvp("createdAt", asDate(QDateTime::currentDateTimeUtc())));
@@ -241,6 +249,17 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
 
     if (auto e = v["scope"]; e && e.type() == bsoncxx::type::k_string)
         r.dm = std::string(e.get_string().value) == "dm";
+    if (auto e = v["ownerDevice"]; e && e.type() == bsoncxx::type::k_string)
+        r.ownerDevice = QString::fromStdString(std::string(e.get_string().value));
+    const auto strings = [&v](const char* field) {
+        QStringList out;
+        if (auto e = v[field]; e && e.type() == bsoncxx::type::k_array)
+            for (const auto& item : e.get_array().value)
+                if (item.type() == bsoncxx::type::k_string) out << QString::fromStdString(std::string(item.get_string().value));
+        return out;
+    };
+    r.devices = strings("devices");
+    r.fetched = strings("fetched");
     if (auto e = v["size"]; e && e.type() == bsoncxx::type::k_int64)
         r.size = e.get_int64().value;
     if (auto e = v["chunkCount"]; e && e.type() == bsoncxx::type::k_int32)
@@ -702,6 +721,38 @@ int AttachmentDatabase::pendingCountForOwner(uint64_t owner) {
         kvp("owner", asB64(owner)),
         kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
     return static_cast<int>(coll.count_documents(filter.view()));
+}
+
+bool AttachmentDatabase::releaseByDevice(const QString& id, const QString& device) {
+    auto entry = pool_->acquire();
+    auto files = (*entry)[dbName_][kFiles];
+
+    // Checked as it is changed: only a device the record names is added, and the record decides when it goes.
+    docseal::Doc after;
+    docseal::WriteOptions options;
+    options.after = &after;
+    const auto outcome = docseal::updateOne(files, make_document(kvp("_id", id.toStdString()), kvp("scope", "dm")).view(),
+        [&device](docseal::Doc& doc) {
+            const docseal::Value* devices = doc.get("devices");
+            if (!devices || !devices->isArray()) return false;
+            const bool listed = std::any_of(devices->items().cbegin(), devices->items().cend(),
+                                            [&device](const docseal::Value& v) { return v.toString() == device.toStdString(); });
+            return listed && doc.addToSet("fetched", docseal::Value(device));
+        }, options);
+    if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) return false;
+
+    // Every intended device has it: nothing is left waiting for the file.
+    const docseal::Value* devices = after.get("devices");
+    const docseal::Value* fetched = after.get("fetched");
+    if (!devices || !fetched || !devices->isArray() || !fetched->isArray()) return false;
+    for (const docseal::Value& d : devices->items()) {
+        const bool has = std::any_of(fetched->items().cbegin(), fetched->items().cend(),
+                                     [&d](const docseal::Value& f) { return f.toString() == d.toString(); });
+        if (!has) return false;
+    }
+
+    remove(id);
+    return true;
 }
 
 int AttachmentDatabase::parkedCountForRecipient(uint64_t recipient, uint64_t sender) {

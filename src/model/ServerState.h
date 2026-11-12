@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include "../network/SecureLayer.h"
 #include "../model/User.h"
+#include "DeviceState.h"
 
 using synapsys::model::User;
 using synapsys::network::SecureLayer;
@@ -44,6 +45,9 @@ namespace synapsys::model {
         bool viaCode = false; ///< Signed in with the account's Apoptosis Code, or resumed a chain that was; see AuthHandler::apoptosisJson().
         QByteArray powChallenge; ///< The proof of work the next password login on this connection must carry; empty for none.
         int powBits = 0;         ///< How many leading zero bits it asks for.
+        QString deviceId;        ///< The device this connection named (MAGIC_DEVICE_HELLO), 32 hex digits; empty before.
+        DeviceState deviceState = DeviceState::None; ///< Whether that device is in the account's list; see DeviceState.h.
+        QByteArray deviceNonce;  ///< 32 random bytes the next MAGIC_DEVICE_HELLO signs; handed out with the login and each hello answer, spent by each hello.
 
         /**
          * @brief Constructs a Client object.

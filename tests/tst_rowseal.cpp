@@ -116,7 +116,10 @@ private slots:
         QVERIFY(!rowseal::isSealed("dm_message_mailbox"));
         QVERIFY(!rowseal::isSealed("dm_control_mailbox"));
         QVERIFY(!rowseal::isSealed("dm_one_time_prekeys"));
-        QCOMPARE(rowseal::sealedTables().size(), 29);
+        // The device list and its bookkeeping rows, since protocol 54.
+        QVERIFY(rowseal::isSealed("dm_device_lists"));
+        QVERIFY(rowseal::isSealed("dm_devices"));
+        QCOMPARE(rowseal::sealedTables().size(), 31);
     }
 };
 

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QList>
 #include <QDataStream>
 #include <QtGlobal>
 #include <QIODevice>
@@ -795,6 +796,25 @@
 // names the highest it has handled, and only those rows are deleted.
 #define MAGIC_DM_MAILBOX_ACK              0x00EE0010  // client -> server, {"messages":"<id>","controls":"<id>"}
 
+// Linked devices (protocol 54): one account on up to MAX_DEVICES devices sharing the identity key. A connection
+// names its device after login; DM frames, mailboxes and prekeys are per device. The device list is signed by the
+// identity key; the server stores it and cannot add a device.
+#define MAGIC_DEVICE_HELLO                0x00EE0011  // client -> server, {deviceId, devicePub, signature}
+#define MAGIC_DEVICE_HELLO_RESPONSE       0x10EE0011  // server -> client, {state: linked|first|unlinked, version?, devices?, signature?, maxDevices}
+#define MAGIC_DEVICE_LIST_PUBLISH         0x00EE0012  // client -> server, {version, devices, signature, removed?}
+#define MAGIC_DEVICE_LIST_PUBLISH_RESPONSE 0x10EE0012 // server -> client, {status} or {error, version?}
+#define MAGIC_DEVICE_LIST_FETCH           0x00EE0013  // client -> server, {userId}
+#define MAGIC_DEVICE_LIST_FETCH_RESPONSE  0x10EE0013  // server -> client, {userId, version, devices, signature, timestamp, serverSignature}
+#define MAGIC_DEVICE_LIST_CHANGED         0x20EE0013  // server -> the account's sessions and its contacts', {userId, version}
+#define MAGIC_DM_MESSAGE_SENT_COPY        0x10EE0014  // server -> the sender's other devices, {toUserId, fromDeviceId, timestamp, body, key, edit?}
+#define MAGIC_LINK_WAIT                   0x00EE0015  // unlinked device -> server, {sid, platform}
+#define MAGIC_LINK_WAIT_RESPONSE          0x10EE0015  // server -> client, {status} or {error}
+#define MAGIC_LINK_JOIN                   0x00EE0016  // linked device -> server, {}
+#define MAGIC_LINK_JOIN_RESPONSE          0x10EE0016  // server -> client, {status} or {error, retryAfterSeconds?}
+#define MAGIC_LINK_PAIRED                 0x20EE0016  // server -> both devices, {role: new|old, sid, platform, peerDeviceId}
+#define MAGIC_LINK_MSG                    0x00EE0017  // either device -> server, relayed as the same magic: {payload} or {ack}
+#define MAGIC_LINK_END                    0x00EE0018  // either device -> server, relayed as the same magic: {reason?}
+
 // Global broadcast (distinct DIR tier: goes to every connected client, not just one)
 #define MAGIC_SERVER_BROADCAST            0x20EE0001  // server -> all clients
 
@@ -824,7 +844,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 53;
+    constexpr quint8 kProtocolVersion = 55;
 
     /**
      * @brief Largest body a frame may declare.
@@ -908,66 +928,166 @@ namespace synapsys::network {
     }
 
     /**
+     * @brief One device's part of a prekey bundle, as dmBundleTranscript() frames it.
+     */
+    struct DmDeviceBundle {
+        QByteArray deviceId;      ///< 32 lower-case hex digits.
+        QByteArray spkPublicKey;  ///< The device's signed prekey.
+        QByteArray spkSignature;  ///< The identity key's signature over signedPrekeyMessage().
+        qint64 spkKeyId = 0;      ///< The signed prekey's id.
+        QByteArray opkPublicKey;  ///< A one-time prekey, empty for none.
+        qint64 opkKeyId = 0;      ///< Its id, ignored when there is none.
+    };
+
+    /**
      * @brief The bytes the server signs when it hands out someone's prekey bundle.
      *
-     * As dmIdentityTranscript(), under a domain of its own; a bundle without a
-     * one-time key frames two empty fields in its place.
+     * As dmIdentityTranscript(), under a domain of its own: the identity keys,
+     * the device list the bundle was made from, then each device's part, in
+     * the order given (the server sorts them by device id). A device without
+     * a one-time key frames two empty fields in its place.
      *
      * @param userId The account the bundle belongs to, as its decimal id.
      * @param dhPublicKey Their X25519 identity key.
      * @param signPublicKey Their Ed25519 identity key.
-     * @param spkPublicKey Their signed prekey.
-     * @param spkSignature Their signature over it.
-     * @param spkKeyId The signed prekey's id.
-     * @param opkPublicKey The one-time prekey, empty for none.
-     * @param opkKeyId The one-time prekey's id, ignored when there is none.
+     * @param listVersion The device list's version.
+     * @param listSignature The identity key's signature over the list.
+     * @param devices Each device's part.
      * @param timestampMs When the server signed it.
      * @return The transcript to sign or verify.
      */
     inline QByteArray dmBundleTranscript(const QByteArray& userId,
                                          const QByteArray& dhPublicKey,
                                          const QByteArray& signPublicKey,
-                                         const QByteArray& spkPublicKey,
-                                         const QByteArray& spkSignature,
-                                         qint64 spkKeyId,
-                                         const QByteArray& opkPublicKey,
-                                         qint64 opkKeyId,
+                                         quint32 listVersion,
+                                         const QByteArray& listSignature,
+                                         const QList<DmDeviceBundle>& devices,
                                          qint64 timestampMs) {
-        QByteArray out = QByteArrayLiteral("SynapSYS-dm-bundle-v1");
+        QByteArray out = QByteArrayLiteral("SynapSYS-dm-bundle-v2");
         appendFramed(out, userId);
         appendFramed(out, dhPublicKey);
         appendFramed(out, signPublicKey);
-        appendFramed(out, spkPublicKey);
-        appendFramed(out, spkSignature);
-        appendFramed(out, QByteArray::number(spkKeyId));
-        appendFramed(out, opkPublicKey);
-        appendFramed(out, opkPublicKey.isEmpty() ? QByteArray() : QByteArray::number(opkKeyId));
+        appendFramed(out, QByteArray::number(listVersion));
+        appendFramed(out, listSignature);
+        appendFramed(out, QByteArray::number(devices.size()));
+        for (const DmDeviceBundle& d : devices) {
+            appendFramed(out, d.deviceId);
+            appendFramed(out, d.spkPublicKey);
+            appendFramed(out, d.spkSignature);
+            appendFramed(out, QByteArray::number(d.spkKeyId));
+            appendFramed(out, d.opkPublicKey);
+            appendFramed(out, d.opkPublicKey.isEmpty() ? QByteArray() : QByteArray::number(d.opkKeyId));
+        }
         appendFramed(out, QByteArray::number(timestampMs));
         return out;
     }
 
     /**
-     * @brief The bytes a person's DM identity key signs for their signed prekey.
+     * @brief The bytes a person's DM identity key signs for one device's signed prekey.
      *
-     * Bound to the server and the account it is published for, so one person's
-     * signed prekey cannot be replayed as another's, here or on another server.
-     * The key id is its creation time, so that is bound too.
+     * Bound to the server, the account and the device it is published for, so
+     * one device's signed prekey cannot be replayed as another's, here or on
+     * another server. The key id is its creation time, so that is bound too.
      *
      * @param serverIdentityKey The Ed25519 identity key of the account's server.
      * @param userId The account, as its decimal id.
+     * @param deviceId The device, 32 lower-case hex digits.
      * @param keyId The signed prekey's id.
      * @param spkPublicKey The signed prekey's X25519 public key.
      * @return The message to sign or verify.
      */
     inline QByteArray signedPrekeyMessage(const QByteArray& serverIdentityKey,
                                           const QByteArray& userId,
+                                          const QByteArray& deviceId,
                                           qint64 keyId,
                                           const QByteArray& spkPublicKey) {
-        QByteArray out = QByteArrayLiteral("SynapSYS-dm-signed-prekey-v1");
+        QByteArray out = QByteArrayLiteral("SynapSYS-dm-signed-prekey-v2");
         appendFramed(out, serverIdentityKey);
         appendFramed(out, userId);
+        appendFramed(out, deviceId);
         appendFramed(out, QByteArray::number(keyId));
         appendFramed(out, spkPublicKey);
+        return out;
+    }
+
+    /**
+     * @brief The bytes an account's identity key signs for its device list.
+     *
+     * The list is the set of devices the account runs on, at a version that
+     * only goes up. Bound to the server and the account, so a list cannot be
+     * replayed for another; the ids are framed in sorted order, so one set has
+     * one signature.
+     *
+     * @param serverIdentityKey The Ed25519 identity key of the account's server.
+     * @param userId The account, as its decimal id.
+     * @param version The list's version, from 1.
+     * @param deviceIds The devices, 32 lower-case hex digits each, sorted.
+     * @return The message to sign or verify.
+     */
+    inline QByteArray deviceListMessage(const QByteArray& serverIdentityKey,
+                                        const QByteArray& userId,
+                                        quint32 version,
+                                        const QList<QByteArray>& deviceIds) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/dm/device-list/v1");
+        appendFramed(out, serverIdentityKey);
+        appendFramed(out, userId);
+        appendFramed(out, QByteArray::number(version));
+        appendFramed(out, QByteArray::number(deviceIds.size()));
+        for (const QByteArray& id : deviceIds) appendFramed(out, id);
+        return out;
+    }
+
+    /**
+     * @brief The bytes a device signs with its own key to say it is the device it names.
+     *
+     * A device id is the hash of the device's own Ed25519 key, so naming an
+     * id proves nothing; signing this does. The nonce is the one the server
+     * handed this connection with its login or resume answer, so a signature
+     * is good for that connection only.
+     *
+     * @param serverIdentityKey The Ed25519 identity key of the account's server.
+     * @param userId The account, as its decimal id.
+     * @param deviceId The device, 32 lower-case hex digits.
+     * @param nonce The connection's device nonce, 32 bytes.
+     * @return The message to sign or verify.
+     */
+    inline QByteArray deviceHelloMessage(const QByteArray& serverIdentityKey,
+                                         const QByteArray& userId,
+                                         const QByteArray& deviceId,
+                                         const QByteArray& nonce) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/dm/device-hello/v1");
+        appendFramed(out, serverIdentityKey);
+        appendFramed(out, userId);
+        appendFramed(out, deviceId);
+        appendFramed(out, nonce);
+        return out;
+    }
+
+    /**
+     * @brief The bytes the server signs when it hands out someone's device list.
+     *
+     * The list carries the identity key's own signature already; the server's
+     * says it was the one on file when it answered.
+     *
+     * @param userId The account, as its decimal id.
+     * @param version The list's version.
+     * @param deviceIds The devices, sorted.
+     * @param signature The identity key's signature over deviceListMessage().
+     * @param timestampMs When the server signed it.
+     * @return The transcript to sign or verify.
+     */
+    inline QByteArray deviceListTranscript(const QByteArray& userId,
+                                           quint32 version,
+                                           const QList<QByteArray>& deviceIds,
+                                           const QByteArray& signature,
+                                           qint64 timestampMs) {
+        QByteArray out = QByteArrayLiteral("SynapSYS-dm-device-list-v1");
+        appendFramed(out, userId);
+        appendFramed(out, QByteArray::number(version));
+        appendFramed(out, QByteArray::number(deviceIds.size()));
+        for (const QByteArray& id : deviceIds) appendFramed(out, id);
+        appendFramed(out, signature);
+        appendFramed(out, QByteArray::number(timestampMs));
         return out;
     }
 

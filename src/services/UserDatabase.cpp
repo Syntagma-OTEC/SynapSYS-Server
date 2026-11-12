@@ -2092,10 +2092,13 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         replaceSlot = text.startsWith(QLatin1String("c|")) && text.endsWith(QLatin1Char('|') + profile.extraHash);
     }
 
-    // Its DM keys and everything waiting to or from it, its conversations,
-    // its blocks of others and every device's way back in without the password.
+    // Its DM keys, its device list and everything waiting to or from it, its
+    // conversations, its blocks of others and every device's way back in
+    // without the password.
     const bool cleared =
-           drop("dm_signed_prekeys", "user_id = :user_id", byUser)
+           drop("dm_device_lists", "user_id = :user_id", byUser)
+        && drop("dm_devices", "user_id = :user_id", byUser)
+        && drop("dm_signed_prekeys", "user_id = :user_id", byUser)
         && run("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id")
         && run("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
         && run("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
@@ -2254,33 +2257,9 @@ User UserDatabase::getUserAnyStatus(uint64_t userId) {
 // DM identity / prekeys
 // ---------------------------------------------------------------------------
 
-bool UserDatabase::setDmIdentityKeys(
-    uint64_t userId,
-    const QString &dhPubKeyHex,
-    const QString &signPubKeyHex) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(R"SQL(
-        UPDATE users
-        SET
-            dm_public_key = :dh,
-            dm_sign_public_key = :sign
-        WHERE user_id = :user_id
-    )SQL");
-
-    query.bindValue(":dh", dhPubKeyHex);
-    query.bindValue(":sign", signPubKeyHex);
-    query.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(userId)
-    );
-
-    return writeUserRow(guard.db(), query, userId, "setDmIdentityKeys") > 0;
-}
-
 bool UserDatabase::upsertSignedPrekey(
     uint64_t userId,
+    const QString &deviceId,
     qint64 keyId,
     const QString &pubKeyHex,
     const QString &sigHex,
@@ -2293,6 +2272,7 @@ bool UserDatabase::upsertSignedPrekey(
     query.prepare(R"SQL(
         INSERT INTO dm_signed_prekeys (
             user_id,
+            device_id,
             current_key_id,
             current_public_key,
             current_signature,
@@ -2300,6 +2280,7 @@ bool UserDatabase::upsertSignedPrekey(
         )
         VALUES (
             :user_id,
+            :device_id,
             :key_id,
             :pubkey,
             :sig,
@@ -2322,6 +2303,7 @@ bool UserDatabase::upsertSignedPrekey(
         QVariant::fromValue<quint64>(userId)
     );
 
+    query.bindValue(":device_id", deviceId);
     query.bindValue(":key_id", keyId);
     query.bindValue(":pubkey", pubKeyHex);
     query.bindValue(":sig", sigHex);
@@ -2344,8 +2326,9 @@ bool UserDatabase::upsertSignedPrekey(
         return false;
 
     // The row it replaces, if any: its previous_* columns are carried over unchecked.
-    const QString row = QStringLiteral("user_id = :seal_user");
-    const QVariantMap binds{ { QStringLiteral(":seal_user"), QVariant::fromValue<quint64>(userId) } };
+    const QString row = QStringLiteral("user_id = :seal_user AND device_id = :seal_device");
+    const QVariantMap binds{ { QStringLiteral(":seal_user"), QVariant::fromValue<quint64>(userId) },
+                             { QStringLiteral(":seal_device"), deviceId } };
     rowseal::Hold hold;
     if (!hold.read(db, QStringLiteral("dm_signed_prekeys"), row, binds)) {
         db.rollback();
@@ -2370,6 +2353,7 @@ bool UserDatabase::upsertSignedPrekey(
 
 bool UserDatabase::insertOneTimePrekeys(
     uint64_t userId,
+    const QString &deviceId,
     const QVector<QPair<qint64, QString> > &keys) {
     if (keys.isEmpty())
         return true;
@@ -2386,11 +2370,13 @@ bool UserDatabase::insertOneTimePrekeys(
     query.prepare(R"SQL(
         INSERT IGNORE INTO dm_one_time_prekeys (
             user_id,
+            device_id,
             key_id,
             public_key
         )
         VALUES (
             :user_id,
+            :device_id,
             :key_id,
             :pubkey
         )
@@ -2401,6 +2387,7 @@ bool UserDatabase::insertOneTimePrekeys(
             ":user_id",
             QVariant::fromValue<quint64>(userId)
         );
+        query.bindValue(":device_id", deviceId);
         query.bindValue(":key_id", keyId);
         query.bindValue(":pubkey", pubKeyHex);
 
@@ -2417,15 +2404,17 @@ bool UserDatabase::insertOneTimePrekeys(
     return commitTransaction(db, "insertOneTimePrekeys");
 }
 
-bool UserDatabase::deleteOneTimePrekeys(uint64_t userId) {
+bool UserDatabase::deleteOneTimePrekeys(uint64_t userId, const QString &deviceId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
     query.prepare(R"SQL(
         DELETE FROM dm_one_time_prekeys
         WHERE user_id = :user_id
+          AND device_id = :device_id
     )SQL");
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    query.bindValue(":device_id", deviceId);
 
     if (!query.exec()) {
         qWarning() << "deleteOneTimePrekeys failed:" << query.lastError().text();
@@ -2434,7 +2423,7 @@ bool UserDatabase::deleteOneTimePrekeys(uint64_t userId) {
     return true;
 }
 
-int UserDatabase::countOneTimePrekeys(uint64_t userId) {
+int UserDatabase::countOneTimePrekeys(uint64_t userId, const QString &deviceId) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
@@ -2442,12 +2431,14 @@ int UserDatabase::countOneTimePrekeys(uint64_t userId) {
         SELECT COUNT(*)
         FROM dm_one_time_prekeys
         WHERE user_id = :user_id
+          AND device_id = :device_id
     )SQL");
 
     query.bindValue(
         ":user_id",
         QVariant::fromValue<quint64>(userId)
     );
+    query.bindValue(":device_id", deviceId);
 
     if (!query.exec() || !query.next())
         return 0;
@@ -2489,21 +2480,18 @@ UserDatabase::DmIdentityKeys UserDatabase::getDmIdentityKeys(
     return result;
 }
 
-UserDatabase::DmBundle
-UserDatabase::fetchDmBundleAndConsumeOpk(
-    uint64_t targetUserId, bool withOpk) {
-    DmBundle result;
+UserDatabase::DmBundles UserDatabase::fetchDmBundles(uint64_t targetUserId, const QStringList &deviceIds, bool withOpk) {
+    DmBundles result;
 
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
-    if (!beginTransaction(db, "fetchDmBundleAndConsumeOpk"))
+    if (!beginTransaction(db, "fetchDmBundles"))
         return result;
 
     // Read here rather than via getDmIdentityKeys(), which would take a
     // second connection and break the atomicity of the bundle.
     QSqlQuery idQuery(db);
-
     idQuery.prepare(QStringLiteral(R"SQL(
         SELECT %1
         FROM users
@@ -2511,11 +2499,7 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
           AND is_active = 1
         LIMIT 1
     )SQL").arg(userColumns()));
-
-    idQuery.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(targetUserId)
-    );
+    idQuery.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
 
     // Keys in a row without its seal are not ones the account gave: no bundle.
     if (!idQuery.exec() || !idQuery.next() || !rowseal::verify(QStringLiteral("users"), idQuery.record())) {
@@ -2525,112 +2509,512 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
 
     result.dhPublicKey = idQuery.value("dm_public_key").toString();
     result.signPublicKey = idQuery.value("dm_sign_public_key").toString();
+    idQuery.finish();
 
-    if (result.dhPublicKey.isEmpty() ||
-        result.signPublicKey.isEmpty()) {
+    if (result.dhPublicKey.isEmpty() || result.signPublicKey.isEmpty()) {
         db.rollback();
         return result;
     }
 
-    // One row per user, so a single indexed lookup.
+    // Every device's signed prekey in one read: at most MAX_DEVICES rows.
     QSqlQuery spkQuery(db);
-
     spkQuery.prepare(QStringLiteral(R"SQL(
         SELECT %1
         FROM dm_signed_prekeys
         WHERE user_id = :user_id
-        LIMIT 1
     )SQL").arg(rowseal::selectList(QStringLiteral("dm_signed_prekeys"))));
+    spkQuery.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
 
-    spkQuery.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(targetUserId)
-    );
-
-    if (!spkQuery.exec() ||
-        !spkQuery.next() ||
-        !rowseal::verify(QStringLiteral("dm_signed_prekeys"), spkQuery.record()) ||
-        spkQuery.value("current_public_key").isNull()) {
+    if (!spkQuery.exec()) {
+        qWarning() << "fetchDmBundles: signed prekey read failed:" << spkQuery.lastError().text();
         db.rollback();
         return result;
     }
 
-    result.spkKeyId =
-            spkQuery.value("current_key_id").toLongLong();
+    QHash<QString, DmDevicePrekeys> byDevice;
+    while (spkQuery.next()) {
+        // A row without its seal is a key the device never gave: as if there were none.
+        if (!rowseal::verify(QStringLiteral("dm_signed_prekeys"), spkQuery.record())
+            || spkQuery.value("current_public_key").isNull())
+            continue;
 
-    result.spkPublicKey = spkQuery.value("current_public_key").toString();
-    result.spkSignature = spkQuery.value("current_signature").toString();
+        DmDevicePrekeys device;
+        device.deviceId = spkQuery.value("device_id").toString();
+        device.spkKeyId = spkQuery.value("current_key_id").toLongLong();
+        device.spkPublicKey = spkQuery.value("current_public_key").toString();
+        device.spkSignature = spkQuery.value("current_signature").toString();
+        byDevice.insert(device.deviceId, device);
+    }
+    spkQuery.finish();
 
-    // Picks one one-time prekey and locks it until it is deleted; or, for a
-    // bundle without one, picks none.
+    // Picks one one-time prekey of a device and locks it until it is deleted.
     QSqlQuery opkSelect(db);
-
     opkSelect.prepare(R"SQL(
         SELECT key_id, public_key
         FROM dm_one_time_prekeys
         WHERE user_id = :user_id
-          AND :with_opk = 1
+          AND device_id = :device_id
         ORDER BY key_id ASC
         LIMIT 1
         FOR UPDATE
     )SQL");
-    opkSelect.bindValue(":with_opk", withOpk ? 1 : 0);
 
-    opkSelect.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(targetUserId)
-    );
+    QSqlQuery opkDelete(db);
+    opkDelete.prepare(R"SQL(
+        DELETE FROM dm_one_time_prekeys
+        WHERE user_id = :user_id
+          AND device_id = :device_id
+          AND key_id = :key_id
+    )SQL");
 
-    if (!opkSelect.exec()) {
-        qWarning()
-                << "fetchDmBundleAndConsumeOpk: OPK select failed:"
-                << opkSelect.lastError().text();
+    for (const QString &deviceId : deviceIds) {
+        auto it = byDevice.find(deviceId);
+        if (it == byDevice.end()) continue;
+        DmDevicePrekeys device = *it;
 
-        db.rollback();
-        return result;
-    }
+        if (withOpk) {
+            opkSelect.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
+            opkSelect.bindValue(":device_id", deviceId);
+            if (!opkSelect.exec()) {
+                qWarning() << "fetchDmBundles: OPK select failed:" << opkSelect.lastError().text();
+                db.rollback();
+                return DmBundles{};
+            }
 
-    if (opkSelect.next()) {
-        const qint64 keyId =
-                opkSelect.value("key_id").toLongLong();
+            if (opkSelect.next()) {
+                const qint64 keyId = opkSelect.value("key_id").toLongLong();
+                const QString publicKey = opkSelect.value("public_key").toString();
+                opkSelect.finish();
 
-        QSqlQuery opkDelete(db);
+                opkDelete.bindValue(":user_id", QVariant::fromValue<quint64>(targetUserId));
+                opkDelete.bindValue(":device_id", deviceId);
+                opkDelete.bindValue(":key_id", keyId);
+                if (!opkDelete.exec() || opkDelete.numRowsAffected() != 1) {
+                    qWarning() << "fetchDmBundles: OPK delete failed:" << opkDelete.lastError().text();
+                    db.rollback();
+                    return DmBundles{};
+                }
 
-        opkDelete.prepare(R"SQL(
-            DELETE FROM dm_one_time_prekeys
-            WHERE user_id = :user_id
-              AND key_id = :key_id
-        )SQL");
-
-        opkDelete.bindValue(
-            ":user_id",
-            QVariant::fromValue<quint64>(targetUserId)
-        );
-        opkDelete.bindValue(":key_id", keyId);
-
-        if (!opkDelete.exec() ||
-            opkDelete.numRowsAffected() != 1) {
-            qWarning()
-                    << "fetchDmBundleAndConsumeOpk: OPK delete failed:"
-                    << opkDelete.lastError().text();
-
-            db.rollback();
-            return result;
+                device.hasOpk = true;
+                device.opkKeyId = keyId;
+                device.opkPublicKey = publicKey;
+            } else {
+                opkSelect.finish();
+            }
         }
 
-        result.hasOpk = true;
-        result.opkKeyId = keyId;
-        result.opkPublicKey = opkSelect.value("public_key").toString();
+        result.devices.push_back(device);
     }
 
-    if (!commitTransaction(
-        db,
-        "fetchDmBundleAndConsumeOpk")) {
-        return DmBundle{};
-    }
+    if (!commitTransaction(db, "fetchDmBundles"))
+        return DmBundles{};
 
     result.found = true;
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// Linked devices
+// ---------------------------------------------------------------------------
+
+namespace {
+    /**
+     * @brief "(:prefix0, :prefix1, ...)" for an IN over @p values, each bound into @p binds.
+     *
+     * The values are device ids, checked before they reach here; bound
+     * anyway, never written into the statement.
+     */
+    QString inList(const QString &prefix, const QStringList &values, QVariantMap *binds) {
+        QStringList names;
+        for (qsizetype i = 0; i < values.size(); ++i) {
+            const QString name = QStringLiteral(":%1%2").arg(prefix).arg(i);
+            names << name;
+            binds->insert(name, values[i]);
+        }
+        return QStringLiteral("(") + names.join(QStringLiteral(", ")) + QStringLiteral(")");
+    }
+
+    /** @brief Runs @p sql with @p binds on @p db, which is in a transaction. */
+    bool runBound(QSqlDatabase &db, const QString &sql, const QVariantMap &binds, const char *operation) {
+        QSqlQuery query(db);
+        query.prepare(sql);
+        for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) query.bindValue(it.key(), it.value());
+        if (query.exec()) return true;
+        qWarning() << operation << "failed:" << query.lastError().text();
+        return false;
+    }
+
+    /** @brief The device ids a list row holds, or nothing if they are not a sorted array of ids. */
+    std::optional<QStringList> devicesOfRow(const QString &json) {
+        const QJsonDocument doc = QJsonDocument::fromJson(json.toLatin1());
+        if (!doc.isArray()) return std::nullopt;
+
+        QStringList out;
+        for (const QJsonValue &v : doc.array()) {
+            const QString id = v.toString();
+            if (id.size() != 32) return std::nullopt;
+            out << id;
+        }
+        return out;
+    }
+}
+
+UserDatabase::DeviceList UserDatabase::deviceList(uint64_t userId, bool withReachable) {
+    DeviceList result;
+
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral("SELECT %1 FROM dm_device_lists WHERE user_id = :user_id LIMIT 1")
+                      .arg(rowseal::selectList(QStringLiteral("dm_device_lists"))));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    // A list without its seal is not one the account published: none at all.
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("dm_device_lists"), query.record()))
+        return result;
+
+    const auto devices = devicesOfRow(query.value("devices").toString());
+    if (!devices) return result;
+
+    result.version = query.value("version").toUInt();
+    result.devices = *devices;
+    result.signature = query.value("signature").toString();
+    result.found = true;
+    query.finish();
+
+    if (!withReachable) return result;
+
+    // Which of them a message can reach: those with a signed prekey on file.
+    QSqlQuery spk(db);
+    spk.prepare(QStringLiteral("SELECT %1 FROM dm_signed_prekeys WHERE user_id = :user_id")
+                    .arg(rowseal::selectList(QStringLiteral("dm_signed_prekeys"))));
+    spk.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!spk.exec()) {
+        qWarning() << "deviceList: signed prekeys could not be read:" << spk.lastError().text();
+        return result;
+    }
+
+    while (spk.next()) {
+        if (!rowseal::verify(QStringLiteral("dm_signed_prekeys"), spk.record()) || spk.value("current_public_key").isNull())
+            continue;
+        const QString id = spk.value("device_id").toString();
+        if (result.devices.contains(id)) result.reachable << id;
+    }
+    result.reachable.sort();
+    return result;
+}
+
+UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 expectedVersion, quint32 version,
+                                                      const QStringList &devices, const QString &signatureB64,
+                                                      const QStringList &removed) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "storeDeviceList")) return ListWrite::Failed;
+
+    const QVariant user = QVariant::fromValue<quint64>(userId);
+
+    // What is on file, locked to the commit: two publishes at once are taken
+    // one after the other, and the second finds the version moved on.
+    QSqlQuery current(db);
+    current.prepare(QStringLiteral("SELECT %1 FROM dm_device_lists WHERE user_id = :user_id FOR UPDATE")
+                        .arg(rowseal::selectList(QStringLiteral("dm_device_lists"))));
+    current.bindValue(":user_id", user);
+    if (!current.exec()) {
+        qWarning() << "storeDeviceList: the list could not be read:" << current.lastError().text();
+        db.rollback();
+        return ListWrite::Failed;
+    }
+
+    if (current.next()) {
+        // A list without its seal is not replaced by one sealed over it.
+        if (!rowseal::verify(QStringLiteral("dm_device_lists"), current.record())) {
+            db.rollback();
+            return ListWrite::Failed;
+        }
+        if (current.value("version").toUInt() != expectedVersion) {
+            db.rollback();
+            return ListWrite::Stale;
+        }
+    } else if (expectedVersion != 0) {
+        db.rollback();
+        return ListWrite::Stale;
+    }
+    current.finish();
+
+    QJsonArray ids;
+    for (const QString &id : devices) ids.append(id);
+
+    QSqlQuery write(db);
+    write.prepare(R"SQL(
+        INSERT INTO dm_device_lists (user_id, version, devices, signature)
+        VALUES (:user_id, :version, :devices, :signature)
+        ON DUPLICATE KEY UPDATE version = VALUES(version), devices = VALUES(devices), signature = VALUES(signature)
+    )SQL");
+    write.bindValue(":user_id", user);
+    write.bindValue(":version", version);
+    write.bindValue(":devices", QString::fromLatin1(QJsonDocument(ids).toJson(QJsonDocument::Compact)));
+    write.bindValue(":signature", signatureB64);
+    if (!write.exec()) {
+        qWarning() << "storeDeviceList failed:" << write.lastError().text();
+        db.rollback();
+        return ListWrite::Failed;
+    }
+
+    // Every sealed column was written, new row or old: sealed whole.
+    const QVariantMap byUser{ { QStringLiteral(":seal_user"), user } };
+    if (!rowseal::reseal(db, QStringLiteral("dm_device_lists"), QStringLiteral("user_id = :seal_user"), byUser)) {
+        db.rollback();
+        return ListWrite::Failed;
+    }
+
+    // The bookkeeping rows follow the list: those no longer in it go, new ones come.
+    QVariantMap keep{ { QStringLiteral(":seal_user"), user } };
+    const QString kept = inList(QStringLiteral("keep"), devices, &keep);
+    if (!rowseal::deleteRows(db, QStringLiteral("dm_devices"),
+                             QStringLiteral("user_id = :seal_user AND device_id NOT IN ") + kept, keep)) {
+        db.rollback();
+        return ListWrite::Failed;
+    }
+
+    QSqlQuery add(db);
+    add.prepare(QStringLiteral("INSERT IGNORE INTO dm_devices (user_id, device_id) VALUES (:user_id, :device_id)"));
+    for (const QString &id : devices) {
+        add.bindValue(":user_id", user);
+        add.bindValue(":device_id", id);
+        if (!add.exec()) {
+            qWarning() << "storeDeviceList: a device row could not be added:" << add.lastError().text();
+            db.rollback();
+            return ListWrite::Failed;
+        }
+
+        // Only a row this wrote is sealed: one there already keeps the seal it had.
+        if (add.numRowsAffected() == 1
+            && !rowseal::reseal(db, QStringLiteral("dm_devices"), QStringLiteral("user_id = :seal_user AND device_id = :seal_device"),
+                                { { QStringLiteral(":seal_user"), user }, { QStringLiteral(":seal_device"), id } })) {
+            db.rollback();
+            return ListWrite::Failed;
+        }
+    }
+
+    // Whatever a removed device had here goes with it: its prekeys, what waits
+    // for it, and its ways back in without the password.
+    if (!removed.isEmpty()) {
+        QVariantMap gone{ { QStringLiteral(":user_id"), user } };
+        const QString set = inList(QStringLiteral("gone"), removed, &gone);
+        const bool cleared =
+               rowseal::deleteRows(db, QStringLiteral("dm_signed_prekeys"), QStringLiteral("user_id = :user_id AND device_id IN ") + set, gone)
+            && runBound(db, QStringLiteral("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id AND device_id IN ") + set, gone,
+                        "storeDeviceList: one-time prekeys")
+            && runBound(db, QStringLiteral("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id AND to_device_id IN ") + set, gone,
+                        "storeDeviceList: messages")
+            && runBound(db, QStringLiteral("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id AND to_device_id IN ") + set, gone,
+                        "storeDeviceList: controls")
+            && rowseal::deleteRows(db, QStringLiteral("resume_chains"), QStringLiteral("user_id = :user_id AND device_id IN ") + set, gone);
+        if (!cleared) {
+            db.rollback();
+            return ListWrite::Failed;
+        }
+    }
+
+    return commitTransaction(db, "storeDeviceList") ? ListWrite::Stored : ListWrite::Failed;
+}
+
+bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, const QString &signPubKeyB64) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "resetDevices")) return false;
+
+    const QVariant user = QVariant::fromValue<quint64>(userId);
+
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId)) {
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery keys(db);
+    keys.prepare(R"SQL(
+        UPDATE users
+        SET dm_public_key = :dh, dm_sign_public_key = :sign
+        WHERE user_id = :user_id
+    )SQL");
+    keys.bindValue(":dh", dhPubKeyHex);
+    keys.bindValue(":sign", signPubKeyB64);
+    keys.bindValue(":user_id", user);
+    if (!keys.exec() || (keys.numRowsAffected() > 0 && !hold.reseal(db))) {
+        qWarning() << "resetDevices: the keys could not be written:" << keys.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    // Everything made under the old keys, for any of its devices.
+    const QVariantMap byUser{ { QStringLiteral(":user_id"), user } };
+    const bool cleared =
+           rowseal::deleteRows(db, QStringLiteral("dm_device_lists"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("dm_devices"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("dm_signed_prekeys"), QStringLiteral("user_id = :user_id"), byUser)
+        && runBound(db, QStringLiteral("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id"), byUser, "resetDevices: one-time prekeys")
+        && runBound(db, QStringLiteral("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id"), byUser, "resetDevices: messages")
+        && runBound(db, QStringLiteral("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id"), byUser, "resetDevices: controls");
+    if (!cleared) {
+        db.rollback();
+        return false;
+    }
+
+    return commitTransaction(db, "resetDevices");
+}
+
+UserDatabase::KeyWrite UserDatabase::setFirstDmIdentityKeys(uint64_t userId, const QString &dhPubKeyHex,
+                                                            const QString &signPubKeyB64) {
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "setFirstDmIdentityKeys")) return KeyWrite::Failed;
+
+    const QVariant user = QVariant::fromValue<quint64>(userId);
+
+    // The row locked first: what it holds now is what decides.
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId) || hold.held() == 0) {
+        db.rollback();
+        return KeyWrite::Failed;
+    }
+
+    QSqlQuery current(db);
+    current.prepare(R"SQL(
+        SELECT dm_public_key, dm_sign_public_key
+        FROM users
+        WHERE user_id = :user_id
+    )SQL");
+    current.bindValue(":user_id", user);
+    if (!current.exec() || !current.next()) {
+        db.rollback();
+        return KeyWrite::Failed;
+    }
+
+    const QString dh = current.value(0).toString();
+    const QString sign = current.value(1).toString();
+    if (!dh.isEmpty() || !sign.isEmpty()) {
+        db.rollback();
+        return dh.toLower() == dhPubKeyHex && sign == signPubKeyB64 ? KeyWrite::Same : KeyWrite::Exists;
+    }
+
+    QSqlQuery keys(db);
+    keys.prepare(R"SQL(
+        UPDATE users
+        SET dm_public_key = :dh, dm_sign_public_key = :sign
+        WHERE user_id = :user_id
+    )SQL");
+    keys.bindValue(":dh", dhPubKeyHex);
+    keys.bindValue(":sign", signPubKeyB64);
+    keys.bindValue(":user_id", user);
+    if (!keys.exec() || !hold.reseal(db)) {
+        qWarning() << "setFirstDmIdentityKeys: the keys could not be written:" << keys.lastError().text();
+        db.rollback();
+        return KeyWrite::Failed;
+    }
+
+    return commitTransaction(db, "setFirstDmIdentityKeys") ? KeyWrite::Stored : KeyWrite::Failed;
+}
+
+void UserDatabase::touchDevice(uint64_t userId, const QString &deviceId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    // last_seen is outside the row's seal: nothing to seal again.
+    query.prepare(R"SQL(
+        UPDATE dm_devices
+        SET last_seen = UTC_TIMESTAMP()
+        WHERE user_id = :user_id
+          AND device_id = :device_id
+    )SQL");
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    query.bindValue(":device_id", deviceId);
+    if (!query.exec()) qWarning() << "touchDevice failed:" << query.lastError().text();
+}
+
+QHash<QString, qint64> UserDatabase::deviceLastSeen(uint64_t userId) {
+    QHash<QString, qint64> out;
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1, TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', last_seen) AS seen_s
+        FROM dm_devices
+        WHERE user_id = :user_id
+          AND last_seen IS NOT NULL
+    )SQL").arg(rowseal::selectList(QStringLiteral("dm_devices"))));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec()) {
+        qWarning() << "deviceLastSeen failed:" << query.lastError().text();
+        return out;
+    }
+
+    while (query.next())
+        if (rowseal::verify(QStringLiteral("dm_devices"), query.record()))
+            out.insert(query.value("device_id").toString(), query.value("seen_s").toLongLong() * 1000);
+    return out;
+}
+
+bool UserDatabase::bindResumeChainDevice(const QString &chain, uint64_t userId, const QString &deviceId) {
+    if (chain.isEmpty()) return true;
+
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "bindResumeChainDevice")) return false;
+
+    const QString row = QStringLiteral("chain_id = :seal_chain AND user_id = :seal_user");
+    const QVariantMap binds{ { QStringLiteral(":seal_chain"), chain },
+                             { QStringLiteral(":seal_user"), QVariant::fromValue<quint64>(userId) } };
+    rowseal::Hold hold;
+    if (!hold.read(db, QStringLiteral("resume_chains"), row, binds)) {
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery update(db);
+    update.prepare(QStringLiteral("UPDATE resume_chains SET device_id = :device_id WHERE ") + row);
+    update.bindValue(":device_id", deviceId);
+    for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) update.bindValue(it.key(), it.value());
+    if (!update.exec()) {
+        qWarning() << "bindResumeChainDevice failed:" << update.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    // A chain whose seal did not hold is not sealed with the device in it.
+    if (update.numRowsAffected() > 0 && !hold.reseal(db)) {
+        db.rollback();
+        return false;
+    }
+    return commitTransaction(db, "bindResumeChainDevice");
+}
+
+QVector<uint64_t> UserDatabase::acceptedDmPeers(uint64_t userId) {
+    QVector<uint64_t> out;
+
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
+        FROM dm_sessions
+        WHERE (user_lo = :user_id OR user_hi = :user_id)
+          AND state = 'accepted'
+    )SQL").arg(rowseal::selectList(QStringLiteral("dm_sessions"))));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    if (!query.exec()) {
+        qWarning() << "acceptedDmPeers failed:" << query.lastError().text();
+        return out;
+    }
+
+    // A pair without its seal was never accepted here.
+    while (query.next()) {
+        if (!rowseal::verify(QStringLiteral("dm_sessions"), query.record())) continue;
+        const uint64_t lo = query.value("user_lo").toULongLong();
+        const uint64_t hi = query.value("user_hi").toULongLong();
+        out.push_back(lo == userId ? hi : lo);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -2639,7 +3023,9 @@ UserDatabase::fetchDmBundleAndConsumeOpk(
 
 quint64 UserDatabase::queueDmControl(
     uint64_t toUserId,
+    const QString &toDeviceId,
     uint64_t fromUserId,
+    const QString &fromDeviceId,
     const QString &kind,
     const QJsonObject &payload) {
     // What is held is a request, an answer or a small edit; anything larger
@@ -2653,19 +3039,26 @@ quint64 UserDatabase::queueDmControl(
     if (!beginTransaction(db, "queueDmControl"))
         return 0;
 
-    // A new request from the same person replaces the one before it: the
-    // recipient answers the latest, and the table does not grow by one row
-    // per click. An ending likewise: there is one conversation to end.
-    if (kind == QLatin1String("REQUEST") || kind == QLatin1String("END")) {
+    // A new request from the same device replaces the one before it: the
+    // recipient device answers the latest, and the table does not grow by one
+    // row per click. An ending likewise: there is one conversation to end;
+    // but not one told to the account's own devices, each about another
+    // conversation.
+    const bool ownEnding = kind == QLatin1String("END") && toUserId == fromUserId;
+    if (kind == QLatin1String("REQUEST") || (kind == QLatin1String("END") && !ownEnding)) {
         QSqlQuery supersede(db);
         supersede.prepare(R"SQL(
             DELETE FROM dm_control_mailbox
             WHERE to_user_id = :to
+              AND to_device_id = :to_device
               AND from_user_id = :from
+              AND from_device_id = :from_device
               AND kind = :kind
         )SQL");
         supersede.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+        supersede.bindValue(":to_device", toDeviceId);
         supersede.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+        supersede.bindValue(":from_device", fromDeviceId);
         supersede.bindValue(":kind", kind);
         if (!supersede.exec()) {
             db.rollback();
@@ -2681,10 +3074,12 @@ quint64 UserDatabase::queueDmControl(
             SELECT COUNT(*)
             FROM dm_control_mailbox
             WHERE to_user_id = :to
+              AND to_device_id = :to_device
               AND from_user_id = :from
               AND kind = :kind
         )SQL");
         mine.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+        mine.bindValue(":to_device", toDeviceId);
         mine.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
         mine.bindValue(":kind", kind);
         if (!mine.exec() || !mine.next() || mine.value(0).toInt() >= kMaxDmEditsPerSender) {
@@ -2693,16 +3088,18 @@ quint64 UserDatabase::queueDmControl(
         }
     }
 
-    // Bounded per recipient, like the message mailbox, in rows and in bytes:
-    // everything held is read in one go at their next login.
+    // Bounded per recipient device, like the message mailbox, in rows and in
+    // bytes: everything held is read in one go at its next login.
     QSqlQuery count(db);
     count.prepare(R"SQL(
         SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0)
         FROM dm_control_mailbox
         WHERE to_user_id = :to
+          AND to_device_id = :to_device
     )SQL");
 
     count.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+    count.bindValue(":to_device", toDeviceId);
 
     if (!count.exec() || !count.next() || count.value(0).toInt() >= kMaxDmControlPerUser
         || count.value(1).toLongLong() + payloadJson.toUtf8().size() > kMaxDmControlBytesPerUser) {
@@ -2715,17 +3112,24 @@ quint64 UserDatabase::queueDmControl(
     query.prepare(R"SQL(
         INSERT INTO dm_control_mailbox (
             to_user_id,
+            to_device_id,
             from_user_id,
+            from_device_id,
             kind,
             payload
         )
         VALUES (
             :to,
+            :to_device,
             :from,
+            :from_device,
             :kind,
             :payload
         )
     )SQL");
+
+    query.bindValue(":to_device", toDeviceId);
+    query.bindValue(":from_device", fromDeviceId);
 
     query.bindValue(
         ":to",
@@ -2752,24 +3156,27 @@ quint64 UserDatabase::queueDmControl(
 }
 
 QVector<UserDatabase::DmControlMessage>
-UserDatabase::dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes) {
+UserDatabase::dmControlPage(uint64_t toUserId, const QString &toDeviceId, quint64 afterId, int maxRows, qint64 maxBytes) {
     QVector<DmControlMessage> result;
 
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
-    // The (to_user_id, id) index covers the filter and the ordering. The
-    // limit is a clamped number written into the statement, as elsewhere here.
+    // The (to_user_id, to_device_id, id) index covers the filter and the
+    // ordering. The limit is a clamped number written into the statement, as
+    // elsewhere here.
     query.prepare(QStringLiteral(R"SQL(
-        SELECT id, from_user_id, kind, payload
+        SELECT id, from_user_id, from_device_id, kind, payload
         FROM dm_control_mailbox
         WHERE to_user_id = :to_user_id
+          AND to_device_id = :to_device_id
           AND id > :after
         ORDER BY id ASC
         LIMIT %1
     )SQL").arg(std::clamp(maxRows, 1, 1000)));
 
     query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":to_device_id", toDeviceId);
     query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
 
     if (!query.exec()) {
@@ -2788,6 +3195,7 @@ UserDatabase::dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qin
         DmControlMessage message;
         message.id = query.value("id").toULongLong();
         message.fromUserId = query.value("from_user_id").toULongLong();
+        message.fromDeviceId = query.value("from_device_id").toString();
         message.kind = query.value("kind").toString();
         message.payload = QJsonDocument::fromJson(payload.toUtf8()).object();
 
@@ -2797,17 +3205,18 @@ UserDatabase::dmControlPage(uint64_t toUserId, quint64 afterId, int maxRows, qin
     return result;
 }
 
-bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, quint64 messagesUpTo, quint64 controlsUpTo) {
+bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, const QString &deviceId, quint64 messagesUpTo, quint64 controlsUpTo) {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
 
-    // Only this account's own rows, whatever number it names.
+    // Only this device's own rows, whatever number it names.
     const auto remove = [&](const char *sql, quint64 upTo) {
         if (upTo == 0) return true;
 
         QSqlQuery query(db);
         query.prepare(sql);
         query.bindValue(":to_user_id", QVariant::fromValue<quint64>(userId));
+        query.bindValue(":to_device_id", deviceId);
         query.bindValue(":up_to", QVariant::fromValue<quint64>(upTo));
         if (query.exec()) return true;
 
@@ -2815,10 +3224,10 @@ bool UserDatabase::acknowledgeDmMailbox(uint64_t userId, quint64 messagesUpTo, q
         return false;
     };
 
-    const bool messagesDone = remove("DELETE FROM dm_message_mailbox WHERE to_user_id = :to_user_id AND id <= :up_to",
-                                     messagesUpTo);
-    const bool controlsDone = remove("DELETE FROM dm_control_mailbox WHERE to_user_id = :to_user_id AND id <= :up_to",
-                                     controlsUpTo);
+    const bool messagesDone = remove("DELETE FROM dm_message_mailbox WHERE to_user_id = :to_user_id "
+                                     "AND to_device_id = :to_device_id AND id <= :up_to", messagesUpTo);
+    const bool controlsDone = remove("DELETE FROM dm_control_mailbox WHERE to_user_id = :to_user_id "
+                                     "AND to_device_id = :to_device_id AND id <= :up_to", controlsUpTo);
     return messagesDone && controlsDone;
 }
 
@@ -3621,13 +4030,8 @@ void UserDatabase::purgeExpiredResumeChains(QSqlDatabase& db) {
 
 UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     uint64_t toUserId,
-    uint64_t fromUserId,
-    const QString &ciphertextB64,
-    const QString &nonceB64,
-    qint64 timestampMs,
-    const QString &ratchetKeyB64,
-    quint32 previousChainLength,
-    quint32 messageNumber,
+    const QString &toDeviceId,
+    const MailboxedDmMessage &message,
     int maxTotal,
     int maxPerSender,
     quint64 *rowId)
@@ -3640,24 +4044,26 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
 
     // Counted and inserted as one, so two senders arriving together cannot
     // both squeeze past the cap; and bounded per sender within the whole, so
-    // one person away cannot have their mailbox filled by one other.
+    // one device away cannot have its mailbox filled by one other person.
     QSqlQuery count(db);
     count.prepare(R"SQL(
         SELECT COUNT(*), COALESCE(SUM(from_user_id = :from), 0)
         FROM dm_message_mailbox
         WHERE to_user_id = :to
+          AND to_device_id = :to_device
         FOR UPDATE
     )SQL");
 
     count.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
-    count.bindValue(":from", QVariant::fromValue<quint64>(fromUserId));
+    count.bindValue(":to_device", toDeviceId);
+    count.bindValue(":from", QVariant::fromValue<quint64>(message.fromUserId));
 
     if (!count.exec() || !count.next()) {
         db.rollback();
         return MailboxResult::Failed;
     }
 
-    if (count.value(0).toInt() >= maxTotal || count.value(1).toInt() >= maxPerSender) {
+    if (count.value(0).toInt() >= maxTotal || (maxPerSender > 0 && count.value(1).toInt() >= maxPerSender)) {
         db.rollback();
         return MailboxResult::Full;
     }
@@ -3667,45 +4073,53 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     query.prepare(R"SQL(
         INSERT INTO dm_message_mailbox (
             to_user_id,
+            to_device_id,
             from_user_id,
+            from_device_id,
             ciphertext,
             nonce,
             timestamp,
             ratchet_pub,
             prev_chain_len,
-            msg_num
+            msg_num,
+            key_nonce,
+            key_ciphertext,
+            copy_to
         )
         VALUES (
             :to,
+            :to_device,
             :from,
+            :from_device,
             :ct,
             :nonce,
             :ts,
             :ratchet,
             :prev,
-            :num
+            :num,
+            :key_nonce,
+            :key_ct,
+            :copy_to
         )
     )SQL");
 
-    query.bindValue(
-        ":to",
-        QVariant::fromValue<quint64>(toUserId)
-    );
-    query.bindValue(
-        ":from",
-        QVariant::fromValue<quint64>(fromUserId)
-    );
-    query.bindValue(":ct", ciphertextB64);
-    query.bindValue(":nonce", nonceB64);
-    query.bindValue(":ts", timestampMs);
-    query.bindValue(":ratchet", ratchetKeyB64);
-    query.bindValue(":prev", previousChainLength);
-    query.bindValue(":num", messageNumber);
+    query.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":to_device", toDeviceId);
+    query.bindValue(":from", QVariant::fromValue<quint64>(message.fromUserId));
+    query.bindValue(":from_device", message.fromDeviceId);
+    query.bindValue(":ct", message.ciphertext);
+    query.bindValue(":nonce", message.nonce);
+    query.bindValue(":ts", message.timestampMs);
+    query.bindValue(":ratchet", message.ratchetKey);
+    query.bindValue(":prev", message.previousChainLength);
+    query.bindValue(":num", message.messageNumber);
+    query.bindValue(":key_nonce", message.keyNonce);
+    query.bindValue(":key_ct", message.keyCiphertext);
+    query.bindValue(":copy_to", message.copyTo != 0 ? QVariant::fromValue<quint64>(message.copyTo)
+                                                    : QVariant(QMetaType::fromType<quint64>()));
 
     if (!query.exec()) {
-        qWarning()
-                << "queueDmMessageMailbox failed:"
-                << query.lastError().text();
+        qWarning() << "queueDmMessageMailbox failed:" << query.lastError().text();
         db.rollback();
         return MailboxResult::Failed;
     }
@@ -3718,22 +4132,25 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
 }
 
 QVector<UserDatabase::MailboxedDmMessage>
-UserDatabase::dmMessagePage(uint64_t toUserId, quint64 afterId, int maxRows, qint64 maxBytes) {
+UserDatabase::dmMessagePage(uint64_t toUserId, const QString &toDeviceId, quint64 afterId, int maxRows, qint64 maxBytes) {
     QVector<MailboxedDmMessage> result;
 
     auto guard = acquire();
     QSqlQuery query(guard.db());
 
     query.prepare(QStringLiteral(R"SQL(
-        SELECT id, from_user_id, ciphertext, nonce, timestamp, ratchet_pub, prev_chain_len, msg_num
+        SELECT id, from_user_id, from_device_id, ciphertext, nonce, timestamp, ratchet_pub, prev_chain_len, msg_num,
+               key_nonce, key_ciphertext, copy_to
         FROM dm_message_mailbox
         WHERE to_user_id = :to_user_id
+          AND to_device_id = :to_device_id
           AND id > :after
         ORDER BY id ASC
         LIMIT %1
     )SQL").arg(std::clamp(maxRows, 1, 1000)));
 
     query.bindValue(":to_user_id", QVariant::fromValue<quint64>(toUserId));
+    query.bindValue(":to_device_id", toDeviceId);
     query.bindValue(":after", QVariant::fromValue<quint64>(afterId));
 
     if (!query.exec()) {
@@ -3752,11 +4169,15 @@ UserDatabase::dmMessagePage(uint64_t toUserId, quint64 afterId, int maxRows, qin
 
         message.id = query.value("id").toULongLong();
         message.fromUserId = query.value("from_user_id").toULongLong();
+        message.fromDeviceId = query.value("from_device_id").toString();
         message.nonce = query.value("nonce").toString();
         message.timestampMs = query.value("timestamp").toLongLong();
         message.ratchetKey = query.value("ratchet_pub").toString();
         message.previousChainLength = query.value("prev_chain_len").toUInt();
         message.messageNumber = query.value("msg_num").toUInt();
+        message.keyNonce = query.value("key_nonce").toString();
+        message.keyCiphertext = query.value("key_ciphertext").toString();
+        message.copyTo = query.value("copy_to").isNull() ? 0 : query.value("copy_to").toULongLong();
 
         result.push_back(std::move(message));
     }

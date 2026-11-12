@@ -824,6 +824,91 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                43,
+                "linked devices",
+                {
+                    // The account's device list, as its identity key signed it: one
+                    // row per account, the ids a sorted JSON array. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS dm_device_lists (
+                            user_id    BIGINT UNSIGNED NOT NULL,
+                            version    INT UNSIGNED    NOT NULL,
+                            devices    TEXT            CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                            signature  VARCHAR(128)    CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                            updated_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                            row_mac    VARBINARY(32)   NULL,
+                            PRIMARY KEY (user_id),
+                            CONSTRAINT fk_device_lists_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // One row per device in the list, kept with it: when each was
+                    // last active, and whose mailbox is whose. Sealed but last_seen.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS dm_devices (
+                            user_id   BIGINT UNSIGNED NOT NULL,
+                            device_id CHAR(32)        CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                            last_seen DATETIME        NULL,
+                            row_mac   VARBINARY(32)   NULL,
+                            PRIMARY KEY (user_id, device_id),
+                            CONSTRAINT fk_devices_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Prekeys per device. Those on file were made for one device per
+                    // account and signed without its id: they go, and each device
+                    // uploads its own once it has named itself.
+                    R"SQL(DELETE FROM dm_signed_prekeys)SQL",
+                    R"SQL(
+                        ALTER TABLE dm_signed_prekeys
+                        ADD COLUMN IF NOT EXISTS device_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' AFTER user_id,
+                        DROP PRIMARY KEY,
+                        ADD PRIMARY KEY (user_id, device_id)
+                    )SQL",
+                    R"SQL(DELETE FROM dm_one_time_prekeys)SQL",
+                    R"SQL(
+                        ALTER TABLE dm_one_time_prekeys
+                        ADD COLUMN IF NOT EXISTS device_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' AFTER user_id,
+                        DROP PRIMARY KEY,
+                        ADD PRIMARY KEY (user_id, device_id, key_id)
+                    )SQL",
+
+                    // Mailboxes per device. What waits now was sealed for one device
+                    // per account in the protocol before; nothing can open it.
+                    R"SQL(DELETE FROM dm_message_mailbox)SQL",
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        ADD COLUMN IF NOT EXISTS to_device_id   CHAR(32)     CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS from_device_id CHAR(32)     CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS key_nonce      VARCHAR(48)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS key_ciphertext VARCHAR(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS copy_to        BIGINT UNSIGNED NULL,
+                        ADD INDEX IF NOT EXISTS idx_message_mailbox_device (to_user_id, to_device_id, id)
+                    )SQL",
+                    R"SQL(DELETE FROM dm_control_mailbox)SQL",
+                    R"SQL(
+                        ALTER TABLE dm_control_mailbox
+                        ADD COLUMN IF NOT EXISTS to_device_id   CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS from_device_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                        ADD INDEX IF NOT EXISTS idx_control_mailbox_device (to_user_id, to_device_id, id)
+                    )SQL",
+
+                    // The device a chain of resume tokens logs back in on, once
+                    // its connection has named it: a removed device's chains go with it.
+                    R"SQL(
+                        ALTER TABLE resume_chains
+                        ADD COLUMN IF NOT EXISTS device_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //
