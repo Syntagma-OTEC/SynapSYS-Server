@@ -24,6 +24,8 @@
 #include <QHash>
 #include <QSet>
 #include <QStringList>
+#include <QVector>
+#include <QByteArray>
 #include <vector>
 #include <mutex>
 #include <chrono>
@@ -375,6 +377,37 @@ namespace synapsys::services {
         /** @brief How resetWithBackupCode() ended. */
         enum class BackupReset { Done, InvalidCode, Failed };
 
+        // --- Recovery on any device (17d-3) -------------------------------------
+        //
+        // Each backup code may come with its wrap of the account's code key,
+        // made on a device and opaque here (dm_code_wraps, one row per slot,
+        // tied to the verifier set by its id: utils/CodeSet.h setIdOf()), and
+        // the account with its keyring wrap (dm_keyring_wrap). A code that
+        // opens its wrap hands out an admit token, kept here by its hash
+        // (dm_admit_tokens), for one device list publish.
+
+        /** @brief One code's wrap of the code key, as stored. */
+        struct CodeWrap {
+            QByteArray salt;  ///< 16 bytes.
+            QByteArray blob;  ///< The wrap: 72 bytes.
+        };
+
+        /** @brief The account's keyring wrap, as stored. */
+        struct KeyringWrap {
+            bool found = false;   ///< false while the account has none, or its row does not carry its seal.
+            quint32 version = 0;  ///< The keys' version.
+            QByteArray blob;      ///< The wrap.
+        };
+
+        /** @brief What a code that opened its wrap hands back. */
+        struct CodeOpening {
+            bool opened = false;  ///< false: the code's slot had no wrap, or the account no keyring wrap.
+            int slot = -1;        ///< The code's slot, 0..7.
+            CodeWrap wrap;        ///< Its wrap.
+            KeyringWrap keyring;  ///< The keyring wrap.
+            QByteArray admit;     ///< A fresh admit token, 32 bytes; only its hash is kept.
+        };
+
         /**
          * @brief Checks a backup code's verifier and, if it matches, resets the credential.
          *
@@ -390,33 +423,140 @@ namespace synapsys::services {
          * @param newHash Argon2 over the new credential.
          * @param saltHex The salt the credential was derived with.
          * @param userId Set to the account's id on Done.
+         * @param opening When given, filled on Done: the matched slot's wrap, the
+         *        keyring wrap and a new admit token, if the slot had a wrap. The
+         *        reset clears the set, and its wraps go with it.
          * @return Done, InvalidCode (no such account or no such unspent code) or Failed.
          */
         BackupReset resetWithBackupCode(const QString& accountId, const QString& verifierHex, const QString& newHash,
-                                        const QString& saltHex, uint64_t& userId);
+                                        const QString& saltHex, uint64_t& userId, CodeOpening* opening = nullptr);
+
+        /**
+         * @brief The connection writing the codes, asked on the locked account row (codeset::writerRefusal()).
+         *
+         * Its device becomes users.codes_writer: a list that removes that
+         * device clears the set.
+         */
+        struct CodesAuthor {
+            QString deviceId;          ///< The device the connection named, or claims while not linked; empty for none.
+            bool linkedState = false;  ///< Whether the connection is bound Linked.
+        };
+
+        /** @brief What replaceBackupCodes() and provisionRecovery() did. */
+        enum class CodesWrite {
+            Stored,         ///< The new set is the account's, with its wraps if they came.
+            NotLinked,      ///< The account has a list and the author is no device it holds (codeset::writerRefusal()): nothing changed.
+            WrapsRequired,  ///< The account has a device list, and no wraps came: nothing changed.
+            StaleKeyring,   ///< The keyring wrap is older than the one on file: nothing changed.
+            KeyringTooNew,  ///< The keyring wrap is past the device list version + 1: nothing changed.
+            Failed,         ///< No such account, a malformed verifier, or a write error: nothing changed.
+        };
 
         /**
          * @brief Replaces every backup code for @p userId with the codes behind @p verifiers.
          *
          * Used and unused codes alike are discarded: issuing a new set
-         * invalidates the old one entirely, which is the point.
+         * invalidates the old one entirely, which is the point. The old set's
+         * wraps go with it; the new one's are stored when given, with the
+         * keyring wrap (same version as on file or newer, and at most the
+         * device list version + 1: codeset::keyringWithinCap()). An account
+         * with a device list must give them (@p requireWraps).
          *
          * @param userId The account.
          * @param verifiers One verifier per new code; see backupCodeDigest().
-         * @return false if the user does not exist, a verifier is malformed, or the write failed.
+         * @param wraps One wrap per code, in the verifiers' order; nullptr for none.
+         * @param keyring The keyring wrap, given with @p wraps.
+         * @param requireWraps Whether an account with a device list must give wraps.
+         * @param author The connection writing them.
          */
-        bool replaceBackupCodes(uint64_t userId, const QStringList& verifiers);
+        CodesWrite replaceBackupCodes(uint64_t userId, const QStringList& verifiers, const QVector<CodeWrap>* wraps,
+                                      const KeyringWrap* keyring, bool requireWraps, const CodesAuthor& author);
 
         /**
          * @brief Sets a new recovery key and a new set of backup codes, both or neither.
+         *
+         * Wraps are optional here, whether or not the account has a device
+         * list: a recovered account sets this up at its next login, before
+         * its device holds the code key. CODE_WRAPS_SET adds them later.
+         *
          * @param userId The account.
          * @param publicKeyHex The Ed25519 public key, 64 hex characters.
          * @param saltHex The 16-byte Argon2 salt it was derived with, 32 hex characters.
          * @param verifiers One verifier per new code.
-         * @return false if nothing was changed.
+         * @param wraps One wrap per code, in the verifiers' order; nullptr for none.
+         * @param keyring The keyring wrap, given with @p wraps.
+         * @param author The connection writing them.
          */
-        bool provisionRecovery(uint64_t userId, const QString& publicKeyHex, const QString& saltHex,
-                               const QStringList& verifiers);
+        CodesWrite provisionRecovery(uint64_t userId, const QString& publicKeyHex, const QString& saltHex,
+                                     const QStringList& verifiers, const QVector<CodeWrap>* wraps,
+                                     const KeyringWrap* keyring, const CodesAuthor& author);
+
+        /** @brief What setCodeWraps() did. */
+        enum class WrapsWrite {
+            Stored,        ///< The wraps and the keyring wrap are on file.
+            NotLinked,     ///< The author is no device the account's list holds: nothing changed.
+            AlreadySet,    ///< The current set has wraps already: nothing changed.
+            NoCodes,       ///< The account has no set of codes: nothing changed.
+            SetMismatch,   ///< The set named is not the one on file (new codes came meanwhile): nothing changed.
+            StaleKeyring,  ///< The keyring wrap is older than the one on file: nothing changed.
+            KeyringTooNew, ///< The keyring wrap is past the device list version + 1: nothing changed.
+            Failed,        ///< A write error, or a row without its seal: nothing changed.
+        };
+
+        /**
+         * @brief Gives the current set of codes its wraps, once: CODE_WRAPS_SET.
+         *
+         * For the first device after registration, whose codes were made
+         * before it had a code key. Only to the set the device made (@p setId),
+         * and only while no wrap of it is on file; wraps of an earlier set
+         * are cleared first.
+         *
+         * @param userId The account.
+         * @param setId The set the wraps are for, as the device names it (codeset::setIdOf()).
+         * @param wraps One wrap per code, in the set's order.
+         * @param keyring The keyring wrap.
+         * @param author The connection writing them; its device becomes the set's writer.
+         * @param storedVersion Set to the keyring version on file on StaleKeyring, to the highest accepted on KeyringTooNew.
+         */
+        WrapsWrite setCodeWraps(uint64_t userId, const QByteArray& setId, const QVector<CodeWrap>& wraps,
+                                const KeyringWrap& keyring, const CodesAuthor& author, quint32* storedVersion = nullptr);
+
+        /** @brief What setKeyringWrap() did. */
+        enum class KeyringWrite { Stored, NotLinked, Stale, TooNew, Failed };
+
+        /**
+         * @brief Replaces the keyring wrap with a newer one: KEYRING_SET.
+         * @param userId The account.
+         * @param keyring The new wrap; its version must be above the one on file, and at most the device list version + 1.
+         * @param author The connection writing it.
+         * @param storedVersion Set to the version on file on Stale, to the highest accepted on TooNew.
+         */
+        KeyringWrite setKeyringWrap(uint64_t userId, const KeyringWrap& keyring, const CodesAuthor& author,
+                                    quint32* storedVersion = nullptr);
+
+        /** @brief How openWithBackupCode() ended. */
+        enum class CodeOpen {
+            Opened,       ///< The code is spent; its wrap, the keyring and an admit token are in the opening.
+            InvalidCode,  ///< No unspent code of the account has this verifier.
+            NoWrap,       ///< The code is good but its slot has no wrap (or the account no keyring): not spent.
+            Failed,       ///< A write error: nothing spent.
+        };
+
+        /**
+         * @brief Spends one backup code to open its wrap: BACKUP_CODE_OPEN.
+         *
+         * The password stays; only this code is spent (it keeps its slot,
+         * marked), and its wrap goes. Compared like resetWithBackupCode().
+         *
+         * @param userId The account.
+         * @param verifierHex The verifier the client derived from the code.
+         * @param opening Filled on Opened.
+         * @param unspentLeft Set on Opened to how many codes of the set are left.
+         */
+        CodeOpen openWithBackupCode(uint64_t userId, const QString& verifierHex, CodeOpening* opening, int* unspentLeft = nullptr);
+
+        /** @brief Whether the account's current set of codes has wraps on file, and the keyring wrap they open: HELLO's codeWraps. */
+        bool hasCodeWraps(uint64_t userId);
 
         /**
          * @brief Sets a new credential, as a recovery does.
@@ -773,7 +913,12 @@ namespace synapsys::services {
         DeviceList deviceList(uint64_t userId, bool withReachable = false);
 
         /** @brief What storeDeviceList() did. */
-        enum class ListWrite { Stored, Stale, Failed };
+        enum class ListWrite {
+            Stored,
+            Stale,
+            NotAdmitted,  ///< An admitted publish whose token is unknown, used or expired: nothing changed.
+            Failed,
+        };
 
         /**
          * @brief Replaces an account's device list, and everything that follows it, in one transaction.
@@ -789,17 +934,32 @@ namespace synapsys::services {
          * @param devices The new list, sorted.
          * @param signatureB64 The identity key's signature, base64.
          * @param removed The devices that leave, sorted.
+         * @param admitHash For a publish a backup code admitted: the hash of its
+         *        token (utils/CodeSet.h admitHashOf()), spent in the same
+         *        transaction; nullptr for any other publish.
+         * @param codesCleared Set to whether the set of backup codes and their
+         *        wraps went with it: a removed device wrote the set
+         *        (codeset::removalClearsCodes()). The keyring wrap stays.
+         *
+         * Lock order: a list that removes devices locks the account's row
+         * first, as every writer of the codes does; then the list, then the
+         * admit tokens.
          */
         ListWrite storeDeviceList(uint64_t userId, quint32 expectedVersion, quint32 version, const QStringList& devices,
-                                  const QString& signatureB64, const QStringList& removed);
+                                  const QString& signatureB64, const QStringList& removed,
+                                  const QByteArray* admitHash = nullptr, bool* codesCleared = nullptr);
 
         /**
          * @brief Gives an account new identity keys and nothing else of its devices.
          *
          * For Start over, and for a first device that made its keys anew: the
          * list, every dm_devices row, every prekey, every mailbox row held for
-         * the account and its whole sync log (entries, pins and state) go, in
-         * the transaction that writes the keys.
+         * the account, its whole sync log (entries, pins and state), the set
+         * of backup codes with their wraps, the keyring wrap and any admit
+         * token go, in the transaction that writes the keys. The old codes
+         * die with the old keys: the device makes new ones.
+         *
+         * Lock order as storeDeviceList()'s: the account's row, the list, then the admit tokens.
          *
          * @param userId The account.
          * @param dhPubKeyHex X25519 public key, hex.
@@ -1271,8 +1431,9 @@ namespace synapsys::services {
         /**
          * @brief Removes what is kept only for a while and whose time has passed.
          *
-         * Resume chains unused or too old, and usernames held back past
-         * kReleasedUsernameDays. At startup and hourly.
+         * Resume chains unused or too old, usernames held back past
+         * kReleasedUsernameDays, and admit tokens past their 15 minutes.
+         * At startup and hourly.
          */
         void sweepExpired();
 

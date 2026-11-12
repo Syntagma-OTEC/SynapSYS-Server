@@ -297,6 +297,17 @@ namespace synapsys::controller::devices {
     }
 
     /**
+     * @brief Whether a hello answer in @p state tells when each of the account's devices was last active.
+     *
+     * Only ever the caller's own account. A linked device shows it beside
+     * each device; one recovering with a backup code into a full list picks
+     * by it which device makes room (17d-3). A first device has no list.
+     */
+    inline bool helloCarriesLastActive(DeviceState state) {
+        return state == DeviceState::Linked || state == DeviceState::Unlinked;
+    }
+
+    /**
      * @brief The ids as deviceListMessage() frames them.
      * @param devices Sorted ids.
      */
@@ -341,8 +352,10 @@ namespace synapsys::controller::devices {
      * Only for direct-message requests; anything else is not this rule's.
      * Naming the device and the mailbox switch are always allowed. A device
      * the account has no list for may set itself up; one the list does not
-     * hold may only link, look at its own account's list, or start over;
-     * linking is from such a device to a linked one, and joining the other way.
+     * hold may only link, look at its own account's list, start over, or
+     * publish a list with a backup code's admit token (the handler refuses
+     * it without one); linking is from such a device to a linked one, and
+     * joining the other way.
      *
      * @return nullptr when allowed; DEVICE_REQUIRED or DEVICE_NOT_LINKED.
      */
@@ -361,6 +374,7 @@ namespace synapsys::controller::devices {
             case DeviceState::Unlinked:
                 return magic == MAGIC_LINK_WAIT || magic == MAGIC_LINK_MSG || magic == MAGIC_LINK_END
                         || magic == MAGIC_DEVICE_LIST_FETCH || magic == MAGIC_DM_KEY_UPLOAD
+                        || magic == MAGIC_DEVICE_LIST_PUBLISH
                     ? nullptr : "DEVICE_NOT_LINKED";
         }
         return "DEVICE_REQUIRED";

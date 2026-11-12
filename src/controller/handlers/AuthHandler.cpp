@@ -1,6 +1,7 @@
 #include "AuthHandler.h"
 
 #include "AttachmentHandler.h"
+#include "CodesHandler.h"
 #include "HandlerSupport.h"
 #include "../reflexes/ReflexEngine.h"
 #include "../../network/OutboundQueue.h"
@@ -1701,17 +1702,50 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
     const QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject();
     // The codes are made on the device and never sent; these are their verifiers.
     const std::optional<QStringList> verifiers = backupVerifiersIn(obj.value("verifiers"));
-    if (!verifiers) {
+
+    // With each code's wrap of the code key and the keyring wrap (17d-3): both or neither.
+    bool withWraps = false;
+    QVector<codes::Wrap> wraps;
+    codes::Keyring keyring;
+    if (!verifiers || !codes::parseOptionalWraps(obj, &withWraps, &wraps, &keyring).isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
 
     if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
+
+    // Once the account has a device list, only a device it holds makes codes: one removed
+    // from it knows the password still, and codes of its own would let it back in.
+    if (const QString refusal = codesWriterRefusal(ctx, client, codes::Writer::Regenerate); !refusal.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", refusal}});
+        return;
+    }
+
     if (!verifyCurrentPassword(obj, clientSocket, client, secureLayer, MAGIC_BACKUP_REGENERATE_RESPONSE)) return;
 
-    if (!ctx.userDatabase.replaceBackupCodes(client.user.userId(), *verifiers)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
-        return;
+    // An account with a device list recovers on any device only with wraps:
+    // a new set without them would take that away, so it is refused.
+    const QVector<UserDatabase::CodeWrap> stored = storedWraps(wraps);
+    const UserDatabase::KeyringWrap ring = storedKeyring(keyring);
+    switch (ctx.userDatabase.replaceBackupCodes(client.user.userId(), *verifiers, withWraps ? &stored : nullptr,
+                                                withWraps ? &ring : nullptr, true, codesAuthorOf(client))) {
+        case UserDatabase::CodesWrite::Stored:
+            break;
+        case UserDatabase::CodesWrite::NotLinked:
+            secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "DEVICE_NOT_LINKED"}});
+            return;
+        case UserDatabase::CodesWrite::WrapsRequired:
+            secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "WRAPS_REQUIRED"}});
+            return;
+        case UserDatabase::CodesWrite::StaleKeyring:
+            secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "STALE_VERSION"}});
+            return;
+        case UserDatabase::CodesWrite::KeyringTooNew:
+            secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "VERSION_TOO_NEW"}});
+            return;
+        case UserDatabase::CodesWrite::Failed:
+            secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+            return;
     }
 
     secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_REGENERATE_RESPONSE, 0, {{"status", "success"}});
@@ -1733,19 +1767,49 @@ void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType
     const QString recoveryKey  = obj.value("recoveryKey").toString().trimmed().toLower();
     const QString recoverySalt = obj.value("recoverySalt").toString().trimmed().toLower();
     const std::optional<QStringList> verifiers = backupVerifiersIn(obj.value("verifiers"));
-    if (!recoveryKeyShape.match(recoveryKey).hasMatch() || !recoverySaltShape.match(recoverySalt).hasMatch() || !verifiers) {
+
+    // The codes' wraps and the keyring wrap may come too (17d-3), both or neither; never required here.
+    bool withWraps = false;
+    QVector<codes::Wrap> wraps;
+    codes::Keyring keyring;
+    if (!recoveryKeyShape.match(recoveryKey).hasMatch() || !recoverySaltShape.match(recoverySalt).hasMatch() || !verifiers
+        || !codes::parseOptionalWraps(obj, &withWraps, &wraps, &keyring).isEmpty()) {
         secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "MISSING_FIELDS"}});
         return;
     }
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (!requestBudget(ctx.services.queryLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
+
+    // As for new codes, but a device not linked may set up an account a recovery left without a
+    // recovery key: the recovering device does that at its first sign-in, before it is linked.
+    if (const QString refusal = codesWriterRefusal(ctx, client, codes::Writer::Provision); !refusal.isEmpty()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", refusal}});
+        return;
+    }
+
     if (!verifyCurrentPassword(obj, clientSocket, client, secureLayer, MAGIC_RECOVERY_PROVISION_RESPONSE)) return;
 
     // The phrase and the codes are one set: both are written or neither is.
-    if (!ctx.userDatabase.provisionRecovery(userId, recoveryKey, recoverySalt, *verifiers)) {
-        secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
-        return;
+    const QVector<UserDatabase::CodeWrap> stored = storedWraps(wraps);
+    const UserDatabase::KeyringWrap ring = storedKeyring(keyring);
+    switch (ctx.userDatabase.provisionRecovery(userId, recoveryKey, recoverySalt, *verifiers, withWraps ? &stored : nullptr,
+                                               withWraps ? &ring : nullptr, codesAuthorOf(client))) {
+        case UserDatabase::CodesWrite::Stored:
+            break;
+        case UserDatabase::CodesWrite::NotLinked:
+            secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "DEVICE_NOT_LINKED"}});
+            return;
+        case UserDatabase::CodesWrite::StaleKeyring:
+            secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "STALE_VERSION"}});
+            return;
+        case UserDatabase::CodesWrite::KeyringTooNew:
+            secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "VERSION_TOO_NEW"}});
+            return;
+        case UserDatabase::CodesWrite::WrapsRequired:
+        case UserDatabase::CodesWrite::Failed:
+            secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
+            return;
     }
 
     secureLayer->sendSecure(clientSocket, MAGIC_RECOVERY_PROVISION_RESPONSE, 0, {{"status", "success"}});

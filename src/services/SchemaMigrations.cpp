@@ -989,6 +989,74 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                45,
+                "recovery on any device",
+                {
+                    // Each backup code's wrap of the account's code key, made on a
+                    // device under a key only that code gives: opaque to the server.
+                    // slot is the code's place in users.backup_codes; set_id the
+                    // hash of the set it belongs to (utils/CodeSet.h setIdOf()), so
+                    // wraps of an earlier set never pass for the current one. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS dm_code_wraps (
+                            user_id BIGINT UNSIGNED  NOT NULL,
+                            slot    TINYINT UNSIGNED NOT NULL,
+                            set_id  BINARY(32)       NOT NULL,
+                            salt    VARBINARY(16)    NOT NULL,
+                            sealed  VARBINARY(128)   NOT NULL,
+                            row_mac VARBINARY(32)    NULL,
+                            PRIMARY KEY (user_id, slot),
+                            CONSTRAINT fk_code_wraps_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The keyring, every sync key of the account, wrapped under the
+                    // code key; version is the keys' version. Opaque. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS dm_keyring_wrap (
+                            user_id BIGINT UNSIGNED NOT NULL,
+                            version INT UNSIGNED    NOT NULL,
+                            sealed  BLOB            NOT NULL,
+                            row_mac VARBINARY(32)   NULL,
+                            PRIMARY KEY (user_id),
+                            CONSTRAINT fk_keyring_wrap_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The hashes of the admit tokens a code handed out, each good for
+                    // one device list publish until expires_at (ms). Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS dm_admit_tokens (
+                            user_id    BIGINT UNSIGNED NOT NULL,
+                            token_hash BINARY(32)      NOT NULL,
+                            expires_at BIGINT UNSIGNED NOT NULL,
+                            row_mac    VARBINARY(32)   NULL,
+                            PRIMARY KEY (user_id, token_hash),
+                            KEY idx_admit_tokens_expiry (expires_at),
+                            CONSTRAINT fk_admit_tokens_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The device that wrote the current set of backup codes (its id),
+                    // NULL when unknown: a list that removes it clears the set, whose
+                    // codes it may hold. In the users row's seal.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS codes_writer CHAR(32) CHARACTER SET ascii DEFAULT NULL
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

@@ -106,6 +106,7 @@ ClientController::ClientController(
     gifs_(context),
     moderation_(context),
     recovery_(context),
+    codes_(context),
     roleHandler_(context),
     threads_(context),
     cards_(context),
@@ -270,6 +271,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_RECOVERY_VERIFY:         return MAGIC_RECOVERY_RESPONSE;
         case MAGIC_BACKUP_RECOVERY:         return MAGIC_BACKUP_RECOVERY_RESPONSE;
         case MAGIC_BACKUP_REGENERATE:       return MAGIC_BACKUP_REGENERATE_RESPONSE;
+        case MAGIC_BACKUP_CODE_OPEN:        return MAGIC_BACKUP_CODE_OPEN_RESPONSE;
+        case MAGIC_CODE_WRAPS_SET:          return MAGIC_CODE_WRAPS_SET_RESPONSE;
+        case MAGIC_KEYRING_SET:             return MAGIC_KEYRING_SET_RESPONSE;
         case MAGIC_ACCOUNT_DELETE:          return MAGIC_ACCOUNT_DELETE_RESPONSE;
         case MAGIC_BLOCK_SET:               return MAGIC_BLOCK_SET_RESPONSE;
         case MAGIC_RECOVERY_PROVISION:      return MAGIC_RECOVERY_PROVISION_RESPONSE;
@@ -511,6 +515,18 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_RECOVERY_VERIFY:
         case MAGIC_BACKUP_RECOVERY:
             return 16 * KiB;
+
+        // A backup-code verifier.
+        case MAGIC_BACKUP_CODE_OPEN:
+            return 4 * KiB;
+
+        // Eight verifiers, with each code's wrap of the code key and the keyring
+        // wrap (up to 48 KiB, in base64), beside a recovery key and the password.
+        case MAGIC_BACKUP_REGENERATE:
+        case MAGIC_RECOVERY_PROVISION:
+        case MAGIC_CODE_WRAPS_SET:
+        case MAGIC_KEYRING_SET:
+            return 96 * KiB;
 
         // Two credentials and a flag.
         case MAGIC_APOPTOSIS_SET:
@@ -1174,6 +1190,9 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_BACKUP_RECOVERY:        recovery_.handleBackupCodeRecovery(messageStr, socket, peerIp, secureLayer.get());    break;
         case MAGIC_BACKUP_REGENERATE:      auth_.handleBackupCodeRegenerate(messageStr, socket, client, secureLayer.get());  break;
         case MAGIC_RECOVERY_PROVISION:     auth_.handleRecoveryProvision(messageStr, socket, client, secureLayer.get());      break;
+        case MAGIC_BACKUP_CODE_OPEN:       codes_.handleOpen(messageStr, socket, client, peerIp, secureLayer.get());          break;
+        case MAGIC_CODE_WRAPS_SET:         codes_.handleWrapsSet(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_KEYRING_SET:            codes_.handleKeyringSet(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_APOPTOSIS_SET:          auth_.handleApoptosisSet(messageStr, socket, client, secureLayer.get());           break;
         case MAGIC_APOPTOSIS_REMOVE:       auth_.handleApoptosisRemove(messageStr, socket, client, secureLayer.get());        break;
 

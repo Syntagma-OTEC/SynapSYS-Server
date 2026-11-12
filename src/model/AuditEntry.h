@@ -103,6 +103,10 @@ namespace synapsys::model {
         inline const QString DeviceList    = QStringLiteral("device.list");
         inline const QString DeviceReset   = QStringLiteral("device.reset");
         inline const QString DeviceRemoved = QStringLiteral("device.removed");
+        // A device added to the list once by a backup code's admit token (details: version, removed: 0 or the 1 that made room)
+        inline const QString DeviceRecovered = QStringLiteral("device.recovered");
+        // A backup code spent to open its wrap, the password kept (details: left, the codes still unspent)
+        inline const QString CodesOpened = QStringLiteral("codes.opened");
         // The account's sealed history on the server, its switch turned on or off by the account itself
         inline const QString SyncEnabled  = QStringLiteral("sync.enabled");
         inline const QString SyncDisabled = QStringLiteral("sync.disabled");
@@ -240,7 +244,7 @@ namespace synapsys::model {
             MemberTimeout, MemberTimeoutEnd,
             MemberCallMute, MemberCallUnmute, MemberCallDeafen, MemberCallUndeafen, MemberCallDisconnect, MemberCallStopStream, MemberCallMove,
             MemberCallStageUp, MemberCallStageDown, MemberCallLowerHand,
-            DeviceList, DeviceReset, DeviceRemoved, SyncEnabled, SyncDisabled,
+            DeviceList, DeviceReset, DeviceRemoved, DeviceRecovered, CodesOpened, SyncEnabled, SyncDisabled,
             RoleCreate, RoleUpdate, RoleDelete, RoleReorder, PickAdd, PickDrop,
             CategoryCreate, CategoryRename, CategoryDelete,
             ChannelCreate, ChannelRename, ChannelDelete, ChannelDefault, ChannelMove, ChannelReorder,
@@ -288,7 +292,8 @@ namespace synapsys::model {
      */
     inline QStringList auditActionsIn(const QString& group) {
         static const QHash<QString, QStringList> prefixes = {
-            { QStringLiteral("members"),  { QStringLiteral("member."), QStringLiteral("device."), QStringLiteral("sync.") } },
+            { QStringLiteral("members"),  { QStringLiteral("member."), QStringLiteral("device."), QStringLiteral("codes."),
+                                            QStringLiteral("sync.") } },
             { QStringLiteral("roles"),    { QStringLiteral("role.") } },
             { QStringLiteral("picks"),    { QStringLiteral("pick.") } },
             { QStringLiteral("channels"), { QStringLiteral("category."), QStringLiteral("channel."), QStringLiteral("thread."),

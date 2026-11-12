@@ -181,6 +181,65 @@ through a relay that keeps nothing.
   but cannot get the entry back from the server. They can delete the log
   outright as they can any other data.
 
+### Recovering on any device with a backup code
+
+A backup code brings the account back on any device, with its history,
+including one that never held it: the code opens the account's code key, the
+code key opens every sync key the account has had, and those open the sealed
+history, which holds the identity key and everything else.
+
+- **What the server stores** for this: for each code, a wrap of the code key
+  (24-byte nonce, the key sealed with XChaCha20-Poly1305, 72 bytes in all)
+  and the 16-byte salt of the key that seals it, in the code's slot and tied
+  to the set the code belongs to; once per account, a wrap of the keyring
+  (every sync key, sealed under the code key) and its version; and, for
+  15 minutes after a code opened its wrap, the hash of an admit token.
+- **What that means:** the server cannot open a wrap without the code. The
+  key that seals a code's wrap is Argon2id over the code with a random salt
+  of its own, under a domain of its own; the verifier the server is given is
+  made under another salt and domain, so neither it nor its hash opens a
+  wrap. A code is 60 random bits and every guess costs an Argon2id, so the
+  wraps are not worth guessing at offline, as a password-sealed copy would
+  be; that is why the password never wraps these keys. Whoever learns a code
+  and the account's name can do what its holder can with it: set a new
+  password (as before) and bring the account up on a new device with its
+  history. Keep the codes as you would the password.
+- **The admit token** lets the device the code was typed on add itself to
+  the device list once: a list that is exactly the one on file and that
+  device, at the next version, still signed by the identity key, which that
+  device took from the history. When the list is full, the same list may
+  also leave out exactly one of its devices to make room (the device picks
+  the one longest inactive), named as removed; that device is cut off as
+  any removed one is, and the recovering device then gives the account new
+  keys and new codes, as a removal does. The token is 32 random bytes; the
+  server keeps only its hash, compares it in constant time, and deletes it
+  on use, on expiry, or when a fifth is made (the oldest goes). Nothing else
+  changes how a list is accepted: the server still cannot add a device.
+- **Spending.** Recovering with a code sets a new password and spends every
+  code, as before; their wraps go with them. Opening a code while signed in
+  (the password known, no other device at hand) spends that code alone and
+  its wrap. Both count against the recovery limits, per address and, signed
+  in, per account. The audit log records each opening (codes.opened) and
+  each device a code let in (device.recovered), by the account itself.
+- **Who makes them:** once an account has a device list, only a device on
+  it makes new codes, gives codes their wraps or replaces the keyring wrap.
+  A removed device knows the password still; codes of its own would open a
+  wrap of its own and let it back in. The one exception is the recovery key
+  and codes a recovered account sets up at its first sign-in, before its
+  device is linked, while the recovery has left it without a recovery key.
+  The server notes which device wrote the current codes; a device list that
+  removes that device deletes the codes and their wraps with it (the device
+  that published it is told, and makes new ones), so codes a device made
+  just before it was removed do not let it back in. A keyring wrap is never
+  newer than the device list's version plus one.
+- **When they go:** a new set of codes replaces every wrap; a recovery
+  clears the codes, their wraps and the keyring wrap; starting over clears
+  the codes themselves too, with their wraps, the keyring wrap and any admit
+  token, so codes from before it no longer work and new ones are made;
+  Apoptosis and deleting the account delete all of it. Codes made before
+  this version have no wraps: they work only on a device that is already
+  linked, until new codes are made.
+
 ### Channel messages — the server CAN read them
 
 Messages in channels are **not** end-to-end encrypted.
@@ -459,7 +518,7 @@ random 32-byte master key, except where the table says otherwise:
 
 | File | Contents |
 |---|---|
-| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id (once from your password, at the moderate setting, and once per unused backup code), wrapped once more under a random device key while the login is remembered, and which server the account is on; while a new master key replaces the old one, the keys it replaced, sealed under the new one |
+| `dm_vault_<accountId>.json` | The master key, wrapped with Argon2id from your password, at the moderate setting, wrapped once more under a random device key while the login is remembered, and which server the account is on; while a new master key replaces the old one, the keys it replaced, sealed under the new one |
 | `dm_identity_<accountId>.json` | Your long-term DM keypairs |
 | `dm_prekeys_<accountId>.json` | Signed and one-time prekeys |
 | `dm_peers_<accountId>.json` | Pinned DM identity keys of people you have messaged |
@@ -523,11 +582,9 @@ a rename. Each sealed file names the key it is sealed under by a short hash of
 it, so the app opens it either way meanwhile, and closing the app or signing
 out only pauses the work until the next sign-in. Once no file names an old key,
 the old keys leave the vault. A copy of the vault taken before, with the old
-password or an old backup code, then opens only what was in that copy: nothing
-written or sealed again since. What was copied stays readable to whoever copied
-it. A remembered login is wrapped again for the new key. The backup codes held
-the old key, so a password change and a key replacement issue new ones, shown
-once. Personal notebooks and My calendar are sealed under a key of their own,
+password, then opens only what was in that copy: nothing written or sealed
+again since. What was copied stays readable to whoever copied it. A remembered
+login is wrapped again for the new key. Personal notebooks and My calendar are sealed under a key of their own,
 which every account on the device that opens them wraps; a rotation wraps that
 key again under the new master key but does not replace it, so an old copy of
 the vault and the notes keyring, with the old password, still opens them. The
@@ -579,18 +636,19 @@ copies never write the same files.
 
 ### The two recovery paths do different things, on purpose
 
-**Backup codes keep your messages.** Each unused code wraps the master key, so
-recovering with one reopens it and everything sealed under it stays readable.
-The recovery then replaces the master key, as a password change does, and every
-code's wrap is deleted: the spent code's in step with the server consuming it,
-so a spent code stops working locally too, and the others' because they held
-the key that was replaced. As after any recovery, the next sign-in issues new
-codes, wrapped under the new key.
+**Backup codes keep your messages.** Each code wraps the account's code key on
+the server, which opens the sealed history your devices keep there, so
+recovering with one brings the account back with its history on any device,
+the one you lost or a new one (see [Recovering on any device with a backup
+code](#recovering-on-any-device-with-a-backup-code)). A device whose vault the
+old password sealed starts a new vault. The recovery spends every code; the
+next sign-in issues new ones, with wraps of their own.
 
 The codes are made on your device and never sent. The server is given a
 verifier for each, Argon2id over the code, and keeps a hash of that; what
-wraps the master key is derived from the code under another domain, so
-nothing the server holds or is sent opens your vault. Codes are twelve
+wraps the code key is derived from the code with another salt under another
+domain, so nothing the server holds or is sent opens a wrap. Codes no longer
+wrap a device's master key. Codes are twelve
 characters, shown as XXXX-XXXX-XXXX; case, spaces and dashes do not matter,
 and O, I and L read as 0, 1 and 1.
 
@@ -916,7 +974,7 @@ is what the software does, not a promise about any particular server.
 
 | What | How long | What for |
 |---|---|---|
-| Your account: user id, account id, username (encrypted, see below), a keyed hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your unused backup codes' verifiers, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
+| Your account: user id, account id, username (encrypted, see below), a keyed hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your backup codes' verifiers (a code opened on its own stays in its place, marked spent) and the id of the device that wrote them, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
 | A media channel's album: its sealed name, who made it, its cover (one of its items, a picture of the channel, or a picture uploaded for it, whose file is the album's own and whose token is sealed) and the items it holds in order, each with its kind | Until deleted, or the channel is. A deleted item leaves every album, and stops being a cover; an uploaded cover goes when it is replaced or the album goes | Showing albums. Visible to everyone who can see the channel; the name and an uploaded cover only to those who hold its key |
@@ -932,6 +990,8 @@ is what the software does, not a promise about any particular server.
 | The presence you chose: online, idle, do not disturb or invisible | Until you change it, or the account is deleted | The same presence on every device and at every login. Nobody else is told the choice, only what it shows |
 | Your public DM keys: identity key, and for each device a signed prekey (the current one and the one before) and a stock of one-time prekeys | Until replaced, or the device is removed. A one-time prekey is deleted as soon as it is handed out | Letting someone start an encrypted conversation with each of your devices while you are offline. These are public keys, nothing secret |
 | Your device list: each device's random id, the version, the identity key's signature over them, and when each device was last active | Until changed, starting over, or the account is deleted | Deciding which devices are yours. The list is served to anyone who may fetch your keys; when each was last active, only to your own devices |
+| Your backup codes' wraps of the account's code key (each a nonce, the sealed key and the salt of the key that seals it, by the code's place in the set and the set's hash) and the keyring wrap (every sync key, sealed under the code key) with its version | Until new codes replace them, a recovery spends the codes, starting over, Apoptosis, or the account is deleted; a code opened on its own takes its wrap with it | Recovering on any device (see [Recovering on any device with a backup code](#recovering-on-any-device-with-a-backup-code)). The server cannot open them without a code |
+| An admit token's hash, after a backup code opened its wrap | Until used, 15 minutes, or a fifth is made | Letting the device the code was typed on add itself to the device list once |
 | Your sync log: sealed entries, each with its number, the device that wrote it, when, its size (one of seven), its kind, its key version and its tag (a keyed hash); which direct-message files it keeps (pins) and their sizes; whether the history switch is on; and, while a device folds the log, which device and until when | Until a fold replaces entries, the switch is turned off (message entries and pins), you start over, or the account is deleted. At most MAX_SYNC_LOG_MB per account, pins included | Keeping your devices up to date with each other (see [Your sealed history on the server](#your-sealed-history-on-the-server-sync-log)). The server cannot open an entry |
 | Direct conversation pairs: that two accounts have one, which of them asked, whether it was accepted, and when that last changed | Until the request is declined or the conversation is ended | The server relays direct messages only between accepted pairs, which is what stops a stranger filling your mailbox. It is also the server's record of who talks to whom |
 | Channel messages: text, author, channel, time sent, whether and when it was edited, whom it mentions, whether, when and by whom it was pinned, and who reacted to it with what. A pin also leaves a notice in the channel saying who pinned which message | Until the message is deleted; its notices and reactions go with it. Reactions with a server emoji go when the emoji is removed | Channel history, pins and reactions |
@@ -1470,10 +1530,11 @@ taken before, not one taken after.
 It is documented here rather than under a heading that implies it will be fixed,
 because it will not be.
 
-**Regenerating backup codes only rewraps this device.** The vault lives on the
-device you were logged in on when you generated them, so the new codes can only
-restore direct messages there. On any other device a recovery still starts from
-an empty vault - there is no cross-device sync of DM history.
+**Backup codes from before recovery on any device stay local.** Codes made
+before this version carry no wraps, so they reset the password but bring no
+history to a new device. Making new codes (Settings → Security) gives them
+wraps. A recovery into a full device list removes the device that was
+inactive longest to make room for the recovering one.
 
 **Usernames are only encrypted at rest.** The server decrypts them to use them,
 sends every account's name to every other account, and writes names to its log

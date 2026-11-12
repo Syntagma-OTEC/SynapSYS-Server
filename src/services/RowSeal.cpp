@@ -55,6 +55,10 @@ namespace {
             { QStringLiteral("sync_log"),               { {"user_id", "seq"}, {"sealed"} } },
             { QStringLiteral("sync_log_pins"),          { {"user_id", "attachment_id"}, {} } },
             { QStringLiteral("sync_log_state"),         { {"user_id"}, {} } },
+            // Recovery on any device: the codes' wraps of the code key, the keyring wrap, the admit tokens' hashes.
+            { QStringLiteral("dm_code_wraps"),          { {"user_id", "slot"}, {} } },
+            { QStringLiteral("dm_keyring_wrap"),        { {"user_id"}, {} } },
+            { QStringLiteral("dm_admit_tokens"),        { {"user_id", "token_hash"}, {} } },
             { QStringLiteral("roles"),                  { {"role_id"}, {} } },
             { QStringLiteral("user_roles"),             { {"user_id", "role_id"}, {} } },
             { QStringLiteral("permission_overwrites"),  { {"target_id", "target_kind", "role_id"}, {} } },

@@ -50,8 +50,12 @@ namespace synapsys::controller {
          * @brief Stores the account's next device list, signed by its identity key.
          *
          * A removed device's prekeys, mailbox, resume chains and connections go.
+         * A device the list does not hold publishes only with a backup code's
+         * admit token (17d-3): the list on file and itself, once, with exactly
+         * one device removed to make room when the list is full; it says
+         * hello again to be linked.
          *
-         * @param message {version, devices, signature, removed?}.
+         * @param message {version, devices, signature, removed?, admit?}.
          * @return true when this made the connection a linked device: the first list, published by the first device.
          */
         bool handlePublish(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);

@@ -5,8 +5,9 @@
  * What a device id is and how a device proves it is that device, how a
  * published list is read and when it may replace
  * the one on file, that only the account's identity key signs a list, which
- * frames a connection may send in each state, and how a per-device message
- * is read and matched against the devices that can read it.
+ * frames a connection may send in each state, what a hello answer tells,
+ * and how a per-device message is read and matched against the devices
+ * that can read it.
  */
 
 #include <QtTest>
@@ -291,10 +292,12 @@ private slots:
                                        MAGIC_DEVICE_LIST_FETCH, MAGIC_DM_REQUEST })
             QCOMPARE(QString::fromLatin1(devices::gateRefusal(refused, DeviceState::First)), QStringLiteral("DEVICE_NOT_LINKED"));
 
-        // A device the list does not hold links, looks at its own list, or starts over.
-        for (const quint32 allowed : { MAGIC_LINK_WAIT, MAGIC_LINK_MSG, MAGIC_LINK_END, MAGIC_DEVICE_LIST_FETCH, MAGIC_DM_KEY_UPLOAD })
+        // A device the list does not hold links, looks at its own list, or starts over; it may
+        // send a list too, which the handler takes only with a backup code's admit token (17d-3).
+        for (const quint32 allowed : { MAGIC_LINK_WAIT, MAGIC_LINK_MSG, MAGIC_LINK_END, MAGIC_DEVICE_LIST_FETCH, MAGIC_DM_KEY_UPLOAD,
+                                       MAGIC_DEVICE_LIST_PUBLISH })
             QVERIFY(devices::gateRefusal(allowed, DeviceState::Unlinked) == nullptr);
-        for (const quint32 refused : { MAGIC_LINK_JOIN, MAGIC_DEVICE_LIST_PUBLISH, MAGIC_PREKEY_UPLOAD, MAGIC_DM_MESSAGE_SEND,
+        for (const quint32 refused : { MAGIC_LINK_JOIN, MAGIC_PREKEY_UPLOAD, MAGIC_DM_MESSAGE_SEND,
                                        MAGIC_DM_MAILBOX_ACK, MAGIC_PREKEY_BUNDLE_REQUEST })
             QCOMPARE(QString::fromLatin1(devices::gateRefusal(refused, DeviceState::Unlinked)), QStringLiteral("DEVICE_NOT_LINKED"));
 
@@ -303,6 +306,30 @@ private slots:
                                        MAGIC_PREKEY_BUNDLE_REQUEST, MAGIC_DM_MAILBOX_ACK })
             QVERIFY(devices::gateRefusal(allowed, DeviceState::Linked) == nullptr);
         QCOMPARE(QString::fromLatin1(devices::gateRefusal(MAGIC_LINK_WAIT, DeviceState::Linked)), QStringLiteral("DEVICE_NOT_LINKED"));
+    }
+
+    void helloTellsLastActivityToTheAccountsOwnDevices() {
+        // A linked device shows it; one recovering into a full list picks by it which device makes room.
+        QVERIFY(devices::helloCarriesLastActive(DeviceState::Linked));
+        QVERIFY(devices::helloCarriesLastActive(DeviceState::Unlinked));
+
+        // A first device has no list, and a connection not named yet is answered nothing.
+        QVERIFY(!devices::helloCarriesLastActive(DeviceState::First));
+        QVERIFY(!devices::helloCarriesLastActive(DeviceState::None));
+    }
+
+    void aListAtTheLimitMayNameOneThatLeaves() {
+        // What a recovery that makes room sends reads: the full length, one removed.
+        devices::ListPublish p;
+        QVERIFY(devices::parseListPublish(publish(8, { id('a'), id('c'), id('d') }, QJsonArray{ id('b') }), 3, &p).isEmpty());
+        QCOMPARE(p.devices.size(), 3);
+        QVERIFY(p.hasRemoved);
+        QCOMPARE(p.removed, QStringList{ id('b') });
+
+        // Without the admit token the rules of any publish still refuse it from a device not listed.
+        QStringList removed;
+        const devices::StoredList full{ true, 7, { id('a'), id('b'), id('c') } };
+        QCOMPARE(devices::checkListPublish(p, full, DeviceState::Unlinked, id('d'), &removed), QStringLiteral("NOT_ALLOWED"));
     }
 
     void messageIsRead() {

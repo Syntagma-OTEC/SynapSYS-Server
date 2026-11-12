@@ -1,5 +1,6 @@
 #include "DeviceHandler.h"
 
+#include "CodeRules.h"
 #include "DeviceRules.h"
 #include "HandlerSupport.h"
 #include "LinkHandler.h"
@@ -176,7 +177,10 @@ bool DeviceHandler::bindHello(const std::string& message, SocketType clientSocke
         out["devices"] = QJsonArray::fromStringList(list.devices);
         out["signature"] = list.signature;
     }
-    if (state == DeviceState::Linked) out["lastActive"] = lastActiveOf(ctx, userId);
+    if (devices::helloCarriesLastActive(state)) out["lastActive"] = lastActiveOf(ctx, userId);
+
+    // Whether the account's backup codes recover it on any device (17d-3): those made before cannot.
+    if (state == DeviceState::Linked) out["codeWraps"] = ctx.userDatabase.hasCodeWraps(userId);
 
     secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_HELLO_RESPONSE, 0, out);
     return state == DeviceState::Linked;
@@ -197,17 +201,34 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
         return false;
     };
 
-    // Read whole first: a request with one bad part changes nothing.
+    // A device the list does not hold publishes only with a backup code's
+    // admit token; without one it is refused as the gate refused it before,
+    // whatever else the request holds.
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+    if (client.deviceState == DeviceState::Unlinked && !codes::admitPresent(obj)) {
+        secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 1,
+                                {{"error", "DEVICE_NOT_LINKED"}, {"refused", QString::number(MAGIC_DEVICE_LIST_PUBLISH, 16)}});
+        return false;
+    }
+
+    // Read whole first: a request with one bad part changes nothing. A token sent malformed is that.
+    bool admitted = false;
+    QByteArray admit;
+    if (const QString error = codes::parseAdmit(obj, &admitted, &admit); !error.isEmpty()) return fail(error);
+
     devices::ListPublish publish;
     if (const QString error = devices::parseListPublish(obj, maxDevices(), &publish); !error.isEmpty()) return fail(error);
 
     const UserDatabase::DeviceList stored = ctx.userDatabase.deviceList(userId);
     const devices::StoredList on{ stored.found, stored.version, stored.devices };
 
+    // Admitted: the list on file and this device, once, with room made in a full one.
+    // Otherwise the rules of any publish.
     QStringList removed;
-    if (const QString error = devices::checkListPublish(publish, on, client.deviceState, client.deviceId, &removed); !error.isEmpty())
-        return fail(error, stored.version, error == QLatin1String("STALE_VERSION"));
+    const QString ruling = admitted
+        ? codes::checkAdmittedPublish(publish, on, client.deviceState, client.deviceId, maxDevices(), &removed)
+        : devices::checkListPublish(publish, on, client.deviceState, client.deviceId, &removed);
+    if (!ruling.isEmpty()) return fail(ruling, stored.version, ruling == QLatin1String("STALE_VERSION"));
 
     // Only the account's identity key makes a list: the server adds no device to one.
     const auto identity = ctx.userDatabase.getDmIdentityKeys(userId);
@@ -216,12 +237,19 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
                                         publish.version, publish.devices, publish.signature))
         return fail(QStringLiteral("BAD_SIGNATURE"));
 
+    // The token is spent in the list's own transaction: only by a list that is stored.
+    // A removed device that wrote the backup codes takes them with it, in the same transaction.
+    const QByteArray admitHash = admitted ? codes::admitHashOf(admit) : QByteArray();
+    bool codesCleared = false;
     switch (ctx.userDatabase.storeDeviceList(userId, stored.found ? stored.version : 0, publish.version, publish.devices,
-                                             QString::fromLatin1(publish.signature.toBase64()), removed)) {
+                                             QString::fromLatin1(publish.signature.toBase64()), removed,
+                                             admitted ? &admitHash : nullptr, &codesCleared)) {
         case UserDatabase::ListWrite::Stored:
             break;
         case UserDatabase::ListWrite::Stale:
             return fail(QStringLiteral("STALE_VERSION"), ctx.userDatabase.deviceList(userId).version, true);
+        case UserDatabase::ListWrite::NotAdmitted:
+            return fail(QStringLiteral("INVALID_ADMIT"));
         case UserDatabase::ListWrite::Failed:
             return fail(QStringLiteral("SERVER_ERROR"));
     }
@@ -243,20 +271,34 @@ bool DeviceHandler::handlePublish(const std::string& message, SocketType clientS
         ctx.userDatabase.touchDevice(userId, client.deviceId);
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 0,
-                            {{"status", "success"}, {"version", static_cast<qint64>(publish.version)}});
+    // Told only when it happened: the publisher makes new codes.
+    QJsonObject answer{ {"status", "success"}, {"version", static_cast<qint64>(publish.version)} };
+    if (codesCleared) answer["codesCleared"] = true;
+    secureLayer->sendSecure(clientSocket, MAGIC_DEVICE_LIST_PUBLISH_RESPONSE, 0, answer);
 
     announceDeviceList(ctx, userId, publish.version);
 
     // Counts only: which devices an account runs on is nobody else's business.
+    const auto auditRemoved = [&] {
+        for (qsizetype i = 0; i < removed.size(); ++i)
+            recordAudit(ctx, userId, model::audit::DeviceRemoved, model::AuditTarget::User, userId,
+                        { {"version", static_cast<qint64>(publish.version)} });
+    };
+
+    // A device a backup code let in, and the one that made room for it: it says hello again to be linked.
+    if (admitted) {
+        recordAudit(ctx, userId, model::audit::DeviceRecovered, model::AuditTarget::User, userId,
+                    { {"version", static_cast<qint64>(publish.version)}, {"removed", static_cast<int>(removed.size())} });
+        auditRemoved();
+        return false;
+    }
+
     int added = 0;
     for (const QString& id : publish.devices)
         if (!stored.devices.contains(id)) ++added;
     recordAudit(ctx, userId, model::audit::DeviceList, model::AuditTarget::User, userId,
                 { {"version", static_cast<qint64>(publish.version)}, {"added", added}, {"removed", static_cast<int>(removed.size())} });
-    for (qsizetype i = 0; i < removed.size(); ++i)
-        recordAudit(ctx, userId, model::audit::DeviceRemoved, model::AuditTarget::User, userId,
-                    { {"version", static_cast<qint64>(publish.version)} });
+    auditRemoved();
 
     return promoted;
 }

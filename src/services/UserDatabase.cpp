@@ -6,6 +6,7 @@
 #include "../utils/ThreadCounts.h"
 #include "../utils/AuthUtils.h"
 #include "../utils/LoginCredential.h"
+#include "../utils/CodeSet.h"
 #include "../utils/UsernamePolicy.h"
 #include "../utils/ImageUtils.h"
 
@@ -28,6 +29,7 @@
 #include <optional>
 
 using synapsys::services::UserDatabase;
+namespace codeset = synapsys::auth::codeset;
 
 namespace {
     /** @brief Whether @p hash is a kept secret: a keyed verifier, or an Argon2 hash from before protocol 53. */
@@ -1294,6 +1296,14 @@ void UserDatabase::sweepExpired() {
         db.rollback();
         return;
     }
+
+    // Admit tokens nobody used in their time; a use or a new token clears an account's own sooner.
+    if (!rowseal::deleteRows(db, QStringLiteral("dm_admit_tokens"), QStringLiteral("expires_at <= :now"),
+                             { { QStringLiteral(":now"), QDateTime::currentMSecsSinceEpoch() } })) {
+        qWarning() << "Clearing expired admit tokens failed";
+        db.rollback();
+        return;
+    }
     commitTransaction(db, "sweepExpired");
 }
 
@@ -1595,6 +1605,349 @@ namespace {
         return QString::fromUtf8(QJsonDocument(codes).toJson(QJsonDocument::Compact));
     }
 
+    // --- Recovery on any device (17d-3) ---------------------------------------
+
+    const QString kCodeWraps   = QStringLiteral("dm_code_wraps");
+    const QString kKeyringWrap = QStringLiteral("dm_keyring_wrap");
+    const QString kAdmitTokens = QStringLiteral("dm_admit_tokens");
+
+    /** @brief The entries of a users.backup_codes value; none for a value that is not an array. */
+    QStringList codeEntriesOf(const QString& json) {
+        QStringList out;
+        const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
+        if (!doc.isArray()) return out;
+        for (const QJsonValue& v : doc.array()) out << v.toString();
+        return out;
+    }
+
+    /** @brief What the account's row says of its codes. */
+    struct CodeRow {
+        QStringList entries;        ///< users.backup_codes, in order.
+        QString writer;             ///< users.codes_writer: the device that wrote the set; empty when unknown.
+        bool hasRecoveryKey = true; ///< users.recovery_public_key is set.
+    };
+
+    /**
+     * @brief The account's set of codes and who wrote it, its row locked to the commit.
+     *
+     * Every write of the codes, their wraps or the keyring wrap locks this
+     * row first, so they are taken one after another for one account; so
+     * does a device list that removes devices.
+     *
+     * @return nothing for no active account, a row without its seal, or a read error.
+     */
+    std::optional<CodeRow> lockedCodeRow(QSqlDatabase& db, quint64 userId) {
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id AND is_active = 1 FOR UPDATE").arg(userColumns()));
+        query.bindValue(":user_id", QVariant::fromValue(userId));
+        if (!query.exec()) {
+            qWarning() << "The account's backup codes could not be read:" << query.lastError().text();
+            return std::nullopt;
+        }
+
+        // A row without its seal holds no codes the server wrote.
+        if (!query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return std::nullopt;
+
+        CodeRow out;
+        out.entries = codeEntriesOf(query.value("backup_codes").toString());
+        out.writer = query.value("codes_writer").toString();
+        out.hasRecoveryKey = !query.value("recovery_public_key").isNull();
+        return out;
+    }
+
+    /** @brief The account's device list as the code writers read it, inside their transaction. */
+    struct ListRow {
+        bool exists = false;  ///< A row is on file, sealed or not: the safe side for asking wraps and a linked writer.
+        bool found = false;   ///< It carries its seal.
+        quint32 version = 0;  ///< Its version, when found.
+        QStringList devices;  ///< Its devices, when found.
+
+        /** @brief Whether a keyring wrap at @p keyringVersion is within the cap; a list without its seal counts as none. */
+        bool allows(quint32 keyringVersion) const { return codeset::keyringWithinCap(keyringVersion, found, version); }
+
+        /** @brief The highest version within it, for the answer. */
+        quint32 cap() const { return found ? version + 1 : 1; }
+
+        /** @brief Whether @p author is a device of it now; a list without its seal holds none. */
+        bool holds(const UserDatabase::CodesAuthor& author) const {
+            return found && author.linkedState && !author.deviceId.isEmpty() && devices.contains(author.deviceId);
+        }
+    };
+
+    /**
+     * @brief Reads the account's device list, unlocked: read after the account's row is locked, it is
+     *        the one a removing publish (which locks that row first) committed, or will wait for.
+     * @return Nothing on a read error.
+     */
+    std::optional<ListRow> listRowOf(QSqlDatabase& db, quint64 userId) {
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("SELECT %1 FROM dm_device_lists WHERE user_id = :user_id LIMIT 1")
+                          .arg(rowseal::selectList(QStringLiteral("dm_device_lists"))));
+        query.bindValue(":user_id", QVariant::fromValue(userId));
+        if (!query.exec()) {
+            qWarning() << "The account's device list could not be read:" << query.lastError().text();
+            return std::nullopt;
+        }
+
+        ListRow out;
+        out.exists = query.next();
+        out.found = out.exists && rowseal::verify(QStringLiteral("dm_device_lists"), query.record());
+        if (!out.found) return out;
+
+        out.version = query.value("version").toUInt();
+        const QJsonDocument doc = QJsonDocument::fromJson(query.value("devices").toString().toLatin1());
+        for (const QJsonValue& v : doc.array()) out.devices << v.toString();
+        return out;
+    }
+
+    /** @brief The author's device as users.codes_writer stores it: NULL for none. */
+    QVariant writerValue(const UserDatabase::CodesAuthor& author) {
+        return author.deviceId.size() == 32 ? QVariant(author.deviceId) : QVariant(QMetaType::fromType<QString>());
+    }
+
+    /**
+     * @brief The wrap of @p slot, if it is of the set @p setId and carries its seal.
+     * @return 1 found, 0 none, -1 a read error.
+     */
+    int readCodeWrap(QSqlDatabase& db, quint64 userId, int slot, const QByteArray& setId, UserDatabase::CodeWrap* out) {
+        if (setId.isEmpty() || slot < 0 || slot >= codeset::kSlots) return 0;
+
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("SELECT %1 FROM dm_code_wraps WHERE user_id = :user_id AND slot = :slot")
+                          .arg(rowseal::selectList(kCodeWraps)));
+        query.bindValue(":user_id", QVariant::fromValue(userId));
+        query.bindValue(":slot", slot);
+        if (!query.exec()) {
+            qWarning() << "A backup code's wrap could not be read:" << query.lastError().text();
+            return -1;
+        }
+
+        // A wrap of an earlier set, or one the server did not write, opens nothing here.
+        if (!query.next() || !rowseal::verify(kCodeWraps, query.record())) return 0;
+        if (!codeset::sameBytes(query.value("set_id").toByteArray(), setId)) return 0;
+
+        out->salt = query.value("salt").toByteArray();
+        out->blob = query.value("sealed").toByteArray();
+        return out->salt.size() == codeset::kSaltBytes && out->blob.size() == codeset::kWrapBlobBytes ? 1 : 0;
+    }
+
+    /** @brief How many wraps of the set @p setId are on file with their seal; -1 on a read error. */
+    int countCodeWraps(QSqlDatabase& db, quint64 userId, const QByteArray& setId) {
+        if (setId.isEmpty()) return 0;
+
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("SELECT %1 FROM dm_code_wraps WHERE user_id = :user_id").arg(rowseal::selectList(kCodeWraps)));
+        query.bindValue(":user_id", QVariant::fromValue(userId));
+        if (!query.exec()) {
+            qWarning() << "The backup codes' wraps could not be counted:" << query.lastError().text();
+            return -1;
+        }
+
+        int n = 0;
+        while (query.next())
+            if (rowseal::verify(kCodeWraps, query.record()) && codeset::sameBytes(query.value("set_id").toByteArray(), setId)) ++n;
+        return n;
+    }
+
+    /** @brief The keyring wrap, if one is on file with its seal; locked to the commit when @p lock. false on a read error. */
+    bool readKeyringWrap(QSqlDatabase& db, quint64 userId, bool lock, UserDatabase::KeyringWrap* out) {
+        *out = UserDatabase::KeyringWrap();
+
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("SELECT %1 FROM dm_keyring_wrap WHERE user_id = :user_id%2")
+                          .arg(rowseal::selectList(kKeyringWrap), lock ? QStringLiteral(" FOR UPDATE") : QString()));
+        query.bindValue(":user_id", QVariant::fromValue(userId));
+        if (!query.exec()) {
+            qWarning() << "The keyring wrap could not be read:" << query.lastError().text();
+            return false;
+        }
+
+        if (!query.next() || !rowseal::verify(kKeyringWrap, query.record())) return true;
+        out->version = query.value("version").toUInt();
+        out->blob = query.value("sealed").toByteArray();
+        out->found = out->version != 0 && !out->blob.isEmpty();
+        return true;
+    }
+
+    /** @brief Whether wraps and a keyring wrap given to a write have the shapes the rules let through. */
+    bool wrapsFit(const QVector<UserDatabase::CodeWrap>* wraps, const UserDatabase::KeyringWrap* keyring) {
+        if (!wraps && !keyring) return true;
+        if (!wraps || !keyring || wraps->size() != codeset::kSlots) return false;
+        for (const UserDatabase::CodeWrap& w : *wraps)
+            if (w.salt.size() != codeset::kSaltBytes || w.blob.size() != codeset::kWrapBlobBytes) return false;
+        return keyring->version != 0 && keyring->blob.size() >= codeset::kMinKeyringBlobBytes
+            && keyring->blob.size() <= codeset::kMaxKeyringBlobBytes;
+    }
+
+    /** @brief Replaces every wrap of the account with @p wraps, of the set @p setId; none at all for nullptr. */
+    bool writeCodeWraps(QSqlDatabase& db, quint64 userId, const QByteArray& setId, const QVector<UserDatabase::CodeWrap>* wraps) {
+        const QVariant user = QVariant::fromValue(userId);
+        if (!rowseal::deleteRows(db, kCodeWraps, QStringLiteral("user_id = :user_id"), { { QStringLiteral(":user_id"), user } }))
+            return false;
+        if (!wraps) return true;
+
+        QSqlQuery add(db);
+        add.prepare(QStringLiteral("INSERT INTO dm_code_wraps (user_id, slot, set_id, salt, sealed) VALUES (:user_id, :slot, :set_id, :salt, :sealed)"));
+        for (int slot = 0; slot < wraps->size(); ++slot) {
+            add.bindValue(":user_id", user);
+            add.bindValue(":slot", slot);
+            add.bindValue(":set_id", setId);
+            add.bindValue(":salt", wraps->at(slot).salt);
+            add.bindValue(":sealed", wraps->at(slot).blob);
+            if (!add.exec()) {
+                qWarning() << "A backup code's wrap could not be stored:" << add.lastError().text();
+                return false;
+            }
+        }
+
+        // Every row of the account was just written, whole.
+        return rowseal::reseal(db, kCodeWraps, QStringLiteral("user_id = :seal_user"), { { QStringLiteral(":seal_user"), user } });
+    }
+
+    /** @brief Stores the keyring wrap over whatever was on file. */
+    bool writeKeyringWrap(QSqlDatabase& db, quint64 userId, const UserDatabase::KeyringWrap& keyring) {
+        const QVariant user = QVariant::fromValue(userId);
+
+        QSqlQuery write(db);
+        write.prepare(R"SQL(
+            INSERT INTO dm_keyring_wrap (user_id, version, sealed)
+            VALUES (:user_id, :version, :sealed)
+            ON DUPLICATE KEY UPDATE version = VALUES(version), sealed = VALUES(sealed)
+        )SQL");
+        write.bindValue(":user_id", user);
+        write.bindValue(":version", keyring.version);
+        write.bindValue(":sealed", keyring.blob);
+        if (!write.exec()) {
+            qWarning() << "The keyring wrap could not be stored:" << write.lastError().text();
+            return false;
+        }
+
+        // Every sealed column was written, new row or old: sealed whole.
+        return rowseal::reseal(db, kKeyringWrap, QStringLiteral("user_id = :seal_user"), { { QStringLiteral(":seal_user"), user } });
+    }
+
+    /**
+     * @brief A new admit token for the account, of which only the hash is kept, for kAdmitLifetimeMs.
+     *
+     * The account's expired tokens go first, and the oldest past
+     * kMaxAdmitTokens, so what one account keeps here stays small.
+     */
+    bool issueAdmitToken(QSqlDatabase& db, quint64 userId, QByteArray* token) {
+        const QVariant user = QVariant::fromValue(userId);
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+        if (!rowseal::deleteRows(db, kAdmitTokens, QStringLiteral("user_id = :user_id AND expires_at <= :now"),
+                                 { { QStringLiteral(":user_id"), user }, { QStringLiteral(":now"), now } }))
+            return false;
+
+        // Oldest first: those past the cap, with room for the new one, go.
+        QSqlQuery held(db);
+        held.prepare(QStringLiteral("SELECT token_hash FROM dm_admit_tokens WHERE user_id = :user_id ORDER BY expires_at ASC FOR UPDATE"));
+        held.bindValue(":user_id", user);
+        if (!held.exec()) {
+            qWarning() << "The admit tokens could not be read:" << held.lastError().text();
+            return false;
+        }
+        QList<QByteArray> hashes;
+        while (held.next()) hashes << held.value(0).toByteArray();
+        held.finish();
+
+        for (qsizetype i = 0; i + codeset::kMaxAdmitTokens <= hashes.size(); ++i) {
+            if (!rowseal::deleteRows(db, kAdmitTokens, QStringLiteral("user_id = :user_id AND token_hash = :hash"),
+                                     { { QStringLiteral(":user_id"), user }, { QStringLiteral(":hash"), hashes[i] } }))
+                return false;
+        }
+
+        QByteArray fresh(codeset::kAdmitBytes, Qt::Uninitialized);
+        randombytes_buf(fresh.data(), static_cast<size_t>(fresh.size()));
+        const QByteArray hash = codeset::admitHashOf(fresh);
+
+        QSqlQuery add(db);
+        add.prepare(QStringLiteral("INSERT INTO dm_admit_tokens (user_id, token_hash, expires_at) VALUES (:user_id, :hash, :until)"));
+        add.bindValue(":user_id", user);
+        add.bindValue(":hash", hash);
+        add.bindValue(":until", now + codeset::kAdmitLifetimeMs);
+        if (!add.exec()) {
+            qWarning() << "An admit token could not be stored:" << add.lastError().text();
+            return false;
+        }
+        if (!rowseal::reseal(db, kAdmitTokens, QStringLiteral("user_id = :seal_user AND token_hash = :seal_hash"),
+                             { { QStringLiteral(":seal_user"), user }, { QStringLiteral(":seal_hash"), hash } }))
+            return false;
+
+        *token = fresh;
+        return true;
+    }
+
+    /**
+     * @brief Spends the admit token whose hash is @p hash, if one on file is unexpired and sealed.
+     *
+     * Every held token is compared, in constant time, the match or not.
+     *
+     * @return 1 spent, 0 no such token, -1 a read or write error.
+     */
+    int spendAdmitToken(QSqlDatabase& db, quint64 userId, const QByteArray& hash) {
+        const QVariant user = QVariant::fromValue(userId);
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+        QSqlQuery held(db);
+        held.prepare(QStringLiteral("SELECT %1 FROM dm_admit_tokens WHERE user_id = :user_id FOR UPDATE").arg(rowseal::selectList(kAdmitTokens)));
+        held.bindValue(":user_id", user);
+        if (!held.exec()) {
+            qWarning() << "The admit tokens could not be read:" << held.lastError().text();
+            return -1;
+        }
+
+        QByteArray matched;
+        while (held.next()) {
+            if (!rowseal::verify(kAdmitTokens, held.record())) continue;
+            const QByteArray stored = held.value("token_hash").toByteArray();
+            const bool same = codeset::sameBytes(stored, hash);
+            const bool live = held.value("expires_at").toLongLong() > now;
+            if (same && live && matched.isEmpty()) matched = stored;
+        }
+        held.finish();
+        if (matched.isEmpty()) return 0;
+
+        // Used once: it goes with the write it admitted.
+        int deleted = 0;
+        if (!rowseal::deleteRows(db, kAdmitTokens, QStringLiteral("user_id = :user_id AND token_hash = :hash"),
+                                 { { QStringLiteral(":user_id"), user }, { QStringLiteral(":hash"), matched } }, &deleted))
+            return -1;
+        return deleted == 1 ? 1 : 0;
+    }
+
+    /**
+     * @brief What the code in @p slot opens: its wrap, the keyring wrap, and a new admit token.
+     *
+     * Nothing (opened false) unless both wraps are on file; the token is
+     * made only then.
+     *
+     * @return false on a read or write error.
+     */
+    bool openSlot(QSqlDatabase& db, quint64 userId, const QStringList& entries, int slot, UserDatabase::CodeOpening* out) {
+        *out = UserDatabase::CodeOpening();
+
+        UserDatabase::CodeWrap wrap;
+        const int found = readCodeWrap(db, userId, slot, codeset::setIdOf(entries), &wrap);
+        if (found < 0) return false;
+        if (found == 0) return true;
+
+        UserDatabase::KeyringWrap keyring;
+        if (!readKeyringWrap(db, userId, false, &keyring)) return false;
+        if (!keyring.found) return true;
+
+        QByteArray admit;
+        if (!issueAdmitToken(db, userId, &admit)) return false;
+
+        out->opened = true;
+        out->slot = slot;
+        out->wrap = wrap;
+        out->keyring = keyring;
+        out->admit = admit;
+        return true;
+    }
+
     /** @brief The credential reset itself and its seal, inside a transaction the caller holds. */
     bool resetCredentialRow(QSqlDatabase& db, quint64 userId, const QString& newHash, const QString& saltHex) {
         QSqlQuery update(db);
@@ -1606,6 +1959,7 @@ namespace {
                 recovery_public_key = NULL,
                 recovery_salt = NULL,
                 backup_codes = :no_codes,
+                codes_writer = NULL,
                 apoptosis = NULL
             WHERE user_id = :user_id
               AND is_active = 1
@@ -1624,7 +1978,12 @@ namespace {
             return false;
         }
 
-        return update.numRowsAffected() == 1 && hold.reseal(db);
+        // The set is cleared, and its wraps go with it: no code reaches them any more. So
+        // does the keyring wrap, which a recovery read before this, in its own transaction.
+        return update.numRowsAffected() == 1 && hold.reseal(db)
+            && writeCodeWraps(db, userId, QByteArray(), nullptr)
+            && rowseal::deleteRows(db, kKeyringWrap, QStringLiteral("user_id = :user_id"),
+                                   { { QStringLiteral(":user_id"), QVariant::fromValue(userId) } });
     }
 
     /** @brief The stored form of each verifier, or nothing if one is malformed or repeated. */
@@ -1639,15 +1998,47 @@ namespace {
         return out;
     }
 
-    /** @brief Equal, in time that depends on neither string's content. */
-    bool sameEntry(const QString& a, const QString& b) {
-        const QByteArray x = a.toLatin1(), y = b.toLatin1();
-        return x.size() == y.size() && sodium_memcmp(x.constData(), y.constData(), static_cast<size_t>(x.size())) == 0;
+    /**
+     * @brief Whether a new set may be written with what came with it, on the account's locked row.
+     *
+     * Who writes first (codeset::writerRefusal()), on the row locked here,
+     * after which a list that removes the author is either committed and
+     * read below, or waits for this write and then clears what it wrote.
+     * An account with a device list gives wraps when @p requireWraps; a
+     * keyring wrap never goes back to an older version, nor past the
+     * device list version + 1.
+     */
+    UserDatabase::CodesWrite checkNewSet(QSqlDatabase& db, quint64 userId, codeset::Writer writer,
+                                         const UserDatabase::CodesAuthor& author, const QVector<UserDatabase::CodeWrap>* wraps,
+                                         const UserDatabase::KeyringWrap* keyring, bool requireWraps) {
+        const std::optional<CodeRow> row = lockedCodeRow(db, userId);
+        const std::optional<ListRow> list = row ? listRowOf(db, userId) : std::nullopt;
+        if (!row || !list) return UserDatabase::CodesWrite::Failed;
+
+        if (!codeset::writerRefusal(writer, list->exists, list->holds(author), row->hasRecoveryKey).isEmpty())
+            return UserDatabase::CodesWrite::NotLinked;
+
+        if (!wraps)
+            return requireWraps && list->exists ? UserDatabase::CodesWrite::WrapsRequired : UserDatabase::CodesWrite::Stored;
+
+        UserDatabase::KeyringWrap stored;
+        if (!readKeyringWrap(db, userId, true, &stored)) return UserDatabase::CodesWrite::Failed;
+        if (!codeset::keyringMayReplace(stored.found, stored.version, keyring->version, true))
+            return UserDatabase::CodesWrite::StaleKeyring;
+        return list->allows(keyring->version) ? UserDatabase::CodesWrite::Stored : UserDatabase::CodesWrite::KeyringTooNew;
+    }
+
+    /** @brief The new set's wraps in place of the old set's, and its keyring wrap, when they came. */
+    bool storeNewSet(QSqlDatabase& db, quint64 userId, const QStringList& digests, const QVector<UserDatabase::CodeWrap>* wraps,
+                     const UserDatabase::KeyringWrap* keyring) {
+        if (!writeCodeWraps(db, userId, codeset::setIdOf(digests), wraps)) return false;
+        return !keyring || writeKeyringWrap(db, userId, *keyring);
     }
 }
 
 UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
-    const QString& accountId, const QString& verifierHex, const QString& newHash, const QString& saltHex, uint64_t& userId) {
+    const QString& accountId, const QString& verifierHex, const QString& newHash, const QString& saltHex, uint64_t& userId,
+    CodeOpening* opening) {
     const QString entry = backupCodeDigest(verifierHex);
     if (entry.isEmpty()) return BackupReset::InvalidCode;
     if (!synapsys::auth::isLoginSalt(saltHex) || newHash.isEmpty()) return BackupReset::Failed;
@@ -1681,21 +2072,22 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
     }
 
     const quint64 id = query.value("user_id").toULongLong();
-    const QJsonDocument codesDoc = QJsonDocument::fromJson(query.value("backup_codes").toString().toUtf8());
-    if (!codesDoc.isArray()) {
+    const QStringList entries = codeEntriesOf(query.value("backup_codes").toString());
+    query.finish();
+
+    // Every entry compared, the match or not: the time taken says nothing
+    // of where in the set, or whether, the code was. A spent one matches nothing.
+    const int slot = codeset::slotOf(entries, entry);
+    if (slot < 0) {
         db.rollback();
         return BackupReset::InvalidCode;
     }
 
-    // Every entry compared, the match or not: the time taken says nothing
-    // of where in the set, or whether, the code was.
-    bool found = false;
-    for (const QJsonValue &value : codesDoc.array())
-        if (sameEntry(value.toString(), entry)) found = true;
-
-    if (!found) {
+    // What the code opens, read before the reset clears the set and its wraps.
+    CodeOpening opened;
+    if (opening && !openSlot(db, id, entries, slot, &opened)) {
         db.rollback();
-        return BackupReset::InvalidCode;
+        return BackupReset::Failed;
     }
 
     // The code is spent by the reset (it clears every code), in this very
@@ -1709,22 +2101,276 @@ UserDatabase::BackupReset UserDatabase::resetWithBackupCode(
         return BackupReset::Failed;
 
     userId = id;
+    if (opening) *opening = opened;
     return BackupReset::Done;
 }
 
-bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifiers) {
+UserDatabase::CodesWrite UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifiers,
+                                                          const QVector<CodeWrap>* wraps, const KeyringWrap* keyring,
+                                                          bool requireWraps, const CodesAuthor& author) {
     const std::optional<QStringList> digests = digestsOf(verifiers);
-    if (!digests) return false;
+    if (!digests || !wrapsFit(wraps, keyring)) return CodesWrite::Failed;
 
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
     if (!beginTransaction(db, "replaceBackupCodes"))
-        return false;
+        return CodesWrite::Failed;
 
     rowseal::Hold hold;
     if (!holdUser(hold, db, userId)) {
         db.rollback();
-        return false;
+        return CodesWrite::Failed;
+    }
+
+    // Asked on the locked row: the set, its wraps and the keyring wrap change together or not at all.
+    const CodesWrite verdict = checkNewSet(db, userId, codeset::Writer::Regenerate, author, wraps, keyring, requireWraps);
+    if (verdict != CodesWrite::Stored) {
+        db.rollback();
+        return verdict;
+    }
+
+    QSqlQuery update(db);
+    update.prepare(R"SQL(
+        UPDATE users
+        SET backup_codes = :codes,
+            codes_writer = :writer
+        WHERE user_id = :user_id
+          AND is_active = 1
+    )SQL");
+    update.bindValue(":codes", codesJson(*digests));
+    update.bindValue(":writer", writerValue(author));
+    update.bindValue(":user_id", QVariant::fromValue(userId));
+
+    if (!update.exec()) {
+        qWarning() << "replaceBackupCodes: update failed:" << update.lastError().text();
+        db.rollback();
+        return CodesWrite::Failed;
+    }
+
+    // 0 means the user id matched nothing active: fresh codes are never the
+    // same JSON as the stored ones.
+    if (update.numRowsAffected() != 1) {
+        qWarning() << "replaceBackupCodes: no active user with id" << userId;
+        db.rollback();
+        return CodesWrite::Failed;
+    }
+
+    if (!hold.reseal(db) || !storeNewSet(db, userId, *digests, wraps, keyring)) {
+        db.rollback();
+        return CodesWrite::Failed;
+    }
+    return commitTransaction(db, "replaceBackupCodes") ? CodesWrite::Stored : CodesWrite::Failed;
+}
+
+UserDatabase::CodesWrite UserDatabase::provisionRecovery(uint64_t userId, const QString &publicKeyHex, const QString &saltHex,
+                                                         const QStringList &verifiers, const QVector<CodeWrap>* wraps,
+                                                         const KeyringWrap* keyring, const CodesAuthor& author) {
+    const std::optional<QStringList> digests = digestsOf(verifiers);
+    if (!digests || !wrapsFit(wraps, keyring)) return CodesWrite::Failed;
+
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "provisionRecovery"))
+        return CodesWrite::Failed;
+
+    QSqlQuery update(db);
+    update.prepare(R"SQL(
+        UPDATE users
+        SET recovery_public_key = :pubkey,
+            recovery_salt = :salt,
+            backup_codes = :codes,
+            codes_writer = :writer
+        WHERE user_id = :user_id
+          AND is_active = 1
+    )SQL");
+    update.bindValue(":pubkey", publicKeyHex);
+    update.bindValue(":salt", cipher_->seal(saltHex, "recovery_salt", static_cast<quint64>(userId)));
+    update.bindValue(":codes", codesJson(*digests));
+    update.bindValue(":writer", writerValue(author));
+    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId)) {
+        db.rollback();
+        return CodesWrite::Failed;
+    }
+
+    // Wraps are never required here: see the declaration. Its author may be a recovering device not linked yet.
+    if (const CodesWrite verdict = checkNewSet(db, userId, codeset::Writer::Provision, author, wraps, keyring, false);
+        verdict != CodesWrite::Stored) {
+        db.rollback();
+        return verdict;
+    }
+
+    if (!update.exec() || update.numRowsAffected() != 1 || !hold.reseal(db) || !storeNewSet(db, userId, *digests, wraps, keyring)) {
+        qWarning() << "provisionRecovery: update failed:" << update.lastError().text();
+        db.rollback();
+        return CodesWrite::Failed;
+    }
+
+    return commitTransaction(db, "provisionRecovery") ? CodesWrite::Stored : CodesWrite::Failed;
+}
+
+UserDatabase::WrapsWrite UserDatabase::setCodeWraps(uint64_t userId, const QByteArray& setId, const QVector<CodeWrap>& wraps,
+                                                    const KeyringWrap& keyring, const CodesAuthor& author, quint32* storedVersion) {
+    if (!wrapsFit(&wraps, &keyring)) return WrapsWrite::Failed;
+
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "setCodeWraps")) return WrapsWrite::Failed;
+
+    const std::optional<CodeRow> row = lockedCodeRow(db, userId);
+    const std::optional<ListRow> list = row ? listRowOf(db, userId) : std::nullopt;
+    if (!row || !list) {
+        db.rollback();
+        return WrapsWrite::Failed;
+    }
+    const QStringList* entries = &row->entries;
+
+    // Only a device the list holds now, asked on the locked row.
+    if (!codeset::writerRefusal(codeset::Writer::WrapsSet, list->exists, list->holds(author), row->hasRecoveryKey).isEmpty()) {
+        db.rollback();
+        return WrapsWrite::NotLinked;
+    }
+
+    // No set, or none of it left: nothing for wraps to belong to.
+    if (codeset::unspentCount(*entries) == 0) {
+        db.rollback();
+        return WrapsWrite::NoCodes;
+    }
+
+    // Only the set the device made the codes of: one that took its place meanwhile is not its.
+    if (!codeset::isSetOf(*entries, setId)) {
+        db.rollback();
+        return WrapsWrite::SetMismatch;
+    }
+
+    // Once per set: a set with wraps gets new ones only with new codes (BACKUP_REGENERATE).
+    const int held = countCodeWraps(db, userId, setId);
+    if (held != 0) {
+        db.rollback();
+        return held < 0 ? WrapsWrite::Failed : WrapsWrite::AlreadySet;
+    }
+
+    KeyringWrap stored;
+    if (!readKeyringWrap(db, userId, true, &stored)) {
+        db.rollback();
+        return WrapsWrite::Failed;
+    }
+    if (!codeset::keyringMayReplace(stored.found, stored.version, keyring.version, true)) {
+        if (storedVersion) *storedVersion = stored.version;
+        db.rollback();
+        return WrapsWrite::StaleKeyring;
+    }
+
+    if (!list->allows(keyring.version)) {
+        if (storedVersion) *storedVersion = list->cap();
+        db.rollback();
+        return WrapsWrite::KeyringTooNew;
+    }
+
+    // The device that gave the wraps is the set's writer now: removing it takes the set.
+    QSqlQuery writer(db);
+    writer.prepare(QStringLiteral("UPDATE users SET codes_writer = :writer WHERE user_id = :user_id AND is_active = 1"));
+    writer.bindValue(":writer", writerValue(author));
+    writer.bindValue(":user_id", QVariant::fromValue(userId));
+
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId) || !writer.exec() || !hold.reseal(db)
+        || !writeCodeWraps(db, userId, setId, &wraps) || !writeKeyringWrap(db, userId, keyring)) {
+        db.rollback();
+        return WrapsWrite::Failed;
+    }
+    return commitTransaction(db, "setCodeWraps") ? WrapsWrite::Stored : WrapsWrite::Failed;
+}
+
+UserDatabase::KeyringWrite UserDatabase::setKeyringWrap(uint64_t userId, const KeyringWrap& keyring, const CodesAuthor& author,
+                                                        quint32* storedVersion) {
+    if (keyring.version == 0 || keyring.blob.size() < codeset::kMinKeyringBlobBytes
+        || keyring.blob.size() > codeset::kMaxKeyringBlobBytes)
+        return KeyringWrite::Failed;
+
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "setKeyringWrap")) return KeyringWrite::Failed;
+
+    // The account's row first, as every write of the codes and their wraps takes it; then who writes.
+    const std::optional<CodeRow> row = lockedCodeRow(db, userId);
+    const std::optional<ListRow> list = row ? listRowOf(db, userId) : std::nullopt;
+    if (!row || !list) {
+        db.rollback();
+        return KeyringWrite::Failed;
+    }
+    if (!codeset::writerRefusal(codeset::Writer::KeyringSet, list->exists, list->holds(author), row->hasRecoveryKey).isEmpty()) {
+        db.rollback();
+        return KeyringWrite::NotLinked;
+    }
+
+    KeyringWrap stored;
+    if (!readKeyringWrap(db, userId, true, &stored)) {
+        db.rollback();
+        return KeyringWrite::Failed;
+    }
+    if (!codeset::keyringMayReplace(stored.found, stored.version, keyring.version, false)) {
+        if (storedVersion) *storedVersion = stored.version;
+        db.rollback();
+        return KeyringWrite::Stale;
+    }
+
+    if (!list->allows(keyring.version)) {
+        if (storedVersion) *storedVersion = list->cap();
+        db.rollback();
+        return KeyringWrite::TooNew;
+    }
+
+    if (!writeKeyringWrap(db, userId, keyring)) {
+        db.rollback();
+        return KeyringWrite::Failed;
+    }
+    return commitTransaction(db, "setKeyringWrap") ? KeyringWrite::Stored : KeyringWrite::Failed;
+}
+
+UserDatabase::CodeOpen UserDatabase::openWithBackupCode(uint64_t userId, const QString& verifierHex, CodeOpening* opening,
+                                                        int* unspentLeft) {
+    const QString entry = backupCodeDigest(verifierHex);
+    if (entry.isEmpty() || !opening) return CodeOpen::InvalidCode;
+
+    auto guard = acquire();
+    QSqlDatabase &db = guard.db();
+    if (!beginTransaction(db, "openWithBackupCode")) return CodeOpen::Failed;
+
+    const std::optional<CodeRow> row = lockedCodeRow(db, userId);
+    std::optional<QStringList> entries = row ? std::optional<QStringList>(row->entries) : std::nullopt;
+    if (!entries) {
+        db.rollback();
+        return CodeOpen::Failed;
+    }
+
+    // Compared as a reset compares: every entry, in constant time; a spent one matches nothing.
+    const int slot = codeset::slotOf(*entries, entry);
+    if (slot < 0) {
+        db.rollback();
+        return CodeOpen::InvalidCode;
+    }
+
+    // A code whose slot opens nothing is not spent for nothing: it still resets the password.
+    CodeOpening opened;
+    if (!openSlot(db, userId, *entries, slot, &opened)) {
+        db.rollback();
+        return CodeOpen::Failed;
+    }
+    if (!opened.opened) {
+        db.rollback();
+        return CodeOpen::NoWrap;
+    }
+
+    // Spent in its slot, which keeps its place so the set's id and the other slots stay; its wrap goes.
+    (*entries)[slot] = codeset::spent(entries->at(slot));
+
+    rowseal::Hold hold;
+    if (!holdUser(hold, db, userId)) {
+        db.rollback();
+        return CodeOpen::Failed;
     }
 
     QSqlQuery update(db);
@@ -1734,62 +2380,44 @@ bool UserDatabase::replaceBackupCodes(uint64_t userId, const QStringList &verifi
         WHERE user_id = :user_id
           AND is_active = 1
     )SQL");
-    update.bindValue(":codes", codesJson(*digests));
+    update.bindValue(":codes", codesJson(*entries));
     update.bindValue(":user_id", QVariant::fromValue(userId));
-
-    if (!update.exec()) {
-        qWarning() << "replaceBackupCodes: update failed:" << update.lastError().text();
+    if (!update.exec() || update.numRowsAffected() != 1 || !hold.reseal(db)) {
+        qWarning() << "openWithBackupCode: the code could not be spent:" << update.lastError().text();
         db.rollback();
-        return false;
+        return CodeOpen::Failed;
     }
 
-    // 0 means the user id matched nothing active: fresh codes are never the
-    // same JSON as the stored ones.
-    if (update.numRowsAffected() != 1) {
-        qWarning() << "replaceBackupCodes: no active user with id" << userId;
+    if (!rowseal::deleteRows(db, kCodeWraps, QStringLiteral("user_id = :user_id AND slot = :slot"),
+                             { { QStringLiteral(":user_id"), QVariant::fromValue(userId) }, { QStringLiteral(":slot"), slot } })) {
         db.rollback();
-        return false;
+        return CodeOpen::Failed;
     }
 
-    if (!hold.reseal(db)) {
-        db.rollback();
-        return false;
-    }
-    return commitTransaction(db, "replaceBackupCodes");
+    if (!commitTransaction(db, "openWithBackupCode")) return CodeOpen::Failed;
+
+    *opening = opened;
+    if (unspentLeft) *unspentLeft = codeset::unspentCount(*entries);
+    return CodeOpen::Opened;
 }
 
-bool UserDatabase::provisionRecovery(uint64_t userId, const QString &publicKeyHex, const QString &saltHex,
-                                     const QStringList &verifiers) {
-    const std::optional<QStringList> digests = digestsOf(verifiers);
-    if (!digests) return false;
-
+bool UserDatabase::hasCodeWraps(uint64_t userId) {
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
-    if (!beginTransaction(db, "provisionRecovery"))
-        return false;
 
-    QSqlQuery update(db);
-    update.prepare(R"SQL(
-        UPDATE users
-        SET recovery_public_key = :pubkey,
-            recovery_salt = :salt,
-            backup_codes = :codes
-        WHERE user_id = :user_id
-          AND is_active = 1
-    )SQL");
-    update.bindValue(":pubkey", publicKeyHex);
-    update.bindValue(":salt", cipher_->seal(saltHex, "recovery_salt", static_cast<quint64>(userId)));
-    update.bindValue(":codes", codesJson(*digests));
-    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id AND is_active = 1").arg(userColumns()));
+    query.bindValue(":user_id", QVariant::fromValue(userId));
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return false;
 
-    rowseal::Hold hold;
-    if (!holdUser(hold, db, userId) || !update.exec() || update.numRowsAffected() != 1 || !hold.reseal(db)) {
-        qWarning() << "provisionRecovery: update failed:" << update.lastError().text();
-        db.rollback();
-        return false;
-    }
+    const QStringList entries = codeEntriesOf(query.value("backup_codes").toString());
+    query.finish();
+    if (codeset::unspentCount(entries) == 0) return false;
+    if (countCodeWraps(db, userId, codeset::setIdOf(entries)) <= 0) return false;
 
-    return commitTransaction(db, "provisionRecovery");
+    // A wrap opens nothing without the keyring wrap: a code would answer NO_WRAP.
+    KeyringWrap keyring;
+    return readKeyringWrap(db, userId, false, &keyring) && keyring.found;
 }
 
 bool UserDatabase::resetCredential(uint64_t userId, const QString &newHash, const QString &saltHex) {
@@ -2093,11 +2721,15 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
     }
 
     // Its DM keys, its device list and everything waiting to or from it, its
-    // sync log, its conversations, its blocks of others and every device's
-    // way back in without the password. The files its log kept were let go
-    // of with its others (AttachmentDatabase::purgeOwner()).
+    // sync log, the codes' wraps, the keyring wrap and admit tokens, its
+    // conversations, its blocks of others and every device's way back in
+    // without the password. The files its log kept were let go of with its
+    // others (AttachmentDatabase::purgeOwner()).
     const bool cleared =
-           drop("sync_log_pins", "user_id = :user_id", byUser)
+           drop("dm_code_wraps", "user_id = :user_id", byUser)
+        && drop("dm_keyring_wrap", "user_id = :user_id", byUser)
+        && drop("dm_admit_tokens", "user_id = :user_id", byUser)
+        && drop("sync_log_pins", "user_id = :user_id", byUser)
         && drop("sync_log", "user_id = :user_id", byUser)
         && drop("sync_log_state", "user_id = :user_id", byUser)
         && drop("dm_device_lists", "user_id = :user_id", byUser)
@@ -2130,6 +2762,7 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
             dm_public_key = NULL,
             dm_sign_public_key = NULL,
             dm_mailbox_on = 1,
+            codes_writer = NULL,
             %1
             wipe_mark = :mark
         WHERE user_id = :user_id
@@ -2711,12 +3344,26 @@ UserDatabase::DeviceList UserDatabase::deviceList(uint64_t userId, bool withReac
 
 UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 expectedVersion, quint32 version,
                                                       const QStringList &devices, const QString &signatureB64,
-                                                      const QStringList &removed) {
+                                                      const QStringList &removed, const QByteArray *admitHash,
+                                                      bool *codesCleared) {
+    if (codesCleared) *codesCleared = false;
     auto guard = acquire();
     QSqlDatabase &db = guard.db();
     if (!beginTransaction(db, "storeDeviceList")) return ListWrite::Failed;
 
     const QVariant user = QVariant::fromValue<quint64>(userId);
+
+    // A list that removes devices takes the account's row first, as the writers of the codes do:
+    // a set a removed device writes at the same moment is either here to be cleared, or written
+    // after this, when that device is no longer on the list and is refused.
+    std::optional<CodeRow> codes;
+    if (!removed.isEmpty()) {
+        codes = lockedCodeRow(db, userId);
+        if (!codes) {
+            db.rollback();
+            return ListWrite::Failed;
+        }
+    }
 
     // What is on file, locked to the commit: two publishes at once are taken
     // one after the other, and the second finds the version moved on.
@@ -2745,6 +3392,16 @@ UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 e
         return ListWrite::Stale;
     }
     current.finish();
+
+    // A publish a backup code admitted spends its token with the list it
+    // writes: a list that is not stored leaves the token to be used again.
+    if (admitHash) {
+        const int spent = spendAdmitToken(db, userId, *admitHash);
+        if (spent <= 0) {
+            db.rollback();
+            return spent < 0 ? ListWrite::Failed : ListWrite::NotAdmitted;
+        }
+    }
 
     QJsonArray ids;
     for (const QString &id : devices) ids.append(id);
@@ -2821,7 +3478,26 @@ UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 e
         }
     }
 
-    return commitTransaction(db, "storeDeviceList") ? ListWrite::Stored : ListWrite::Failed;
+    // A removed device that wrote the codes may hold them: the set and its wraps go. The keyring
+    // wrap stays, for the codes the remaining devices make next.
+    const bool clearCodes = codes && codeset::removalClearsCodes(codes->writer, removed);
+    if (clearCodes) {
+        QSqlQuery clear(db);
+        clear.prepare(QStringLiteral("UPDATE users SET backup_codes = :no_codes, codes_writer = NULL WHERE user_id = :user_id"));
+        clear.bindValue(":no_codes", codesJson({}));
+        clear.bindValue(":user_id", user);
+
+        rowseal::Hold hold;
+        if (!holdUser(hold, db, userId) || !clear.exec() || !hold.reseal(db) || !writeCodeWraps(db, userId, QByteArray(), nullptr)) {
+            qWarning() << "storeDeviceList: the removed device's codes could not be cleared:" << clear.lastError().text();
+            db.rollback();
+            return ListWrite::Failed;
+        }
+    }
+
+    if (!commitTransaction(db, "storeDeviceList")) return ListWrite::Failed;
+    if (codesCleared) *codesCleared = clearCodes;
+    return ListWrite::Stored;
 }
 
 bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, const QString &signPubKeyB64, QStringList *syncPins) {
@@ -2838,14 +3514,16 @@ bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, con
         return false;
     }
 
+    // The backup codes go with the old keys: whoever had them reaches nothing of the new ones.
     QSqlQuery keys(db);
     keys.prepare(R"SQL(
         UPDATE users
-        SET dm_public_key = :dh, dm_sign_public_key = :sign
+        SET dm_public_key = :dh, dm_sign_public_key = :sign, backup_codes = :no_codes, codes_writer = NULL
         WHERE user_id = :user_id
     )SQL");
     keys.bindValue(":dh", dhPubKeyHex);
     keys.bindValue(":sign", signPubKeyB64);
+    keys.bindValue(":no_codes", codesJson({}));
     keys.bindValue(":user_id", user);
     if (!keys.exec() || (keys.numRowsAffected() > 0 && !hold.reseal(db))) {
         qWarning() << "resetDevices: the keys could not be written:" << keys.lastError().text();
@@ -2877,18 +3555,24 @@ bool UserDatabase::resetDevices(uint64_t userId, const QString &dhPubKeyHex, con
         while (pins.next()) pinned << pins.value(0).toString();
     }
 
-    // Everything made under the old keys, for any of its devices, its sync log among it.
+    // Everything made under the old keys, for any of its devices, its sync log among it, and
+    // the codes' wraps of the old code key with its keyring wrap and any admit token. The list
+    // first, then the admit tokens and what follows the list, in storeDeviceList()'s order, so
+    // an admitted publish at the same moment waits on this rather than locking it the other way.
     const QVariantMap byUser{ { QStringLiteral(":user_id"), user } };
     const bool cleared =
-           rowseal::deleteRows(db, QStringLiteral("sync_log_pins"), QStringLiteral("user_id = :user_id"), byUser)
-        && rowseal::deleteRows(db, QStringLiteral("sync_log"), QStringLiteral("user_id = :user_id"), byUser)
-        && rowseal::deleteRows(db, QStringLiteral("sync_log_state"), QStringLiteral("user_id = :user_id"), byUser)
-        && rowseal::deleteRows(db, QStringLiteral("dm_device_lists"), QStringLiteral("user_id = :user_id"), byUser)
+           rowseal::deleteRows(db, QStringLiteral("dm_device_lists"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, kAdmitTokens, QStringLiteral("user_id = :user_id"), byUser)
         && rowseal::deleteRows(db, QStringLiteral("dm_devices"), QStringLiteral("user_id = :user_id"), byUser)
         && rowseal::deleteRows(db, QStringLiteral("dm_signed_prekeys"), QStringLiteral("user_id = :user_id"), byUser)
         && runBound(db, QStringLiteral("DELETE FROM dm_one_time_prekeys WHERE user_id = :user_id"), byUser, "resetDevices: one-time prekeys")
         && runBound(db, QStringLiteral("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id"), byUser, "resetDevices: messages")
-        && runBound(db, QStringLiteral("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id"), byUser, "resetDevices: controls");
+        && runBound(db, QStringLiteral("DELETE FROM dm_control_mailbox WHERE to_user_id = :user_id"), byUser, "resetDevices: controls")
+        && rowseal::deleteRows(db, kCodeWraps, QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, kKeyringWrap, QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("sync_log_pins"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("sync_log"), QStringLiteral("user_id = :user_id"), byUser)
+        && rowseal::deleteRows(db, QStringLiteral("sync_log_state"), QStringLiteral("user_id = :user_id"), byUser);
     if (!cleared) {
         db.rollback();
         return false;

@@ -1,5 +1,6 @@
 #include "RecoveryHandler.h"
 
+#include "CodesHandler.h"
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
@@ -243,8 +244,12 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
 
     // The check and the reset are one transaction: whatever fails on the way,
     // the code is not spent. Same answer for an unknown account and a wrong code.
+    // A code with a wrap opens it too, in the same transaction (17d-3): its
+    // wrap of the code key, the keyring wrap and an admit token come back.
     uint64_t userId = 0;
-    switch (ctx.userDatabase.resetWithBackupCode(accountId, verifier, QString::fromStdString(argon2Hash), newSalt, userId)) {
+    UserDatabase::CodeOpening opening;
+    switch (ctx.userDatabase.resetWithBackupCode(accountId, verifier, QString::fromStdString(argon2Hash), newSalt, userId,
+                                                 &opening)) {
     case UserDatabase::BackupReset::Done:
         break;
     case UserDatabase::BackupReset::InvalidCode:
@@ -267,7 +272,9 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
         clearLoginLockoutsOf(ctx, accountId);
     }
 
-    secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, {{"status", "success"}});
+    QJsonObject answer{ {"status", "success"} };
+    if (opening.opened) addOpening(answer, opening);
+    secureLayer->sendSecure(clientSocket, MAGIC_BACKUP_RECOVERY_RESPONSE, 0, answer);
 
     recordAudit(ctx, userId, synapsys::model::audit::MemberRecover,
                 synapsys::model::AuditTarget::User, userId, { {"by", "backupCode"} });

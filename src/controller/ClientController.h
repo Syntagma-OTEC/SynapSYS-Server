@@ -41,6 +41,7 @@
 #include "handlers/GifHandler.h"
 #include "handlers/ModerationHandler.h"
 #include "handlers/RecoveryHandler.h"
+#include "handlers/CodesHandler.h"
 #include "handlers/RoleHandler.h"
 #include "handlers/ThreadHandler.h"
 #include "handlers/CardHandler.h"
@@ -365,6 +366,7 @@ private:
     GifHandler gifs_;
     ModerationHandler moderation_;
     RecoveryHandler recovery_;
+    CodesHandler codes_;
     RoleHandler roleHandler_;
     ThreadHandler threads_;
     CardHandler cards_;

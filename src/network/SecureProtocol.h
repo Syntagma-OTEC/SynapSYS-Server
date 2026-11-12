@@ -755,6 +755,12 @@
 #define MAGIC_BACKUP_RECOVERY_RESPONSE   0x10BB0001  // server -> client
 #define MAGIC_BACKUP_REGENERATE          0x00BB0002  // client -> server, authenticated: the verifiers of a fresh set
 #define MAGIC_BACKUP_REGENERATE_RESPONSE 0x10BB0002  // server -> client, {status} or {error}
+#define MAGIC_BACKUP_CODE_OPEN           0x00BB0003  // client -> server, authenticated: {verifier}; spends that code (17d-3)
+#define MAGIC_BACKUP_CODE_OPEN_RESPONSE  0x10BB0003  // server -> client, {codeWrap:{salt, blob, slot}, keyring:{version, blob}, admit} or {error}
+#define MAGIC_CODE_WRAPS_SET             0x00BB0004  // linked device -> server, {wraps:[{salt, blob}] x8, keyring:{version, blob}}
+#define MAGIC_CODE_WRAPS_SET_RESPONSE    0x10BB0004  // server -> client, {status} or {error}
+#define MAGIC_KEYRING_SET                0x00BB0005  // linked device -> server, {version, blob}
+#define MAGIC_KEYRING_SET_RESPONSE       0x10BB0005  // server -> client, {status} or {error}
 
 // --- User management, admin only (0xDD) -----------------------------------------------
 #define MAGIC_USER_MGMT_ACTION           0x00DD0001  // client -> server, kick/ban/unban/delete/add_role/remove_role/timeout/end_timeout, {action, userId, roleId?, seconds?, reason?}
@@ -862,7 +868,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 56;
+    constexpr quint8 kProtocolVersion = 57;
 
     /**
      * @brief Largest body a frame may declare.

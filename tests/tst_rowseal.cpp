@@ -123,7 +123,11 @@ private slots:
         QVERIFY(rowseal::isSealed("sync_log"));
         QVERIFY(rowseal::isSealed("sync_log_pins"));
         QVERIFY(rowseal::isSealed("sync_log_state"));
-        QCOMPARE(rowseal::sealedTables().size(), 34);
+        // The codes' wraps, the keyring wrap and the admit tokens, since protocol 57.
+        QVERIFY(rowseal::isSealed("dm_code_wraps"));
+        QVERIFY(rowseal::isSealed("dm_keyring_wrap"));
+        QVERIFY(rowseal::isSealed("dm_admit_tokens"));
+        QCOMPARE(rowseal::sealedTables().size(), 37);
     }
 };
 
