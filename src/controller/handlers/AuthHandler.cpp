@@ -723,6 +723,8 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["loginSalt"] = storedUser.loginSalt();
     // What the account chose, which only its own sessions are told.
     payload["presence"] = model::presenceName(storedUser.presence());
+    // Requests from people on linked servers (17g-2a): linked or off.
+    payload["plexusRequests"] = ctx.userDatabase.plexusRequestsOn(userId) ? QStringLiteral("linked") : QStringLiteral("off");
     // What this account may do, and every role there is; the tree carries
     // what it may do in each channel it is allowed to see.
     payload["permissions"] = QString::number(ctx.roles.serverPermissions(userId));

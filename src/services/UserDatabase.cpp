@@ -4462,6 +4462,41 @@ bool UserDatabase::getDmMailboxPreference(uint64_t userId) {
     return query.value("dm_mailbox_on").toInt() != 0;
 }
 
+bool UserDatabase::plexusRequestsOn(uint64_t userId) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(QStringLiteral(R"SQL(
+        SELECT %1
+        FROM users
+        WHERE user_id = :user_id
+        LIMIT 1
+    )SQL").arg(userColumns()));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    // A row without its seal takes no requests: never more open than it was written.
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
+        return false;
+
+    return query.value("plexus_requests").toString() != QLatin1String("off");
+}
+
+bool UserDatabase::setPlexusRequests(uint64_t userId, bool on) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+
+    query.prepare(R"SQL(
+        UPDATE users
+        SET plexus_requests = :val
+        WHERE user_id = :user_id
+    )SQL");
+    query.bindValue(":val", on ? QStringLiteral("linked") : QStringLiteral("off"));
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+
+    // The same value again changes no row, and is no failure.
+    return writeUserRow(guard.db(), query, userId, "setPlexusRequests") >= 0;
+}
+
 // ---------------------------------------------------------------------------
 // Resume tokens
 // ---------------------------------------------------------------------------
@@ -4845,7 +4880,9 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
             msg_num,
             key_nonce,
             key_ciphertext,
-            copy_to
+            copy_to,
+            copy_to_link_id,
+            send_id
         )
         VALUES (
             :to,
@@ -4860,7 +4897,9 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
             :num,
             :key_nonce,
             :key_ct,
-            :copy_to
+            :copy_to,
+            :copy_link,
+            :send_id
         )
     )SQL");
 
@@ -4878,6 +4917,10 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     query.bindValue(":key_ct", message.keyCiphertext);
     query.bindValue(":copy_to", message.copyTo != 0 ? QVariant::fromValue<quint64>(message.copyTo)
                                                     : QVariant(QMetaType::fromType<quint64>()));
+    // A copy of one's own message to someone on a linked server (17g-2): the link, and the send it was.
+    query.bindValue(":copy_link", message.copyToLinkId != 0 ? QVariant::fromValue<quint64>(message.copyToLinkId)
+                                                            : QVariant(QMetaType::fromType<quint64>()));
+    query.bindValue(":send_id", message.sendId.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(message.sendId));
 
     if (!query.exec()) {
         qWarning() << "queueDmMessageMailbox failed:" << query.lastError().text();
@@ -4901,7 +4944,7 @@ UserDatabase::dmMessagePage(uint64_t toUserId, const QString &toDeviceId, quint6
 
     query.prepare(QStringLiteral(R"SQL(
         SELECT id, from_user_id, from_device_id, ciphertext, nonce, timestamp, ratchet_pub, prev_chain_len, msg_num,
-               key_nonce, key_ciphertext, copy_to
+               key_nonce, key_ciphertext, copy_to, copy_to_link_id, from_link_id, from_remote_user, send_id
         FROM dm_message_mailbox
         WHERE to_user_id = :to_user_id
           AND to_device_id = :to_device_id
@@ -4939,6 +4982,10 @@ UserDatabase::dmMessagePage(uint64_t toUserId, const QString &toDeviceId, quint6
         message.keyNonce = query.value("key_nonce").toString();
         message.keyCiphertext = query.value("key_ciphertext").toString();
         message.copyTo = query.value("copy_to").isNull() ? 0 : query.value("copy_to").toULongLong();
+        message.copyToLinkId = query.value("copy_to_link_id").isNull() ? 0 : query.value("copy_to_link_id").toULongLong();
+        message.fromLinkId = query.value("from_link_id").isNull() ? 0 : query.value("from_link_id").toULongLong();
+        message.fromRemoteUser = query.value("from_remote_user").isNull() ? 0 : query.value("from_remote_user").toULongLong();
+        message.sendId = query.value("send_id").toString();
 
         result.push_back(std::move(message));
     }

@@ -12,6 +12,7 @@
 #include "../services/InviteCodeService.h"
 #include "../services/KeyLog.h"
 #include "../services/PlexusLinks.h"
+#include "../services/PlexusDm.h"
 #include "../services/RateLimiter.h"
 #include "../services/RoleService.h"
 #include "../services/MediaAlbums.h"
@@ -153,6 +154,7 @@ private:
     std::unique_ptr<ServerIdentity> serverIdentity_; ///< Server's long-term signing identity, loaded at startup.
     std::unique_ptr<synapsys::services::KeyLog> keyLog_; ///< The key log (17b-2); after the identity, which it signs with.
     std::unique_ptr<synapsys::services::PlexusLinks> plexus_; ///< Plexus links (17g-1); after the identity, before the reactor hands it connections.
+    std::unique_ptr<synapsys::services::PlexusDm> plexusDm_;  ///< Cross-server DMs (17g-2a), over plexus_; registered before it starts.
 
     std::unique_ptr<InviteCodeService> inviteCodeService_;
 

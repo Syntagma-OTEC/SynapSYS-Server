@@ -113,6 +113,12 @@ namespace synapsys::services {
              */
             bool readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out);
 
+            /**
+             * @brief Deletes every item of @p linkId whose kind starts with one of @p prefixes (17g-2: a link's new key is another server).
+             * @param prefixes A few short ASCII prefixes of kinds, such as "dm/".
+             */
+            bool deleteKinds(quint64 linkId, const QStringList& prefixes);
+
             /** @brief Deletes every item of @p linkId up to @p upTo: the other side took them. */
             bool deleteUpTo(quint64 linkId, quint64 upTo);
 

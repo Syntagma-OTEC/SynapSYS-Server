@@ -1195,6 +1195,142 @@ namespace synapsys::services {
                     )SQL",
                 }
             },
+            {
+                48,
+                "cross-server direct messages",
+                {
+                    // Conversations of this server's members with people on linked
+                    // servers (services/PlexusDm.h): the member, the link, the other
+                    // person's id on that server; state requested or accepted, and
+                    // whether the member asked (wrote first). A link removed, or its
+                    // key replaced, takes its rows with it. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS dm_remote_sessions (
+                            local_user_id      BIGINT UNSIGNED  NOT NULL,
+                            link_id            BIGINT UNSIGNED  NOT NULL,
+                            remote_user_id     BIGINT UNSIGNED  NOT NULL,
+                            state              VARCHAR(16)      CHARACTER SET ascii NOT NULL,
+                            requested_by_local TINYINT UNSIGNED NOT NULL DEFAULT 0,
+                            updated_at         BIGINT UNSIGNED  NOT NULL,
+                            row_mac            VARBINARY(32)    NULL,
+                            PRIMARY KEY (local_user_id, link_id, remote_user_id),
+                            KEY idx_dm_remote_sessions_link (link_id, remote_user_id),
+                            CONSTRAINT fk_dm_remote_sessions_user FOREIGN KEY (local_user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_dm_remote_sessions_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The ids of the items from each link that delivered something,
+                    // so an item sent twice (its acknowledgement lost) is delivered
+                    // once; written in the transaction of what it delivered, and
+                    // kept eight days (longer than any queue keeps an item). Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_dm_seen (
+                            link_id  BIGINT UNSIGNED NOT NULL,
+                            item_id  BINARY(16)      NOT NULL,
+                            seen_at  BIGINT UNSIGNED NOT NULL,
+                            row_mac  VARBINARY(32)   NULL,
+                            PRIMARY KEY (link_id, item_id),
+                            KEY idx_plexus_dm_seen_at (seen_at),
+                            CONSTRAINT fk_plexus_dm_seen_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // The sends this server queued for a linked server and has not had
+                    // an answer for (delivered or refused): only those turn into a
+                    // status for their sender. Kept past an expiry, so a late receipt
+                    // still clears it, and pruned a day after the queue's time to live.
+                    // Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_dm_sent (
+                            link_id      BIGINT UNSIGNED NOT NULL,
+                            send_id      BINARY(16)      NOT NULL,
+                            from_user_id BIGINT UNSIGNED NOT NULL,
+                            to_user_id   BIGINT UNSIGNED NOT NULL,
+                            created_at   BIGINT UNSIGNED NOT NULL,
+                            row_mac      VARBINARY(32)   NULL,
+                            PRIMARY KEY (link_id, send_id),
+                            KEY idx_plexus_dm_sent_at (created_at),
+                            CONSTRAINT fk_plexus_dm_sent_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_plexus_dm_sent_user FOREIGN KEY (from_user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Each linked server's key log head as this server verified it
+                    // (role current), and, once two of its heads contradict each
+                    // other, both of them as evidence (fork_held, fork_heard). Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_peer_heads (
+                            link_id    BIGINT UNSIGNED NOT NULL,
+                            role       VARCHAR(16)     CHARACTER SET ascii NOT NULL,
+                            size       BIGINT UNSIGNED NOT NULL,
+                            root       BINARY(32)      NOT NULL,
+                            timestamp  BIGINT UNSIGNED NOT NULL,
+                            signature  BINARY(64)      NOT NULL,
+                            row_mac    VARBINARY(32)   NULL,
+                            PRIMARY KEY (link_id, role),
+                            CONSTRAINT fk_plexus_peer_heads_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Requests from other servers: linked (the default) or off.
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS plexus_requests VARCHAR(8) CHARACTER SET ascii NOT NULL DEFAULT 'linked'
+                    )SQL",
+
+                    // The mailboxes take what came over a link: no local sender
+                    // (from_user_id NULL), the link and the person there instead; a
+                    // copy of one's own message to someone there names that link.
+                    // Rows already held keep their local sender. The link's rows go
+                    // with it. send_id is the send a remote message or copy was.
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        MODIFY COLUMN from_user_id BIGINT UNSIGNED NULL,
+                        ADD COLUMN IF NOT EXISTS from_link_id     BIGINT UNSIGNED NULL,
+                        ADD COLUMN IF NOT EXISTS from_remote_user BIGINT UNSIGNED NULL,
+                        ADD COLUMN IF NOT EXISTS copy_to_link_id  BIGINT UNSIGNED NULL,
+                        ADD COLUMN IF NOT EXISTS send_id          VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NULL,
+                        ADD INDEX IF NOT EXISTS idx_message_mailbox_remote (to_user_id, to_device_id, from_link_id, from_remote_user)
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        ADD CONSTRAINT fk_message_mailbox_from_link FOREIGN KEY IF NOT EXISTS (from_link_id)
+                            REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE dm_message_mailbox
+                        ADD CONSTRAINT fk_message_mailbox_copy_link FOREIGN KEY IF NOT EXISTS (copy_to_link_id)
+                            REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE dm_control_mailbox
+                        MODIFY COLUMN from_user_id BIGINT UNSIGNED NULL,
+                        ADD COLUMN IF NOT EXISTS from_link_id     BIGINT UNSIGNED NULL,
+                        ADD COLUMN IF NOT EXISTS from_remote_user BIGINT UNSIGNED NULL,
+                        ADD INDEX IF NOT EXISTS idx_control_mailbox_remote (to_user_id, to_device_id, from_link_id, from_remote_user)
+                    )SQL",
+                    R"SQL(
+                        ALTER TABLE dm_control_mailbox
+                        ADD CONSTRAINT fk_control_mailbox_from_link FOREIGN KEY IF NOT EXISTS (from_link_id)
+                            REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                    )SQL",
+                }
+            },
 
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.

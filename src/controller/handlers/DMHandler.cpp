@@ -9,6 +9,8 @@
 #include "../../network/OutboundQueue.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/KeyLog.h"
+#include "../../services/PlexusDm.h"
+#include "../../services/PlexusDmRules.h"
 
 #include <algorithm>
 #include <exception>
@@ -81,6 +83,9 @@ struct MailboxDrain {
 
     /** @brief Reads and sends the next page; called once a page has gone out in full. */
     std::function<void()> pageSent;
+
+    /** @brief {server, alias} of a link, for a row that came over one or a copy of what went to one (17g-2a). */
+    std::function<std::optional<std::pair<QString, QString>>(quint64 linkId)> label;
 };
 
 namespace {
@@ -119,6 +124,7 @@ namespace {
         if (kind == QLatin1String("END"))     return MAGIC_DM_SESSION_END;
         if (kind == QLatin1String("EDIT"))    return MAGIC_DM_MESSAGE_EDIT_RECEIVE;
         if (kind == QLatin1String("COPY"))    return MAGIC_DM_MESSAGE_SENT_COPY;
+        if (kind == QLatin1String("STATUS"))  return MAGIC_PLEXUS_DM_STATUS;   // what became of a send to a linked server (17g-2a)
         return 0;
     }
 
@@ -129,11 +135,17 @@ namespace {
      * message as MAGIC_DM_MESSAGE_RECEIVE, a copy of the sender's own as
      * MAGIC_DM_MESSAGE_SENT_COPY, each with this device's key.
      *
+     * A row that came over a Plexus link, or a copy of what went to one,
+     * carries that server and its alias (17g-2a, services/PlexusDmRules.h);
+     * empty when that link is gone.
+     *
      * @param m The message.
      * @param toDeviceId The device it is for.
      * @param magic Set to the magic it goes out as.
+     * @param label {server, alias} of a link; needed only for such a row.
      */
-    QJsonObject messageFrame(const UserDatabase::MailboxedDmMessage& m, const QString& toDeviceId, quint32* magic) {
+    QJsonObject messageFrame(const UserDatabase::MailboxedDmMessage& m, const QString& toDeviceId, quint32* magic,
+                             const std::function<std::optional<std::pair<QString, QString>>(quint64)>& label = {}) {
         devices::KeyEntry key;
         key.deviceId = toDeviceId;
         key.own = m.copyTo != 0;
@@ -142,6 +154,22 @@ namespace {
         key.msgNum = m.messageNumber;
         key.nonce = m.keyNonce;
         key.ciphertext = m.keyCiphertext;
+
+        // Over a link: the remote form, or nothing for a link gone.
+        const quint64 link = m.fromLinkId != 0 ? m.fromLinkId : m.copyToLinkId;
+        if (link != 0) {
+            const auto shown = label ? label(link) : std::nullopt;
+            if (!shown) return {};
+            const QJsonObject body{ {"ciphertext", m.ciphertext}, {"nonce", m.nonce} };
+            if (m.fromLinkId != 0) {
+                *magic = MAGIC_DM_MESSAGE_RECEIVE;
+                return services::plexusdm::remoteReceiveFrame(shown->first, shown->second, m.fromRemoteUser, m.fromDeviceId,
+                                                              m.timestampMs, body, key.toJson(), m.sendId);
+            }
+            *magic = MAGIC_DM_MESSAGE_SENT_COPY;
+            return services::plexusdm::remoteCopyFrame(shown->first, shown->second, m.copyTo, m.fromDeviceId, m.timestampMs, body,
+                                                       key.toJson(), m.sendId);
+        }
 
         QJsonObject frame{
             {"fromDeviceId", m.fromDeviceId},
@@ -189,8 +217,8 @@ namespace {
 
             const auto& m = held->messages[held->nextMessage++];
             quint32 magic = 0;
-            const QJsonObject frame = messageFrame(m, held->deviceId, &magic);
-            secureLayer->sendSecure(clientSocket, magic, 0, withMailboxRow(frame, m.id, "messages"));
+            const QJsonObject frame = messageFrame(m, held->deviceId, &magic, held->label);
+            if (!frame.isEmpty()) secureLayer->sendSecure(clientSocket, magic, 0, withMailboxRow(frame, m.id, "messages"));
             held->messagesSent = m.id;
         }
 
@@ -874,6 +902,7 @@ void DMHandler::sendDmPostLoginData(SocketType clientSocket, Client& client, Sec
     drain_->userId = userId;
     drain_->deviceId = client.deviceId;
     drain_->pageSent = [this, clientSocket, secureLayer] { sendNextMailboxPage(clientSocket, secureLayer); };
+    if (ctx.plexusDm) drain_->label = [dm = ctx.plexusDm](quint64 linkId) { return dm->label(linkId); };
     sendNextMailboxPage(clientSocket, secureLayer);
 }
 

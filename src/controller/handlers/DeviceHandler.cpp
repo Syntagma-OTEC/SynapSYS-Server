@@ -7,6 +7,7 @@
 #include "../../model/AuditEntry.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/KeyLog.h"
+#include "../../services/PlexusDm.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -390,6 +391,9 @@ void announceDeviceList(ServerContext& ctx, uint64_t userId, quint32 version) {
 
     deliverToAccounts(ctx, told, MAGIC_DEVICE_LIST_CHANGED,
                       { {"userId", QString::number(userId)}, {"version", static_cast<qint64>(version)} });
+
+    // And those it talks with on linked servers, through theirs (17g-2a).
+    if (ctx.plexusDm) ctx.plexusDm->announceDeviceList(userId, version);
 }
 
 }

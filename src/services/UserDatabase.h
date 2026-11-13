@@ -1337,6 +1337,21 @@ namespace synapsys::services {
          */
         bool getDmMailboxPreference(uint64_t userId);
 
+        /**
+         * @brief Whether a user takes requests from people on linked servers (17g-2): "linked" (the default) or "off".
+         * @param userId The account.
+         * @return true for linked; false for off, and for a row that fails its seal or is not there.
+         */
+        bool plexusRequestsOn(uint64_t userId);
+
+        /**
+         * @brief Sets whether a user takes requests from people on linked servers.
+         * @param userId The account.
+         * @param on true for linked, false for off.
+         * @return false on a write error.
+         */
+        bool setPlexusRequests(uint64_t userId, bool on);
+
         /** @brief What queueDmMessageMailbox() did. */
         enum class MailboxResult { Queued, Full, Failed };
 
@@ -1361,6 +1376,10 @@ namespace synapsys::services {
             QString keyNonce;                 ///< The key envelope's nonce, base64.
             QString keyCiphertext;            ///< The sealed message key, base64.
             uint64_t copyTo = 0;              ///< For a copy of the sender's own message, the conversation's peer; 0 for a received one.
+            quint64 copyToLinkId = 0;         ///< That peer's link when the peer is on a linked server (17g-2); 0 for a local one.
+            quint64 fromLinkId = 0;           ///< A message from a linked server: its link; 0 for a local sender (fromUserId).
+            uint64_t fromRemoteUser = 0;      ///< Its sender's id on that server.
+            QString sendId;                   ///< The send it was (base64), for a remote message or its copy; empty for a local one.
         };
 
         /**

@@ -191,6 +191,14 @@ void PlexusLinks::setAuditSink(AuditSink sink) { audit_ = std::move(sink); }
 
 void PlexusLinks::setChangeListener(std::function<void()> listener) { changeListener_ = std::move(listener); }
 
+void PlexusLinks::setPeersListener(std::function<void()> listener) { peersListener_ = std::move(listener); }
+
+void PlexusLinks::setTickHook(std::function<void()> hook) { tickHook_ = std::move(hook); }
+
+void PlexusLinks::setLinkDropHook(std::function<void(quint64, bool)> hook) { linkDropHook_ = std::move(hook); }
+
+void PlexusLinks::setLinkDroppingHook(std::function<void(quint64)> hook) { linkDroppingHook_ = std::move(hook); }
+
 void PlexusLinks::start(Adopter adopter) {
     if (running_.exchange(true) || gone_.load()) return;
     adopter_ = std::move(adopter);
@@ -296,6 +304,7 @@ QString PlexusLinks::add(const QString& aliasText, const QString& addressText, c
         std::lock_guard<std::mutex> lock(mutex_);
         links_[row.id] = link;
         changed_ = true;
+        peersChanged_ = true;
     }
 
     audit(actor, model::audit::PlexusLinkAdd, { {"alias", alias}, {"fingerprint", formatFingerprint(*fingerprint)} });
@@ -304,6 +313,17 @@ QString PlexusLinks::add(const QString& aliasText, const QString& addressText, c
 }
 
 QString PlexusLinks::remove(const QString& aliasText, uint64_t actor) {
+    // What is kept for the server behind it is looked at before it goes, outside every lock (17g-2a).
+    const auto named = byAlias(normalizedAlias(aliasText));
+    if (named && linkDroppingHook_) linkDroppingHook_(named->row.id);
+
+    quint64 droppedId = 0;
+    const QString error = removeLocked(aliasText, actor, &droppedId);
+    if (droppedId != 0 && linkDropHook_) linkDropHook_(droppedId, true);
+    return error;
+}
+
+QString PlexusLinks::removeLocked(const QString& aliasText, uint64_t actor, quint64* droppedId) {
     std::lock_guard<std::mutex> op(opMutex_);
 
     const auto link = byAlias(normalizedAlias(aliasText));
@@ -326,9 +346,13 @@ QString PlexusLinks::remove(const QString& aliasText, uint64_t actor) {
         fingerprint = link->row.fingerprint;
         links_.erase(link->row.id);
         changed_ = true;
+        peersChanged_ = true;
     }
     if (cut) cut->close();
     if (cutStandby) cutStandby->close();
+
+    // Its conversations, heads and mailbox rows went with its row (cascade); the caller tells 17g-2a, outside the lock.
+    *droppedId = link->row.id;
 
     audit(actor, model::audit::PlexusLinkRemove, { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} });
     wake();
@@ -352,7 +376,6 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
         if (paused) {
             cut = std::move(link->active);
             cutStandby = std::move(link->challenger);
-        cutStandby = std::move(link->challenger);
             resetSender(*link);
         } else {
             // Resumed by hand: the strikes are forgiven and it is dialed at once.
@@ -377,6 +400,24 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
 }
 
 QString PlexusLinks::approve(const QString& aliasText, const QString& fingerprintText, uint64_t actor) {
+    // A new key makes it another server: what is kept for the old one is looked at first, outside every lock (17g-2a).
+    const auto named = byAlias(normalizedAlias(aliasText));
+    const auto parsed = parseFingerprint(fingerprintText);
+    bool takesNewKey = false;
+    if (named && parsed) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        takesNewKey = !named->row.pendingFingerprint.isEmpty() && sameFingerprint(named->row.pendingFingerprint, *parsed)
+                   && !sameFingerprint(named->row.fingerprint, *parsed);
+    }
+    if (takesNewKey && linkDroppingHook_) linkDroppingHook_(named->row.id);
+
+    quint64 droppedId = 0;
+    const QString error = approveLocked(aliasText, fingerprintText, actor, &droppedId);
+    if (droppedId != 0 && linkDropHook_) linkDropHook_(droppedId, false);
+    return error;
+}
+
+QString PlexusLinks::approveLocked(const QString& aliasText, const QString& fingerprintText, uint64_t actor, quint64* droppedId) {
     std::lock_guard<std::mutex> op(opMutex_);
 
     const auto link = byAlias(normalizedAlias(aliasText));
@@ -420,6 +461,10 @@ QString PlexusLinks::approve(const QString& aliasText, const QString& fingerprin
         if (!keep) snapshot.peerKey.clear();
         if (!store_.saveLink(snapshot)) return QStringLiteral("SERVER_ERROR");
 
+        // A new key is another server: what was queued for people on the old one is not for it.
+        if (!keep && !store_.deleteKinds(snapshot.id, { QStringLiteral("dm/"), QStringLiteral("keylog/") }))
+            qWarning().noquote() << "plexus: the direct messages queued for link" << snapshot.alias << "under its old key could not be dropped";
+
         std::lock_guard<std::mutex> lock(mutex_);
         link->row.fingerprint = *fingerprint;
         link->row.pendingFingerprint.clear();
@@ -435,8 +480,20 @@ QString PlexusLinks::approve(const QString& aliasText, const QString& fingerprin
         link->nextDialMs = 0;
         noteState(*link, wallMs());
         changed_ = true;
+        peersChanged_ = true;
+        if (!keep) link->oldestStale = true;
     }
     for (const auto& s : cut) s->close();
+
+    if (!keep) {
+        QueueStats stats;
+        if (store_.stats(link->row.id, &stats)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            link->queue = stats;
+            link->oldestStale = false;
+        }
+        *droppedId = link->row.id;
+    }
 
     if (keep)
         audit(actor, model::audit::PlexusLinkKeyKept,
@@ -678,6 +735,27 @@ bool PlexusLinks::isUp(const QByteArray& fingerprint) const {
     return link->active && link->active->phase() == Session::Phase::Up;
 }
 
+std::vector<PlexusLinks::Peer> PlexusLinks::peers() const {
+    std::vector<Peer> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.reserve(links_.size());
+    for (const auto& [id, link] : links_) {
+        const auto up = [](const std::shared_ptr<Session>& s) { return s && s->phase() == Session::Phase::Up; };
+        Peer p;
+        p.linkId = id;
+        p.alias = link->row.alias;
+        p.fingerprint = link->row.fingerprint;
+        p.peerKey = link->row.peerKey;
+        p.features = link->row.features;
+        p.blocked = blocked_.count(link->row.fingerprint) > 0;
+        p.paused = link->row.paused;
+        p.keyChanged = !link->row.pendingFingerprint.isEmpty();
+        p.up = !p.blocked && !p.paused && (up(link->active) || up(link->challenger));
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
 int PlexusLinks::peerMaxAttachmentMb(const QByteArray& fingerprint) const {
     const auto link = byFingerprint(fingerprint);
     if (!link) return 0;
@@ -729,7 +807,7 @@ std::shared_ptr<Session> PlexusLinks::answerHello(const QByteArray& body, int fd
     session->peerKey = hello->serverKey;
     session->peerFingerprint = fingerprint;
     session->version = *version;
-    session->features = commonFeatures({ kFeatureLink }, hello->features);
+    session->features = commonFeatures(ownFeatures(), hello->features);
     session->peerEpoch = hello->epoch;
     session->peerMaxAttachmentMb = hello->maxAttachmentMb;
     session->peerItemsPerSecond = hello->itemsPerSecond;
@@ -743,7 +821,7 @@ std::shared_ptr<Session> PlexusLinks::answerHello(const QByteArray& body, int fd
     answer.signature = signature;
     answer.versionMin = kLinkVersionMin;
     answer.versionMax = kLinkVersionMax;
-    answer.features = { kFeatureLink };
+    answer.features = ownFeatures();
     answer.maxAttachmentMb = config_.maxAttachmentMb;
     answer.epoch = txEpoch;
     answer.itemsPerSecond = config_.linkRate;
@@ -934,6 +1012,7 @@ bool PlexusLinks::adoptFacts(const std::shared_ptr<Link>& link, const std::share
     if (!store_.saveLink(snapshot)) return false;
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (link->row.peerKey != snapshot.peerKey || link->row.features != snapshot.features) peersChanged_ = true;
     link->row.rxEpoch = snapshot.rxEpoch;
     link->row.rxLastSeq = snapshot.rxLastSeq;
     link->row.peerKey = snapshot.peerKey;
@@ -1180,7 +1259,6 @@ void PlexusLinks::strike(const std::shared_ptr<Link>& link, const char* why) {
             link->row.autoPaused = true;
             cut = std::move(link->active);
             cutStandby = std::move(link->challenger);
-        cutStandby = std::move(link->challenger);
             resetSender(*link);
             noteState(*link, wallMs());
             link->dirty = true;
@@ -1427,12 +1505,25 @@ void PlexusLinks::tickOnce() {
     saveDirty();
 
     bool tell = false;
+    bool tellPeers = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         tell = changed_;
         changed_ = false;
+        tellPeers = peersChanged_;
+        peersChanged_ = false;
     }
     if (tell && changeListener_) changeListener_();
+    if (tellPeers && peersListener_) peersListener_();
+
+    // 17g-2's own timers (heads, answers waited for), outside every lock, as the listeners are.
+    if (tickHook_ && !gone_.load()) {
+        try {
+            tickHook_();
+        } catch (const std::exception& e) {
+            qWarning() << "plexus: the tick hook failed:" << e.what();
+        }
+    }
 }
 
 void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
@@ -1621,6 +1712,7 @@ void PlexusLinks::noteState(Link& link, qint64 nowWall) {
     link.row.stateSinceMs = nowWall;
     link.dirty = true;
     changed_ = true;
+    peersChanged_ = true;
 }
 
 void PlexusLinks::resetSender(Link& link) {

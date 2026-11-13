@@ -177,6 +177,37 @@ namespace synapsys::services {
         /** @brief Called on the tick thread, at most once a tick, after anything shown on the page changed. */
         void setChangeListener(std::function<void()> listener);
 
+        /**
+         * @brief Called on the tick thread, at most once a tick, after what members see of the links changed (17g-2).
+         *
+         * A link added, removed or given a new key, or one whose state
+         * changed (up or down): what peers() says, not the queue counts.
+         * At start, before start().
+         */
+        void setPeersListener(std::function<void()> listener);
+
+        /** @brief Called on the tick thread at every tick, after sending (17g-2: heads, waits). At start, before start(). */
+        void setTickHook(std::function<void()> hook);
+
+        /**
+         * @brief Told when a link goes or its key is replaced: what was kept for the server behind it is no longer its.
+         *
+         * Called after the change is written, outside every lock, on the
+         * thread of the operator's action. At start, before start().
+         */
+        void setLinkDropHook(std::function<void(quint64 linkId, bool removed)> hook);
+
+        /**
+         * @brief Told just before a link is removed or takes a new key, while what is kept for it is still there (17g-2a).
+         *
+         * Outside every lock, on the operator's thread; the change may still
+         * be refused after it. At start, before start().
+         */
+        void setLinkDroppingHook(std::function<void(quint64 linkId)> hook);
+
+        /** @return How long an item lives on a queue (PLEXUS_QUEUE_TTL_HOURS), in ms. */
+        qint64 queueTtlMs() const { return config_.ttlMs; }
+
         /** @brief Starts the tick thread and the dial pool. */
         void start(Adopter adopter);
 
@@ -212,6 +243,25 @@ namespace synapsys::services {
 
         /** @brief Queues one item for the link to the server with raw fingerprint @p link. Any thread. */
         EnqueueResult enqueue(const QByteArray& link, const QString& kind, const QByteArray& body);
+
+        /** @brief As enqueue(), with a time to live of its own (17g-2: a key question lives a minute). */
+        EnqueueResult enqueueWithTtl(const QByteArray& link, const QString& kind, const QByteArray& body, qint64 ttlMs);
+
+        /** @brief What a member's client is told of one link (PLEXUS_PEERS_FETCH), and what 17g-2 routes by. */
+        struct Peer {
+            quint64 linkId = 0;
+            QString alias;
+            QByteArray fingerprint;   ///< The pinned fingerprint, raw.
+            QByteArray peerKey;       ///< Its identity key as its hellos proved it; empty before the first.
+            QStringList features;     ///< Agreed at its last hello.
+            bool up = false;
+            bool blocked = false;
+            bool paused = false;
+            bool keyChanged = false;  ///< Waiting for the operator to approve another key.
+        };
+
+        /** @return Every link, as members may see it. Any thread. */
+        std::vector<Peer> peers() const;
 
         /** @brief Sets the handler of @p kind; at start, before any link is up. */
         void registerKind(const QString& kind, Handler handler);
@@ -281,7 +331,9 @@ namespace synapsys::services {
         void saveDirty();
         void wake();
 
-        EnqueueResult enqueueWithTtl(const QByteArray& link, const QString& kind, const QByteArray& body, qint64 ttlMs);
+        /** @brief remove() and approve() under the operator's lock; @p droppedId set when the link went or took a new key. */
+        QString removeLocked(const QString& alias, uint64_t actor, quint64* droppedId);
+        QString approveLocked(const QString& alias, const QString& fingerprint, uint64_t actor, quint64* droppedId);
 
         /** @brief What became of a connection that came up. */
         enum class Promotion {
@@ -352,6 +404,11 @@ namespace synapsys::services {
 
         AuditSink audit_;
         std::function<void()> changeListener_;
+        std::function<void()> peersListener_;
+        std::function<void()> tickHook_;
+        std::function<void(quint64, bool)> linkDropHook_;
+        std::function<void(quint64)> linkDroppingHook_;
+        bool peersChanged_ = false;   ///< Under mutex_: what peers() says changed since the last tick.
         Adopter adopter_;
 
         std::thread tick_;

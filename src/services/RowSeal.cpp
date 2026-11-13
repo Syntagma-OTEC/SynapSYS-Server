@@ -94,6 +94,11 @@ namespace {
             { QStringLiteral("plexus_links"),           { {"link_id"}, {} } },
             { QStringLiteral("plexus_queue"),           { {"link_id", "seq"}, {"body"} } },
             { QStringLiteral("plexus_blocked_servers"), { {"fingerprint"}, {} } },
+            // Cross-server DMs (17g-2a): conversations with people on linked servers, item ids taken, peers' heads.
+            { QStringLiteral("dm_remote_sessions"),     { {"local_user_id", "link_id", "remote_user_id"}, {} } },
+            { QStringLiteral("plexus_dm_seen"),         { {"link_id", "item_id"}, {} } },
+            { QStringLiteral("plexus_peer_heads"),      { {"link_id", "role"}, {} } },
+            { QStringLiteral("plexus_dm_sent"),         { {"link_id", "send_id"}, {} } },
         };
         return all;
     }

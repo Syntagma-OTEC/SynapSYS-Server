@@ -226,6 +226,24 @@ bool Store::deleteLink(quint64 id) {
     });
 }
 
+bool Store::deleteKinds(quint64 linkId, const QStringList& prefixes) {
+    if (prefixes.isEmpty()) return true;
+
+    return inTransaction(db_, "dropping items by kind", [&](QSqlDatabase& db) {
+        QStringList clauses;
+        QVariantMap binds{ { QStringLiteral(":id"), u64(linkId) } };
+        for (int i = 0; i < prefixes.size() && i < 8; ++i) {
+            // Kinds are [a-z0-9/._-]: nothing in a prefix that LIKE would read as a pattern but '_', which is escaped.
+            QString prefix = prefixes.at(i);
+            prefix.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+            const QString name = QStringLiteral(":kind%1").arg(i);
+            clauses << QStringLiteral("kind LIKE %1").arg(name);
+            binds.insert(name, prefix + QLatin1Char('%'));
+        }
+        return rowseal::deleteRows(db, kQueue, QStringLiteral("link_id = :id AND (%1)").arg(clauses.join(QStringLiteral(" OR "))), binds);
+    });
+}
+
 bool Store::insertBlocked(const BlockedRow& row) {
     return inTransaction(db_, "blocking a server", [&](QSqlDatabase& db) {
         // A row already there failed its seal (the caller holds every one that did not): written over whole.

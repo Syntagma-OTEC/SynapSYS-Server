@@ -72,14 +72,24 @@ namespace {
     // goes back empty; the sender then takes the oldest send it waits on. A
     // refused device list fetch names the account asked about.
     void nameDmSend(quint32 magic, const QByteArray& body, QJsonObject& refusal) {
+        // A remote one (17g-2a) names its server too, as it named it: only then, so a local refusal keeps its shape.
+        const auto nameServer = [&refusal](const QJsonObject& request, const char* key) {
+            const QJsonValue v = request.value(QLatin1String(key));
+            if (v.isString() && v.toString().size() <= 64) refusal[QLatin1String(key)] = v.toString();
+        };
+
         if (magic == MAGIC_DEVICE_LIST_FETCH) {
-            refusal["userId"] = accountNamed(QJsonDocument::fromJson(body).object(), "userId");
+            const QJsonObject request = QJsonDocument::fromJson(body).object();
+            refusal["userId"] = accountNamed(request, "userId");
+            nameServer(request, "server");
             return;
         }
         if (magic != MAGIC_DM_MESSAGE_SEND && magic != MAGIC_DM_MESSAGE_EDIT) return;
 
         const QJsonObject request = QJsonDocument::fromJson(body).object();
         refusal["toUserId"] = accountNamed(request, "toUserId");
+        nameServer(request, "toServer");
+        if (request.contains(QLatin1String("toServer"))) nameServer(request, "sendId");
 
         if (magic == MAGIC_DM_MESSAGE_EDIT) {
             const QString messageId = request.value(QLatin1String("messageId")).toString().trimmed();
@@ -127,6 +137,7 @@ ClientController::ClientController(
     templates_(context),
     reflexes_(context),
     plexusAdmin_(context),
+    plexusDm_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -488,6 +499,9 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_PLEXUS_LINK_PAUSE:       return MAGIC_PLEXUS_LINK_PAUSE_RESPONSE;
         case MAGIC_PLEXUS_LINK_APPROVE:     return MAGIC_PLEXUS_LINK_APPROVE_RESPONSE;
         case MAGIC_PLEXUS_SERVER_BLOCK:     return MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE;
+        case MAGIC_PLEXUS_PEERS_FETCH:      return MAGIC_PLEXUS_PEERS_FETCH_RESPONSE;
+        case MAGIC_PLEXUS_DM_LOOKUP:        return MAGIC_PLEXUS_DM_LOOKUP_RESPONSE;
+        case MAGIC_PLEXUS_REQUESTS_SET:     return MAGIC_PLEXUS_REQUESTS_SET_RESPONSE;
         default:                            return 0;
     }
 }
@@ -619,9 +633,15 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_LINK_WAIT:
             return 4 * KiB;
 
-        // Nothing; two sizes.
+        // Nothing; two sizes (and the server they are of, 17g-2a).
         case MAGIC_KEYLOG_HEAD:
         case MAGIC_KEYLOG_CONSISTENCY:
+            return 4 * KiB;
+
+        // Nothing; a server, a name and a size; a word (cross-server DMs, 17g-2a).
+        case MAGIC_PLEXUS_PEERS_FETCH:
+        case MAGIC_PLEXUS_DM_LOOKUP:
+        case MAGIC_PLEXUS_REQUESTS_SET:
             return 4 * KiB;
 
         // A signed list of five devices and those that leave it.
@@ -1237,6 +1257,21 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         plexusAdmin_.handleTest(magic, messageStr, socket, client, secureLayer.get());
         return true;
     }
+    if (magic == kPlexusTestDmTtl && context.plexus && context.plexus->testHooks()) {
+        plexusDm_.handleTestTtl(messageStr, socket, client, secureLayer.get());
+        return true;
+    }
+
+    // A DM frame that names another server (17g-2a) is the Plexus DM handler's alone, so a remote id is never read as a
+    // local one; DMHandler's other frames refuse one that does. Read whole only when the body may hold such a key.
+    if ((PlexusDmHandler::takesRemote(magic) || PlexusDmHandler::localOnly(magic)) && PlexusDmHandler::mayNameServer(messageStr)) {
+        const QJsonObject request = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr)).object();
+        if (services::plexusdm::namesServer(request)) {
+            if (PlexusDmHandler::takesRemote(magic)) plexusDm_.handleRemote(magic, request, socket, client, secureLayer.get());
+            else plexusDm_.refuseRemote(magic, socket, client, secureLayer.get());
+            return true;
+        }
+    }
 
     switch (magic) {
         case MAGIC_REGISTER:               auth_.handleRegister(messageStr, socket, peerIp, secureLayer.get());                  break;
@@ -1491,6 +1526,9 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_PLEXUS_LINK_PAUSE:      plexusAdmin_.handlePause(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_PLEXUS_LINK_APPROVE:    plexusAdmin_.handleApprove(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_PLEXUS_SERVER_BLOCK:    plexusAdmin_.handleBlock(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_PLEXUS_PEERS_FETCH:     plexusDm_.handlePeersFetch(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_PLEXUS_DM_LOOKUP:       plexusDm_.handleLookup(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_PLEXUS_REQUESTS_SET:    plexusDm_.handleRequestsSet(messageStr, socket, client, secureLayer.get());           break;
 
         default: {
             if (++unknownMagics_ > kMaxUnknownMagics) {

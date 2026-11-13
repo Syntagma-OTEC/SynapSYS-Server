@@ -18,6 +18,7 @@
 #include "src/controller/handlers/PostScheduleHandler.h"
 #include "src/controller/handlers/AttachmentHandler.h"
 #include "src/controller/handlers/PlexusHandler.h"
+#include "src/controller/handlers/PlexusDmHandler.h"
 #include "src/controller/reflexes/ReflexEngine.h"
 #include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"
@@ -434,6 +435,12 @@ int Server::run(QCoreApplication& app) {
         });
         plexus_->setChangeListener([ctx] { synapsys::controller::plexusLinksChanged(*ctx); });
         serverContext_->plexus = plexus_.get();
+
+        // Cross-server DMs ride on the links: their item kinds and hooks are in place before any link comes up.
+        plexusDm_ = std::make_unique<synapsys::services::PlexusDm>(userDatabase_, *plexus_, keyLog_.get(), *serverIdentity_,
+                                                                   services_->chatLimiter, synapsys::controller::plexusDmHost(*ctx));
+        plexusDm_->start();
+        serverContext_->plexusDm = plexusDm_.get();
         if (config.testHooks)
             std::cerr << "[WARN] PLEXUS_TEST_HOOKS is on: test-only Plexus requests and short timers. Never on a real server.\n";
     }
@@ -579,7 +586,8 @@ int Server::run(QCoreApplication& app) {
 
     if (acceptThread.joinable()) acceptThread.join();
 
-    // No more dials, and every link cut, before the reactor that carries them stops.
+    // No more dials, and every link cut, before the reactor that carries them stops; nothing more queued for them first.
+    if (plexusDm_) plexusDm_->stop();
     if (plexus_) plexus_->stop();
 
     // Before the console's streambufs go away: tearing a connection down logs,

@@ -1036,6 +1036,9 @@ is what the software does, not a promise about any particular server.
 | Your account: user id, account id, username (encrypted, see below), a keyed hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your backup codes' verifiers (a code opened on its own stays in its place, marked spent) and the id of the device that wrote them, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
+| Your conversations with people on linked servers (Plexus): the link, their id there, requested or accepted, and who asked; whether you take requests from other servers | Until the conversation ends, the link is removed or given a new key, or the account is deleted | Letting only agreed conversations through, both ways. Never shown to anyone else |
+| Each linked server's key log head as this server verified it, and two that contradicted each other, as evidence | Until the link is removed or given a new key | Checking that its log only grows; showing a contradiction to members |
+| The ids of the items each linked server delivered, and the ids of the sends queued for one that it has not answered yet (with the two user ids) | A day past the queue's time to live (`PLEXUS_QUEUE_TTL_HOURS`); a send also until it is answered | Delivering a resent item once; telling a sender only about its own sends |
 | A media channel's album: its sealed name, who made it, its cover (one of its items, a picture of the channel, or a picture uploaded for it, whose file is the album's own and whose token is sealed) and the items it holds in order, each with its kind | Until deleted, or the channel is. A deleted item leaves every album, and stops being a cover; an uploaded cover goes when it is replaced or the album goes | Showing albums. Visible to everyone who can see the channel; the name and an uploaded cover only to those who hold its key |
 | A forum answer's votes: how many, and the accounts that gave them | Until the reply, its post or the forum is deleted; an account deleted without its metadata is taken off them | Counting each vote once and letting it be taken back. Others are shown only the count |
 | A docs page's access rows (which roles may read and edit it) and the ids of the pages it links to | Until changed, or the page is deleted | Deciding who may read and edit it, and showing which pages link to it, to those who may read both |
@@ -1119,6 +1122,8 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 |---|---|---|
 | A direct message sent while one of your devices was offline: the ciphertext, sender and sending device, recipient device, time sent, and that device's sealed key and ratchet header; a copy of a message you sent from another of your devices likewise | Until that device has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at its next sign-in. It does not otherwise expire | Delivering it when the device is back. At most 1,000 wait per device, 200 of them from any one person |
 | Conversation requests, acceptances, declines, edits, deletions and endings sent while one of your devices was offline | Until delivered to that device. A new request from the same device replaces the old one | The same. At most 2,000 or 32 MB wait per device, and at most 200 edits from any one person |
+| A direct message, request or receipt queued for a linked server (Plexus): ciphertext, the user ids, the sender's username, ephemeral public keys and device ids (a lookup: the typed name), never a private key or plaintext | Until that server acknowledges it, or it expires (`PLEXUS_QUEUE_TTL_HOURS`, a week; a key question a minute) | Carrying it there; what became of it is told to the sender |
+| What became of a send to someone on a linked server (delivered, expired, refused) | Until a device of the sender acknowledges it | Telling the sender |
 | A direct-message attachment: the encrypted file, who sent it and from which device, which devices may fetch it (the recipient's and the sender's others), which of them have, its size, and which accounts' sync logs keep it | Until every one of those devices has released it after fetching it, or 30 days; while a sync log keeps it, until that log lets go of it | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
 | An upload that never made it into a message | One hour; one cut off by a restart, a day | Files are uploaded before the message that carries them is sent |
 
@@ -1580,7 +1585,105 @@ automatically. Addresses are not written to the audit log.
 
 `PLEXUS_TEST_HOOKS=1` adds a test-only item kind, a request to queue it, and
 short timers. It is for the test suite alone and must never be set on a real
-server; the server warns at start when it is.
+server; the server warns at start when it is. Under it, an Administrator can
+also shorten the life of queued direct messages, so a test can see one expire.
+
+### Direct messages with people on linked servers
+
+Two members of linked servers can write to each other as two members of one
+server do: end to end, with the same keys, sessions and device lists. A person
+on another server is named by that server's identity key and their id there;
+the key is the one pinned for the link, and it is bound into every message's
+associated data, so a message cannot be moved to another conversation or
+server. Each server enforces its own members' side: the home server of the
+sender checks the sender, the sender's own devices and their conversation, and
+makes the copies for the sender's other devices; the recipient's server checks
+its member's settings, its rate limits, its own record of the conversation and
+the member's devices, holds the message in each device's mailbox and pushes it
+live. Neither trusts the other: everything that comes over a link is read as if
+it were hostile, every field bounded and checked, and an item is delivered to a
+member at most once (its id is recorded with what it delivers).
+
+**What a linked server learns.** It never reads a direct message: it carries
+ciphertext it has no key for, as this server does. What it does learn: which of
+its members talk with which of ours, when, and how much (bodies are padded by
+the clients, so roughly); the usernames of the people who ask or accept (a
+request and an acceptance carry the sender's username as their own server
+vouches for it); and, by looking people up by name (rate limited, below), for
+each of our members who takes requests from other servers: that they exist,
+their user id, their identity keys, their device list and their devices' signed
+prekeys. It never learns addresses, presence, typing, or anything about members
+who take no requests from other servers and never wrote to its side. What this
+server keeps of a person over there is the record of the conversation (who,
+which link, requested or accepted), the sends it is waiting to hear about (their
+ids and the two user ids), and what waits in the queue until it is acknowledged
+or expires; no keys, device lists, profiles or plaintext of theirs. The queued
+items themselves hold ciphertext, user ids, the sender's username, ephemeral
+public keys, device ids, and, for a lookup, the typed name for up to a minute;
+the names typed in a lookup are never written to a log.
+
+**Requests from other servers.** Each member chooses, in User Settings ›
+Privacy: from linked servers (the default) or off. Off drops every lookup,
+request and key fetch from another server without a word, except from a person
+the member wrote to first or already accepted.
+
+**Strangers learn little they did not ask about by name.** A lookup by name
+gets the same "not found" for a name nobody has, a member who takes no
+requests from other servers and a banned account. A fetch by id for a person
+the asker has no conversation with is "not found" too, and a request to a
+device nobody has is dropped without a word whether the id names someone or
+not, so ids cannot be walked without first knowing one of the person's devices.
+Strangers get a member's signed prekeys only, never one-time prekeys. The
+residual: anyone on a linked server can tell that a member who does take
+requests exists, by looking them up by name; that is what being reachable
+means.
+
+**Keys, and the key log across servers.** The recipient's server answers a key
+fetch itself, signed with its identity key and with the proofs of its key log
+(above), under a head of its log. The home server hands that answer to its
+member as it is, with the head it last verified for that server (its witness)
+and consistency proofs from the member's last known head and from the witness:
+the member's client checks the signature with the key pinned for the link, the
+inclusion proofs, and that the log only grew. Each pair of linked servers also
+swaps heads when the link comes up and when a log grows (at most once a minute,
+at least every ten minutes), each checking the other's with a consistency
+proof. Two heads of one server that contradict each other are kept as evidence,
+warned of at the console and in the audit log (`plexus.peer_log_forked`), shown
+to members, and key fetches from that server are refused from then on;
+conversations already open go on.
+
+**What the home server could still do.** A member's own server is the one that
+pins the other server's key and passes its answers on. A malicious home server
+could substitute both, and so put itself in the middle of a first contact with
+a person elsewhere. Comparing safety words (and, from 17g-3, contact links that
+carry the other server's fingerprint) catches that, which is why the clients
+nudge harder for conversations with people on other servers.
+
+**What happens to a send.** The home server answers a send at once (queued) and
+tells the sender later what became of it: delivered, expired (the other server
+did not take it within the queue's time to live) or refused (and why: also when
+the link is removed or takes a new key while it waits); that status waits in the
+sender's control mailbox until a device acknowledges it, like other controls, one
+per send. A send reported expired whose acknowledgement was only lost on the way
+is reported delivered when the other server's receipt comes. Only a send this
+server queued and has no answer for yet becomes a status, so the other server
+cannot fill anyone's mailbox with made-up receipts. A larger head of the other
+server's key log that it never proves (no answer to three questions, two minutes
+apart) is treated like a contradiction until a proof comes.
+
+**Limits.** At the recipient's server, per remote person an hour: 20 lookups,
+10 requests, 120 key fetches by id, 120 device sessions, 60 "keys gone"
+answers, and messages as the chat limit; per member from one linked server: 20
+requests an hour; per link an hour: 600 lookups, 300 requests, 3,600 key
+fetches by id and 36,000 receipts; one-time prekeys go to remote people at most
+60 an hour per member. The requests one person sends to each device of another
+count once. What one linked server holds in a device's control mailbox is at
+most a quarter of it (500 rows, 8 MB). At the home server, per member: 30
+lookups and 20 requests to other servers an hour, on top of the local budgets.
+Past a limit an item is dropped (never held against the link) and a lookup is
+answered as rate limited. Removing a link, or approving a new key for it (which
+makes it another server), drops its conversations, its heads and whatever came
+over it.
 
 ---
 

@@ -135,7 +135,12 @@ private slots:
         QVERIFY(rowseal::isSealed("plexus_links"));
         QVERIFY(rowseal::isSealed("plexus_queue"));
         QVERIFY(rowseal::isSealed("plexus_blocked_servers"));
-        QCOMPARE(rowseal::sealedTables().size(), 43);
+        // Cross-server DMs: the conversations, the item ids taken, the linked servers' heads, since protocol 60.
+        QVERIFY(rowseal::isSealed("dm_remote_sessions"));
+        QVERIFY(rowseal::isSealed("plexus_dm_seen"));
+        QVERIFY(rowseal::isSealed("plexus_peer_heads"));
+        QVERIFY(rowseal::isSealed("plexus_dm_sent"));
+        QCOMPARE(rowseal::sealedTables().size(), 47);
     }
 };
 

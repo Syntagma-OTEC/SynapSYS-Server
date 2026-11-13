@@ -61,6 +61,7 @@
 #include "handlers/RoleMenuHandler.h"
 #include "handlers/WatchHandler.h"
 #include "handlers/PlexusHandler.h"
+#include "handlers/PlexusDmHandler.h"
 #include "../services/PlexusSession.h"
 
 #include <QByteArray>
@@ -434,6 +435,7 @@ private:
     TemplateHandler templates_;
     ReflexHandler reflexes_;
     PlexusHandler plexusAdmin_;
+    PlexusDmHandler plexusDm_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;

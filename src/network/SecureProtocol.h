@@ -637,6 +637,29 @@
 #define MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE 0x101C0006 // server -> client, {status, fingerprint, blocked} or {fingerprint, error}
 #define MAGIC_PLEXUS_LINKS_CHANGED        0x201C0001  // server -> those allowed to see the page, {}: fetch again
 
+// Cross-server DMs (protocol 60, 17g-2). A remote person is (their server's identity key, their userId) as 17f binds it
+// into the DM associated data; on the wire the server is named by its 64-hex fingerprint. The existing 0xEE frames take
+// an optional `toServer` (client -> home server), `fromServer` (home server -> client) or `server` (fetches): a frame
+// without one is local and keeps its pre-60 shape; a frame with one is remote and is never read as local. The home server
+// adds `alias` (its operator's name for that server) on frames to the client, for display only. Remote sends and edits
+// carry a required `sendId` (16 random bytes, base64) that the status below names; DM_REQUEST to a remote person carries
+// `first` (the first message, one ciphertext per device, as DM_MESSAGE_SEND has them); remote DM_REQUEST and DM_ACCEPT
+// reach the client with `fromName` (the sender's username on its server, as its home server vouches). Errors on remote frames:
+// NOT_LINKED, NOT_SUPPORTED (the peer has no dm/v1), PEER_UNREACHABLE, NOT_FOUND, PEER_LOG_FORKED, NO_DM_SESSION,
+// RATE_LIMITED. NOT_FOUND is the same for a name that does not exist and one that takes no requests from other servers.
+#define MAGIC_PLEXUS_PEERS_FETCH          0x001C0020  // client -> server, {}
+#define MAGIC_PLEXUS_PEERS_FETCH_RESPONSE 0x101C0020  // server -> client, {status, servers:[{alias, fingerprint, serverKey, up, dm, logForked}]}
+#define MAGIC_PLEXUS_PEERS_CHANGED        0x201C0020  // server -> every member online, {}: fetch again
+#define MAGIC_PLEXUS_DM_LOOKUP            0x001C0021  // client -> server, {server, name, knownSize}: a person by name on a linked server
+#define MAGIC_PLEXUS_DM_LOOKUP_RESPONSE   0x101C0021  // server -> client, {server, alias, name, status: found|notFound|notLinked|unreachable|notSupported|
+                                                      //   rateLimited|logForked, ...found: PREKEY_BUNDLE_RESPONSE's fields (userId, keys, list, devices,
+                                                      //   log proofs; no one-time prekeys for strangers), witness:{sth} (the peer's head as the home server
+                                                      //   holds it), consistency:{from, to, proof} (from knownSize), witnessConsistency:{proof}}
+#define MAGIC_PLEXUS_DM_STATUS            0x201C0022  // server -> client, {toServer, toUserId, sendId, state: delivered|expired|refused, error?}; kept in the
+                                                      //   sender's control mailbox until acked, like other controls
+#define MAGIC_PLEXUS_REQUESTS_SET         0x001C0023  // client -> server, {mode: linked|off}: User Settings › Privacy › Requests from other servers
+#define MAGIC_PLEXUS_REQUESTS_SET_RESPONSE 0x101C0023 // server -> client, {status, mode} or {error}; the login profile carries plexusRequests
+
 // Server to server, on a link only (never from a client). The dialing server is the SecureLayer client and pins the
 // other's identity key by its fingerprint. The dialer signs first, so an answerer reveals nothing to a server that
 // cannot prove a pinned key: its HELLO signature is plexusLinkMessage(dialerKey, answererKey, dialerNonce, binding).
@@ -910,7 +933,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 59;
+    constexpr quint8 kProtocolVersion = 60;
 
     /**
      * @brief Largest body a frame may declare.

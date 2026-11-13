@@ -94,8 +94,14 @@ namespace synapsys::services::plexus {
     inline constexpr int kLinkVersionMin = 1;
     inline constexpr int kLinkVersionMax = 1;
 
-    /** @brief The one feature of 17g-1: the link itself. */
+    /** @brief The feature of 17g-1: the link itself. */
     inline const QString kFeatureLink = QStringLiteral("link/v1");
+
+    /** @brief Cross-server DMs (17g-2): the item kinds of services/PlexusDmRules.h. */
+    inline const QString kFeatureDm = QStringLiteral("dm/v1");
+
+    /** @return Every feature this server announces in its hello, in its order. */
+    inline QStringList ownFeatures() { return { kFeatureLink, kFeatureDm }; }
 
     /** @brief Most features one side may announce, and the longest name of one. */
     inline constexpr int kMaxFeatures = 16;

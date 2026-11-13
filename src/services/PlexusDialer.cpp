@@ -513,7 +513,7 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     hello.nonce = randomBytes(kNonceBytes);
     hello.versionMin = kLinkVersionMin;
     hello.versionMax = kLinkVersionMax;
-    hello.features = { kFeatureLink };
+    hello.features = ownFeatures();
     hello.maxAttachmentMb = target.maxAttachmentMb;
     hello.epoch = target.txEpoch;
     hello.itemsPerSecond = target.itemsPerSecond;
@@ -558,7 +558,7 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     up.layer = layer;
     up.peerKey = answer->serverKey;
     up.version = *version;
-    up.features = commonFeatures({ kFeatureLink }, answer->features);
+    up.features = commonFeatures(ownFeatures(), answer->features);
     up.peerEpoch = answer->epoch;
     up.peerMaxAttachmentMb = answer->maxAttachmentMb;
     up.peerItemsPerSecond = answer->itemsPerSecond;
