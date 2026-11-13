@@ -124,6 +124,15 @@ MAX_ATTACHMENT_STORAGE_MB=2048
 # Most one account's sealed history on the server may hold, kept files included, in MB.
 MAX_SYNC_LOG_MB=1024
 
+# Plexus links with other servers: how many, each queue's items, MB and hours,
+# and what one linked server may send (frames a second, MB a minute).
+MAX_PLEXUS_LINKS=64
+PLEXUS_QUEUE_MAX_ITEMS=10000
+PLEXUS_QUEUE_MAX_MB=256
+PLEXUS_QUEUE_TTL_HOURS=168
+PLEXUS_LINK_RATE=50
+PLEXUS_LINK_MB_PER_MIN=64
+
 # on arms the Apoptosis Codes; on for the drop also deletes both databases
 # once the key is destroyed by Second Apoptosis. Read once at start.
 SYNAPSYS_APOPTOSIS=off

@@ -131,7 +131,11 @@ private slots:
         QVERIFY(rowseal::isSealed("keylog_leaves"));
         QVERIFY(rowseal::isSealed("keylog_nodes"));
         QVERIFY(rowseal::isSealed("keylog_heads"));
-        QCOMPARE(rowseal::sealedTables().size(), 40);
+        // Plexus links, their queues and the blocked servers, since protocol 59.
+        QVERIFY(rowseal::isSealed("plexus_links"));
+        QVERIFY(rowseal::isSealed("plexus_queue"));
+        QVERIFY(rowseal::isSealed("plexus_blocked_servers"));
+        QCOMPARE(rowseal::sealedTables().size(), 43);
     }
 };
 

@@ -617,6 +617,42 @@
                                                      //   protocol 47: itemId and sourceChannelId only with mayView; a change of viewers' loading alone is
                                                      //   {channelId, viewers, viewersOnly: true}
 
+// --- Plexus (0x1C), protocol 59 -------------------------------------------------
+// Server Settings › Plexus (Administrator or owner). Addresses are host[:port], resolved like the client's
+// connect-by-name (_synapsys._tcp); fingerprints are the server identity fingerprint (identityFingerprint()).
+#define MAGIC_PLEXUS_LINKS_FETCH          0x001C0001  // client -> server, {}
+#define MAGIC_PLEXUS_LINKS_FETCH_RESPONSE 0x101C0001  // server -> client, {status, ownFingerprint, max, links:[{alias, address, fingerprint, state, since,
+                                                      //   lastError, features:[], queued, oldestQueuedMs, paused, autoPaused, pendingFingerprint}],
+                                                      //   blockedServers:[{fingerprint, alias, since}]} or {error}
+#define MAGIC_PLEXUS_LINK_ADD             0x001C0002  // client -> server, {alias, address, fingerprint}
+#define MAGIC_PLEXUS_LINK_ADD_RESPONSE    0x101C0002  // server -> client, {status, alias} or {alias, error}
+#define MAGIC_PLEXUS_LINK_REMOVE          0x001C0003  // client -> server, {alias}
+#define MAGIC_PLEXUS_LINK_REMOVE_RESPONSE 0x101C0003  // server -> client, {status, alias} or {alias, error}
+#define MAGIC_PLEXUS_LINK_PAUSE           0x001C0004  // client -> server, {alias, paused}
+#define MAGIC_PLEXUS_LINK_PAUSE_RESPONSE  0x101C0004  // server -> client, {status, alias, paused} or {alias, error}
+#define MAGIC_PLEXUS_LINK_APPROVE         0x001C0005  // client -> server, {alias, fingerprint}: the pending key, as compared with its operator, to take it;
+                                                      //   the pinned key to keep it and drop the pending one
+#define MAGIC_PLEXUS_LINK_APPROVE_RESPONSE 0x101C0005 // server -> client, {status, alias} or {alias, error}
+#define MAGIC_PLEXUS_SERVER_BLOCK         0x001C0006  // client -> server, {fingerprint, blocked}: cuts and refuses a server, linked or not
+#define MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE 0x101C0006 // server -> client, {status, fingerprint, blocked} or {fingerprint, error}
+#define MAGIC_PLEXUS_LINKS_CHANGED        0x201C0001  // server -> those allowed to see the page, {}: fetch again
+
+// Server to server, on a link only (never from a client). The dialing server is the SecureLayer client and pins the
+// other's identity key by its fingerprint. The dialer signs first, so an answerer reveals nothing to a server that
+// cannot prove a pinned key: its HELLO signature is plexusLinkMessage(dialerKey, answererKey, dialerNonce, binding).
+// The answerer signs over the dialer's nonce, the dialer then over the answerer's.
+#define MAGIC_PLEXUS_LINK_HELLO           0x001C0010  // dialer -> answerer, {serverKey, nonce, epoch, signature, linkVersions:[min, max], features:[], maxAttachmentMb,
+                                                      //   limits:{itemsPerSecond, mbPerMinute}}: what this side takes in; each paces to the lower of both
+#define MAGIC_PLEXUS_LINK_HELLO_RESPONSE  0x101C0010  // answerer -> dialer, {serverKey, nonce, epoch, signature, linkVersions, features, maxAttachmentMb, limits}; an
+                                                      //   unpinned, blocked or paused dialer, or a bad signature, gets no answer: the connection closes as
+                                                      //   for a malformed frame. epoch (16 bytes) changes when a side removes and adds the link again.
+#define MAGIC_PLEXUS_LINK_CONFIRM         0x001C0011  // dialer -> answerer, {signature}: the link is up
+#define MAGIC_PLEXUS_LINK_FRAME           0x001C0012  // either way, {seq, kind, body, jump?}: one queued item; kinds per feature; jump: the first on a
+                                                      //   connection or after expired ones, taken past the gap
+#define MAGIC_PLEXUS_LINK_ACK             0x101C0012  // either way, {upTo}: every seq up to it is taken and may leave the sender's queue
+#define MAGIC_PLEXUS_LINK_PING            0x001C0013  // either way, {nonce}
+#define MAGIC_PLEXUS_LINK_PONG            0x101C0013  // either way, {nonce}
+
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
 // through LiveKit beside this server, never through it: the server only says
@@ -874,7 +910,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 58;
+    constexpr quint8 kProtocolVersion = 59;
 
     /**
      * @brief Largest body a frame may declare.
@@ -1064,6 +1100,26 @@ namespace synapsys::network {
         appendFramed(out, QByteArray::number(version));
         appendFramed(out, QByteArray::number(deviceIds.size()));
         for (const QByteArray& id : deviceIds) appendFramed(out, id);
+        return out;
+    }
+
+    /**
+     * @brief The bytes each end of a Plexus link signs with its server identity key (protocol 59).
+     *
+     * Bound to the session (SecureLayer::sessionBinding()), so a signature cannot be replayed on another
+     * connection, and to both keys, so it says who links with whom.
+     * @param signerKey The signing server's identity key.
+     * @param peerKey The other server's identity key.
+     * @param peerNonce The nonce the other server sent.
+     * @param sessionBinding This connection's SecureLayer::sessionBinding().
+     */
+    inline QByteArray plexusLinkMessage(const QByteArray& signerKey, const QByteArray& peerKey, const QByteArray& peerNonce,
+                                        const QByteArray& sessionBinding) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/plexus/link/v1");
+        appendFramed(out, signerKey);
+        appendFramed(out, peerKey);
+        appendFramed(out, peerNonce);
+        appendFramed(out, sessionBinding);
         return out;
     }
 

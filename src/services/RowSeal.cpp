@@ -90,6 +90,10 @@ namespace {
             { QStringLiteral("keylog_leaves"),          { {"idx"}, {} } },
             { QStringLiteral("keylog_nodes"),           { {"level", "idx"}, {} } },
             { QStringLiteral("keylog_heads"),           { {"size"}, {} } },
+            // Plexus links (17g-1): the links, their queues (a body sealed by its hash in body_hash), blocked servers.
+            { QStringLiteral("plexus_links"),           { {"link_id"}, {} } },
+            { QStringLiteral("plexus_queue"),           { {"link_id", "seq"}, {"body"} } },
+            { QStringLiteral("plexus_blocked_servers"), { {"fingerprint"}, {} } },
         };
         return all;
     }

@@ -1,0 +1,1690 @@
+#include "PlexusLinks.h"
+
+#include "PlexusAddress.h"
+#include "PlexusWire.h"
+#include "UserDatabase.h"
+#include "../model/AuditEntry.h"
+#include "../network/SecureProtocol.h"
+#include "../network/ServerIdentity.h"
+#include "../utils/CoreUtils.h"
+#include "../utils/dotenv.h"
+
+#include <sodium.h>
+#include <unistd.h>
+
+#include <QDateTime>
+#include <QDebug>
+#include <QJsonArray>
+#include <QJsonDocument>
+
+#include <algorithm>
+
+namespace synapsys::services {
+
+using namespace plexus;
+
+namespace {
+    /** @brief Most test items and expiries kept for the test to read. */
+    constexpr std::size_t kTestKept = 1000;
+
+    /** @brief Most hello exchanges waiting for their confirm; past it the oldest is cut. */
+    constexpr std::size_t kMaxPendingHellos = 64;
+
+    /** @brief Items read from a queue in one go, and expired items taken out in one go. */
+    constexpr int kPumpBatch = 16;
+    constexpr int kExpiryBatch = 64;
+
+    /** @brief How often the tick runs when nothing wakes it. */
+    constexpr int kTickMs = 250;
+
+    /** @brief The expiry sweep's interval, and under test hooks. */
+    constexpr qint64 kSweepEveryMs = 60000;
+    constexpr qint64 kTestSweepEveryMs = 1000;
+
+    /** @brief The backoff under test hooks: 1 s doubling to 4 s. */
+    constexpr qint64 kTestBackoffBaseMs = 1000;
+    constexpr qint64 kTestBackoffCapMs = 4000;
+
+    /** @brief How many times one item may be refused for now before it is dropped, so it cannot stop its queue. */
+    constexpr int kRetriesBeforeDrop = 3;
+
+    /** @brief How long a connection that is up may stay silent after a PING before a newer one takes over. */
+    constexpr qint64 kChallengeMs = 5000;
+
+    /** @brief Most dials at once, and the longest stop() waits for them. */
+    constexpr int kMaxDials = 4;
+    constexpr int kDialStopWaitMs = 3000;
+
+    /** @brief Most kinds logged as unknown, once each. */
+    constexpr int kMaxUnknownKindsLogged = 64;
+
+    qint64 wallMs() { return QDateTime::currentMSecsSinceEpoch(); }
+
+    double unitRandom() { return static_cast<double>(randombytes_uniform(1000000)) / 1000000.0; }
+
+    /** @brief What a frame of @p bodyBytes costs on a link, about: the body in base64 and the rest of the JSON. */
+    qint64 wireCost(qint64 bodyBytes) { return (bodyBytes + 2) / 3 * 4 + 128; }
+
+    int clampedEnv(const char* key, int fallback, int low, int high) {
+        return std::clamp(dotenv::config.get<int>(key, fallback), low, high);
+    }
+}
+
+/**
+ * @struct PlexusLinks::Link
+ * @brief One link: its row as memory holds it, and what its connections are doing.
+ */
+struct PlexusLinks::Link {
+    LinkRow row;
+
+    QString runtime = QStringLiteral("connecting");  ///< When not up: connecting, unreachable or waiting.
+    std::shared_ptr<Session> active;                 ///< The connection items go on, once up.
+    bool dialing = false;
+    qint64 nextDialMs = 0;                           ///< Steady clock.
+    int failures = 0;                                ///< Failed dials since the last success.
+    int peerMaxAttachmentMb = 0;
+
+    std::shared_ptr<Session> challenger;             ///< A newer connection waiting to see whether the active one still answers.
+    qint64 challengeSince = 0;                       ///< When it came, on the steady clock.
+
+    InboundLimiter limiter;
+    StrikeCounter strikes;
+
+    quint64 retrySeq = 0;                            ///< The item its handler last said Retry to, and how often.
+    int retryCount = 0;
+
+    // The sender, on the active connection.
+    quint64 lastSentSeq = 0;
+    std::deque<Inflight> inflight;
+    qint64 inflightBytes = 0;
+    bool jumpNext = true;
+    TokenBucket paceFrames;
+    TokenBucket paceBytes;
+
+    QueueStats queue;
+    bool oldestStale = false;
+
+    bool removed = false;
+    bool dirty = false;      ///< The row changed in memory and is to be saved.
+
+    std::mutex rowMutex;
+    std::mutex rxMutex;
+};
+
+PlexusLinks::Config PlexusLinks::Config::fromEnv() {
+    Config c;
+    c.maxLinks = clampedEnv("MAX_PLEXUS_LINKS", kDefaultMaxLinks, 1, kMaxLinksCeiling);
+    c.queueMaxItems = clampedEnv("PLEXUS_QUEUE_MAX_ITEMS", kDefaultQueueMaxItems, 1, kQueueMaxItemsCeiling);
+    c.queueMaxBytes = static_cast<qint64>(clampedEnv("PLEXUS_QUEUE_MAX_MB", kDefaultQueueMaxMb, 1, kQueueMaxMbCeiling)) * 1024 * 1024;
+    c.ttlMs = static_cast<qint64>(clampedEnv("PLEXUS_QUEUE_TTL_HOURS", kDefaultQueueTtlHours, 1, kQueueTtlHoursCeiling)) * 3600 * 1000;
+    c.linkRate = clampedEnv("PLEXUS_LINK_RATE", kDefaultLinkRate, 1, kLinkRateCeiling);
+    // Never below what the largest item takes, or it could never be sent.
+    c.bytesPerMinute = static_cast<qint64>(clampedEnv("PLEXUS_LINK_MB_PER_MIN", kDefaultLinkMbPerMin, 8, kLinkMbPerMinCeiling)) * 1024 * 1024;
+    c.testHooks = dotenv::config.get<int>("PLEXUS_TEST_HOOKS", 0) == 1;
+    return c;
+}
+
+PlexusLinks::PlexusLinks(UserDatabase& database, const network::ServerIdentity& identity, Config config)
+    : store_(database), identity_(identity), config_(config) {
+    ownKey_ = identity_.publicKeyBytes();
+    ownFingerprint_ = fingerprintOf(ownKey_);
+
+    // What dial threads may reach of this object, and only while it lives.
+    dials_ = std::make_shared<DialShared>();
+    dials_->identity = &identity_;
+    dials_->ownKey = ownKey_;
+    dials_->finish = [this](quint64 linkId, DialOutcome outcome) { finishDial(linkId, std::move(outcome)); };
+
+    // Test hooks: a kind that keeps what it receives, and every expiry, for the test to read.
+    if (config_.testHooks) {
+        registerKind(QStringLiteral("test/echo"), [this](const Item& item) {
+            std::lock_guard<std::mutex> lock(testMutex_);
+            testReceived_.push_back(QJsonObject{ {"from", formatFingerprint(item.link)}, {"seq", static_cast<double>(item.seq)},
+                                                 {"kind", item.kind}, {"body", QString::fromLatin1(item.body.toBase64())} });
+            while (testReceived_.size() > kTestKept) testReceived_.pop_front();
+            return Handled::Taken;
+        });
+        onExpired([this](const Expired& e) {
+            QString alias;
+            if (const auto link = byFingerprint(e.link)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                alias = link->row.alias;
+            }
+            std::lock_guard<std::mutex> lock(testMutex_);
+            testExpired_.push_back(QJsonObject{ {"alias", alias}, {"seq", static_cast<double>(e.seq)}, {"kind", e.kind},
+                                                {"body", QString::fromLatin1(e.body.toBase64())} });
+            while (testExpired_.size() > kTestKept) testExpired_.pop_front();
+        });
+    }
+}
+
+PlexusLinks::~PlexusLinks() {
+    stop();
+}
+
+bool PlexusLinks::load(QString* why) {
+    std::vector<LinkRow> rows;
+    std::vector<BlockedRow> blocked;
+    if (!store_.loadLinks(&rows) || !store_.loadBlocked(&blocked)) {
+        *why = QStringLiteral("the Plexus tables could not be read");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const BlockedRow& b : blocked) blocked_[b.fingerprint] = b;
+
+    for (LinkRow& row : rows) {
+        if (static_cast<int>(links_.size()) >= kMaxLinksCeiling) break;
+        if (row.fingerprint.size() != crypto_generichash_BYTES || row.txEpoch.size() != kEpochBytes) continue;
+
+        auto link = std::make_shared<Link>();
+        link->row = std::move(row);
+        link->limiter = InboundLimiter(config_.linkRate, config_.bytesPerMinute);
+        setPace(*link, 0, 0);
+        if (!store_.stats(link->row.id, &link->queue)) link->oldestStale = true;
+        links_[link->row.id] = link;
+    }
+    return true;
+}
+
+void PlexusLinks::setAuditSink(AuditSink sink) { audit_ = std::move(sink); }
+
+void PlexusLinks::setChangeListener(std::function<void()> listener) { changeListener_ = std::move(listener); }
+
+void PlexusLinks::start(Adopter adopter) {
+    if (running_.exchange(true) || gone_.load()) return;
+    adopter_ = std::move(adopter);
+    stopping_.store(false);
+    tick_ = std::thread([this] { tickLoop(); });
+}
+
+void PlexusLinks::stop() {
+    stopping_.store(true);
+    dials_->stopping.store(true);
+    if (running_.exchange(false)) {
+        wake();
+        if (tick_.joinable()) tick_.join();
+    }
+
+    // Dials see the flag within a quarter second, except one inside getaddrinfo(): waited for a while, then left
+    // to end on its own. Once alive is false, none reaches this object or the identity again (DialShared).
+    {
+        std::unique_lock<std::mutex> lock(dials_->mutex);
+        dials_->done.wait_for(lock, std::chrono::milliseconds(kDialStopWaitMs), [this] { return dials_->running == 0; });
+        dials_->alive = false;
+    }
+
+    // Every connection cut; the reactor tears them down as it stops.
+    std::vector<std::shared_ptr<Session>> cut;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [id, link] : links_) {
+            if (link->active) cut.push_back(link->active);
+            if (link->challenger) cut.push_back(link->challenger);
+        }
+        for (const auto& weak : pendingHellos_)
+            if (auto s = weak.lock()) cut.push_back(s);
+        pendingHellos_.clear();
+    }
+    for (const auto& s : cut) s->close();
+}
+
+void PlexusLinks::stopForGood() {
+    gone_.store(true);
+    stopping_.store(true);
+    dials_->stopping.store(true);
+
+    // Without waiting for anything: the shutdown that follows stops the threads (stop()).
+    std::vector<std::shared_ptr<Session>> cut;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [id, link] : links_) {
+            if (link->active) cut.push_back(link->active);
+            if (link->challenger) cut.push_back(link->challenger);
+        }
+        for (const auto& weak : pendingHellos_)
+            if (auto s = weak.lock()) cut.push_back(s);
+    }
+    for (const auto& s : cut) s->close();
+    wake();
+}
+
+// --- The operator's actions --------------------------------------------------------------------------
+
+QString PlexusLinks::add(const QString& aliasText, const QString& addressText, const QString& fingerprintText, uint64_t actor) {
+    const QString alias = normalizedAlias(aliasText);
+    if (!validAlias(alias)) return QStringLiteral("ALIAS_INVALID");
+
+    const QString address = addressText.trimmed();
+    if (!Address::parse(address)) return QStringLiteral("ADDRESS_INVALID");
+
+    const auto fingerprint = parseFingerprint(fingerprintText);
+    if (!fingerprint) return QStringLiteral("FINGERPRINT_INVALID");
+    if (sameFingerprint(*fingerprint, ownFingerprint_)) return QStringLiteral("OWN_SERVER");
+    if (gone_.load()) return QStringLiteral("SERVER_ERROR");
+
+    std::lock_guard<std::mutex> op(opMutex_);
+
+    // Checked again under the lock the add itself is made under.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (blocked_.count(*fingerprint)) return QStringLiteral("BLOCKED");
+        for (const auto& [id, link] : links_) {
+            if (sameFingerprint(link->row.fingerprint, *fingerprint)) return QStringLiteral("ALREADY_LINKED");
+            if (link->row.alias == alias) return QStringLiteral("ALIAS_TAKEN");
+        }
+        if (static_cast<int>(links_.size()) >= config_.maxLinks) return QStringLiteral("TOO_MANY_LINKS");
+    }
+
+    auto link = std::make_shared<Link>();
+    LinkRow& row = link->row;
+    row.id = generateSnowflake();
+    row.fingerprint = *fingerprint;
+    row.alias = alias;
+    row.address = address;
+    row.state = QStringLiteral("connecting");
+    row.stateSinceMs = wallMs();
+    row.txEpoch = randomBytes(kEpochBytes);
+    row.txNextSeq = 1;
+    row.createdAtMs = row.stateSinceMs;
+    link->limiter = InboundLimiter(config_.linkRate, config_.bytesPerMinute);
+    setPace(*link, 0, 0);
+
+    if (!store_.insertLink(row)) return QStringLiteral("SERVER_ERROR");
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        links_[row.id] = link;
+        changed_ = true;
+    }
+
+    audit(actor, model::audit::PlexusLinkAdd, { {"alias", alias}, {"fingerprint", formatFingerprint(*fingerprint)} });
+    wake();
+    return {};
+}
+
+QString PlexusLinks::remove(const QString& aliasText, uint64_t actor) {
+    std::lock_guard<std::mutex> op(opMutex_);
+
+    const auto link = byAlias(normalizedAlias(aliasText));
+    if (!link) return QStringLiteral("NOT_FOUND");
+
+    {
+        std::lock_guard<std::mutex> row(link->rowMutex);
+        if (!store_.deleteLink(link->row.id)) return QStringLiteral("SERVER_ERROR");
+    }
+
+    std::shared_ptr<Session> cut, cutStandby;
+    QString alias;
+    QByteArray fingerprint;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        link->removed = true;
+        cut = std::move(link->active);
+        cutStandby = std::move(link->challenger);
+        alias = link->row.alias;
+        fingerprint = link->row.fingerprint;
+        links_.erase(link->row.id);
+        changed_ = true;
+    }
+    if (cut) cut->close();
+    if (cutStandby) cutStandby->close();
+
+    audit(actor, model::audit::PlexusLinkRemove, { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} });
+    wake();
+    return {};
+}
+
+QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t actor) {
+    std::lock_guard<std::mutex> op(opMutex_);
+
+    const auto link = byAlias(normalizedAlias(aliasText));
+    if (!link) return QStringLiteral("NOT_FOUND");
+
+    std::shared_ptr<Session> cut, cutStandby;
+    QString alias;
+    QByteArray fingerprint;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->row.paused == paused) return {};
+
+        link->row.paused = paused;
+        if (paused) {
+            cut = std::move(link->active);
+            cutStandby = std::move(link->challenger);
+        cutStandby = std::move(link->challenger);
+            resetSender(*link);
+        } else {
+            // Resumed by hand: the strikes are forgiven and it is dialed at once.
+            link->row.autoPaused = false;
+            link->strikes.clear();
+            link->failures = 0;
+            link->nextDialMs = 0;
+        }
+        noteState(*link, wallMs());
+        alias = link->row.alias;
+        fingerprint = link->row.fingerprint;
+    }
+    if (cut) cut->close();
+    if (cutStandby) cutStandby->close();
+
+    if (!saveRow(link)) return QStringLiteral("SERVER_ERROR");
+
+    audit(actor, paused ? model::audit::PlexusLinkPause : model::audit::PlexusLinkResume,
+          { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} });
+    wake();
+    return {};
+}
+
+QString PlexusLinks::approve(const QString& aliasText, const QString& fingerprintText, uint64_t actor) {
+    std::lock_guard<std::mutex> op(opMutex_);
+
+    const auto link = byAlias(normalizedAlias(aliasText));
+    if (!link) return QStringLiteral("NOT_FOUND");
+
+    const auto fingerprint = parseFingerprint(fingerprintText);
+    if (!fingerprint) return QStringLiteral("FINGERPRINT_INVALID");
+
+    QString alias;
+    QByteArray before;
+    QByteArray presented;
+    bool keep = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->row.pendingFingerprint.isEmpty()) return QStringLiteral("NOT_KEY_CHANGED");
+
+        // The pinned key again: kept, and the one presented instead forgotten.
+        keep = sameFingerprint(link->row.fingerprint, *fingerprint);
+        presented = link->row.pendingFingerprint;
+        if (!keep && !sameFingerprint(link->row.pendingFingerprint, *fingerprint)) return QStringLiteral("FINGERPRINT_MISMATCH");
+        if (sameFingerprint(*fingerprint, ownFingerprint_)) return QStringLiteral("OWN_SERVER");
+        if (blocked_.count(*fingerprint)) return QStringLiteral("BLOCKED");
+        for (const auto& [id, other] : links_)
+            if (other != link && sameFingerprint(other->row.fingerprint, *fingerprint)) return QStringLiteral("ALREADY_LINKED");
+
+        before = link->row.fingerprint;
+        alias = link->row.alias;
+    }
+
+    // Written first: memory follows only what the database took.
+    std::vector<std::shared_ptr<Session>> cut;
+    {
+        std::lock_guard<std::mutex> row(link->rowMutex);
+        LinkRow snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snapshot = link->row;
+        }
+        snapshot.fingerprint = *fingerprint;
+        snapshot.pendingFingerprint.clear();
+        if (!keep) snapshot.peerKey.clear();
+        if (!store_.saveLink(snapshot)) return QStringLiteral("SERVER_ERROR");
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        link->row.fingerprint = *fingerprint;
+        link->row.pendingFingerprint.clear();
+
+        // A new key is another server: whatever carried the link under the old one goes.
+        if (!keep) {
+            link->row.peerKey.clear();
+            if (link->active) cut.push_back(std::move(link->active));
+            if (link->challenger) cut.push_back(std::move(link->challenger));
+            resetSender(*link);
+        }
+        link->failures = 0;
+        link->nextDialMs = 0;
+        noteState(*link, wallMs());
+        changed_ = true;
+    }
+    for (const auto& s : cut) s->close();
+
+    if (keep)
+        audit(actor, model::audit::PlexusLinkKeyKept,
+              { {"alias", alias}, {"fingerprint", formatFingerprint(*fingerprint)}, {"presented", formatFingerprint(presented)} });
+    else
+        audit(actor, model::audit::PlexusLinkApprove,
+              { {"alias", alias}, {"from", formatFingerprint(before)}, {"fingerprint", formatFingerprint(*fingerprint)} });
+    wake();
+    return {};
+}
+
+QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t actor, bool aliasAllowed, QString* shownFingerprint) {
+    std::lock_guard<std::mutex> op(opMutex_);
+
+    // A fingerprint, or at the console a link's alias.
+    std::optional<QByteArray> fingerprint = parseFingerprint(target);
+    QString alias;
+    if (!fingerprint && aliasAllowed) {
+        if (const auto link = byAlias(normalizedAlias(target))) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            fingerprint = link->row.fingerprint;
+        }
+        if (!fingerprint) return QStringLiteral("NOT_FOUND");
+    }
+    if (!fingerprint) return QStringLiteral("FINGERPRINT_INVALID");
+    if (sameFingerprint(*fingerprint, ownFingerprint_)) return QStringLiteral("OWN_SERVER");
+    if (shownFingerprint) *shownFingerprint = formatFingerprint(*fingerprint);
+
+    std::shared_ptr<Link> linked = byFingerprint(*fingerprint);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (blocked == (blocked_.count(*fingerprint) != 0)) {
+            if (!blocked) return QStringLiteral("NOT_FOUND");
+            return {};
+        }
+        if (linked) alias = linked->row.alias;
+    }
+
+    if (blocked) {
+        const BlockedRow row{ *fingerprint, alias, wallMs() };
+        if (!store_.insertBlocked(row)) return QStringLiteral("SERVER_ERROR");
+    } else if (!store_.deleteBlocked(*fingerprint)) {
+        return QStringLiteral("SERVER_ERROR");
+    }
+
+    std::shared_ptr<Session> cut, cutStandby;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (blocked) {
+            blocked_[*fingerprint] = BlockedRow{ *fingerprint, alias, wallMs() };
+        } else {
+            blocked_.erase(*fingerprint);
+        }
+
+        if (linked) {
+            if (blocked) {
+                cut = std::move(linked->active);
+                cutStandby = std::move(linked->challenger);
+                resetSender(*linked);
+            } else {
+                linked->failures = 0;
+                linked->nextDialMs = 0;
+            }
+            noteState(*linked, wallMs());
+        }
+
+        // Its hellos under way go too.
+        if (blocked) {
+            for (const auto& weak : pendingHellos_) {
+                const auto s = weak.lock();
+                if (s && sameFingerprint(s->peerFingerprint, *fingerprint)) s->close();
+            }
+        }
+        changed_ = true;
+    }
+    if (cut) cut->close();
+    if (cutStandby) cutStandby->close();
+
+    QJsonObject details{ {"fingerprint", formatFingerprint(*fingerprint)} };
+    if (!alias.isEmpty()) details.insert(QStringLiteral("alias"), alias);
+    audit(actor, blocked ? model::audit::PlexusServerBlock : model::audit::PlexusServerUnblock, details);
+    wake();
+    return {};
+}
+
+QJsonObject PlexusLinks::describe() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    QJsonArray links;
+    for (const auto& [id, link] : links_) {
+        const LinkRow& r = link->row;
+        links.append(QJsonObject{
+            {"alias", r.alias},
+            {"address", r.address},
+            {"fingerprint", formatFingerprint(r.fingerprint)},
+            {"state", shownState(*link)},
+            {"since", static_cast<double>(r.stateSinceMs)},
+            {"lastError", r.lastError},
+            {"features", QJsonArray::fromStringList(r.features)},
+            {"linkVersion", r.linkVersion},
+            {"queued", static_cast<double>(link->queue.count)},
+            {"oldestQueuedMs", static_cast<double>(link->queue.count > 0 ? link->queue.oldestCreatedMs : 0)},
+            {"paused", r.paused},
+            {"autoPaused", r.autoPaused},
+            {"pendingFingerprint", r.pendingFingerprint.isEmpty() ? QString() : formatFingerprint(r.pendingFingerprint)},
+        });
+    }
+
+    QJsonArray blocked;
+    for (const auto& [fp, b] : blocked_)
+        blocked.append(QJsonObject{ {"fingerprint", formatFingerprint(fp)}, {"alias", b.alias}, {"since", static_cast<double>(b.sinceMs)} });
+
+    return QJsonObject{
+        {"ownFingerprint", formatFingerprint(ownFingerprint_)},
+        {"max", config_.maxLinks},
+        {"links", links},
+        {"blockedServers", blocked},
+    };
+}
+
+QStringList PlexusLinks::statusLines(const QString& aliasText) const {
+    const QString only = normalizedAlias(aliasText);
+    const qint64 now = wallMs();
+
+    const auto ago = [now](qint64 at) {
+        const qint64 s = std::max<qint64>(0, (now - at) / 1000);
+        if (s < 120) return QStringLiteral("%1s").arg(s);
+        if (s < 7200) return QStringLiteral("%1m").arg(s / 60);
+        if (s < 172800) return QStringLiteral("%1h").arg(s / 3600);
+        return QStringLiteral("%1d").arg(s / 86400);
+    };
+
+    QStringList out;
+    out << QStringLiteral("Own fingerprint: %1").arg(formatFingerprint(ownFingerprint_));
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (only.isEmpty())
+        out << QStringLiteral("%1 of %2 links").arg(links_.size()).arg(config_.maxLinks);
+
+    for (const auto& [id, link] : links_) {
+        const LinkRow& r = link->row;
+        if (!only.isEmpty() && r.alias != only) continue;
+
+        QString line = QStringLiteral("%1  %2  %3  %4 since %5 ago").arg(r.alias, r.address, shortFingerprint(r.fingerprint),
+                                                                          shownState(*link), ago(r.stateSinceMs));
+        line += QStringLiteral("  features: %1").arg(r.features.isEmpty() ? QStringLiteral("-") : r.features.join(QLatin1Char(',')));
+        if (r.linkVersion > 0) line += QStringLiteral(" (v%1)").arg(r.linkVersion);
+        line += QStringLiteral("  queued: %1").arg(link->queue.count);
+        if (link->queue.count > 0 && link->queue.oldestCreatedMs > 0) line += QStringLiteral(" (oldest %1)").arg(ago(link->queue.oldestCreatedMs));
+        if (!r.lastError.isEmpty()) line += QStringLiteral("  last error: %1").arg(r.lastError);
+        if (r.autoPaused) line += QStringLiteral("  auto-paused (limits)");
+        if (!r.pendingFingerprint.isEmpty()) line += QStringLiteral("  presented: %1").arg(formatFingerprint(r.pendingFingerprint));
+        out << line;
+    }
+
+    if (!only.isEmpty() && out.size() == 1) out << QStringLiteral("No link named %1.").arg(only);
+
+    if (only.isEmpty()) {
+        for (const auto& [fp, b] : blocked_)
+            out << QStringLiteral("Blocked: %1%2").arg(formatFingerprint(fp), b.alias.isEmpty() ? QString() : QStringLiteral(" (was %1)").arg(b.alias));
+    }
+    return out;
+}
+
+QString PlexusLinks::ownFingerprint() const { return formatFingerprint(ownFingerprint_); }
+
+// --- The queue ---------------------------------------------------------------------------------------
+
+PlexusLinks::EnqueueResult PlexusLinks::enqueue(const QByteArray& link, const QString& kind, const QByteArray& body) {
+    return enqueueWithTtl(link, kind, body, config_.ttlMs);
+}
+
+PlexusLinks::EnqueueResult PlexusLinks::enqueueWithTtl(const QByteArray& fingerprint, const QString& kind, const QByteArray& body,
+                                                       qint64 ttlMs) {
+    EnqueueResult result;
+    if (gone_.load() || stopping_.load()) { result.status = Enqueued::Stopped; return result; }
+    if (!validKind(kind)) { result.status = Enqueued::InvalidKind; return result; }
+    if (body.size() > kMaxItemBodyBytes) { result.status = Enqueued::TooLarge; return result; }
+
+    const auto link = byFingerprint(fingerprint);
+    if (!link) { result.status = Enqueued::NoSuchLink; return result; }
+
+    // One enqueue at a time per link: numbers are given in the order rows are committed.
+    std::lock_guard<std::mutex> row(link->rowMutex);
+
+    LinkRow snapshot;
+    quint64 seq = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->removed) { result.status = Enqueued::NoSuchLink; return result; }
+        if (blocked_.count(link->row.fingerprint)) { result.status = Enqueued::Blocked; return result; }
+        if (!queueHasRoom(link->queue.count, link->queue.bytes, body.size(), config_.queueMaxItems, config_.queueMaxBytes)) {
+            result.status = Enqueued::QueueFull;
+            return result;
+        }
+        snapshot = link->row;
+        seq = snapshot.txNextSeq;
+        snapshot.txNextSeq = seq + 1;
+    }
+
+    const qint64 now = wallMs();
+    QueueItem item;
+    item.seq = seq;
+    item.kind = kind;
+    item.body = body;
+    item.createdAtMs = now;
+    item.expiresAtMs = now + std::max<qint64>(1, ttlMs);
+    if (!store_.enqueue(snapshot, item)) return result;
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        link->row.txNextSeq = seq + 1;
+        if (link->queue.count == 0) link->queue.oldestCreatedMs = now;
+        link->queue.count += 1;
+        link->queue.bytes += body.size();
+        changed_ = true;
+    }
+
+    wake();
+    result.status = Enqueued::Ok;
+    result.seq = seq;
+    return result;
+}
+
+void PlexusLinks::registerKind(const QString& kind, Handler handler) {
+    std::lock_guard<std::mutex> lock(handlersMutex_);
+    handlers_.insert(kind, std::move(handler));
+}
+
+void PlexusLinks::onExpired(ExpiryHook hook) {
+    std::lock_guard<std::mutex> lock(handlersMutex_);
+    expiryHooks_.push_back(std::move(hook));
+}
+
+bool PlexusLinks::isUp(const QByteArray& fingerprint) const {
+    const auto link = byFingerprint(fingerprint);
+    if (!link) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return link->active && link->active->phase() == Session::Phase::Up;
+}
+
+int PlexusLinks::peerMaxAttachmentMb(const QByteArray& fingerprint) const {
+    const auto link = byFingerprint(fingerprint);
+    if (!link) return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return link->peerMaxAttachmentMb;
+}
+
+// --- Connections -------------------------------------------------------------------------------------
+
+std::shared_ptr<Session> PlexusLinks::answerHello(const QByteArray& body, int fd, std::shared_ptr<network::SecureLayer> layer,
+                                                  std::shared_ptr<network::OutboundQueue> outbound) {
+    if (gone_.load() || stopping_.load() || !running_.load() || !layer) return nullptr;
+
+    // Signed by the dialer: nothing goes back to one that does not prove the key it names.
+    const auto hello = parseHello(QJsonDocument::fromJson(body).object(), true);
+    if (!hello) return nullptr;
+
+    // Never this server's own key: the handshake proved that one is this end.
+    if (hello->serverKey == ownKey_) return nullptr;
+
+    // The signature first, whoever the key is: a key that is linked costs no more and no less than one that is not.
+    if (!verifySignature(hello->serverKey, hello->signature,
+                         network::plexusLinkMessage(hello->serverKey, ownKey_, hello->nonce, layer->sessionBinding())))
+        return nullptr;
+
+    // A link that waits for a key to be approved still answers its pinned key: the real server may reach this
+    // one while the address dialed answered with another key.
+    const QByteArray fingerprint = fingerprintOf(hello->serverKey);
+    const auto link = byFingerprint(fingerprint);
+    if (!link) return nullptr;
+
+    QByteArray txEpoch;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->removed || link->row.paused || blocked_.count(fingerprint)) return nullptr;
+        txEpoch = link->row.txEpoch;
+    }
+
+    const auto version = agreeVersion(kLinkVersionMin, kLinkVersionMax, hello->versionMin, hello->versionMax);
+    if (!version) return nullptr;
+
+    // Signed over the dialer's nonce in this session: it cannot be replayed on another connection.
+    const QByteArray nonce = randomBytes(kNonceBytes);
+    const QByteArray signature = identity_.sign(network::plexusLinkMessage(ownKey_, hello->serverKey, hello->nonce, layer->sessionBinding()));
+    if (signature.isEmpty()) return nullptr;
+
+    auto session = std::make_shared<Session>(Session::Role::Answerer);
+    session->linkId = link->row.id;
+    session->peerKey = hello->serverKey;
+    session->peerFingerprint = fingerprint;
+    session->version = *version;
+    session->features = commonFeatures({ kFeatureLink }, hello->features);
+    session->peerEpoch = hello->epoch;
+    session->peerMaxAttachmentMb = hello->maxAttachmentMb;
+    session->peerItemsPerSecond = hello->itemsPerSecond;
+    session->peerMbPerMinute = hello->mbPerMinute;
+    session->ownNonce = nonce;
+    session->attach(fd, std::move(layer), std::move(outbound));
+
+    Hello answer;
+    answer.serverKey = ownKey_;
+    answer.nonce = nonce;
+    answer.signature = signature;
+    answer.versionMin = kLinkVersionMin;
+    answer.versionMax = kLinkVersionMax;
+    answer.features = { kFeatureLink };
+    answer.maxAttachmentMb = config_.maxAttachmentMb;
+    answer.epoch = txEpoch;
+    answer.itemsPerSecond = config_.linkRate;
+    answer.mbPerMinute = static_cast<int>(config_.bytesPerMinute / (1024 * 1024));
+    if (!session->send(MAGIC_PLEXUS_LINK_HELLO_RESPONSE, helloJson(answer))) return nullptr;
+
+    // Kept for the hello deadline; past the cap the oldest waiting goes.
+    std::shared_ptr<Session> evicted;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pendingHellos_.erase(std::remove_if(pendingHellos_.begin(), pendingHellos_.end(),
+                                            [](const std::weak_ptr<Session>& w) {
+                                                const auto s = w.lock();
+                                                return !s || s->phase() != Session::Phase::Hello;
+                                            }),
+                             pendingHellos_.end());
+        if (pendingHellos_.size() >= kMaxPendingHellos) {
+            evicted = pendingHellos_.front().lock();
+            pendingHellos_.erase(pendingHellos_.begin());
+        }
+        pendingHellos_.push_back(session);
+    }
+    if (evicted) evicted->close();
+
+    return session;
+}
+
+PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& session, quint32 magic, const QByteArray& body,
+                                              qint64 wireBytes) {
+    if (!session || session->phase() == Session::Phase::Closed) return FrameResult::Close;
+    session->lastHeardMs.store(steadyMs());
+
+    // In the hello: the confirm, and nothing else.
+    if (session->phase() == Session::Phase::Hello) {
+        if (session->role() != Session::Role::Answerer || magic != MAGIC_PLEXUS_LINK_CONFIRM) return FrameResult::Close;
+        return confirm(session, body);
+    }
+
+    // The link's connection, or the newer one standing by while the older is asked whether it still answers.
+    std::shared_ptr<Link> link;
+    bool admitted = false;
+    bool standby = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(session->linkId);
+        if (it == links_.end() || (it->second->active != session && it->second->challenger != session)) return FrameResult::Close;
+        link = it->second;
+        standby = link->challenger == session;
+
+        // Items within the item budgets the hello announced; acknowledgements and liveness within their own.
+        admitted = magic == MAGIC_PLEXUS_LINK_FRAME ? link->limiter.admitItem(wireBytes, steadyMs())
+                                                     : link->limiter.admitControl(steadyMs());
+    }
+
+    // Within the link's budget, or a strike and the connection goes.
+    if (!admitted) {
+        strike(link, "it sent more than PLEXUS_LINK_RATE or PLEXUS_LINK_MB_PER_MIN allow");
+        return FrameResult::Close;
+    }
+
+    switch (magic) {
+        case MAGIC_PLEXUS_LINK_FRAME:
+            return receiveItem(link, session, body);
+        case MAGIC_PLEXUS_LINK_ACK:
+            // What this side sends goes on the active connection only: a standby has nothing to acknowledge.
+            return standby ? FrameResult::Keep : receiveAck(link, session, body);
+        case MAGIC_PLEXUS_LINK_PING: {
+            const auto nonce = exactBase64(QJsonDocument::fromJson(body).object().value(QStringLiteral("nonce")), 16);
+            if (!nonce) return FrameResult::Close;
+            session->send(MAGIC_PLEXUS_LINK_PONG, QJsonObject{ {"nonce", QString::fromLatin1(nonce->toBase64())} });
+            return FrameResult::Keep;
+        }
+        case MAGIC_PLEXUS_LINK_PONG:
+            return FrameResult::Keep;
+        default:
+            // A client's request, or a hello again, on a link: as a malformed frame.
+            return FrameResult::Close;
+    }
+}
+
+PlexusLinks::FrameResult PlexusLinks::confirm(const std::shared_ptr<Session>& session, const QByteArray& body) {
+    const auto signature = exactBase64(QJsonDocument::fromJson(body).object().value(QStringLiteral("signature")), crypto_sign_BYTES);
+    if (!signature) return FrameResult::Close;
+
+    // The dialer's proof: its key, over this side's nonce, in this session.
+    const QByteArray message = network::plexusLinkMessage(session->peerKey, ownKey_, session->ownNonce, session->binding());
+    if (!verifySignature(session->peerKey, *signature, message)) return FrameResult::Close;
+
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(session->linkId);
+        if (it == links_.end() || !sameFingerprint(it->second->row.fingerprint, session->peerFingerprint)) return FrameResult::Close;
+        link = it->second;
+    }
+
+    return promote(link, session) == Promotion::Refused ? FrameResult::Close : FrameResult::Up;
+}
+
+PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, const std::shared_ptr<Session>& session) {
+    // Nothing is taken from the link while its connection changes.
+    std::lock_guard<std::mutex> rx(link->rxMutex);
+
+    const bool keepMine = keepDialedByMe(ownFingerprint_, session->peerFingerprint);
+    const auto refused = [&](const Link& l) {
+        return l.removed || l.row.paused || blocked_.count(l.row.fingerprint) || gone_.load();
+    };
+
+    // Two up at once: the newer of two dialed the same way, else the one the lower fingerprint dialed. One that
+    // loses to a connection up already stands by: that one may be half-open, which only a PING tells.
+    const auto loses = [&](const Link& l) {
+        if (!l.active || l.active == session || l.active->phase() != Session::Phase::Up) return false;
+        if (session->peerEpoch != l.row.rxEpoch) return false;   // The other side started its link anew: the old one is gone.
+        return !(session->role() == l.active->role() || (session->role() == Session::Role::Dialer) == keepMine);
+    };
+
+    std::shared_ptr<Session> displaced;
+    std::shared_ptr<Session> asked;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (refused(*link)) return Promotion::Refused;
+
+        if (loses(*link)) {
+            displaced = std::move(link->challenger);
+            link->challenger = session;
+            link->challengeSince = steadyMs();
+            session->setPhase(Session::Phase::Up);
+            asked = link->active;
+        }
+    }
+    if (asked) {
+        if (displaced && displaced != session) displaced->close();
+        asked->send(MAGIC_PLEXUS_LINK_PING, QJsonObject{ {"nonce", QString::fromLatin1(randomBytes(16).toBase64())} });
+        wake();
+        return Promotion::Standby;
+    }
+
+    // What the hello said, written before the connection carries anything: a new epoch numbers from 1 again.
+    if (!adoptFacts(link, session)) return Promotion::Refused;
+
+    std::shared_ptr<Session> old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (refused(*link) || loses(*link)) return Promotion::Refused;
+
+        old = link->active;
+        link->active = session;
+        if (link->challenger == session) link->challenger.reset();
+        session->setPhase(Session::Phase::Up);
+        resetSender(*link);
+        setPace(*link, session->peerItemsPerSecond, session->peerMbPerMinute);
+        link->peerMaxAttachmentMb = session->peerMaxAttachmentMb;
+        link->failures = 0;
+        link->runtime = QStringLiteral("up");
+        if (!link->row.lastError.isEmpty()) {
+            link->row.lastError.clear();
+            link->dirty = true;
+        }
+        noteState(*link, wallMs());
+        changed_ = true;
+    }
+    if (old && old != session) old->close();
+
+    wake();
+    return Promotion::Active;
+}
+
+bool PlexusLinks::adoptFacts(const std::shared_ptr<Link>& link, const std::shared_ptr<Session>& session) {
+    std::lock_guard<std::mutex> row(link->rowMutex);
+
+    LinkRow snapshot;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot = link->row;
+    }
+    const bool newEpoch = snapshot.rxEpoch != session->peerEpoch;
+    if (newEpoch) {
+        snapshot.rxEpoch = session->peerEpoch;
+        snapshot.rxLastSeq = 0;
+    }
+    const bool differs = newEpoch || snapshot.peerKey != session->peerKey || snapshot.linkVersion != session->version
+                      || snapshot.features != session->features;
+    if (!differs) return true;
+
+    snapshot.peerKey = session->peerKey;
+    snapshot.linkVersion = session->version;
+    snapshot.features = session->features;
+    if (!store_.saveLink(snapshot)) return false;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    link->row.rxEpoch = snapshot.rxEpoch;
+    link->row.rxLastSeq = snapshot.rxLastSeq;
+    link->row.peerKey = snapshot.peerKey;
+    link->row.linkVersion = snapshot.linkVersion;
+    link->row.features = snapshot.features;
+    return true;
+}
+
+void PlexusLinks::switchTo(const std::shared_ptr<Link>& link, const std::shared_ptr<Session>& session) {
+    std::lock_guard<std::mutex> rx(link->rxMutex);
+    if (!adoptFacts(link, session)) {
+        session->close();
+        return;
+    }
+
+    std::shared_ptr<Session> old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->challenger != session || link->removed) return;
+
+        // Shown as up before and after: nothing for the page to fetch again.
+        old = std::move(link->active);
+        link->active = session;
+        link->challenger.reset();
+        resetSender(*link);
+        setPace(*link, session->peerItemsPerSecond, session->peerMbPerMinute);
+        link->peerMaxAttachmentMb = session->peerMaxAttachmentMb;
+        noteState(*link, wallMs());
+    }
+    if (old) old->close();
+    wake();
+}
+
+void PlexusLinks::setPace(Link& link, int peerItemsPerSecond, int peerMbPerMinute) const {
+    const double items = paceOf(config_.linkRate, peerItemsPerSecond);
+    const double bytes = paceOf(static_cast<double>(config_.bytesPerMinute), static_cast<double>(peerMbPerMinute) * 1024 * 1024);
+    link.paceFrames = TokenBucket(items * kBurstSeconds, items, 1000);
+    link.paceBytes = TokenBucket(std::max<double>(bytes, wireCost(kMaxItemBodyBytes)), bytes, 60000);
+}
+
+PlexusLinks::FrameResult PlexusLinks::receiveItem(const std::shared_ptr<Link>& link, const std::shared_ptr<Session>& session,
+                                                  const QByteArray& body) {
+    const QJsonObject o = QJsonDocument::fromJson(body).object();
+    const auto seq = wholeNumber(o.value(QStringLiteral("seq")), 1, (qint64(1) << 53));
+    const QString kind = o.value(QStringLiteral("kind")).toString();
+    const QJsonValue jumpValue = o.value(QStringLiteral("jump"));
+    if (!seq || !validKind(kind) || !o.value(QStringLiteral("body")).isString() || !(jumpValue.isUndefined() || jumpValue.isBool()))
+        return FrameResult::Close;
+
+    const QString text = o.value(QStringLiteral("body")).toString();
+    if (text.size() > (kMaxItemBodyBytes / 3 + 2) * 4) return FrameResult::Close;
+    const auto decoded = QByteArray::fromBase64Encoding(text.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.size() > kMaxItemBodyBytes) return FrameResult::Close;
+
+    std::lock_guard<std::mutex> rx(link->rxMutex);
+
+    quint64 last = 0;
+    QByteArray from;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->active != session && link->challenger != session) return FrameResult::Close;
+        last = link->row.rxLastSeq;
+        from = link->row.fingerprint;
+    }
+
+    // Acknowledged up to what was sent on this connection and no further: past it, the sender would take an
+    // acknowledgement of items it has not resent yet, and the resend after a lost acknowledgement would never end.
+    const auto acknowledge = [&](quint64 upTo) {
+        if (!session->ackDue || upTo > session->ackUpTo) session->ackUpTo = upTo;
+        session->ackDue = true;
+    };
+
+    switch (decideReceive(last, static_cast<quint64>(*seq), jumpValue.toBool(false))) {
+        case Receive::Duplicate:
+            acknowledge(static_cast<quint64>(*seq));
+            return FrameResult::Keep;
+
+        case Receive::Gap:
+            qWarning().noquote() << "plexus: an item out of order on a link; it is cut and will be resent";
+            return FrameResult::Close;
+
+        case Receive::Take:
+            break;
+    }
+
+    // The handler first; the number is recorded only once it took the item.
+    Handler handler;
+    {
+        std::lock_guard<std::mutex> lock(handlersMutex_);
+        handler = handlers_.value(kind);
+        if (!handler && !unknownKindsLogged_.contains(kind) && unknownKindsLogged_.size() < kMaxUnknownKindsLogged) {
+            unknownKindsLogged_.insert(kind);
+            qWarning().noquote() << "plexus: items of kind" << kind << "are not known here; they are acknowledged and dropped";
+        }
+    }
+    Handled handled = Handled::Dropped;
+    if (handler) {
+        try {
+            handled = handler(Item{ from, static_cast<quint64>(*seq), kind, decoded.decoded });
+        } catch (const std::exception& e) {
+            qWarning() << "plexus: the handler of" << kind << "failed:" << e.what();
+            handled = Handled::Retry;
+        }
+    }
+
+    // Not now: not acknowledged, and it comes again after the cut; refused a third time, it is dropped, so one
+    // item cannot stop its queue for good.
+    if (handled == Handled::Retry) {
+        bool giveUp = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (link->retrySeq == static_cast<quint64>(*seq)) {
+                ++link->retryCount;
+            } else {
+                link->retrySeq = static_cast<quint64>(*seq);
+                link->retryCount = 1;
+            }
+            giveUp = link->retryCount >= kRetriesBeforeDrop;
+        }
+        if (!giveUp) return FrameResult::Close;
+        qWarning().noquote() << "plexus: an item of kind" << kind << "was refused" << kRetriesBeforeDrop
+                             << "times by its handler and is dropped (seq" << *seq << ")";
+    } else if (handled == Handled::Dropped && handler) {
+        std::lock_guard<std::mutex> lock(handlersMutex_);
+        const QString key = QStringLiteral("dropped:") + kind;
+        if (!unknownKindsLogged_.contains(key) && unknownKindsLogged_.size() < kMaxUnknownKindsLogged) {
+            unknownKindsLogged_.insert(key);
+            qWarning().noquote() << "plexus: an item of kind" << kind << "was dropped by its handler; later ones are not logged";
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> row(link->rowMutex);
+        LinkRow snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snapshot = link->row;
+        }
+        snapshot.rxLastSeq = static_cast<quint64>(*seq);
+        if (!store_.saveLink(snapshot)) return FrameResult::Close;
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        link->row.rxLastSeq = snapshot.rxLastSeq;
+        link->retrySeq = 0;
+        link->retryCount = 0;
+    }
+
+    acknowledge(static_cast<quint64>(*seq));
+    return FrameResult::Keep;
+}
+
+PlexusLinks::FrameResult PlexusLinks::receiveAck(const std::shared_ptr<Link>& link, const std::shared_ptr<Session>& session,
+                                                 const QByteArray& body) {
+    auto upTo = wholeNumber(QJsonDocument::fromJson(body).object().value(QStringLiteral("upTo")), 0, (qint64(1) << 53));
+    if (!upTo) return FrameResult::Close;
+
+    quint64 id = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->active != session) return FrameResult::Keep;
+
+        // Never past what was sent on this connection: taken as up to that. An old one again is nothing new.
+        upTo = std::min<qint64>(*upTo, static_cast<qint64>(link->lastSentSeq));
+        if (link->inflight.empty() || static_cast<quint64>(*upTo) < link->inflight.front().seq) return FrameResult::Keep;
+        id = link->row.id;
+    }
+
+    {
+        std::lock_guard<std::mutex> row(link->rowMutex);
+        store_.deleteUpTo(id, static_cast<quint64>(*upTo));
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        while (!link->inflight.empty() && link->inflight.front().seq <= static_cast<quint64>(*upTo)) {
+            const Inflight& f = link->inflight.front();
+            link->inflightBytes -= f.bytes;
+            link->queue.count = std::max<qint64>(0, link->queue.count - 1);
+            link->queue.bytes = std::max<qint64>(0, link->queue.bytes - f.bytes);
+            link->inflight.pop_front();
+        }
+        if (link->queue.count == 0) {
+            link->queue.oldestCreatedMs = 0;
+            link->queue.bytes = 0;
+        } else if (!link->inflight.empty()) {
+            link->queue.oldestCreatedMs = link->inflight.front().createdAtMs;
+        } else {
+            link->oldestStale = true;
+        }
+        changed_ = true;
+    }
+
+    wake();
+    return FrameResult::Keep;
+}
+
+void PlexusLinks::afterFrames(const std::shared_ptr<Session>& session) {
+    if (!session || !session->ackDue) return;
+    session->ackDue = false;
+    session->send(MAGIC_PLEXUS_LINK_ACK, QJsonObject{ {"upTo", static_cast<double>(session->ackUpTo)} });
+}
+
+void PlexusLinks::sessionAdopted(const std::shared_ptr<Session>&) {
+    wake();
+}
+
+void PlexusLinks::sessionClosed(const std::shared_ptr<Session>& session) {
+    if (!session) return;
+    session->setPhase(Session::Phase::Closed);
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(session->linkId);
+        if (it != links_.end() && it->second->challenger == session) it->second->challenger.reset();
+        if (it != links_.end() && it->second->active == session) {
+            Link& link = *it->second;
+            link.active.reset();
+            resetSender(link);
+            link.runtime = QStringLiteral("connecting");
+
+            // Dialed again soon, not at once: a peer that cuts every connection is not dialed in a loop.
+            link.nextDialMs = steadyMs() + backoffMs(1, unitRandom(), backoffBaseMs(), backoffCapMs());
+            noteState(link, wallMs());
+            changed_ = true;
+        }
+    }
+    wake();
+}
+
+void PlexusLinks::strike(const std::shared_ptr<Link>& link, const char* why) {
+    std::shared_ptr<Session> cut, cutStandby;
+    bool paused = false;
+    QString alias;
+    QByteArray fingerprint;
+    int count = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        alias = link->row.alias;
+        fingerprint = link->row.fingerprint;
+        paused = link->strikes.strike(steadyMs());
+        count = link->strikes.count();
+        if (paused && !link->row.paused) {
+            link->row.paused = true;
+            link->row.autoPaused = true;
+            cut = std::move(link->active);
+            cutStandby = std::move(link->challenger);
+        cutStandby = std::move(link->challenger);
+            resetSender(*link);
+            noteState(*link, wallMs());
+            link->dirty = true;
+            changed_ = true;
+        } else {
+            paused = false;
+        }
+    }
+
+    if (!paused) {
+        qWarning().noquote() << "plexus: link" << alias << "struck (" << count << "of" << kStrikesToPause << "):" << why;
+        return;
+    }
+
+    if (cut) cut->close();
+    if (cutStandby) cutStandby->close();
+    qWarning().noquote() << "plexus: link" << alias << "paused automatically after" << kStrikesToPause
+                         << "strikes in ten minutes:" << why << "- resume it by hand";
+    audit(model::kAuditConsole, model::audit::PlexusLinkAutoPause,
+          { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)}, {"strikes", kStrikesToPause} });
+    wake();
+}
+
+// --- Dialing -----------------------------------------------------------------------------------------
+
+void PlexusLinks::runDial(DialTarget target) {
+    // A thread of its own, detached: it holds the shared state, never this object (DialShared).
+    std::shared_ptr<DialShared> shared = dials_;
+    std::thread([shared, target] {
+        DialOutcome outcome;
+        try {
+            outcome = dial(target, *shared);
+        } catch (const std::exception& e) {
+            outcome.kind = DialOutcome::Kind::Unreachable;
+            outcome.error = QString::fromLocal8Bit(e.what()).left(200);
+        }
+        shared->complete(target.linkId, std::move(outcome));
+    }).detach();
+}
+
+void PlexusLinks::finishDial(quint64 linkId, DialOutcome outcome) {
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(linkId);
+        if (it != links_.end()) link = it->second;
+    }
+
+    // Gone meanwhile: nothing to do but let go of a connection made for it.
+    if (!link || outcome.kind == DialOutcome::Kind::Stopped) {
+        if (outcome.fd >= 0) ::close(outcome.fd);
+        if (link) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            link->dialing = false;
+        }
+        return;
+    }
+
+    if (outcome.kind == DialOutcome::Kind::Up) {
+        auto session = std::make_shared<Session>(Session::Role::Dialer);
+        session->linkId = linkId;
+        session->peerKey = outcome.peerKey;
+        session->peerFingerprint = fingerprintOf(outcome.peerKey);
+        session->version = outcome.version;
+        session->features = outcome.features;
+        session->peerEpoch = outcome.peerEpoch;
+        session->peerMaxAttachmentMb = outcome.peerMaxAttachmentMb;
+        session->peerItemsPerSecond = outcome.peerItemsPerSecond;
+        session->peerMbPerMinute = outcome.peerMbPerMinute;
+
+        // Active or standing by, the reactor takes it; refused, it is closed here.
+        const Promotion promotion = promote(link, session);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            link->dialing = false;
+        }
+        if (promotion == Promotion::Refused) {
+            ::close(outcome.fd);
+            return;
+        }
+
+        // The reactor owns it from here; until it has it, nothing is sent on it.
+        if (!adopter_ || !adopter_(outcome.fd, outcome.layer, session, outcome.leftover)) {
+            ::close(outcome.fd);
+            sessionClosed(session);
+        }
+        return;
+    }
+
+    QString alias;
+    QByteArray pinned;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        link->dialing = false;
+        alias = link->row.alias;
+        pinned = link->row.fingerprint;
+
+        if (outcome.kind == DialOutcome::Kind::KeyChanged) {
+            // Cut off until the operator approves: nothing is dialed meanwhile.
+            link->row.pendingFingerprint = outcome.presentedFingerprint;
+            link->dirty = true;
+        } else {
+            link->failures += 1;
+            link->nextDialMs = steadyMs() + backoffMs(link->failures, unitRandom(), backoffBaseMs(), backoffCapMs());
+            link->runtime = outcome.kind == DialOutcome::Kind::Waiting ? QStringLiteral("waiting") : QStringLiteral("unreachable");
+
+            const QString error = outcome.kind == DialOutcome::Kind::Waiting ? QString() : outcome.error;
+            if (error != link->row.lastError) {
+                link->row.lastError = error;
+                link->dirty = true;
+                changed_ = true;
+            }
+        }
+        noteState(*link, wallMs());
+    }
+
+    if (outcome.kind == DialOutcome::Kind::KeyChanged) {
+        qWarning().noquote() << "plexus: link" << alias << "presented another key:" << formatFingerprint(outcome.presentedFingerprint)
+                             << "instead of" << formatFingerprint(pinned)
+                             << "- cut off until approved (/plexus approve" << alias << "<fingerprint>)";
+        audit(model::kAuditConsole, model::audit::PlexusLinkKeyChanged,
+              { {"alias", alias}, {"fingerprint", formatFingerprint(pinned)}, {"presented", formatFingerprint(outcome.presentedFingerprint)} });
+    }
+    wake();
+}
+
+// --- The tick ----------------------------------------------------------------------------------------
+
+void PlexusLinks::tickLoop() {
+    while (running_.load()) {
+        try {
+            tickOnce();
+        } catch (const std::exception& e) {
+            qWarning() << "plexus: the tick failed:" << e.what();
+        }
+
+        std::unique_lock<std::mutex> lock(wakeMutex_);
+        wakeCv_.wait_for(lock, std::chrono::milliseconds(kTickMs), [this] { return wakeRequested_ || !running_.load(); });
+        wakeRequested_ = false;
+    }
+}
+
+void PlexusLinks::wake() {
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        wakeRequested_ = true;
+    }
+    wakeCv_.notify_one();
+}
+
+void PlexusLinks::tickOnce() {
+    const qint64 now = steadyMs();
+    const qint64 wall = wallMs();
+
+    std::vector<std::shared_ptr<Link>> toPump;
+    std::vector<DialTarget> toDial;
+    std::vector<std::shared_ptr<Session>> toClose;
+    std::vector<std::shared_ptr<Session>> toPing;
+    std::vector<std::pair<std::shared_ptr<Link>, std::shared_ptr<Session>>> toSwitch;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        // Hello exchanges past their deadline.
+        for (auto it = pendingHellos_.begin(); it != pendingHellos_.end();) {
+            const auto s = it->lock();
+            if (!s || s->phase() != Session::Phase::Hello) {
+                it = pendingHellos_.erase(it);
+                continue;
+            }
+            if (now - s->startedMs() > kHelloTimeoutMs) {
+                toClose.push_back(s);
+                it = pendingHellos_.erase(it);
+                continue;
+            }
+            ++it;
+        }
+
+        for (auto& [id, link] : links_) {
+            noteState(*link, wall);
+
+            // A standby: the connection up answered the PING (it goes), or stayed silent for kChallengeMs or
+            // ended (the standby takes over).
+            if (link->challenger) {
+                const bool activeUp = link->active && link->active->phase() == Session::Phase::Up;
+                if (activeUp && link->active->lastHeardMs.load() > link->challengeSince) {
+                    toClose.push_back(std::move(link->challenger));
+                } else if (!activeUp || now - link->challengeSince >= kChallengeMs) {
+                    toSwitch.emplace_back(link, link->challenger);
+                }
+            }
+
+            if (link->active) {
+                const auto& s = link->active;
+                if (s->phase() != Session::Phase::Up || !s->attached()) continue;
+
+                if (now - s->lastHeardMs.load() > kDeadAfterMs) {
+                    toClose.push_back(s);
+                    continue;
+                }
+                if (now - s->lastSentMs.load() >= kPingIdleMs) toPing.push_back(s);
+                toPump.push_back(link);
+                continue;
+            }
+
+            if (link->dialing || link->challenger || link->removed || link->row.paused || !link->row.pendingFingerprint.isEmpty()
+                || blocked_.count(link->row.fingerprint) || stopping_.load() || gone_.load())
+                continue;
+            if (now < link->nextDialMs) continue;
+
+            link->dialing = true;
+            toDial.push_back(DialTarget{ link->row.id, link->row.address, link->row.fingerprint, link->row.txEpoch, config_.maxAttachmentMb,
+                                         config_.linkRate, static_cast<int>(config_.bytesPerMinute / (1024 * 1024)) });
+        }
+    }
+
+    for (const auto& s : toClose) s->close();
+    for (const auto& s : toPing) s->send(MAGIC_PLEXUS_LINK_PING, QJsonObject{ {"nonce", QString::fromLatin1(randomBytes(16).toBase64())} });
+    for (const auto& [link, standby] : toSwitch) switchTo(link, standby);
+
+    // At most kMaxDials at once; the rest are taken up at a later tick. (The dial lock is never taken under mutex_.)
+    for (const DialTarget& t : toDial) {
+        bool room = false;
+        {
+            std::lock_guard<std::mutex> lock(dials_->mutex);
+            room = dials_->alive && dials_->running < kMaxDials;
+            if (room) ++dials_->running;
+        }
+        if (room) {
+            runDial(t);
+            continue;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(t.linkId);
+        if (it != links_.end()) it->second->dialing = false;
+    }
+
+    for (const auto& link : toPump) pump(link);
+
+    if (now - lastSweepMs_ >= sweepEveryMs() || sweepDue_.exchange(false)) {
+        lastSweepMs_ = now;
+        sweepExpired(wall);
+    }
+
+    saveDirty();
+
+    bool tell = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        tell = changed_;
+        changed_ = false;
+    }
+    if (tell && changeListener_) changeListener_();
+}
+
+void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
+    std::shared_ptr<Session> session;
+    quint64 after = 0;
+    int room = 0;
+    quint64 id = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        session = link->active;
+        if (!session || link->queue.count <= static_cast<qint64>(link->inflight.size())) return;
+
+        after = link->lastSentSeq;
+        room = std::min<int>(kPumpBatch, kWindowFrames - static_cast<int>(link->inflight.size()));
+        room = std::min<int>(room, static_cast<int>(link->paceFrames.available(steadyMs())));
+        id = link->row.id;
+    }
+    if (room <= 0) return;
+
+    std::vector<QueueItem> items;
+    if (!store_.readQueue(id, after, room, &items)) return;
+
+    const qint64 wall = wallMs();
+    for (QueueItem& item : items) {
+        const qint64 cost = wireCost(item.body.size());
+        QJsonObject frame;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (link->active != session) return;
+
+            // Expired: left for the sweep, due at once, which takes it out and tells the hook; sending goes on after it.
+            if (isExpired(item.expiresAtMs, wall)) {
+                sweepDue_.store(true);
+                return;
+            }
+
+            // The window, then the pace; a larger item goes when nothing else is out.
+            if (static_cast<int>(link->inflight.size()) >= kWindowFrames) return;
+            if (link->inflightBytes > 0 && link->inflightBytes + cost > kWindowBytes) return;
+            if (!link->paceBytes.has(static_cast<double>(cost), steadyMs()) || !link->paceFrames.has(1, steadyMs())) return;
+            link->paceBytes.take(static_cast<double>(cost), steadyMs());
+            link->paceFrames.take(1, steadyMs());
+
+            const bool jump = sendsAsJump(link->jumpNext, link->lastSentSeq, item.seq);
+            frame = QJsonObject{ {"seq", static_cast<double>(item.seq)}, {"kind", item.kind},
+                                 {"body", QString::fromLatin1(item.body.toBase64())} };
+            if (jump) frame.insert(QStringLiteral("jump"), true);
+
+            link->inflight.push_back(Inflight{ item.seq, static_cast<qint64>(item.body.size()), item.createdAtMs });
+            link->inflightBytes += static_cast<qint64>(item.body.size());
+            link->lastSentSeq = item.seq;
+            link->jumpNext = false;
+        }
+
+        // Sent only from this thread, so in order.
+        if (!session->send(MAGIC_PLEXUS_LINK_FRAME, frame)) return;
+    }
+}
+
+void PlexusLinks::sweepExpired(qint64 nowWall) {
+    std::vector<std::shared_ptr<Link>> all;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [id, link] : links_) all.push_back(link);
+    }
+
+    std::vector<ExpiryHook> hooks;
+    {
+        std::lock_guard<std::mutex> lock(handlersMutex_);
+        hooks = expiryHooks_;
+    }
+
+    for (const auto& link : all) {
+        quint64 after = 0;
+        quint64 id = 0;
+        QByteArray fingerprint;
+        bool stale = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (link->removed) continue;
+            // What is out on the connection now may still be taken: not expired under it.
+            after = sweepFloor(link->active != nullptr, link->lastSentSeq);
+            id = link->row.id;
+            fingerprint = link->row.fingerprint;
+        }
+
+        for (int batch = 0; batch < 8; ++batch) {
+            std::vector<QueueItem> expired;
+            int removed = 0;
+            {
+                std::lock_guard<std::mutex> row(link->rowMutex);
+                if (!store_.takeExpired(id, nowWall, after, kExpiryBatch, &expired, &removed)) break;
+            }
+            if (removed == 0) break;
+
+            qint64 bytes = 0;
+            for (const QueueItem& item : expired) bytes += item.body.size();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                link->queue.count = std::max<qint64>(0, link->queue.count - removed);
+                link->queue.bytes = std::max<qint64>(0, link->queue.bytes - bytes);
+                link->oldestStale = true;
+                changed_ = true;
+            }
+            stale = true;
+
+            for (const QueueItem& item : expired) {
+                const Expired e{ fingerprint, item.seq, item.kind, item.body, item.createdAtMs };
+                for (const ExpiryHook& hook : hooks) {
+                    try {
+                        hook(e);
+                    } catch (const std::exception& ex) {
+                        qWarning() << "plexus: an expiry hook failed:" << ex.what();
+                    }
+                }
+            }
+            if (removed < kExpiryBatch) break;
+        }
+
+        // The oldest item's time, read again when what the counts held no longer says it.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stale = stale || link->oldestStale;
+        }
+        if (stale) {
+            qint64 count = 0, oldest = 0;
+            if (store_.head(id, &count, &oldest)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                link->queue.count = count;
+                link->queue.oldestCreatedMs = oldest;
+                if (count == 0) link->queue.bytes = 0;
+                link->oldestStale = false;
+            }
+        }
+    }
+}
+
+void PlexusLinks::saveDirty() {
+    std::vector<std::shared_ptr<Link>> dirty;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [id, link] : links_)
+            if (link->dirty) dirty.push_back(link);
+    }
+    for (const auto& link : dirty) saveRow(link);
+}
+
+bool PlexusLinks::saveRow(const std::shared_ptr<Link>& link) {
+    std::lock_guard<std::mutex> row(link->rowMutex);
+
+    LinkRow snapshot;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->removed) return true;
+        snapshot = link->row;
+        link->dirty = false;
+    }
+
+    if (store_.saveLink(snapshot)) return true;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    link->dirty = true;
+    return false;
+}
+
+// --- Helpers -----------------------------------------------------------------------------------------
+
+QString PlexusLinks::shownState(const Link& link) const {
+    if (blocked_.count(link.row.fingerprint)) return QStringLiteral("blocked");
+    if (link.row.paused) return QStringLiteral("paused");
+
+    // Up on a connection that proved the pinned key, even while a dial met another key (pendingFingerprint then
+    // stays set for the operator to settle); a standby taking over is up too.
+    const auto up = [](const std::shared_ptr<Session>& s) { return s && s->phase() == Session::Phase::Up; };
+    if (up(link.active) || up(link.challenger)) return QStringLiteral("up");
+
+    if (!link.row.pendingFingerprint.isEmpty()) return QStringLiteral("keyChanged");
+    return link.runtime;
+}
+
+void PlexusLinks::noteState(Link& link, qint64 nowWall) {
+    const QString state = shownState(link);
+    if (state == link.row.state) return;
+
+    link.row.state = state;
+    link.row.stateSinceMs = nowWall;
+    link.dirty = true;
+    changed_ = true;
+}
+
+void PlexusLinks::resetSender(Link& link) {
+    link.lastSentSeq = 0;
+    link.inflight.clear();
+    link.inflightBytes = 0;
+    link.jumpNext = true;
+}
+
+std::shared_ptr<PlexusLinks::Link> PlexusLinks::byAlias(const QString& alias) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [id, link] : links_)
+        if (link->row.alias == alias) return link;
+    return nullptr;
+}
+
+std::shared_ptr<PlexusLinks::Link> PlexusLinks::byFingerprint(const QByteArray& fingerprint) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [id, link] : links_)
+        if (sameFingerprint(link->row.fingerprint, fingerprint)) return link;
+    return nullptr;
+}
+
+void PlexusLinks::audit(uint64_t actor, const QString& action, const QJsonObject& details) {
+    if (audit_) audit_(actor, action, details);
+}
+
+qint64 PlexusLinks::backoffBaseMs() const { return config_.testHooks ? kTestBackoffBaseMs : kBackoffBaseMs; }
+qint64 PlexusLinks::backoffCapMs() const { return config_.testHooks ? kTestBackoffCapMs : kBackoffCapMs; }
+qint64 PlexusLinks::sweepEveryMs() const { return config_.testHooks ? kTestSweepEveryMs : kSweepEveryMs; }
+
+// --- Test hooks --------------------------------------------------------------------------------------
+
+PlexusLinks::EnqueueResult PlexusLinks::testEnqueue(const QString& alias, const QString& kind, const QByteArray& body, qint64 ttlMs) {
+    EnqueueResult result;
+    result.status = Enqueued::Stopped;
+    if (!config_.testHooks) return result;
+
+    if (!kind.startsWith(QLatin1String("test/"))) {
+        result.status = Enqueued::InvalidKind;
+        return result;
+    }
+
+    QByteArray fingerprint;
+    if (const auto link = byAlias(normalizedAlias(alias))) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fingerprint = link->row.fingerprint;
+    }
+    if (fingerprint.isEmpty()) {
+        result.status = Enqueued::NoSuchLink;
+        return result;
+    }
+
+    return enqueueWithTtl(fingerprint, kind, body, ttlMs > 0 ? ttlMs : config_.ttlMs);
+}
+
+QJsonObject PlexusLinks::testObserved() const {
+    if (!config_.testHooks) return {};
+
+    std::lock_guard<std::mutex> lock(testMutex_);
+    QJsonArray received, expired;
+    for (const QJsonObject& o : testReceived_) received.append(o);
+    for (const QJsonObject& o : testExpired_) expired.append(o);
+    return QJsonObject{ {"received", received}, {"expired", expired} };
+}
+
+}

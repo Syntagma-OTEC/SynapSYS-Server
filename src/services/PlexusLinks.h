@@ -1,0 +1,376 @@
+/**
+ * @file PlexusLinks.h
+ * @brief Plexus links (17g-1): servers linked by their operators, carrying opaque queued items.
+ *
+ * Linking is curated and pinned. Each operator adds the other server by an
+ * alias, an address and its identity fingerprint, and the link comes up only
+ * once both did: there is no discovery, and no trust is passed along (a
+ * server linked with two others links neither with the other).
+ *
+ * Both sides dial every link that is added and not paused, blocked or waiting
+ * for a key to be approved, with a backoff (5 s doubling to 5 min, ±20 %),
+ * reset by a link that comes up. The dialer is the SecureLayer client and
+ * requires the identity key it reaches to match the pin (PlexusDialer.h).
+ * The answering side takes the connection like any other and hands it here
+ * once it sends LINK_HELLO (answerHello()): the hello must name an added,
+ * active, unblocked link by a key that is not this server's own, and carry
+ * the dialer's signature by that key over this session's binding, checked
+ * before anything is sent back (the dialer signs again in LINK_CONFIRM, over
+ * this side's nonce). Anything else closes the connection with no answer,
+ * exactly as a malformed frame does, so a server that is not linked, or one
+ * that names a linked server's key without holding it, learns no more than it
+ * would from any client connection. When two connections to one peer
+ * are up, the one dialed by the server with the lower fingerprint stays.
+ *
+ * Each link has a persistent queue of items {seq, kind, body}, bounded in
+ * items and bytes and dropped after a time to live, with an expiry hook. The
+ * sender sends in order from the oldest unacknowledged after every connect,
+ * within a window and paced to its own inbound limits; the receiver takes an
+ * item only as the next in order (or after a jump the sender marks: the items
+ * before it expired, or it is the first on a connection), hands it to the
+ * handler registered for its kind, records the number (sealed), then
+ * acknowledges, several at once. An unknown kind is acknowledged and dropped,
+ * so a newer peer never blocks an older one. Each queue carries an epoch, a
+ * random name made with the link row: a peer whose epoch changed removed and
+ * added the link again, and its numbers start over.
+ *
+ * Threads: a tick thread of its own (dialing, sending, PINGs, the liveness
+ * check, the expiry sweep, saving changed link rows and telling those who see
+ * the page), up to four detached dial threads that wait on DNS, connect() and
+ * the hello and reach this object only through DialShared (stop() waits for
+ * them three seconds at most, then lets them end on their own), and the
+ * reactor's workers, which run the receiving side of each
+ * connection. Nothing here waits on a worker or on the reactor's thread:
+ * what the reactor tells it (sessionAdopted(), sessionClosed()) only notes it
+ * and wakes the tick thread.
+ *
+ * Locks, in the order they may be taken: a link's rxMutex, its rowMutex (held
+ * across its database writes), then mutex_ (memory only, never across a
+ * database call or a send).
+ */
+
+#pragma once
+
+#include "PlexusDialer.h"
+#include "PlexusRules.h"
+#include "PlexusSession.h"
+#include "PlexusStore.h"
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonObject>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <tuple>
+#include <vector>
+
+namespace synapsys::network { class ServerIdentity; class SecureLayer; class OutboundQueue; }
+
+namespace synapsys::services {
+
+    class UserDatabase;
+
+    /**
+     * @class PlexusLinks
+     * @brief The links, their connections and their queues.
+     */
+    class PlexusLinks {
+    public:
+        /** @brief The operator's settings, from the .env. */
+        struct Config {
+            int maxLinks = plexus::kDefaultMaxLinks;
+            int queueMaxItems = plexus::kDefaultQueueMaxItems;
+            qint64 queueMaxBytes = static_cast<qint64>(plexus::kDefaultQueueMaxMb) * 1024 * 1024;
+            qint64 ttlMs = static_cast<qint64>(plexus::kDefaultQueueTtlHours) * 3600 * 1000;
+            int linkRate = plexus::kDefaultLinkRate;
+            qint64 bytesPerMinute = static_cast<qint64>(plexus::kDefaultLinkMbPerMin) * 1024 * 1024;
+            int maxAttachmentMb = 0;    ///< The largest file this server takes, announced in the hello.
+            bool testHooks = false;     ///< PLEXUS_TEST_HOOKS=1: the test/echo kind, its trigger, and short timers.
+
+            /** @brief Reads MAX_PLEXUS_LINKS, PLEXUS_QUEUE_*, PLEXUS_LINK_* and PLEXUS_TEST_HOOKS, each clamped. */
+            static Config fromEnv();
+        };
+
+        /** @brief How an enqueue went. */
+        enum class Enqueued {
+            Ok,
+            NoSuchLink,    ///< No link with that fingerprint.
+            Blocked,       ///< The server is blocked: nothing goes to it.
+            QueueFull,     ///< PLEXUS_QUEUE_MAX_ITEMS or PLEXUS_QUEUE_MAX_MB reached; nothing was queued.
+            TooLarge,      ///< The body is over plexus::kMaxItemBodyBytes.
+            InvalidKind,   ///< Not a kind (plexus::validKind()).
+            Stopped,       ///< The server is stopping, or Second Apoptosis fired.
+            StorageError,  ///< The database did not take it.
+        };
+
+        /** @brief An enqueue's result: the item's number when it was queued. */
+        struct EnqueueResult {
+            Enqueued status = Enqueued::StorageError;
+            quint64 seq = 0;
+        };
+
+        /** @brief One item handed to the handler of its kind. */
+        struct Item {
+            QByteArray link;  ///< The raw fingerprint of the server it came from.
+            quint64 seq = 0;  ///< Its number on that link, for a handler that wants to recognise a resend.
+            QString kind;
+            QByteArray body;
+        };
+
+        /** @brief What a handler did with an item. */
+        enum class Handled {
+            Taken,    ///< Done with: recorded and acknowledged.
+            Dropped,  ///< Not wanted (malformed, or for nobody here): acknowledged and discarded, logged once per kind.
+            Retry,    ///< Not now: not acknowledged, the link is cut and it comes again; the third Retry of one item drops it.
+        };
+
+        /** @brief Takes one item. Runs on the receiving connection's worker, items of one link one at a time; an exception counts as Retry. */
+        using Handler = std::function<Handled(const Item&)>;
+
+        /** @brief An item that expired before its link took it. */
+        struct Expired {
+            QByteArray link;
+            quint64 seq = 0;
+            QString kind;
+            QByteArray body;
+            qint64 createdAtMs = 0;
+        };
+
+        /** @brief Told of each expired item, on the tick thread. */
+        using ExpiryHook = std::function<void(const Expired&)>;
+
+        /**
+         * @brief Hands a dialed connection to the reactor. Called on a dial thread.
+         * @return false when it could not be taken; the descriptor is then the adopter's to close.
+         */
+        using Adopter = std::function<bool(int fd, std::shared_ptr<network::SecureLayer> layer,
+                                           std::shared_ptr<plexus::Session> session, QByteArray leftover)>;
+
+        /** @brief Records an audit entry: actor, action (model::audit), details. */
+        using AuditSink = std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)>;
+
+        /** @brief What a connection does after a frame. */
+        enum class FrameResult { Close, Keep, Up };
+
+        PlexusLinks(UserDatabase& database, const network::ServerIdentity& identity, Config config);
+        ~PlexusLinks();
+
+        PlexusLinks(const PlexusLinks&) = delete;
+        PlexusLinks& operator=(const PlexusLinks&) = delete;
+
+        /** @brief Reads the links and blocked servers; rows that fail their seal are left out. @return false if a table could not be read. */
+        bool load(QString* why);
+
+        void setAuditSink(AuditSink sink);
+
+        /** @brief Called on the tick thread, at most once a tick, after anything shown on the page changed. */
+        void setChangeListener(std::function<void()> listener);
+
+        /** @brief Starts the tick thread and the dial pool. */
+        void start(Adopter adopter);
+
+        /** @brief Stops dialing and the tick thread, and cuts every link connection. */
+        void stop();
+
+        /** @brief Second Apoptosis: every link cut, and nothing dialed, queued or answered again. Never waits; stop() follows. */
+        void stopForGood();
+
+        // --- The operator's actions: the console and the Server Settings page. Each returns an error code, empty for done. -----
+
+        QString add(const QString& alias, const QString& address, const QString& fingerprint, uint64_t actor);
+        QString remove(const QString& alias, uint64_t actor);
+        QString setPaused(const QString& alias, bool paused, uint64_t actor);
+        QString approve(const QString& alias, const QString& fingerprint, uint64_t actor);
+
+        /**
+         * @brief Blocks or unblocks a server by fingerprint; with @p aliasAllowed (the console), by a link's alias too.
+         * @param shownFingerprint Set to the fingerprint acted on, formatted.
+         */
+        QString setBlocked(const QString& target, bool blocked, uint64_t actor, bool aliasAllowed, QString* shownFingerprint = nullptr);
+
+        /** @return The page's content: {ownFingerprint, max, links, blockedServers} as MAGIC_PLEXUS_LINKS_FETCH_RESPONSE has it. */
+        QJsonObject describe() const;
+
+        /** @return /plexus status: the own fingerprint, then one line per link, or the one named. */
+        QStringList statusLines(const QString& alias = QString()) const;
+
+        /** @return This server's fingerprint, formatted. */
+        QString ownFingerprint() const;
+
+        // --- The queue, for 17g-2. ------------------------------------------------------------------
+
+        /** @brief Queues one item for the link to the server with raw fingerprint @p link. Any thread. */
+        EnqueueResult enqueue(const QByteArray& link, const QString& kind, const QByteArray& body);
+
+        /** @brief Sets the handler of @p kind; at start, before any link is up. */
+        void registerKind(const QString& kind, Handler handler);
+
+        /** @brief Adds a hook told of every expired item; at start. */
+        void onExpired(ExpiryHook hook);
+
+        /** @return Whether the link to @p link is up. */
+        bool isUp(const QByteArray& link) const;
+
+        /** @return The largest file the server at @p link takes, as its last hello said; 0 before one. */
+        int peerMaxAttachmentMb(const QByteArray& link) const;
+
+        // --- Connections: ClientController in link mode, the reactor. --------------------------------
+
+        /**
+         * @brief A connection that arrived like a client's sent LINK_HELLO: checks it and answers.
+         * @return The session, waiting for LINK_CONFIRM; null to close the connection with no answer.
+         */
+        std::shared_ptr<plexus::Session> answerHello(const QByteArray& body, int fd, std::shared_ptr<network::SecureLayer> layer,
+                                                     std::shared_ptr<network::OutboundQueue> outbound);
+
+        /**
+         * @brief One frame on a link connection, of @p wireBytes on the wire. On its worker.
+         * @return Close to end the connection; Up when the confirm brought the link up.
+         */
+        FrameResult onFrame(const std::shared_ptr<plexus::Session>& session, quint32 magic, const QByteArray& body, qint64 wireBytes);
+
+        /** @brief After a batch of frames: sends the acknowledgement it earned, if any. */
+        void afterFrames(const std::shared_ptr<plexus::Session>& session);
+
+        /** @brief The reactor took a dialed connection: it may send now. On the reactor's thread; only notes it. */
+        void sessionAdopted(const std::shared_ptr<plexus::Session>& session);
+
+        /** @brief A link connection ended. On the reactor's thread; only notes it. */
+        void sessionClosed(const std::shared_ptr<plexus::Session>& session);
+
+        // --- Test hooks: PLEXUS_TEST_HOOKS=1 only. --------------------------------------------------
+
+        bool testHooks() const { return config_.testHooks; }
+
+        /**
+         * @brief Queues a test item (kind test/...) for the link named @p alias, @p ttlMs to live (0: the configured one).
+         * @return As enqueue(); Stopped without test hooks.
+         */
+        EnqueueResult testEnqueue(const QString& alias, const QString& kind, const QByteArray& body, qint64 ttlMs);
+
+        /** @return {received: [{from, seq, kind, body}], expired: [{alias, seq, kind, body}]}, oldest first. */
+        QJsonObject testObserved() const;
+
+    private:
+        struct Link;
+        struct Inflight {
+            quint64 seq = 0;
+            qint64 bytes = 0;
+            qint64 createdAtMs = 0;
+        };
+
+        /** @brief What one dial was for, as the tick thread started it. */
+        void runDial(plexus::DialTarget target);
+        void finishDial(quint64 linkId, plexus::DialOutcome outcome);
+
+        void tickLoop();
+        void tickOnce();
+        void pump(const std::shared_ptr<Link>& link);
+        void sweepExpired(qint64 nowWall);
+        void saveDirty();
+        void wake();
+
+        EnqueueResult enqueueWithTtl(const QByteArray& link, const QString& kind, const QByteArray& body, qint64 ttlMs);
+
+        /** @brief What became of a connection that came up. */
+        enum class Promotion {
+            Active,   ///< It carries the link from now on.
+            Standby,  ///< The connection up already lost the tie-break but may be half-open: it is PINGed, and this one takes over if it stays silent.
+            Refused,  ///< Not wanted: close it.
+        };
+
+        /** @brief Makes @p session the link's connection, its standby, or neither (the tie-break and the link's state decide). */
+        Promotion promote(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session);
+
+        /** @brief Writes what @p session's hello said (epoch, key, version, features). Takes the rowMutex; caller holds rxMutex. */
+        bool adoptFacts(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session);
+
+        /** @brief The standby takes over from a connection that stayed silent. Tick thread. */
+        void switchTo(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session);
+
+        /** @brief Sets the link's pace from its own limits and those @p session's hello announced. Caller holds mutex_. */
+        void setPace(Link& link, int peerItemsPerSecond, int peerMbPerMinute) const;
+
+        FrameResult receiveItem(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
+        FrameResult receiveAck(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
+        FrameResult confirm(const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
+
+        /** @brief A frame over the link's inbound budget: a strike, and the fifth in ten minutes pauses it. */
+        void strike(const std::shared_ptr<Link>& link, const char* why);
+
+        /** @brief The state shown for @p link. Caller holds mutex_. */
+        QString shownState(const Link& link) const;
+
+        /** @brief Records the shown state, if it changed, to be saved and told. Caller holds mutex_. */
+        void noteState(Link& link, qint64 nowWall);
+
+        /** @brief Resets what was sent on the old connection. Caller holds mutex_. */
+        static void resetSender(Link& link);
+
+        /** @brief Saves @p link's row as memory has it. Takes its rowMutex; caller holds no mutex_. */
+        bool saveRow(const std::shared_ptr<Link>& link);
+
+        std::shared_ptr<Link> byAlias(const QString& alias) const;
+        std::shared_ptr<Link> byFingerprint(const QByteArray& fingerprint) const;
+
+        void audit(uint64_t actor, const QString& action, const QJsonObject& details);
+
+        /** @brief The timers, shortened under test hooks. */
+        qint64 backoffBaseMs() const;
+        qint64 backoffCapMs() const;
+        qint64 sweepEveryMs() const;
+
+        plexus::Store store_;
+        const network::ServerIdentity& identity_;
+        const Config config_;
+        QByteArray ownKey_;
+        QByteArray ownFingerprint_;
+
+        mutable std::mutex mutex_;
+        std::map<quint64, std::shared_ptr<Link>> links_;
+        std::map<QByteArray, plexus::BlockedRow> blocked_;
+        std::vector<std::weak_ptr<plexus::Session>> pendingHellos_;   ///< Answerer sessions waiting for their confirm.
+        bool changed_ = false;
+
+        std::mutex handlersMutex_;
+        QHash<QString, Handler> handlers_;
+        std::vector<ExpiryHook> expiryHooks_;
+        QSet<QString> unknownKindsLogged_;
+
+        std::mutex opMutex_;   ///< Operator actions, one at a time.
+
+        AuditSink audit_;
+        std::function<void()> changeListener_;
+        Adopter adopter_;
+
+        std::thread tick_;
+        std::mutex wakeMutex_;
+        std::condition_variable wakeCv_;
+        bool wakeRequested_ = false;
+        std::atomic<bool> running_{false};
+        std::atomic<bool> stopping_{false};
+        std::atomic<bool> gone_{false};
+
+        /** @brief Shared with the dial threads, which are detached and may outlive this object (PlexusDialer.h). */
+        std::shared_ptr<plexus::DialShared> dials_;
+        qint64 lastSweepMs_ = 0;
+        std::atomic<bool> sweepDue_{false};   ///< The sender met an expired item: the sweep runs at the next tick.
+
+        // Test hooks: what the test/echo kind received, and what expired, bounded.
+        mutable std::mutex testMutex_;
+        std::deque<QJsonObject> testReceived_;
+        std::deque<QJsonObject> testExpired_;
+    };
+
+}

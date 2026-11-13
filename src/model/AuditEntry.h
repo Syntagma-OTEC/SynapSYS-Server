@@ -233,6 +233,18 @@ namespace synapsys::model {
         inline const QString ReflexStopRun     = QStringLiteral("reflex.stop_run");
         inline const QString ReflexRunAgain    = QStringLiteral("reflex.run_again");
         inline const QString ReflexRunNow      = QStringLiteral("reflex.run_now");
+        // Plexus links (17g-1): the operator's changes, and what a link did by itself (actor: the console).
+        // Details: alias and fingerprint, never an address.
+        inline const QString PlexusLinkAdd        = QStringLiteral("plexus.link_add");
+        inline const QString PlexusLinkRemove     = QStringLiteral("plexus.link_remove");
+        inline const QString PlexusLinkPause      = QStringLiteral("plexus.link_pause");
+        inline const QString PlexusLinkResume     = QStringLiteral("plexus.link_resume");
+        inline const QString PlexusLinkAutoPause  = QStringLiteral("plexus.link_auto_pause");
+        inline const QString PlexusLinkKeyChanged = QStringLiteral("plexus.link_key_changed");
+        inline const QString PlexusLinkApprove    = QStringLiteral("plexus.link_approve");
+        inline const QString PlexusLinkKeyKept    = QStringLiteral("plexus.link_key_kept");
+        inline const QString PlexusServerBlock    = QStringLiteral("plexus.server_block");
+        inline const QString PlexusServerUnblock  = QStringLiteral("plexus.server_unblock");
     }
 
     /** @return Every action there is. */
@@ -263,6 +275,8 @@ namespace synapsys::model {
             ReflexCreate, ReflexUpdate, ReflexDelete, ReflexEnable, ReflexDisable, ReflexPauseAll, ReflexResumeAll,
             ReflexPaused, ReflexPost, ReflexRestore, ReflexValueCreate, ReflexValueUpdate, ReflexValueDelete, ReflexValueSet,
             ReflexPress, ReflexStopRun, ReflexRunAgain, ReflexRunNow,
+            PlexusLinkAdd, PlexusLinkRemove, PlexusLinkPause, PlexusLinkResume, PlexusLinkAutoPause,
+            PlexusLinkKeyChanged, PlexusLinkApprove, PlexusLinkKeyKept, PlexusServerBlock, PlexusServerUnblock,
         };
         return all;
     }
@@ -300,7 +314,7 @@ namespace synapsys::model {
                                             QStringLiteral("overwrite.") } },
             { QStringLiteral("invites"),  { QStringLiteral("invite.") } },
             { QStringLiteral("messages"), { QStringLiteral("message."), QStringLiteral("event.") } },
-            { QStringLiteral("settings"), { QStringLiteral("settings.") } },
+            { QStringLiteral("settings"), { QStringLiteral("settings."), QStringLiteral("plexus.") } },
             { QStringLiteral("expressions"), { QStringLiteral("expression.") } },
             { QStringLiteral("reflexes"), { QStringLiteral("reflex.") } },
         };

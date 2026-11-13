@@ -60,6 +60,8 @@
 #include "handlers/RulesHandler.h"
 #include "handlers/RoleMenuHandler.h"
 #include "handlers/WatchHandler.h"
+#include "handlers/PlexusHandler.h"
+#include "../services/PlexusSession.h"
 
 #include <QByteArray>
 #include <QString>
@@ -101,6 +103,19 @@ public:
     void begin(network::OutboundQueue::WantWrite wantWrite);
 
     /**
+     * @brief Prepares a connection this server dialed to a linked server, in link mode from the start. Call once, before any bytes.
+     *
+     * The handshake and the hello are done already, on a dial thread
+     * (services/PlexusDialer.h): every frame is the link's from here on.
+     *
+     * @param wantWrite As for begin().
+     * @param layer The session crypto, client role, its handshake done.
+     * @param session The link's connection, which this makes able to send.
+     */
+    void beginOutbound(network::OutboundQueue::WantWrite wantWrite, std::shared_ptr<SecureLayer> layer,
+                       std::shared_ptr<services::plexus::Session> session);
+
+    /**
      * @brief Consumes freshly read bytes, handshaking or dispatching as needed.
      *
      * Partial frames are kept until the rest arrives, so the caller may pass
@@ -128,6 +143,21 @@ public:
      * connection is one that never got round to logging in.
      */
     bool loggedIn() const { return loggedIn_.load(std::memory_order_relaxed); }
+
+    /**
+     * @brief Whether this connection is a Plexus link that is up (17g-1).
+     *
+     * Read by the reactor, from its own thread: a link is never held back
+     * for its peer, and its frames are the link's, not a client's.
+     */
+    bool isLink() const { return link_.load(std::memory_order_relaxed); }
+
+    /**
+     * @brief Whether this connection is past the budgets of one that has not logged in: logged in, or a link that is up.
+     *
+     * Read by the reactor, from its own thread.
+     */
+    bool established() const { return loggedIn() || isLink(); }
 
     /**
      * @brief Whether the handshake has completed on this connection.
@@ -181,6 +211,23 @@ private:
      * @return true while the replies are too far ahead.
      */
     bool aheadOfPeer();
+
+    /**
+     * @brief One frame of the Plexus link layer (0x1C, LINK_HELLO to LINK_PONG), or any frame once in link mode.
+     *
+     * A hello is taken only from a connection that has not logged in and is
+     * not a link yet; anything the link layer refuses ends the connection with
+     * no answer, as a malformed frame does.
+     *
+     * @return false if the connection should be dropped.
+     */
+    bool handlePlexusFrame(quint32 magic, const QByteArray& body);
+
+    /** @brief The link came up on this connection: link mode, out of every client broadcast. */
+    void becomeLink();
+
+    /** @return Whether @p magic is one of the link frames, which only links send. */
+    static bool isLinkMagic(quint32 magic);
 
     /** @brief Answers MAGIC_SERVER_INFO_REQUEST: in full the first time, without the icon after. */
     void answerServerInfo();
@@ -386,6 +433,7 @@ private:
     SchedulingHandler scheduling_;
     TemplateHandler templates_;
     ReflexHandler reflexes_;
+    PlexusHandler plexusAdmin_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;
@@ -439,6 +487,12 @@ private:
 
     /** @brief Set once the handshake completes; see handshaken(). */
     std::atomic<bool> handshaken_{false};
+
+    /** @brief Set once a Plexus link is up on this connection; see isLink(). */
+    std::atomic<bool> link_{false};
+
+    /** @brief The Plexus link connection this is, from its hello on (or from the start, dialed); null for a client. */
+    std::shared_ptr<services::plexus::Session> plexus_;
 
     /**
      * @brief Who this server is, for MAGIC_SERVER_INFO: its identity key, its

@@ -7,6 +7,7 @@
 #include "handlers/DeviceRules.h"
 #include "handlers/HandlerSupport.h"
 #include "../services/ApoptosisSwitch.h"
+#include "../services/PlexusLinks.h"
 
 #include <QByteArray>
 #include <QJsonDocument>
@@ -125,6 +126,7 @@ ClientController::ClientController(
     scheduling_(context),
     templates_(context),
     reflexes_(context),
+    plexusAdmin_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -133,6 +135,21 @@ ClientController::ClientController(
 void ClientController::begin(network::OutboundQueue::WantWrite wantWrite) {
     handle_ = std::make_shared<model::SocketHandle>(socket);
     outbound_ = std::make_shared<network::OutboundQueue>(handle_, std::move(wantWrite));
+}
+
+void ClientController::beginOutbound(network::OutboundQueue::WantWrite wantWrite, std::shared_ptr<SecureLayer> layer,
+                                     std::shared_ptr<services::plexus::Session> session) {
+    begin(std::move(wantWrite));
+
+    // A link from the first byte: its own budgets, never a client's.
+    outbound_->setLoggedIn(true);
+    layer->setSink(outbound_);
+    secureLayer = std::move(layer);
+    handshaken_.store(true, std::memory_order_relaxed);
+    link_.store(true, std::memory_order_relaxed);
+
+    plexus_ = std::move(session);
+    plexus_->attach(socket, secureLayer, outbound_);
 }
 
 bool ClientController::onBytes(QByteArray chunk) {
@@ -152,7 +169,7 @@ bool ClientController::onBytes(QByteArray chunk) {
         qWarning() << "Client" << socket << "sent" << dataBuffer.size() << "bytes without a handshake, disconnecting";
         return false;
     }
-    if (!loggedIn_.load(std::memory_order_relaxed) && dataBuffer.size() > kMaxPreLoginBytes) {
+    if (!established() && dataBuffer.size() > kMaxPreLoginBytes) {
         qWarning() << "Client" << socket << "sent" << dataBuffer.size() << "bytes before logging in, disconnecting";
         return false;
     }
@@ -465,6 +482,12 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_LIST_TEMPLATE_SAVE:      return MAGIC_LIST_TEMPLATE_SAVE_RESPONSE;
         case MAGIC_LIST_TEMPLATE_DELETE:    return MAGIC_LIST_TEMPLATE_DELETE_RESPONSE;
         case MAGIC_LIST_TEMPLATE_APPLY:     return MAGIC_LIST_TEMPLATE_APPLY_RESPONSE;
+        case MAGIC_PLEXUS_LINKS_FETCH:      return MAGIC_PLEXUS_LINKS_FETCH_RESPONSE;
+        case MAGIC_PLEXUS_LINK_ADD:         return MAGIC_PLEXUS_LINK_ADD_RESPONSE;
+        case MAGIC_PLEXUS_LINK_REMOVE:      return MAGIC_PLEXUS_LINK_REMOVE_RESPONSE;
+        case MAGIC_PLEXUS_LINK_PAUSE:       return MAGIC_PLEXUS_LINK_PAUSE_RESPONSE;
+        case MAGIC_PLEXUS_LINK_APPROVE:     return MAGIC_PLEXUS_LINK_APPROVE_RESPONSE;
+        case MAGIC_PLEXUS_SERVER_BLOCK:     return MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE;
         default:                            return 0;
     }
 }
@@ -483,6 +506,9 @@ void ClientController::replyFailed(quint32 requestMagic, const char* code, const
 
 bool ClientController::allowedBeforeLogin(quint32 magic) {
     switch (magic) {
+        // Another server's hello and confirm: a link begins as a connection that has not logged in.
+        case MAGIC_PLEXUS_LINK_HELLO:
+        case MAGIC_PLEXUS_LINK_CONFIRM:
         case MAGIC_SERVER_INFO_REQUEST:
         case MAGIC_LOGIN_SALT:
         case MAGIC_LOGIN:
@@ -508,6 +534,18 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         // Nothing: the client asks who the server is.
         case MAGIC_SERVER_INFO_REQUEST:
             return 4 * KiB;
+
+        // A link's hello, confirm, acknowledgement and liveness: keys, nonces, a signature, a number.
+        case MAGIC_PLEXUS_LINK_HELLO:
+        case MAGIC_PLEXUS_LINK_CONFIRM:
+        case MAGIC_PLEXUS_LINK_ACK:
+        case MAGIC_PLEXUS_LINK_PING:
+        case MAGIC_PLEXUS_LINK_PONG:
+            return 4 * KiB;
+
+        // One queued item, its body as base64: up to the largest frame (services/PlexusRules.h kMaxItemBodyBytes).
+        case MAGIC_PLEXUS_LINK_FRAME:
+            return kLargestRequestBody;
 
         // A name, a password hash, an invite code, a signature, a set of
         // backup-code verifiers.
@@ -907,7 +945,7 @@ bool ClientController::admitHeader(quint32 bodySize) {
     // Refused by its declared length before the body is buffered, which is
     // the only point at which refusing it saves anything. What it is, is
     // inside it: checked once it is open, in admitFrame().
-    const quint32 cap = loggedIn_.load(std::memory_order_relaxed) ? kLargestFrame : kLargestPreLoginFrame;
+    const quint32 cap = established() ? kLargestFrame : kLargestPreLoginFrame;
     if (bodySize > cap) {
         if (mayWarn())
             qWarning().nospace() << "Dropping socket " << socket << " - a frame declares " << bodySize
@@ -918,10 +956,18 @@ bool ClientController::admitHeader(quint32 bodySize) {
 }
 
 bool ClientController::admitFrame(quint32 magic, qsizetype bodySize) {
+    // A link carries the link's frames and nothing else.
+    if (isLink() && !isLinkMagic(magic)) {
+        if (mayWarn())
+            qWarning().nospace() << "Dropping link socket " << socket << " - magic 0x" << Qt::hex << magic
+                                 << Qt::dec << " is not a link frame";
+        return false;
+    }
+
     // Before login only the requests that lead to one. Anything else is not
     // refused with an answer, because every answer is a frame to write to a
     // peer that may not be reading it; the connection simply ends.
-    if (!loggedIn_.load(std::memory_order_relaxed) && !allowedBeforeLogin(magic)) {
+    if (!established() && !allowedBeforeLogin(magic)) {
         if (mayWarn())
             qWarning().nospace() << "Dropping socket " << socket << " - magic 0x" << Qt::hex << magic
                                  << Qt::dec << " before logging in";
@@ -992,7 +1038,7 @@ bool ClientController::consumeFrames() {
         if (!SecureRequest::deserializeAt(dataBuffer, offset, req, consumed)) break;
         offset += consumed;
 
-        if (!loggedIn_.load(std::memory_order_relaxed) && ++preLoginFrames_ > kMaxPreLoginFrames) {
+        if (!established() && ++preLoginFrames_ > kMaxPreLoginFrames) {
             if (mayWarn())
                 qWarning() << "Dropping socket" << socket << "-" << kMaxPreLoginFrames
                            << "frames and still not logged in";
@@ -1010,6 +1056,12 @@ bool ClientController::consumeFrames() {
             return false;
         }
         if (!admitFrame(req.header.magic, decrypted.size())) return false;
+
+        // The link layer's, whether this is a link or a connection that claims to be one.
+        if (plexus_ || isLinkMagic(req.header.magic)) {
+            if (!handlePlexusFrame(req.header.magic, decrypted)) return false;
+            continue;
+        }
 
         bool keep = true;
         try {
@@ -1055,6 +1107,9 @@ bool ClientController::consumeFrames() {
         return false;
     }
 
+    // What this batch took on a link is acknowledged at once, for all of it.
+    if (plexus_ && isLink() && context.plexus) context.plexus->afterFrames(plexus_);
+
     if (offset > 0) {
         dataBuffer.remove(0, offset);
         // Removing from the front keeps the allocation, so a buffer that once
@@ -1063,6 +1118,51 @@ bool ClientController::consumeFrames() {
             dataBuffer.squeeze();
     }
     return true;
+}
+
+bool ClientController::isLinkMagic(quint32 magic) {
+    switch (magic) {
+        case MAGIC_PLEXUS_LINK_HELLO:
+        case MAGIC_PLEXUS_LINK_HELLO_RESPONSE:
+        case MAGIC_PLEXUS_LINK_CONFIRM:
+        case MAGIC_PLEXUS_LINK_FRAME:
+        case MAGIC_PLEXUS_LINK_ACK:
+        case MAGIC_PLEXUS_LINK_PING:
+        case MAGIC_PLEXUS_LINK_PONG:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool ClientController::handlePlexusFrame(quint32 magic, const QByteArray& body) {
+    if (!context.plexus) return false;
+
+    // Only a connection that has not logged in may become a link, and only by its hello.
+    if (!plexus_) {
+        if (loggedIn() || magic != MAGIC_PLEXUS_LINK_HELLO) {
+            if (mayWarn())
+                qWarning().nospace() << "Dropping socket " << socket << " - a link frame (0x" << Qt::hex << magic
+                                     << Qt::dec << ") from a connection that is not a link";
+            return false;
+        }
+        plexus_ = context.plexus->answerHello(body, socket, secureLayer, outbound_);
+        return plexus_ != nullptr;
+    }
+
+    const auto result = context.plexus->onFrame(plexus_, magic, body, body.size());
+    if (result == services::PlexusLinks::FrameResult::Close) return false;
+    if (result == services::PlexusLinks::FrameResult::Up) becomeLink();
+    return true;
+}
+
+void ClientController::becomeLink() {
+    link_.store(true, std::memory_order_relaxed);
+    outbound_->setLoggedIn(true);
+
+    // No client broadcast reaches a link: it is out of the channels they are sent on.
+    std::lock_guard<std::mutex> lock(context.state.mutex);
+    context.state.channels.erase(socket);
 }
 
 void ClientController::answerServerInfo() {
@@ -1081,7 +1181,9 @@ void ClientController::answerServerInfo() {
 }
 
 bool ClientController::aheadOfPeer() {
-    if (!outbound_) return false;
+    // A link's output is bounded by its window (services/PlexusRules.h), and
+    // both ends holding back for each other would stall it for good.
+    if (!outbound_ || isLink()) return false;
 
     for (;;) {
         if (outbound_->ahead()) return true;
@@ -1127,6 +1229,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         QJsonObject answer{{"error", QString::fromLatin1(refusal)}, {"refused", QString::number(magic, 16)}};
         nameDmSend(magic, QByteArray::fromStdString(messageStr), answer);
         secureLayer->sendSecure(socket, responseMagic != 0 ? responseMagic : MAGIC_ERROR, 1, answer);
+        return true;
+    }
+
+    // Test hooks (PLEXUS_TEST_HOOKS=1) only; without them these magics are nothing, like any unhandled one.
+    if ((magic == kPlexusTestEnqueue || magic == kPlexusTestObserved) && context.plexus && context.plexus->testHooks()) {
+        plexusAdmin_.handleTest(magic, messageStr, socket, client, secureLayer.get());
         return true;
     }
 
@@ -1377,6 +1485,12 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_EXPRESSION_DELETE:      roleHandler_.handleExpressionDelete(messageStr, socket, client, secureLayer.get());   break;
         case MAGIC_AUDIT_LOG_REQUEST:      audit_.handleRequest(messageStr, socket, client, secureLayer.get());                 break;
         case MAGIC_GIF_MEDIA:              gifs_.handleMedia(messageStr, socket, client, secureLayer.get());                     break;
+        case MAGIC_PLEXUS_LINKS_FETCH:     plexusAdmin_.handleFetch(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_PLEXUS_LINK_ADD:        plexusAdmin_.handleAdd(messageStr, socket, client, secureLayer.get());                break;
+        case MAGIC_PLEXUS_LINK_REMOVE:     plexusAdmin_.handleRemove(messageStr, socket, client, secureLayer.get());             break;
+        case MAGIC_PLEXUS_LINK_PAUSE:      plexusAdmin_.handlePause(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_PLEXUS_LINK_APPROVE:    plexusAdmin_.handleApprove(messageStr, socket, client, secureLayer.get());            break;
+        case MAGIC_PLEXUS_SERVER_BLOCK:    plexusAdmin_.handleBlock(messageStr, socket, client, secureLayer.get());              break;
 
         default: {
             if (++unknownMagics_ > kMaxUnknownMagics) {
@@ -1543,6 +1657,9 @@ void ClientController::handleUserManagementCommand(const std::string& messageStr
 void ClientController::finish() {
     if (finished_) return;
     finished_ = true;
+
+    // A link connection's end, told to the links; it only notes it (this is the reactor's thread).
+    if (plexus_ && context.plexus) context.plexus->sessionClosed(plexus_);
 
     // Whatever was still waiting is for a connection that has ended. Anyone
     // still holding the layer is refused from here on rather than queueing

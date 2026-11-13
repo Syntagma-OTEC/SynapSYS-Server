@@ -107,6 +107,22 @@ namespace synapsys::network {
         void adopt(model::SocketType socket, const std::string& peerAddress);
 
         /**
+         * @brief Takes over a connection this server dialed to a linked server (17g-1), its hello done.
+         *
+         * Safe to call from any thread; the loop picks it up when it next
+         * wakes. It counts as a connection like an accepted one, and is a link
+         * from the start (ClientController::beginOutbound()).
+         *
+         * @param socket The connected socket.
+         * @param layer Its session crypto, client role.
+         * @param session The link connection it is.
+         * @param leftover Bytes read past the hello, handled first.
+         * @return false once the reactor has stopped; the socket is then the caller's.
+         */
+        bool adoptOutbound(model::SocketType socket, std::shared_ptr<SecureLayer> layer,
+                           std::shared_ptr<services::plexus::Session> session, QByteArray leftover);
+
+        /**
          * @brief How long a connection may go without logging in.
          *
          * A socket that has connected and then sends nothing, or handshakes
@@ -220,6 +236,17 @@ namespace synapsys::network {
 
         /** @brief Registers a newly accepted socket. Loop thread only. */
         void adoptNow(model::SocketType socket, const std::string& peerAddress);
+
+        /** @brief A dialed link connection waiting to be registered. */
+        struct Outbound {
+            model::SocketType socket = -1;
+            std::shared_ptr<SecureLayer> layer;
+            std::shared_ptr<services::plexus::Session> session;
+            QByteArray leftover;
+        };
+
+        /** @brief Registers a dialed link connection. Loop thread only. */
+        void adoptOutboundNow(Outbound outbound);
 
         /** @brief Drops every connection past the pre-login budget. Loop thread only. */
         void sweepIdle();
@@ -342,6 +369,7 @@ namespace synapsys::network {
 
         std::mutex requestMutex_;
         std::vector<std::pair<model::SocketType, std::string>> toAdopt_;
+        std::vector<Outbound> toAdoptOutbound_;
         std::vector<model::SocketType> toRearm_;
         std::vector<std::pair<model::SocketType, const OutboundQueue*>> toWrite_;
         std::vector<model::SocketType> toClose_;

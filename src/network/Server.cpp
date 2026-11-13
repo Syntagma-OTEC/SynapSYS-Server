@@ -16,6 +16,8 @@
 #include "src/network/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
 #include "src/controller/handlers/PostScheduleHandler.h"
+#include "src/controller/handlers/AttachmentHandler.h"
+#include "src/controller/handlers/PlexusHandler.h"
 #include "src/controller/reflexes/ReflexEngine.h"
 #include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"
@@ -414,6 +416,28 @@ int Server::run(QCoreApplication& app) {
     presenceController_ = new PresenceController(*serverContext_);
     serverContext_->presence = presenceController_;
 
+    // Plexus links: read now, dialed once the reactor runs, which takes the connections they make.
+    {
+        auto config = synapsys::services::PlexusLinks::Config::fromEnv();
+        config.maxAttachmentMb = static_cast<int>(synapsys::controller::maxAttachmentFileBytes() / (1024 * 1024));
+        plexus_ = std::make_unique<synapsys::services::PlexusLinks>(userDatabase_, *serverIdentity_, config);
+
+        QString why;
+        if (!plexus_->load(&why)) {
+            std::cerr << "FATAL: " << why.toStdString() << "\n";
+            return -1;
+        }
+
+        const auto ctx = &*serverContext_;
+        plexus_->setAuditSink([ctx](uint64_t actor, const QString& action, const QJsonObject& details) {
+            synapsys::controller::recordAudit(*ctx, actor, action, synapsys::model::AuditTarget::None, 0, details);
+        });
+        plexus_->setChangeListener([ctx] { synapsys::controller::plexusLinksChanged(*ctx); });
+        serverContext_->plexus = plexus_.get();
+        if (config.testHooks)
+            std::cerr << "[WARN] PLEXUS_TEST_HOOKS is on: test-only Plexus requests and short timers. Never on a real server.\n";
+    }
+
     // Parts the scrub finds changed outside the server: the clients are told,
     // and the audit log keeps it. The first scrub may have found some already.
     {
@@ -484,6 +508,11 @@ int Server::run(QCoreApplication& app) {
         return -1;
     }
 
+    plexus_->start([this](int fd, std::shared_ptr<synapsys::network::SecureLayer> layer,
+                          std::shared_ptr<synapsys::services::plexus::Session> session, QByteArray leftover) {
+        return reactor_->adoptOutbound(fd, std::move(layer), std::move(session), std::move(leftover));
+    });
+
     // Checked rather than attempted: ncurses exits the process when there is
     // no terminal, which would stop the server starting under a service
     // manager, in a container or in CI.
@@ -549,6 +578,9 @@ int Server::run(QCoreApplication& app) {
     }
 
     if (acceptThread.joinable()) acceptThread.join();
+
+    // No more dials, and every link cut, before the reactor that carries them stops.
+    if (plexus_) plexus_->stop();
 
     // Before the console's streambufs go away: tearing a connection down logs,
     // and the reactor is the last thing still able to.

@@ -19,7 +19,7 @@ using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;
 
 namespace synapsys::controller { class PresenceController; class ReflexEngine; class CallService; }
-namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; }
+namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; class PlexusLinks; }
 
 namespace synapsys::model {
     /**
@@ -55,5 +55,6 @@ namespace synapsys::model {
         services::MediaAlbums* mediaAlbums = nullptr;   ///< The media channels' albums; set once at startup, before any connection.
         services::WatchSessions* watchSessions = nullptr; ///< Watch together in streaming channels; set once at startup, before any connection.
         services::KeyLog* keyLog = nullptr;             ///< The key log (17b-2); set once at startup, before any connection.
+        services::PlexusLinks* plexus = nullptr;        ///< Plexus links (17g-1); set once at startup, before any connection.
     };
 }

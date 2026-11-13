@@ -465,6 +465,9 @@ namespace synapsys::controller {
         /** @brief Prints the server identity fingerprint. Backs /fingerprint. */
         void showFingerprint();
 
+        /** @brief /plexus: add, remove, pause, resume, approve, status, block-server, unblock-server. */
+        void plexus(const QStringList& args);
+
         /** @brief Prints every key currently locked out, per limiter. Backs /lockouts. */
         void listLockouts();
 

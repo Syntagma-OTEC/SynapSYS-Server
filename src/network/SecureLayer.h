@@ -201,7 +201,17 @@ namespace synapsys::network {
 
             deriveDirectionalKeys(shared, transcript);
             wipe(shared);
+
+            // What names this session and no other, for signatures that must not travel to another connection.
+            sessionBinding_ = QByteArray(crypto_generichash_BYTES, '\0');
+            QByteArray bound = QByteArrayLiteral("SynapSYS/session-binding/v1");
+            bound.append(transcript);
+            crypto_generichash(reinterpret_cast<unsigned char*>(sessionBinding_.data()), sessionBinding_.size(),
+                               reinterpret_cast<const unsigned char*>(bound.constData()), bound.size(), nullptr, 0);
         }
+
+        /** @return 32 bytes that name this session (a hash of both handshake keys); empty before the handshake. */
+        const QByteArray& sessionBinding() const { return sessionBinding_; }
 
         /**
          * @brief Encrypts a payload into one complete wire frame.
@@ -586,6 +596,7 @@ namespace synapsys::network {
 
         /** @brief Which end of the connection this is. */
         Role role_;
+        QByteArray sessionBinding_;  ///< sessionBinding(): set once the handshake has derived the keys.
 
         /** @brief Key used for every frame this side sends. */
         QByteArray sendKey_;

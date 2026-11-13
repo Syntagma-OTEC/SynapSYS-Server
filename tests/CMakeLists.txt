@@ -65,6 +65,9 @@ synapsys_add_test(tst_fieldcipher ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.c
 # Whether a SHOW GRANTS line lets the database user drop its tables, for Second Apoptosis.
 synapsys_add_test(tst_dropgrant)          # header-only
 # The seal on a MariaDB row: what it covers, and that only this server's key makes it.
+# Plexus links (17g-1): aliases, fingerprints, addresses, the backoff, versions, the tie-break, the queue's rules, limits, the hello.
+synapsys_add_test(tst_plexus ${CMAKE_SOURCE_DIR}/src/services/PlexusAddress.cpp ${CMAKE_SOURCE_DIR}/src/services/PlexusDialer.cpp)
+target_link_libraries(tst_plexus PRIVATE Qt6::Network resolv)
 synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/IntegrityAnchor.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp
                               ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 target_link_libraries(tst_rowseal PRIVATE Qt6::Sql)

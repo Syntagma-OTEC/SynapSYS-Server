@@ -94,6 +94,8 @@ target_link_libraries(SynapSYS-Server PRIVATE
         Sodium::sodium
         MongoCxx::mongocxx
         ${CURSES_LIBRARIES}
+        # res_nquery and dn_expand, for the Plexus dialer's service record lookups (libc on newer glibc, a stub then).
+        resolv
 )
 
 # Note: MariaDB/MySQL access goes through Qt's QMYSQL SQL driver plugin

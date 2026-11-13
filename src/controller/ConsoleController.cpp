@@ -1,4 +1,5 @@
 #include "ConsoleController.h"
+#include "../services/PlexusLinks.h"
 #include "../services/CredentialVerifier.h"
 #include "../services/DocSeal.h"
 #include "../services/IntegrityAnchor.h"
@@ -137,6 +138,7 @@ ConsoleController::ConsoleController(ServerContext& ctx, SocketType serverSock, 
         { "unlock",      "/unlock <key>",             "Clear a username or address lockout",        [&](const QStringList& args) { unlockKey(args); } },
         { "channels",    "/channels",                 "Show the channel tree",                      [&](const QStringList&)      { listChannels(); } },
         { "fingerprint", "/fingerprint",              "Show the server identity fingerprint",       [&](const QStringList&)      { showFingerprint(); } },
+        { "plexus",      "/plexus <command> [...]",   "Links with other servers; /plexus alone lists its commands", [&](const QStringList& args) { plexus(args); } },
         { "clear",       "/clear",                    "Clear the log pane",                         [&](const QStringList&)      { clearLog(); } },
         { "help",        "/help",                     "Show this command list",                     [&](const QStringList&)      { showHelp(); } },
         { "shutdown",    "/shutdown [secs|cancel] [reason]", "Warn clients, then shut down", [&](const QStringList& args) { scheduleShutdown(args); } },
@@ -1274,6 +1276,9 @@ void ConsoleController::fireSecondApoptosis(const QString& message) {
     // And the identity: no handshake from here on proves this server is the one devices know.
     ctx_.services.identity.wipe();
 
+    // No link carries anything from here on, and none is dialed or answered.
+    if (ctx_.plexus) ctx_.plexus->stopForGood();
+
     // Only the key is destroyed here. Dropping the databases too soon would
     // race the worker threads, the reactor, reflex runs and the scheduler,
     // which are still writing; Server::run drops them during its own
@@ -1940,6 +1945,80 @@ void ConsoleController::showStatus() {
     log("  Workers:     " + std::to_string(clientPool.activeThreadCount()) + " busy of "
         + std::to_string(clientPool.maxThreadCount()));
     log("  Hard delete: " + std::string(context.hardDelete ? "on" : "off"));
+}
+
+void ConsoleController::plexus(const QStringList& args) {
+    if (!ctx_.plexus) {
+        log("[WARN] Plexus links are not running.");
+        return;
+    }
+    services::PlexusLinks& links = *ctx_.plexus;
+    const QString sub = args.value(0).toLower();
+
+    // What a refusal means, said once for every subcommand.
+    const auto refused = [this](const QString& what, const QString& code) {
+        static const QHash<QString, QString> meaning{
+            { QStringLiteral("ALIAS_INVALID"), QStringLiteral("an alias is 1 to 32 of a-z, 0-9 and '-', a letter first") },
+            { QStringLiteral("ALIAS_TAKEN"), QStringLiteral("another link has that alias") },
+            { QStringLiteral("ADDRESS_INVALID"), QStringLiteral("the address is host or host:port") },
+            { QStringLiteral("FINGERPRINT_INVALID"), QStringLiteral("the fingerprint is 64 hex digits, in groups or not") },
+            { QStringLiteral("OWN_SERVER"), QStringLiteral("that is this server's own fingerprint") },
+            { QStringLiteral("ALREADY_LINKED"), QStringLiteral("a link to that server exists already") },
+            { QStringLiteral("TOO_MANY_LINKS"), QStringLiteral("MAX_PLEXUS_LINKS is reached") },
+            { QStringLiteral("BLOCKED"), QStringLiteral("that server is blocked; unblock it first") },
+            { QStringLiteral("NOT_FOUND"), QStringLiteral("no such link or blocked server") },
+            { QStringLiteral("NOT_KEY_CHANGED"), QStringLiteral("that link presented no other key") },
+            { QStringLiteral("FINGERPRINT_MISMATCH"), QStringLiteral("that is not the key it presented") },
+            { QStringLiteral("SERVER_ERROR"), QStringLiteral("the database did not take it; see the log") },
+        };
+        log("[WARN] " + what.toStdString() + ": " + meaning.value(code, code).toStdString());
+    };
+    const auto done = [&](const QString& what, const QString& code) {
+        if (code.isEmpty()) log("[INFO] " + what.toStdString() + ".");
+        else refused(what, code);
+    };
+
+    if (sub == QLatin1String("add") && args.size() >= 4) {
+        // The fingerprint may be typed in groups with spaces: everything after the address.
+        const QString fingerprint = args.mid(3).join(QString());
+        done(QStringLiteral("Link %1 added; it comes up once %1 adds this server too").arg(args.at(1)),
+             links.add(args.at(1), args.at(2), fingerprint, model::kAuditConsole));
+        return;
+    }
+    if (sub == QLatin1String("remove") && args.size() == 2) {
+        done(QStringLiteral("Link %1 removed, its queue with it").arg(args.at(1)), links.remove(args.at(1), model::kAuditConsole));
+        return;
+    }
+    if ((sub == QLatin1String("pause") || sub == QLatin1String("resume")) && args.size() == 2) {
+        const bool pause = sub == QLatin1String("pause");
+        done(QStringLiteral("Link %1 %2").arg(args.at(1), pause ? QStringLiteral("paused") : QStringLiteral("resumed")),
+             links.setPaused(args.at(1), pause, model::kAuditConsole));
+        return;
+    }
+    if (sub == QLatin1String("approve") && args.size() >= 3) {
+        done(QStringLiteral("The new key of %1 approved").arg(args.at(1)),
+             links.approve(args.at(1), args.mid(2).join(QString()), model::kAuditConsole));
+        return;
+    }
+    if (sub == QLatin1String("status") && args.size() <= 2) {
+        for (const QString& line : links.statusLines(args.value(1))) log("[INFO] " + line.toStdString());
+        return;
+    }
+    if (sub == QLatin1String("block-server") && args.size() >= 2) {
+        QString shown;
+        const QString code = links.setBlocked(args.mid(1).join(QString()), true, model::kAuditConsole, true, &shown);
+        done(QStringLiteral("Server %1 blocked").arg(shown), code);
+        return;
+    }
+    if (sub == QLatin1String("unblock-server") && args.size() >= 2) {
+        QString shown;
+        const QString code = links.setBlocked(args.mid(1).join(QString()), false, model::kAuditConsole, false, &shown);
+        done(QStringLiteral("Server %1 unblocked").arg(shown), code);
+        return;
+    }
+
+    log("[WARN] Usage: /plexus add <alias> <address> <fingerprint> | remove <alias> | pause <alias> | resume <alias> | "
+        "approve <alias> <fingerprint> | status [alias] | block-server <fingerprint|alias> | unblock-server <fingerprint>");
 }
 
 void ConsoleController::showFingerprint() {

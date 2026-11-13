@@ -1115,6 +1115,87 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                47,
+                "plexus links",
+                {
+                    // The servers this one is linked with (services/PlexusLinks.h):
+                    // the alias its operator gave it, the address as typed, its
+                    // identity fingerprint (raw, 32 bytes) and, once seen, its key.
+                    // state is the last one recorded (up, connecting, unreachable,
+                    // waiting, keyChanged, paused, blocked) since state_since (ms);
+                    // pending_fingerprint the key it presented instead, until the
+                    // operator approves it. tx_epoch names this side's queue towards
+                    // it, tx_next_seq the number its next item gets; rx_epoch and
+                    // rx_last_seq what was taken from it. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_links (
+                            link_id             BIGINT UNSIGNED   NOT NULL,
+                            fingerprint         BINARY(32)        NOT NULL,
+                            alias               VARCHAR(32)       CHARACTER SET ascii NOT NULL,
+                            address             VARCHAR(262)      NOT NULL,
+                            state               VARCHAR(16)       CHARACTER SET ascii NOT NULL,
+                            paused              TINYINT UNSIGNED  NOT NULL DEFAULT 0,
+                            auto_paused         TINYINT UNSIGNED  NOT NULL DEFAULT 0,
+                            pending_fingerprint VARBINARY(32)     NULL,
+                            last_error          VARCHAR(200)      NULL,
+                            state_since         BIGINT UNSIGNED   NOT NULL,
+                            features            VARCHAR(600)      CHARACTER SET ascii NOT NULL DEFAULT '',
+                            link_version        SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+                            peer_key            VARBINARY(32)     NULL,
+                            tx_epoch            BINARY(16)        NOT NULL,
+                            tx_next_seq         BIGINT UNSIGNED   NOT NULL DEFAULT 1,
+                            rx_epoch            VARBINARY(16)     NULL,
+                            rx_last_seq         BIGINT UNSIGNED   NOT NULL DEFAULT 0,
+                            created_at          BIGINT UNSIGNED   NOT NULL,
+                            row_mac             VARBINARY(32)     NULL,
+                            PRIMARY KEY (link_id),
+                            UNIQUE KEY uq_plexus_links_fingerprint (fingerprint),
+                            UNIQUE KEY uq_plexus_links_alias (alias)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Each link's queue: items in order of seq, opaque bodies of a
+                    // kind, until the other side has taken them or they expire (ms).
+                    // The body is sealed by its hash in body_hash, which a read checks
+                    // it against, so a seal never reads megabytes back. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_queue (
+                            link_id    BIGINT UNSIGNED NOT NULL,
+                            seq        BIGINT UNSIGNED NOT NULL,
+                            kind       VARCHAR(32)     CHARACTER SET ascii NOT NULL,
+                            body       MEDIUMBLOB      NOT NULL,
+                            body_hash  BINARY(32)      NOT NULL,
+                            created_at BIGINT UNSIGNED NOT NULL,
+                            expires_at BIGINT UNSIGNED NOT NULL,
+                            row_mac    VARBINARY(32)   NULL,
+                            PRIMARY KEY (link_id, seq),
+                            KEY idx_plexus_queue_expiry (expires_at),
+                            CONSTRAINT fk_plexus_queue_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Servers cut off and refused, linked or not, by fingerprint, with
+                    // the alias they had when blocked, if any, and since when (ms). Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_blocked_servers (
+                            fingerprint    BINARY(32)      NOT NULL,
+                            alias_at_block VARCHAR(32)     CHARACTER SET ascii NULL,
+                            since          BIGINT UNSIGNED NOT NULL,
+                            row_mac        VARBINARY(32)   NULL,
+                            PRIMARY KEY (fingerprint)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

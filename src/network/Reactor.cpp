@@ -2,6 +2,7 @@
 #include "../utils/AuthUtils.h"
 
 #include "../utils/SocketUtils.h"
+#include "../services/PlexusLinks.h"
 
 #include <QDebug>
 
@@ -90,6 +91,18 @@ void Reactor::stop() {
     loginWorkers_.waitForDone();
     workers_.waitForDone();
 
+    // Dialed links that never got as far as the map: theirs to end here.
+    std::vector<Outbound> unadopted;
+    {
+        std::lock_guard<std::mutex> lock(requestMutex_);
+        unadopted.swap(toAdoptOutbound_);
+    }
+    for (Outbound& o : unadopted) {
+        ::close(o.socket);
+        activeConnections_.fetch_sub(1, std::memory_order_relaxed);
+        if (context_.plexus) context_.plexus->sessionClosed(o.session);
+    }
+
     // The loop has gone, so this thread is now the only one touching the map.
     // finish() also closes each queue, so a broadcast still holding a layer
     // is refused from here on instead of asking a loop that is gone to write.
@@ -116,6 +129,20 @@ void Reactor::adopt(SocketType socket, const std::string& peerAddress) {
         toAdopt_.emplace_back(socket, peerAddress);
     }
     wake();
+}
+
+bool Reactor::adoptOutbound(SocketType socket, std::shared_ptr<SecureLayer> layer,
+                            std::shared_ptr<services::plexus::Session> session, QByteArray leftover) {
+    {
+        std::lock_guard<std::mutex> lock(requestMutex_);
+        if (stopped_ || !running_.load(std::memory_order_relaxed)) return false;
+
+        // Counted in as the accept loop counts its own, and out again at teardown.
+        activeConnections_.fetch_add(1, std::memory_order_relaxed);
+        toAdoptOutbound_.push_back(Outbound{ socket, std::move(layer), std::move(session), std::move(leftover) });
+    }
+    wake();
+    return true;
 }
 
 void Reactor::requestWrite(SocketType socket, const OutboundQueue* queue) {
@@ -191,12 +218,14 @@ void Reactor::loop() {
 
 void Reactor::drainRequests() {
     std::vector<std::pair<SocketType, std::string>> adopting;
+    std::vector<Outbound> adoptingOutbound;
     std::vector<SocketType> rearming, closing;
     std::vector<std::pair<SocketType, const OutboundQueue*>> writing;
     std::vector<std::pair<SocketType, const Connection*>> holding;
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
         adopting.swap(toAdopt_);
+        adoptingOutbound.swap(toAdoptOutbound_);
         rearming.swap(toRearm_);
         writing.swap(toWrite_);
         holding.swap(toHold_);
@@ -204,6 +233,7 @@ void Reactor::drainRequests() {
     }
 
     for (const auto& [fd, address] : adopting)  adoptNow(fd, address);
+    for (Outbound& o : adoptingOutbound) adoptOutboundNow(std::move(o));
     for (SocketType fd : rearming)  rearm(fd);
 
     for (const auto& [fd, queue] : writing) {
@@ -261,6 +291,50 @@ void Reactor::adoptNow(SocketType socket, const std::string& peerAddress) {
     connections_.emplace(socket, std::move(conn));
 }
 
+void Reactor::adoptOutboundNow(Outbound o) {
+    const SocketType socket = o.socket;
+    const std::shared_ptr<services::plexus::Session> session = o.session;
+
+    auto conn = std::make_shared<Connection>();
+    conn->socket     = socket;
+    conn->address    = "plexus";
+    conn->adoptedAt  = std::chrono::steady_clock::now();
+    conn->controller = std::make_unique<ClientController>(socket, context_, presence_, conn->address);
+    conn->controller->beginOutbound([this, socket](OutboundQueue* queue) { requestWrite(socket, queue); },
+                                    std::move(o.layer), session);
+    conn->outbound   = conn->controller->outbound();
+
+    epoll_event ev{};
+    ev.events  = kReadFlags | EPOLLONESHOT;
+    ev.data.fd = socket;
+
+    if (epoll_ctl(epollFd_, EPOLL_CTL_ADD, socket, &ev) != 0) {
+        qWarning() << "Reactor: could not watch link socket" << socket << ":" << strerror(errno);
+        conn->controller->finish();
+        activeConnections_.fetch_sub(1, std::memory_order_relaxed);
+        return;
+    }
+
+    // Shut down with every other socket when the server stops.
+    {
+        std::lock_guard<std::mutex> lock(context_.state.mutex);
+        context_.state.sockets.push_back(socket);
+    }
+
+    connections_.emplace(socket, conn);
+    if (context_.plexus) context_.plexus->sessionAdopted(session);
+
+    // What the dial read past the hello is handled first, as if just read.
+    if (!o.leftover.isEmpty()) {
+        {
+            std::lock_guard<std::mutex> lock(conn->mutex);
+            conn->pending = std::move(o.leftover);
+            conn->inFlight = true;
+        }
+        schedule(conn);
+    }
+}
+
 void Reactor::admitPreLogin(const std::string& address) {
     /**
      * @brief The connection to evict within one scope: the oldest idle one
@@ -297,7 +371,7 @@ void Reactor::admitPreLogin(const std::string& address) {
     int total = 0;
     std::unordered_map<std::string, Candidate> byAddress;
     for (auto& [socket, conn] : connections_) {
-        if (conn->controller->loggedIn()) continue;
+        if (conn->controller->established()) continue;
         ++total;
         if (conn->evicted) continue;
 
@@ -382,7 +456,7 @@ void Reactor::sweepIdle() {
     std::vector<std::pair<std::shared_ptr<Connection>, const char*>> expired;
     std::vector<std::shared_ptr<Connection>> paused;
     for (auto& [socket, conn] : connections_) {
-        const bool loggedIn = conn->controller->loggedIn();
+        const bool loggedIn = conn->controller->established();
 
         // A peer that has stopped taking what it is sent is ended by its
         // queue, which shuts the socket down; the read side sees the end and
@@ -542,7 +616,7 @@ void Reactor::schedule(const std::shared_ptr<Connection>& conn) {
     auto held = conn;
     // Not logged in yet, and so maybe about to check a password: on the
     // login pool, where a crowd doing that waits behind itself alone.
-    const bool loginPool = !conn->controller->loggedIn();
+    const bool loginPool = !conn->controller->established();
     (loginPool ? loginWorkers_ : workers_).start(QRunnable::create([this, held, loginPool] { runConnection(held, loginPool); }));
 }
 
@@ -561,7 +635,9 @@ void Reactor::runConnection(const std::shared_ptr<Connection>& conn, bool loginP
         // which the loop sees from flush(). Its socket stays unwatched for
         // input meanwhile, and no worker waits on it.
         const bool closing = conn->closing;
-        const bool hold = !closing && (conn->heldBack || conn->outbound->ahead());
+        // A link is never held back: its output is bounded by its window, and two
+        // servers each waiting for the other to read would stall it for good.
+        const bool hold = !closing && !conn->controller->isLink() && (conn->heldBack || conn->outbound->ahead());
 
         std::lock_guard<std::mutex> requestLock(requestMutex_);
         if (closing)   toClose_.push_back(conn->socket);

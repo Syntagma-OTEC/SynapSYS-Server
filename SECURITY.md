@@ -1515,6 +1515,73 @@ the server's fingerprint and asks you to confirm it. It is pinned from then on,
 and the client refuses to connect and warns loudly if it ever changes. Compare
 that fingerprint out-of-band with the operator the first time if you can.
 
+## Plexus links
+
+A Plexus link joins this server to another SynapSYS server its operator chose,
+so the two can carry items for each other (from 17g-2 on: direct messages
+between their members). In this version a link carries only opaque queued
+items; nothing a member does reaches another server yet.
+
+**Linking is curated and pinned.** Each operator adds the other server by a
+name of their own (the alias), its address and its identity fingerprint, which
+they get from the other operator some way other than SynapSYS. The link comes
+up only once both did. There is no discovery and no trust passed along: a
+server linked with two others links neither of them with the other, and it
+never tells one about the other. Only an Administrator or the owner can see
+or change the links (Server Settings › Plexus, or `/plexus` at the console),
+and every change goes to the audit log under who made it.
+
+**Who is on the other end is proven, not assumed.** Both servers dial each
+link. The dialing server checks the other's identity signature over this very
+connection and compares the key's fingerprint with the pinned one, wherever DNS
+pointed it; a different key cuts the link (`keyChanged`), warns the operator
+and carries nothing until the operator compares the new fingerprint with the
+other operator and approves it. The dialer signs first: the answering server
+takes the hello only from a key it has pinned for an active link, signed by
+that key over this connection's binding, and checks that before it sends
+anything back. A server that is not linked, or that names a linked server's
+key without holding it, gets a closed connection and no answer, as for a
+malformed frame, and so learns nothing about which servers are linked. While
+a link waits for a key decision it dials nothing, but still takes an inbound
+connection that proves the pinned key: the operator then sees the link up with
+the other key still shown, and either keeps the pinned key or takes the new
+one. A service record that points a name at a loopback or private address is
+not followed unless the typed name resolves to one itself, so a stranger's DNS
+cannot make the server dial into its own network. Blocking a server (`/plexus block-server`) cuts and refuses
+it, linked or not, until it is unblocked.
+
+**What a link carries, and for how long.** Each link has a queue on the
+sending server: items in order, each sent until the other server acknowledges
+it, so a server that is down gets them in order, once each, when it is back.
+The queue is bounded per link (`PLEXUS_QUEUE_MAX_ITEMS`, `PLEXUS_QUEUE_MAX_MB`;
+a full queue refuses new items) and items expire after
+`PLEXUS_QUEUE_TTL_HOURS` (a week by default). The links, the queues and the
+list of blocked servers are sealed rows like the rest of the database (17a),
+held by the integrity anchor, and go with the databases when Second Apoptosis
+drops them; Second Apoptosis also cuts every link at once, and without the
+identity key no link can come up again.
+
+**Limits on what a linked server may send.** Per link, `PLEXUS_LINK_RATE`
+items a second (a burst of four seconds' worth) and `PLEXUS_LINK_MB_PER_MIN`,
+each frame at most the 4 MiB every request is held to; acknowledgements and
+liveness frames have a budget of their own, four times the item rate. Each
+side's hello says what it takes in, and each paces what it sends to 80 % of the
+lower of its own and the other's limits, so two servers set differently do
+not strike each other. A frame over a limit is
+dropped and the connection cut (items are resent in order after it comes back);
+five such strikes within ten minutes pause the link by itself, warn at the
+console, enter the audit log, and it stays paused until resumed by hand. A
+link that sends nothing for 90 seconds is cut and dialed again.
+
+**What the operator sees.** For each link: its alias, address, fingerprint,
+state and since when, the agreed link version and features, how many items are
+queued and how old the oldest is, the last dial error, and whether it was paused
+automatically. Addresses are not written to the audit log.
+
+`PLEXUS_TEST_HOOKS=1` adds a test-only item kind, a request to queue it, and
+short timers. It is for the test suite alone and must never be set on a real
+server; the server warns at start when it is.
+
 ---
 
 ## Known limitations
