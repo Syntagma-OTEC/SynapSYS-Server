@@ -16,6 +16,7 @@
 #include <QTimeZone>
 #include <algorithm>
 #include <chrono>
+#include <limits>
 
 using synapsys::services::AttachmentDatabase;
 using synapsys::services::AttachmentRecord;
@@ -149,6 +150,10 @@ void AttachmentDatabase::ensureIndexes() {
     db[kFiles].create_index(make_document(kvp("recipient", 1)));
     db[kChunks].create_index(make_document(kvp("attachmentId", 1)));
     db[kFiles].create_index(make_document(kvp("reflex", 1)));
+    db[kFiles].create_index(make_document(kvp("fromLink", 1), kvp("fromRemoteUser", 1)));
+    db[kFiles].create_index(make_document(kvp("toLink", 1), kvp("owner", 1)));
+    db[kChunks].create_index(make_document(kvp("fromLink", 1), kvp("fromRemoteUser", 1)));
+    db[kChunks].create_index(make_document(kvp("toUser", 1)));
     db[kUses].create_index(make_document(kvp("a", 1), kvp("m", 1)));
     db[kUses].create_index(make_document(kvp("a", 1), kvp("c", 1)));
     db[kUses].create_index(make_document(kvp("m", 1)));
@@ -210,6 +215,15 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
             doc.append(kvp("devices", devices.extract()));
             doc.append(kvp("fetched", make_array()));
         }
+        if (record.toLinkId != 0) {
+            doc.append(kvp("toLink", asB64(record.toLinkId)));
+            doc.append(kvp("toRemoteUser", asB64(record.toRemoteUser)));
+            doc.append(kvp("pushedFor", make_array()));
+        }
+        if (record.fromLinkId != 0) {
+            doc.append(kvp("fromLink", asB64(record.fromLinkId)));
+            doc.append(kvp("fromRemoteUser", asB64(record.fromRemoteUser)));
+        }
         doc.append(kvp("size", bsoncxx::types::b_int64{record.size}));
         doc.append(kvp("chunkCount", static_cast<int32_t>(record.chunkCount)));
         doc.append(kvp("createdAt", asDate(QDateTime::currentDateTimeUtc())));
@@ -262,6 +276,11 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
     r.messageId = getU64(v, "messageId");
     r.reflexId  = getU64(v, "reflex");
     r.albumId   = getU64(v, "album");
+    r.toLinkId       = getU64(v, "toLink");
+    r.toRemoteUser   = getU64(v, "toRemoteUser");
+    r.fromLinkId     = getU64(v, "fromLink");
+    r.fromRemoteUser = getU64(v, "fromRemoteUser");
+    if (auto e = v["pushDelivered"]; e && e.type() == bsoncxx::type::k_bool) r.pushDelivered = e.get_bool().value;
 
     if (auto e = v["scope"]; e && e.type() == bsoncxx::type::k_string)
         r.dm = std::string(e.get_string().value) == "dm";
@@ -276,6 +295,7 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
     };
     r.devices = strings("devices");
     r.fetched = strings("fetched");
+    r.pushedFor = strings("pushedFor");
     if (auto e = v["syncPins"]; e && e.type() == bsoncxx::type::k_array)
         for (const auto& item : e.get_array().value)
             if (item.type() == bsoncxx::type::k_int64) r.syncPins << static_cast<uint64_t>(item.get_int64().value);
@@ -776,6 +796,13 @@ bool AttachmentDatabase::releaseByDevice(const QString& id, const QString& devic
         if (!has) return false;
     }
 
+    // A file for a person on a linked server stays until a send that carried it was delivered: a Retry pushes it again.
+    if (const docseal::Value* link = after.get("toLink"); link && link->toInt() != 0) {
+        const docseal::Value* delivered = after.get("pushDelivered");
+        const docseal::Value* waiting = after.get("pushedFor");
+        if (!delivered || !delivered->toBool() || (waiting && waiting->isArray() && !waiting->items().empty())) return false;
+    }
+
     // Unless a sync log keeps it: then it stays, fetchable by that account's devices.
     return removeUnlessPinned(id);
 }
@@ -934,5 +961,261 @@ bool AttachmentDatabase::removeUnlessPinned(const QString& id) {
     } catch (const std::exception& e) {
         qWarning() << "Deleting attachment" << id << "failed:" << e.what();
         return false;
+    }
+}
+
+// --- Files across Plexus links (17g-3) -------------------------------------------------------------
+
+bool AttachmentDatabase::putRemoteChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt,
+                                        uint64_t linkId, uint64_t remoteUser, uint64_t recipient) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+
+        // The same chunk pushed again (a link that resent it) writes the same bytes over the same id.
+        bsoncxx::builder::basic::document doc;
+        doc.append(kvp("_id", chunkId(id, index)));
+        doc.append(kvp("attachmentId", id.toStdString()));
+        doc.append(kvp("n", static_cast<int32_t>(index)));
+        doc.append(kvp("data", bsoncxx::types::b_binary{
+            bsoncxx::binary_sub_type::k_binary,
+            static_cast<uint32_t>(data.size()),
+            reinterpret_cast<const uint8_t*>(data.constData())}));
+        doc.append(kvp("expiresAt", asDate(orphanedAt)));
+        doc.append(kvp("fromLink", asB64(linkId)));
+        doc.append(kvp("fromRemoteUser", asB64(remoteUser)));
+        doc.append(kvp("toUser", asB64(recipient)));
+
+        // Stored already (pushed again after a lost acknowledgement): kept as it is, with the expiry its record gave it.
+        if (db[kChunks].count_documents(make_document(kvp("_id", chunkId(id, index))).view()) > 0) return true;
+
+        db[kChunks].insert_one(doc.view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Storing pushed chunk" << index << "of" << id << "failed:" << e.what();
+        return false;
+    }
+}
+
+bool AttachmentDatabase::hasChunk(const QString& id, int index) {
+    try {
+        auto entry = pool_->acquire();
+        return (*entry)[dbName_][kChunks].count_documents(make_document(kvp("_id", chunkId(id, index))).view()) > 0;
+    } catch (const std::exception& e) {
+        qWarning() << "Looking for chunk" << index << "of" << id << "failed:" << e.what();
+        return false;
+    }
+}
+
+int AttachmentDatabase::storedChunkCount(const QString& id) {
+    try {
+        auto entry = pool_->acquire();
+        return static_cast<int>((*entry)[dbName_][kChunks].count_documents(make_document(kvp("attachmentId", id.toStdString())).view()));
+    } catch (const std::exception& e) {
+        qWarning() << "Counting the chunks of" << id << "failed:" << e.what();
+        return -1;
+    }
+}
+
+int AttachmentDatabase::parkedCountFromRemote(uint64_t recipient, uint64_t linkId, uint64_t remoteUser) {
+    try {
+        auto entry = pool_->acquire();
+        auto filter = make_document(kvp("recipient", asB64(recipient)), kvp("fromLink", asB64(linkId)),
+                                    kvp("fromRemoteUser", asB64(remoteUser)),
+                                    kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
+        return static_cast<int>((*entry)[dbName_][kFiles].count_documents(filter.view()));
+    } catch (const std::exception& e) {
+        qWarning() << "Counting parked files failed:" << e.what();
+        return std::numeric_limits<int>::max();
+    }
+}
+
+AttachmentDatabase::RemoteUsage AttachmentDatabase::remoteUsage(uint64_t linkId, uint64_t remoteUser, uint64_t recipient) {
+    RemoteUsage usage;
+    try {
+        auto entry = pool_->acquire();
+        auto chunks = (*entry)[dbName_][kChunks];
+
+        // Counted from the chunks, finished files and unfinished alike: a peer that never sends the message still counts.
+        // Unchecked, as bytesStoredForOwner(): they only decide bounds.
+        const auto sumOf = [&](bsoncxx::document::view_or_value match) -> qint64 {
+            mongocxx::pipeline stages;
+            stages.match(std::move(match));
+            stages.group(make_document(kvp("_id", bsoncxx::types::b_null{}),
+                                       kvp("total", make_document(kvp("$sum", make_document(kvp("$binarySize", "$data")))))));
+            for (const auto& doc : chunks.aggregate(stages)) {
+                if (auto e = doc["total"]; e) {
+                    if (e.type() == bsoncxx::type::k_int64) return e.get_int64().value;
+                    if (e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+                    if (e.type() == bsoncxx::type::k_double) return static_cast<qint64>(e.get_double().value);
+                }
+            }
+            return 0;
+        };
+        const auto filesOf = [&](bsoncxx::document::view_or_value match) -> int {
+            mongocxx::pipeline stages;
+            stages.match(std::move(match));
+            stages.group(make_document(kvp("_id", "$attachmentId")));
+            stages.count("n");
+            for (const auto& doc : chunks.aggregate(stages))
+                if (auto e = doc["n"]; e && e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+            return 0;
+        };
+
+        usage.linkBytes = sumOf(make_document(kvp("fromLink", asB64(linkId))));
+        usage.remoteFiles = filesOf(make_document(kvp("fromLink", asB64(linkId)), kvp("fromRemoteUser", asB64(remoteUser))));
+        usage.recipientFiles = filesOf(make_document(kvp("toUser", asB64(recipient))));
+        usage.ok = true;
+    } catch (const std::exception& e) {
+        qWarning() << "Counting what links pushed failed:" << e.what();
+    }
+    return usage;
+}
+
+int AttachmentDatabase::parkedLocalCountForRecipient(uint64_t recipient) {
+    try {
+        auto entry = pool_->acquire();
+        auto filter = make_document(kvp("recipient", asB64(recipient)), kvp("fromLink", make_document(kvp("$exists", false))),
+                                    kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
+        return static_cast<int>((*entry)[dbName_][kFiles].count_documents(filter.view()));
+    } catch (const std::exception& e) {
+        qWarning() << "Counting parked files failed:" << e.what();
+        return std::numeric_limits<int>::max();
+    }
+}
+
+bool AttachmentDatabase::extendParked(const QStringList& ids, const QDateTime& until) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        auto files = db[kFiles];
+        bool all = true;
+        for (const QString& id : ids) {
+            const auto outcome = docseal::updateOne(files, make_document(kvp("_id", id.toStdString()), kvp("scope", "dm")).view(),
+                [&](docseal::Doc& doc) { return doc.set("expiresAt", docseal::Value::date(until.toMSecsSinceEpoch())); });
+            if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) {
+                all = false;
+                continue;
+            }
+            db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
+                make_document(kvp("$set", make_document(kvp("expiresAt", asDate(until))))).view());
+        }
+        return all;
+    } catch (const std::exception& e) {
+        qWarning() << "Extending parked files failed:" << e.what();
+        return false;
+    }
+}
+
+int AttachmentDatabase::purgeRemote(uint64_t linkId, uint64_t remoteUser, uint64_t recipient) {
+    if (linkId == 0) return 0;
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        auto files = db[kFiles];
+
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("fromLink", asB64(linkId)));
+        if (remoteUser != 0) filter.append(kvp("fromRemoteUser", asB64(remoteUser)));
+        if (recipient != 0) filter.append(kvp("recipient", asB64(recipient)));
+
+        // Checked, as purgeOwner(): each record goes only as it was checked; one a sync log keeps stays.
+        QVector<QString> ids;
+        for (const QString& id : checkedIds(files, filter.view())) {
+            const auto one = make_document(kvp("$and", make_array(make_document(kvp("_id", id.toStdString())), filter.view())));
+            if (docseal::deleteOne(files, one.view(), keptByNone) == docseal::Outcome::Done) ids.append(id);
+        }
+        if (!ids.isEmpty())
+            db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+
+        // Chunks of files never finished, which have no record; for one recipient they cannot be told apart, so they
+        // are left to their day's expiry then.
+        if (recipient == 0) {
+            bsoncxx::builder::basic::document loose;
+            loose.append(kvp("fromLink", asB64(linkId)));
+            if (remoteUser != 0) loose.append(kvp("fromRemoteUser", asB64(remoteUser)));
+            loose.append(kvp("expiresAt", make_document(kvp("$exists", true))));
+            db[kChunks].delete_many(loose.view());
+        }
+        return static_cast<int>(ids.size());
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting what a link pushed failed:" << e.what();
+        return 0;
+    }
+}
+
+bool AttachmentDatabase::markPushed(const QStringList& ids, uint64_t owner, const QString& sendId) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        auto files = db[kFiles];
+        const QDateTime until = QDateTime::currentDateTimeUtc().addSecs(kDmFileLifetimeSecs);
+
+        bool all = true;
+        for (const QString& id : ids) {
+            // Checked as it is changed: only the owner's file for a linked server.
+            const auto outcome = docseal::updateOne(files, make_document(kvp("_id", id.toStdString()), kvp("scope", "dm")).view(),
+                [&](docseal::Doc& doc) {
+                    const docseal::Value* by = doc.get("owner");
+                    const docseal::Value* link = doc.get("toLink");
+                    if (!by || static_cast<uint64_t>(by->toInt()) != owner || !link || link->toInt() == 0) return false;
+                    const docseal::Value* pushed = doc.get("pushedFor");
+                    if (pushed && pushed->isArray() && pushed->items().size() >= 64) return false;
+                    doc.addToSet("pushedFor", docseal::Value(sendId));
+                    doc.set("expiresAt", docseal::Value::date(until.toMSecsSinceEpoch()));
+                    return true;
+                });
+            if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) {
+                all = false;
+                continue;
+            }
+
+            // Its chunks live as long as it does.
+            db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
+                make_document(kvp("$set", make_document(kvp("expiresAt", asDate(until))))).view());
+        }
+        return all;
+    } catch (const std::exception& e) {
+        qWarning() << "Noting pushed files failed:" << e.what();
+        return false;
+    }
+}
+
+void AttachmentDatabase::pushAnswered(uint64_t linkId, uint64_t owner, const QString& sendId, bool delivered) {
+    try {
+        auto entry = pool_->acquire();
+        auto files = (*entry)[dbName_][kFiles];
+        const auto filter = make_document(kvp("toLink", asB64(linkId)), kvp("owner", asB64(owner)), kvp("pushedFor", sendId.toStdString()));
+
+        for (const QString& id : checkedIds(files, filter.view())) {
+            docseal::Doc after;
+            docseal::WriteOptions options;
+            options.after = &after;
+            const auto outcome = docseal::updateOne(files, make_document(kvp("_id", id.toStdString())).view(), [&](docseal::Doc& doc) {
+                doc.pullEqual("pushedFor", docseal::Value(sendId));
+                if (delivered) doc.set("pushDelivered", docseal::Value(true));
+                return true;
+            }, options);
+            if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) continue;
+
+            // Delivered once, no other send carrying it still waiting, every device of the sender has it: nothing needs it.
+            const docseal::Value* done = after.get("pushDelivered");
+            const docseal::Value* waiting = after.get("pushedFor");
+            if (!done || !done->toBool() || (waiting && waiting->isArray() && !waiting->items().empty())) continue;
+            const docseal::Value* devices = after.get("devices");
+            const docseal::Value* fetched = after.get("fetched");
+            bool everyone = true;
+            if (devices && devices->isArray()) {
+                for (const docseal::Value& d : devices->items()) {
+                    const bool has = fetched && fetched->isArray()
+                        && std::any_of(fetched->items().cbegin(), fetched->items().cend(),
+                                       [&d](const docseal::Value& f) { return f.toString() == d.toString(); });
+                    if (!has) everyone = false;
+                }
+            }
+            if (everyone) removeUnlessPinned(id);
+        }
+    } catch (const std::exception& e) {
+        qWarning() << "Letting go of pushed files failed:" << e.what();
     }
 }

@@ -132,6 +132,7 @@ PLEXUS_QUEUE_MAX_MB=256
 PLEXUS_QUEUE_TTL_HOURS=168
 PLEXUS_LINK_RATE=50
 PLEXUS_LINK_MB_PER_MIN=64
+PLEXUS_FILES_MAX_MB=2048
 
 # on arms the Apoptosis Codes; on for the drop also deletes both databases
 # once the key is destroyed by Second Apoptosis. Read once at start.

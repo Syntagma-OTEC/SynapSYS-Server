@@ -1,7 +1,9 @@
 #include "PlexusDm.h"
 
+#include "AttachmentDatabase.h"
 #include "KeyLog.h"
 #include "UserDatabase.h"
+#include "../utils/dotenv.h"
 #include "../model/AuditEntry.h"
 #include "../network/SecureProtocol.h"
 #include "../network/ServerIdentity.h"
@@ -103,7 +105,17 @@ PlexusDm::PlexusDm(UserDatabase& database, PlexusLinks& links, KeyLog* keyLog, c
       oneTimeKeysPerTarget_(RateLimiter::refilling(kOneTimeKeysPerMember, 3600)),
       requestsPerMember_(RateLimiter::refilling(kRequestsPerMemberPerLink, 3600)),
       rejectsPerRemote_(RateLimiter::refilling(kRejectsPerRemoteAccount, 3600)),
-      receiptsPerLink_(RateLimiter::refilling(kReceiptsPerLink, 3600)) {}
+      receiptsPerLink_(RateLimiter::refilling(kReceiptsPerLink, 3600)),
+      fileBytesPerRemote_(RateLimiter::refilling(static_cast<int>(kFileBytesPerRemotePerHour / kFileBudgetUnit), 3600)),
+      fileBytesPerLink_(RateLimiter::refilling(static_cast<int>(kFileBytesPerLinkPerHour / kFileBudgetUnit), 3600)),
+      profilesPerLink_(RateLimiter::refilling(kProfilesPerLink, 3600)),
+      profilesPerRemote_(RateLimiter::refilling(kProfilesPerRemoteAccount, 3600)),
+      profilesOut_(RateLimiter::refilling(kProfilesOutPerMemberLink, 3600)),
+      serverProfilesPerLink_(RateLimiter::refilling(kServerProfilesPerLink, 3600)),
+      forgetsPerLink_(RateLimiter::refilling(kForgetsPerLink, 3600)) {
+    filesMaxBytes_ = static_cast<qint64>(std::clamp(dotenv::config.get<int>("PLEXUS_FILES_MAX_MB", kDefaultFilesMaxMb), 1, kFilesMaxMbCeiling))
+                   * 1024 * 1024;
+}
 
 PlexusDm::~PlexusDm() = default;
 
@@ -131,6 +143,18 @@ void PlexusDm::start() {
     links_.registerKind(kind::Head, bind(&PlexusDm::onHead));
     links_.registerKind(kind::ConsQ, bind(&PlexusDm::onConsQuestion));
     links_.registerKind(kind::Cons, bind(&PlexusDm::onConsAnswer));
+    links_.registerKind(kind::File, bind(&PlexusDm::onFile));
+    links_.registerKind(kind::Profile, bind(&PlexusDm::onProfile));
+    links_.registerKind(kind::ServerProfile, bind(&PlexusDm::onServerProfile));
+    links_.registerKind(kind::Forget, bind(&PlexusDm::onForget));
+
+    // The people on other servers the operator blocked.
+    std::vector<Store::BlockedUser> blocked;
+    if (!store_.loadBlockedUsers(&blocked, kMaxOperatorBlockedUsers)) qWarning() << "plexus dm: the blocked people could not be read";
+    {
+        std::lock_guard<std::mutex> lock(blockedMutex_);
+        for (const Store::BlockedUser& b : blocked) blockedUsers_[{ b.fingerprint, b.remoteUserId }] = b;
+    }
 
     links_.onExpired([this](const PlexusLinks::Expired& e) { if (!stopped_.load()) onExpired(e); });
     links_.setLinkDroppingHook([this](quint64 linkId) { if (!stopped_.load()) linkDropping(linkId); });
@@ -164,6 +188,8 @@ std::optional<PlexusDm::Route> PlexusDm::route(const QByteArray& fingerprint) co
             r.peerKey = p.peerKey;
         r.up = p.up && !r.peerKey.isEmpty();
         r.dm = p.features.contains(plexus::kFeatureDm);
+        r.dm2 = r.dm && p.features.contains(plexus::kFeatureDm2);
+        r.peerMaxFileMb = p.peerMaxFileMb;
         std::lock_guard<std::mutex> lock(mutex_);
         r.forked = forked_.contains(p.linkId) || unproven_.contains(p.linkId);
         return r;
@@ -183,8 +209,10 @@ QJsonArray PlexusDm::peersJson() const {
         const auto r = route(p.fingerprint);
         if (!r || r->peerKey.isEmpty()) continue;
 
+        // 17g-3: what a member may send there, and the server as it names itself (its icon fetched like an avatar).
         out.append(QJsonObject{ {"alias", r->alias}, {"fingerprint", r->server}, {"serverKey", b64(r->peerKey)},
-                                {"up", r->up}, {"dm", r->dm}, {"logForked", r->forked} });
+                                {"up", r->up}, {"dm", r->dm}, {"logForked", r->forked},
+                                {"maxFileMb", r->up ? fileLimitMb(*r) : 0}, {"name", p.peerName}, {"iconHash", p.peerIconHash} });
     }
     return out;
 }
@@ -308,13 +336,13 @@ void PlexusDm::fail(const Pending& pending, const QString& error) {
 
 // --- The home side: sends ----------------------------------------------------------------------------
 
-PlexusLinks::Enqueued PlexusDm::enqueue(const Route& route, const QString& itemKind, const QByteArray& body, qint64 ttlMs) {
+PlexusLinks::Enqueued PlexusDm::enqueue(const Route& route, const QString& itemKind, const QByteArray& body, qint64 ttlMs, uint64_t owner) {
     if (ttlMs <= 0) {
         const qint64 test = testTtlMs_.load();
         if (test > 0 && (itemKind == kind::Message || itemKind == kind::Request)) ttlMs = test;
     }
-    if (ttlMs > 0) return links_.enqueueWithTtl(route.fingerprint, itemKind, body, ttlMs).status;
-    return links_.enqueue(route.fingerprint, itemKind, body).status;
+    if (ttlMs <= 0) ttlMs = links_.queueTtlMs();
+    return links_.enqueueWithTtl(route.fingerprint, itemKind, body, ttlMs, owner).status;
 }
 
 bool PlexusDm::spend(RateLimiter& limiter, const QString& key) {
@@ -355,6 +383,11 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
     if (!route.dm) return { QStringLiteral("NOT_SUPPORTED"), {} };
 
     const uint64_t from = item.fromUserId;
+
+    // 17g-3: a person the member blocked is not written to; one the operator blocked is asked silently, and nothing goes.
+    if (store_.memberBlocked(from, route.linkId, item.toUserId)) return { QStringLiteral("BLOCKED_BY_YOU"), {} };
+    if (operatorBlockedRoute(route, item.toUserId)) return {};
+
     const PairRow row = store_.pair(from, route.linkId, item.toUserId);
 
     // One more device of a conversation already agreed to; otherwise a person is asked, so many an hour.
@@ -381,9 +414,10 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
     }
 
     item.id = newId();
-    const auto queued = enqueue(route, kind::Request, item.toBody());
+    const auto queued = enqueue(route, kind::Request, item.toBody(), 0, from);
     if (queued != PlexusLinks::Enqueued::Ok) return { enqueueError(queued), {} };
     if (item.first) store_.recordSent(route.linkId, item.first->sendId, from, item.toUserId);
+
 
     // Each device of the person gets a request of its own, and each carries the first message: copied here once.
     if (item.first && !firstCopiesMade(from, item.first->sendId)) {
@@ -422,6 +456,9 @@ QString PlexusDm::accept(const Route& route, uint64_t fromUserId, const QString&
     if (stopped_.load()) return QStringLiteral("SERVER_BUSY");
     if (!route.dm) return QStringLiteral("NOT_SUPPORTED");
 
+    // Not to someone the member blocked (17g-3); and one the operator blocked has no request left to answer.
+    if (store_.memberBlocked(fromUserId, route.linkId, toUserId)) return QStringLiteral("BLOCKED_BY_YOU");
+
     // Only the person asked accepts, and only once: their other devices learn of it from this one.
     if (!store_.accept(fromUserId, route.linkId, toUserId, false)) {
         qWarning() << "plexus dm: an accept from" << fromUserId << "with no request to answer";
@@ -429,7 +466,9 @@ QString PlexusDm::accept(const Route& route, uint64_t fromUserId, const QString&
     }
 
     ControlItem c{ newId(), fromUserId, fromDeviceId, toUserId, toDeviceId, fromName };
-    return enqueueError(enqueue(route, kind::Accept, c.toBody(kind::Accept)));
+    const QString error = enqueueError(enqueue(route, kind::Accept, c.toBody(kind::Accept), 0, fromUserId));
+    if (error.isEmpty()) sendProfile(route, fromUserId, { toUserId }, true);
+    return error;
 }
 
 QString PlexusDm::reject(const Route& route, uint64_t fromUserId, const QString& fromDeviceId, uint64_t toUserId,
@@ -438,7 +477,7 @@ QString PlexusDm::reject(const Route& route, uint64_t fromUserId, const QString&
 
     // A person's no is silent: the request is dropped here and nothing goes back.
     if (!keys) {
-        store_.drop(fromUserId, route.linkId, toUserId, true);
+        if (store_.drop(fromUserId, route.linkId, toUserId, true)) store_.dropProfileIfUnused(route.linkId, toUserId);
         return QString();
     }
 
@@ -447,7 +486,7 @@ QString PlexusDm::reject(const Route& route, uint64_t fromUserId, const QString&
     if (!store_.pair(fromUserId, route.linkId, toUserId).exists) return QString();
 
     ControlItem c{ newId(), fromUserId, fromDeviceId, toUserId, toDeviceId, QString() };
-    return enqueueError(enqueue(route, kind::Reject, c.toBody(kind::Reject)));
+    return enqueueError(enqueue(route, kind::Reject, c.toBody(kind::Reject), 0, fromUserId));
 }
 
 QString PlexusDm::end(const Route& route, uint64_t fromUserId, const QString& fromDeviceId, uint64_t toUserId) {
@@ -455,10 +494,11 @@ QString PlexusDm::end(const Route& route, uint64_t fromUserId, const QString& fr
 
     // Nothing to end means nothing to tell anyone.
     if (!store_.drop(fromUserId, route.linkId, toUserId)) return QString();
+    store_.dropProfileIfUnused(route.linkId, toUserId);
 
     if (route.dm) {
         ControlItem c{ newId(), fromUserId, fromDeviceId, toUserId, QString(), QString() };
-        const auto queued = enqueue(route, kind::End, c.toBody(kind::End));
+        const auto queued = enqueue(route, kind::End, c.toBody(kind::End), 0, fromUserId);
         if (queued != PlexusLinks::Enqueued::Ok)
             qWarning() << "plexus dm: an ending could not be queued:" << enqueueError(queued);
     }
@@ -475,8 +515,10 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
     if (stopped_.load()) return { QStringLiteral("SERVER_BUSY"), {} };
     if (!route.dm) return { QStringLiteral("NOT_SUPPORTED"), {} };
 
-    // Only between two people who agreed to talk.
+    // Only between two people who agreed to talk; not to someone the member blocked (17g-3).
     if (!messagesAllowed(store_.pair(send.fromUserId, route.linkId, send.toUserId))) return { QStringLiteral("NO_DM_SESSION"), {} };
+    if (store_.memberBlocked(send.fromUserId, route.linkId, send.toUserId)) return { QStringLiteral("BLOCKED_BY_YOU"), {} };
+    if (!send.files.isEmpty() && !route.dm2) return { QStringLiteral("NOT_SUPPORTED"), {} };
 
     // The sender's own devices are checked here; the recipient's only their server knows, and checks.
     const UserDatabase::DeviceList ours = db_.deviceList(send.fromUserId, true);
@@ -495,8 +537,18 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
     m.timestampMs = send.timestampMs;
     m.envelope = send.envelope;
     m.edit = send.edit;
-    const auto queued = enqueue(route, kind::Message, m.toBody());
-    if (queued != PlexusLinks::Enqueued::Ok) return { enqueueError(queued), {} };
+    if (send.files.isEmpty()) {
+        const auto queued = enqueue(route, kind::Message, m.toBody(), 0, send.fromUserId);
+        if (queued != PlexusLinks::Enqueued::Ok) return { enqueueError(queued), {} };
+    } else {
+        // Each file before the message, in one batch: all of it is queued, or none of it.
+        for (const QString& id : send.files) {
+            const auto record = attachments_ ? attachments_->find(id) : std::nullopt;
+            if (!record) return { QStringLiteral("ATTACHMENT_INVALID"), {} };
+            m.files.append(FileRef{ fileIdOf(id), record->size, linkChunksFor(record->size) });
+        }
+        if (const QString error = pushWithFiles(route, send, m.toBody()); !error.isEmpty()) return { error, {} };
+    }
     store_.recordSent(route.linkId, send.sendId, send.fromUserId, send.toUserId);
 
     // The sender's other devices keep the conversation too, held whatever the mailbox switch says.
@@ -707,9 +759,10 @@ PlexusDm::Handled PlexusDm::onKeys(const Item& item) {
     const bool exists = target != 0 && (q->byName || db_.userExists(target));
     const PairRow row = store_.pair(target, r->linkId, q->fromUserId);
     const bool requestsOn = db_.plexusRequestsOn(target);
+    const bool blocked = blockedEitherWay(*r, target, q->fromUserId);
 
     QJsonObject keys;
-    if (keysAnswered(q->byName, exists, requestsOn, row)) {
+    if (!blocked && keysAnswered(q->byName, exists, requestsOn, row)) {
         // One-time prekeys only for a pair already accepted, and within the member's own budget.
         const bool spendOpk = mayGiveOneTimeKeys(row) && spend(oneTimeKeysPerTarget_, QString::number(target));
         keys = keysAnswer(q->want, target, spendOpk);
@@ -765,7 +818,7 @@ PlexusDm::Handled PlexusDm::onKeysAnswer(const Item& item) {
     QJsonObject out = a->answer;
     for (const char* key : kReservedAnswerFields) out.remove(QLatin1String(key));
     const auto answered = userIdIn(out.value(QLatin1String("userId")));
-    if (!answered || (!q.byName && *answered != q.targetUserId)) {
+    if (!answered || (!q.byName && *answered != q.targetUserId) || operatorBlockedRoute(*r, *answered)) {
         fail(p, QStringLiteral("NOT_FOUND"));
         return Handled::Taken;
     }
@@ -812,7 +865,8 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
     // The member's gate: one there to answer, and their setting; else dropped without a word, as if nobody were there.
     const bool exists = db_.userExists(to);
     const PairRow row = store_.pair(to, r->linkId, from);
-    if (!requestDelivered(req->device, exists, db_.plexusRequestsOn(to), row)) return Handled::Dropped;
+    const bool blocked = blockedEitherWay(*r, to, from);
+    if (blocked || !requestDelivered(req->device, exists, db_.plexusRequestsOn(to), row)) return Handled::Dropped;
 
     // Per remote person, per member from that link, and per link; a request per device of the person counts once.
     const QString who = QStringLiteral("%1:%2").arg(r->linkId).arg(from);
@@ -889,8 +943,9 @@ PlexusDm::Handled PlexusDm::onAccept(const Item& item) {
     const auto r = routeOf(item);
     if (!c || !r) return Handled::Dropped;
 
-    // Answered to the device that asked, which must still be one of the member's.
+    // Answered to the device that asked, which must still be one of the member's; never from someone blocked (17g-3).
     if (!db_.deviceList(c->toUserId).devices.contains(c->toDeviceId)) return Handled::Dropped;
+    if (blockedEitherWay(*r, c->toUserId, c->fromUserId)) return Handled::Dropped;
 
     const QJsonObject payload{ {"fromServer", r->server}, {"alias", r->alias}, {"fromUserId", QString::number(c->fromUserId)},
                                {"fromName", c->fromName}, {"fromDeviceId", c->fromDeviceId} };
@@ -907,6 +962,10 @@ PlexusDm::Handled PlexusDm::onAccept(const Item& item) {
     }
 
     pushControl(controls.front(), MAGIC_DM_REQUEST_ACCEPT);
+
+    // The person who accepted now talks with the member: the member's profile goes to them (17g-3). Not with the
+    // request: their server keeps profiles only for conversations its member began or accepted.
+    sendProfile(*r, c->toUserId, { c->fromUserId }, true);
     return Handled::Taken;
 }
 
@@ -958,6 +1017,7 @@ PlexusDm::Handled PlexusDm::onEnd(const Item& item) {
     }
 
     for (const RemoteControl& control : controls) pushControl(control, MAGIC_DM_SESSION_END);
+    store_.dropProfileIfUnused(r->linkId, c->fromUserId);
     return Handled::Taken;
 }
 
@@ -978,7 +1038,7 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
     chatLimiter_.recordFailure(key);
 
     // Only between two people who agreed to talk; the same refusal whoever the id names.
-    if (!db_.userExists(to) || !messagesAllowed(store_.pair(to, r->linkId, from))) {
+    if (!db_.userExists(to) || !messagesAllowed(store_.pair(to, r->linkId, from)) || operatorBlockedRoute(*r, from)) {
         refuse(*r, m->sendId, from, to, QStringLiteral("NO_DM_SESSION"));
         return Handled::Taken;
     }
@@ -994,9 +1054,51 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
         return Handled::Taken;
     }
 
+    // Taken before (its acknowledgement lost): its receipt again, before anything of its files is looked at (17g-3).
+    if (store_.seen(r->linkId, m->id)) {
+        receipt(*r, m->sendId, from, to);
+        return Handled::Taken;
+    }
+
+    // The files it names: pushed before it, all there whole (17g-3).
+    QStringList fresh;
+    if (!m->files.isEmpty()) {
+        if (const QString error = checkFiles(*r, *m, &fresh); !error.isEmpty()) {
+            if (error == QLatin1String("RETRY")) return Handled::Retry;
+            refuse(*r, m->sendId, from, to, error);
+            return Handled::Taken;
+        }
+    }
+
     // Held for a member who keeps a mailbox, else live only.
     const bool mailboxOn = db_.getDmMailboxPreference(to);
     const QString sendId = b64(m->sendId);
+
+    // A member who blocked the sender gets nothing; every answer above was the one an unblocked member gives, and so is
+    // this one: delivered where it would have reached them, the refusal it would have had where not (17g-3).
+    if (store_.memberBlocked(to, r->linkId, from)) {
+        bool reachable = mailboxOn || !m->edit.isEmpty();
+        for (const Key& k : m->envelope.keys)
+            if (!reachable && host_.connected && host_.connected(to, k.deviceId)) reachable = true;
+        if (attachments_)
+            for (const QString& id : fresh) attachments_->discard(id);
+        if (store_.markSeen(r->linkId, m->id) == Delivered::Failed) return Handled::Retry;
+        if (reachable) receipt(*r, m->sendId, from, to);
+        else refuse(*r, m->sendId, from, to, QStringLiteral("RECIPIENT_OFFLINE_NO_MAILBOX"));
+        return Handled::Taken;
+    }
+
+    // Parked for the member's devices, an orphan's life until the message is held.
+    if (!fresh.isEmpty()) {
+        if (const QString error = parkFiles(*r, *m, fresh); !error.isEmpty()) {
+            refuse(*r, m->sendId, from, to, error);
+            return Handled::Taken;
+        }
+    }
+    const auto dropFiles = [&] {
+        if (attachments_)
+            for (const QString& id : fresh) attachments_->remove(id);
+    };
     std::vector<RemoteControl> controls;
     std::vector<RemoteMessage> messages;
     for (const Key& k : m->envelope.keys) {
@@ -1019,14 +1121,19 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
             // Taken before (its acknowledgement lost): its receipt again, the same as then.
             receipt(*r, m->sendId, from, to);
             return Handled::Taken;
-        case Delivered::Skipped:   return Handled::Dropped;
-        case Delivered::Failed:    return Handled::Retry;
+        case Delivered::Skipped:
+            dropFiles();
+            return Handled::Dropped;
+        case Delivered::Failed:
+            // Kept with their orphan's day: the item comes again and finds them.
+            return Handled::Retry;
         case Delivered::Done:      break;
     }
 
     bool reached = false;
     bool full = false;
     if (!m->edit.isEmpty()) {
+        if (attachments_ && !fresh.isEmpty()) attachments_->extendParked(fresh, QDateTime::currentDateTimeUtc().addSecs(kDmFileLifetimeSecs));
         for (std::size_t i = 0; i < controls.size(); ++i) pushControl(mailboxOn ? heldControls[i] : controls[i], MAGIC_DM_MESSAGE_EDIT_RECEIVE);
         // An edit is told as taken, as a local one is: what it changes was delivered before.
         receipt(*r, m->sendId, from, to);
@@ -1039,9 +1146,15 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
         if (pushMessage(*r, from, msg) || msg.rowId != 0) reached = true;
     }
 
-    if (reached) receipt(*r, m->sendId, from, to);
-    else refuse(*r, m->sendId, from, to, !mailboxOn ? QStringLiteral("RECIPIENT_OFFLINE_NO_MAILBOX")
-                                                    : (full ? QStringLiteral("MAILBOX_FULL") : QStringLiteral("SERVER_ERROR")));
+    // Held or pushed: its files live as a DM file does. Neither: refused, and its files go with it.
+    if (reached) {
+        if (attachments_ && !fresh.isEmpty()) attachments_->extendParked(fresh, QDateTime::currentDateTimeUtc().addSecs(kDmFileLifetimeSecs));
+        receipt(*r, m->sendId, from, to);
+    } else {
+        dropFiles();
+        refuse(*r, m->sendId, from, to, !mailboxOn ? QStringLiteral("RECIPIENT_OFFLINE_NO_MAILBOX")
+                                                   : (full ? QStringLiteral("MAILBOX_FULL") : QStringLiteral("SERVER_ERROR")));
+    }
     return Handled::Taken;
 }
 
@@ -1074,9 +1187,14 @@ PlexusDm::Handled PlexusDm::onDone(const Item& item) {
 
     // Only for a send this server queued for that pair and has no answer for yet, in a conversation its member began or
     // accepted: anything else, made up or late, becomes no status.
-    for (const Receipt& rc : *receipts)
-        if (receiptsAllowed(store_.pair(rc.fromUserId, r->linkId, rc.toUserId)) && store_.takeSent(r->linkId, rc.sendId, rc.fromUserId, rc.toUserId))
-            status(*r, rc.fromUserId, rc.toUserId, rc.sendId, QStringLiteral("delivered"));
+    for (const Receipt& rc : *receipts) {
+        if (!receiptsAllowed(store_.pair(rc.fromUserId, r->linkId, rc.toUserId)) || !store_.takeSent(r->linkId, rc.sendId, rc.fromUserId, rc.toUserId))
+            continue;
+        status(*r, rc.fromUserId, rc.toUserId, rc.sendId, QStringLiteral("delivered"));
+
+        // The files it carried are no longer kept for a Retry: they go once the sender's own devices have them.
+        if (attachments_) attachments_->pushAnswered(r->linkId, rc.fromUserId, b64(rc.sendId), true);
+    }
     return Handled::Taken;
 }
 
@@ -1094,8 +1212,11 @@ PlexusDm::Handled PlexusDm::onRefused(const Item& item) {
     }
 
     if (receiptsAllowed(store_.pair(refused->fromUserId, r->linkId, refused->toUserId))
-        && store_.takeSent(r->linkId, refused->sendId, refused->fromUserId, refused->toUserId))
+        && store_.takeSent(r->linkId, refused->sendId, refused->fromUserId, refused->toUserId)) {
         status(*r, refused->fromUserId, refused->toUserId, refused->sendId, QStringLiteral("refused"), refused->error, refused->listVersion);
+        // The files it carried stay for a Retry, no longer waiting for this send.
+        if (attachments_) attachments_->pushAnswered(r->linkId, refused->fromUserId, b64(refused->sendId), false);
+    }
     return Handled::Taken;
 }
 
@@ -1105,7 +1226,9 @@ PlexusDm::Handled PlexusDm::onDevChange(const Item& item) {
     if (!d || !r) return Handled::Dropped;
 
     // Only to members who talk with that person: the list the other server sent is a hint, never trusted.
-    const QSet<uint64_t> partners = store_.acceptedMembers(r->linkId, d->fromUserId);
+    QSet<uint64_t> partners = store_.acceptedMembers(r->linkId, d->fromUserId);
+    if (operatorBlockedRoute(*r, d->fromUserId)) partners.clear();
+    partners.subtract(store_.membersBlocking(r->linkId, d->fromUserId));
     QSet<uint64_t> told;
     for (const uint64_t member : d->toUserIds)
         if (partners.contains(member)) told.insert(member);
@@ -1310,8 +1433,10 @@ void PlexusDm::onExpired(const PlexusLinks::Expired& e) {
 
     // A send: "not sent", held for its sender, and kept as one waiting for an answer: a later done (an acknowledgement
     // lost on the way) clears it.
-    if (const auto send = sendOf(e.kind, e.body); send && store_.hasSent(r->linkId, std::get<2>(*send), std::get<0>(*send), std::get<1>(*send)))
+    if (const auto send = sendOf(e.kind, e.body); send && store_.hasSent(r->linkId, std::get<2>(*send), std::get<0>(*send), std::get<1>(*send))) {
+        // Its files keep waiting for it: a done that comes late (an acknowledgement lost) still lets them go.
         status(*r, std::get<0>(*send), std::get<1>(*send), std::get<2>(*send), QStringLiteral("expired"));
+    }
 }
 
 std::optional<std::tuple<uint64_t, uint64_t, QByteArray>> PlexusDm::sendOf(const QString& itemKind, const QByteArray& body) {
@@ -1409,6 +1534,9 @@ void PlexusDm::tick() {
         links_.enqueueWithTtl(p.fingerprint, kind::Head, headBody(newId(), sth), kHeadTtlMs);
     }
 
+    // 17g-3: profiles that changed and waited for their link's five minutes; the server's own profile to a link that came up.
+    tickPeople(now);
+
     // Item ids older than any queue keeps an item, once an hour.
     bool prune = false;
     {
@@ -1453,6 +1581,16 @@ void PlexusDm::linkDropped(quint64 linkId, bool removed) {
         }
     }
     for (const Pending& p : gone) fail(p, QStringLiteral("NOT_LINKED"));
+
+    // What the server behind it pushed here is not the new one's, nor anyone's once it is gone (17g-3).
+    if (attachments_) attachments_->purgeRemote(linkId);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        serverProfileSent_.erase(linkId);
+        upSince_.erase(linkId);
+        for (auto it = profileDue_.begin(); it != profileDue_.end();) it = it->first.first == linkId ? profileDue_.erase(it) : std::next(it);
+        for (auto it = profileSentAt_.begin(); it != profileSentAt_.end();) it = it->first.first == linkId ? profileSentAt_.erase(it) : std::next(it);
+    }
 
     // Every send that had no answer yet: refused, under the server it was sent to.
     if (!sends) return;

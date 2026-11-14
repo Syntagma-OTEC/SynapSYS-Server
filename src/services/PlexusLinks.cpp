@@ -103,6 +103,7 @@ struct PlexusLinks::Link {
 
     QueueStats queue;
     bool oldestStale = false;
+    quint64 generation = 0;  ///< Moved on around every deleteOwned(): items read before it are not sent.
 
     bool removed = false;
     bool dirty = false;      ///< The row changed in memory and is to be saved.
@@ -458,7 +459,14 @@ QString PlexusLinks::approveLocked(const QString& aliasText, const QString& fing
         }
         snapshot.fingerprint = *fingerprint;
         snapshot.pendingFingerprint.clear();
-        if (!keep) snapshot.peerKey.clear();
+        if (!keep) {
+            // Another server: what the old one said of itself is not this one's.
+            snapshot.peerKey.clear();
+            snapshot.peerMaxFileMb = 0;
+            snapshot.peerName.clear();
+            snapshot.peerIconHash.clear();
+            store_.savePeerIcon(snapshot.id, QByteArray());
+        }
         if (!store_.saveLink(snapshot)) return QStringLiteral("SERVER_ERROR");
 
         // A new key is another server: what was queued for people on the old one is not for it.
@@ -472,6 +480,9 @@ QString PlexusLinks::approveLocked(const QString& aliasText, const QString& fing
         // A new key is another server: whatever carried the link under the old one goes.
         if (!keep) {
             link->row.peerKey.clear();
+            link->row.peerMaxFileMb = 0;
+            link->row.peerName.clear();
+            link->row.peerIconHash.clear();
             if (link->active) cut.push_back(std::move(link->active));
             if (link->challenger) cut.push_back(std::move(link->challenger));
             resetSender(*link);
@@ -667,7 +678,7 @@ PlexusLinks::EnqueueResult PlexusLinks::enqueue(const QByteArray& link, const QS
 }
 
 PlexusLinks::EnqueueResult PlexusLinks::enqueueWithTtl(const QByteArray& fingerprint, const QString& kind, const QByteArray& body,
-                                                       qint64 ttlMs) {
+                                                       qint64 ttlMs, quint64 ownerUserId) {
     EnqueueResult result;
     if (gone_.load() || stopping_.load()) { result.status = Enqueued::Stopped; return result; }
     if (!validKind(kind)) { result.status = Enqueued::InvalidKind; return result; }
@@ -701,6 +712,7 @@ PlexusLinks::EnqueueResult PlexusLinks::enqueueWithTtl(const QByteArray& fingerp
     item.body = body;
     item.createdAtMs = now;
     item.expiresAtMs = now + std::max<qint64>(1, ttlMs);
+    item.ownerUserId = ownerUserId;
     if (!store_.enqueue(snapshot, item)) return result;
 
     {
@@ -716,6 +728,136 @@ PlexusLinks::EnqueueResult PlexusLinks::enqueueWithTtl(const QByteArray& fingerp
     result.status = Enqueued::Ok;
     result.seq = seq;
     return result;
+}
+
+PlexusLinks::EnqueueResult PlexusLinks::enqueueBatch(const QByteArray& fingerprint, int count, qint64 maxBytes, qint64 ttlMs,
+                                                     quint64 ownerUserId, const plexus::Store::ItemMaker& make) {
+    EnqueueResult result;
+    if (gone_.load() || stopping_.load()) { result.status = Enqueued::Stopped; return result; }
+    if (count <= 0 || count > config_.queueMaxItems || maxBytes <= 0) { result.status = Enqueued::TooLarge; return result; }
+
+    const auto link = byFingerprint(fingerprint);
+    if (!link) { result.status = Enqueued::NoSuchLink; return result; }
+
+    // One enqueue at a time per link: the batch takes consecutive numbers, nothing else in between.
+    std::lock_guard<std::mutex> row(link->rowMutex);
+
+    LinkRow snapshot;
+    quint64 first = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (link->removed) { result.status = Enqueued::NoSuchLink; return result; }
+        if (blocked_.count(link->row.fingerprint)) { result.status = Enqueued::Blocked; return result; }
+        if (link->queue.count + count > config_.queueMaxItems || link->queue.bytes + maxBytes > config_.queueMaxBytes) {
+            result.status = Enqueued::QueueFull;
+            return result;
+        }
+        snapshot = link->row;
+        first = snapshot.txNextSeq;
+        snapshot.txNextSeq = first + static_cast<quint64>(count);
+    }
+
+    const qint64 now = wallMs();
+    const qint64 life = ttlMs > 0 ? ttlMs : config_.ttlMs;
+    qint64 bytes = 0;
+    if (!store_.enqueueBatch(snapshot, first, count, now, now + std::max<qint64>(1, life), ownerUserId, maxBytes, kMaxItemBodyBytes,
+                             make, &bytes))
+        return result;
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        link->row.txNextSeq = snapshot.txNextSeq;
+        if (link->queue.count == 0) link->queue.oldestCreatedMs = now;
+        link->queue.count += count;
+        link->queue.bytes += bytes;
+        changed_ = true;
+    }
+
+    wake();
+    result.status = Enqueued::Ok;
+    result.seq = first;
+    return result;
+}
+
+int PlexusLinks::deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes) {
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(linkId);
+        if (it == links_.end()) return 0;
+        link = it->second;
+    }
+
+    // Items read before this, and sent after it, could be ones it deletes: the sender drops what it read before.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++link->generation;
+    }
+
+    int deleted = 0;
+    {
+        std::lock_guard<std::mutex> row(link->rowMutex);
+        if (!store_.deleteOwned(linkId, ownerUserId, prefixes, &deleted)) return -1;
+    }
+    if (deleted == 0) return 0;
+
+    // Some of them may have been out on the wire: sent again from the oldest left, which goes as a jump, and the rest
+    // after it as the gaps say; the other side drops what it took already.
+    QueueStats stats;
+    const bool counted = store_.stats(linkId, &stats);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++link->generation;
+        resetSender(*link);
+        if (counted) {
+            link->queue = stats;
+            link->oldestStale = false;
+        } else {
+            link->oldestStale = true;
+        }
+        changed_ = true;
+    }
+    wake();
+    return deleted;
+}
+
+bool PlexusLinks::queuedKindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes) {
+    return store_.kindBytes(linkId, kind, ownerUserId, linkBytes, ownerBytes);
+}
+
+bool PlexusLinks::setPeerProfile(quint64 linkId, const QString& name, const QByteArray& iconBase64, const QString& iconHash) {
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(linkId);
+        if (it == links_.end() || it->second->removed) return false;
+        link = it->second;
+    }
+
+    std::lock_guard<std::mutex> row(link->rowMutex);
+    LinkRow snapshot;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot = link->row;
+    }
+    if (snapshot.peerName == name && snapshot.peerIconHash == iconHash) return true;
+
+    // The icon first, out of the seal; then the row with its hash, sealed: a read finds both or a hash the icon fails.
+    snapshot.peerName = name;
+    snapshot.peerIconHash = iconHash;
+    if (!store_.savePeerIcon(linkId, iconBase64) || !store_.saveLink(snapshot)) return false;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    link->row.peerName = name;
+    link->row.peerIconHash = iconHash;
+    peersChanged_ = true;
+    return true;
+}
+
+QByteArray PlexusLinks::peerIcon(quint64 linkId, const QString& hash) {
+    QByteArray icon;
+    if (!store_.peerIcon(linkId, hash, &icon)) return {};
+    return icon;
 }
 
 void PlexusLinks::registerKind(const QString& kind, Handler handler) {
@@ -751,6 +893,9 @@ std::vector<PlexusLinks::Peer> PlexusLinks::peers() const {
         p.paused = link->row.paused;
         p.keyChanged = !link->row.pendingFingerprint.isEmpty();
         p.up = !p.blocked && !p.paused && (up(link->active) || up(link->challenger));
+        p.peerMaxFileMb = link->row.peerMaxFileMb;
+        p.peerName = link->row.peerName;
+        p.peerIconHash = link->row.peerIconHash;
         out.push_back(std::move(p));
     }
     return out;
@@ -760,7 +905,7 @@ int PlexusLinks::peerMaxAttachmentMb(const QByteArray& fingerprint) const {
     const auto link = byFingerprint(fingerprint);
     if (!link) return 0;
     std::lock_guard<std::mutex> lock(mutex_);
-    return link->peerMaxAttachmentMb;
+    return link->row.peerMaxFileMb;
 }
 
 // --- Connections -------------------------------------------------------------------------------------
@@ -974,6 +1119,12 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
         resetSender(*link);
         setPace(*link, session->peerItemsPerSecond, session->peerMbPerMinute);
         link->peerMaxAttachmentMb = session->peerMaxAttachmentMb;
+        // Kept with the row (17g-3): what a member may send it is known while it is down too.
+        if (link->row.peerMaxFileMb != session->peerMaxAttachmentMb) {
+            link->row.peerMaxFileMb = session->peerMaxAttachmentMb;
+            link->dirty = true;
+            peersChanged_ = true;
+        }
         link->failures = 0;
         link->runtime = QStringLiteral("up");
         if (!link->row.lastError.isEmpty()) {
@@ -1040,6 +1191,11 @@ void PlexusLinks::switchTo(const std::shared_ptr<Link>& link, const std::shared_
         resetSender(*link);
         setPace(*link, session->peerItemsPerSecond, session->peerMbPerMinute);
         link->peerMaxAttachmentMb = session->peerMaxAttachmentMb;
+        if (link->row.peerMaxFileMb != session->peerMaxAttachmentMb) {
+            link->row.peerMaxFileMb = session->peerMaxAttachmentMb;
+            link->dirty = true;
+            peersChanged_ = true;
+        }
         noteState(*link, wallMs());
     }
     if (old) old->close();
@@ -1531,6 +1687,8 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
     quint64 after = 0;
     int room = 0;
     quint64 id = 0;
+    quint64 generation = 0;
+    qint64 bytesOut = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         session = link->active;
@@ -1540,11 +1698,26 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
         room = std::min<int>(kPumpBatch, kWindowFrames - static_cast<int>(link->inflight.size()));
         room = std::min<int>(room, static_cast<int>(link->paceFrames.available(steadyMs())));
         id = link->row.id;
+        generation = link->generation;
+        bytesOut = link->inflightBytes;
     }
     if (room <= 0) return;
 
+    // The sizes first: only what fits the window is read, so a queue of large items (file chunks) costs one body per
+    // wake, never sixteen.
+    std::vector<std::pair<quint64, qint64>> sizes;
+    if (!store_.readQueueSizes(id, after, room, &sizes) || sizes.empty()) return;
+    int fits = 0;
+    qint64 window = bytesOut;
+    for (const auto& [seq, bytes] : sizes) {
+        if (window > 0 && window + wireCost(bytes) > kWindowBytes) break;
+        window += wireCost(bytes);
+        ++fits;
+    }
+    if (fits == 0) return;
+
     std::vector<QueueItem> items;
-    if (!store_.readQueue(id, after, room, &items)) return;
+    if (!store_.readQueue(id, after, fits, &items)) return;
 
     const qint64 wall = wallMs();
     for (QueueItem& item : items) {
@@ -1552,7 +1725,7 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
         QJsonObject frame;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (link->active != session) return;
+            if (link->active != session || link->generation != generation) return;
 
             // Expired: left for the sweep, due at once, which takes it out and tells the hook; sending goes on after it.
             if (isExpired(item.expiresAtMs, wall)) {

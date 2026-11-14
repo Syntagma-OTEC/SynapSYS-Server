@@ -1238,6 +1238,10 @@ void DMHandler::handleBlockSet(const std::string& message, SocketType clientSock
     } else if (who != by && !ctx.userDatabase.userExists(who)) {
         // Only someone who is there: not an id nobody has, which would only fill the list.
         error = QStringLiteral("INVALID_USER_ID");
+    } else if (ctx.plexusDm && ctx.services.blocks.between(by, who) != services::BlockList::Between::First
+               && static_cast<int>(ctx.services.blocks.blockedBy(by).size()) + ctx.plexusDm->memberBlockCount(by) >= services::BlockSet::kMaxPerUser) {
+        // One cap for blocks of people here and on linked servers together (17g-3).
+        error = QStringLiteral("BLOCK_LIMIT");
     } else {
         error = ctx.services.blocks.block(by, who, atMs);
     }

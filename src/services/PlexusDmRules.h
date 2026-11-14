@@ -21,7 +21,8 @@
  * - dm/accept/v1 {id, fromUserId, fromName, fromDeviceId, toUserId, toDeviceId}
  * - dm/reject/v1 {id, fromUserId, fromDeviceId, toUserId, toDeviceId, reason: KEYS}
  * - dm/end/v1 {id, fromUserId, fromDeviceId, toUserId}
- * - dm/msg/v1 {id, sendId, fromUserId, fromDeviceId, toUserId, timestamp, body, keys, listVersion, edit?}
+ * - dm/msg/v1 {id, sendId, fromUserId, fromDeviceId, toUserId, timestamp, body, keys, listVersion, edit?, files? (17g-3:
+ *   [{fileId, size, count}], the files pushed before it)}
  * - dm/done/v1 {id, receipts: [{sendId, fromUserId, toUserId}]}
  * - dm/refused/v1 {id, sendId, fromUserId, toUserId, error, listVersion?}
  * - dm/devchg/v1 {id, fromUserId, toUserIds: [...], version}
@@ -825,6 +826,31 @@ namespace synapsys::services::plexusdm {
         }
     };
 
+    /** @brief Bytes of one pushed file chunk on a link (17g-3, PlexusPeopleRules.h); the last chunk is shorter. */
+    inline constexpr qint64 kFileChunkBytes = 2 * 1024 * 1024;
+
+    /** @brief A file a message names (17g-3): pushed before it, as dm/file/v1 chunks. */
+    struct FileRef {
+        QByteArray fileId;   ///< 16 raw bytes: the sender's attachment id.
+        qint64 size = 0;     ///< The blob's bytes.
+        int count = 0;       ///< Its pushed chunks.
+
+        QJsonObject toJson() const {
+            return QJsonObject{ {"fileId", b64(fileId)}, {"size", static_cast<double>(size)}, {"count", count} };
+        }
+
+        static std::optional<FileRef> parse(const QJsonValue& v) {
+            if (!v.isObject()) return std::nullopt;
+            const QJsonObject o = v.toObject();
+            const auto id = idIn(o.value(QLatin1String("fileId")));
+            const auto size = plexus::wholeNumber(o.value(QLatin1String("size")), 1, kLargestSize);
+            const auto count = plexus::wholeNumber(o.value(QLatin1String("count")), 1, 1 << 20);
+            if (o.size() != 3 || !id || !size || !count) return std::nullopt;
+            if (*count != (*size + kFileChunkBytes - 1) / kFileChunkBytes) return std::nullopt;
+            return FileRef{ *id, *size, static_cast<int>(*count) };
+        }
+    };
+
     /** @brief dm/msg/v1: a message or an edit, with the recipient's device keys only. */
     struct MessageItem {
         QByteArray id;
@@ -835,6 +861,7 @@ namespace synapsys::services::plexusdm {
         qint64 timestampMs = 0;
         Envelope envelope;
         QString edit;   ///< The edited message's id; empty for a send.
+        QList<FileRef> files;   ///< 17g-3, "dm/v2" only: the files pushed before it, at most 10.
 
         QByteArray toBody() const {
             QJsonObject o{ {"id", b64(id)}, {"sendId", b64(sendId)}, {"fromUserId", QString::number(fromUserId)},
@@ -842,6 +869,11 @@ namespace synapsys::services::plexusdm {
                            {"timestamp", QString::number(timestampMs)}, {"body", envelope.bodyJson()},
                            {"keys", envelope.peerKeysJson()}, {"listVersion", static_cast<qint64>(envelope.listVersion)} };
             if (!edit.isEmpty()) o.insert(QStringLiteral("edit"), edit);
+            if (!files.isEmpty()) {
+                QJsonArray named;
+                for (const FileRef& f : files) named.append(f.toJson());
+                o.insert(QStringLiteral("files"), named);
+            }
             return bodyOf(o);
         }
 
@@ -861,6 +893,18 @@ namespace synapsys::services::plexusdm {
             if (!edit.isUndefined()) {
                 m.edit = edit.toString();
                 if (!edit.isString() || m.edit.isEmpty() || m.edit.size() > 32) return std::nullopt;
+            }
+            const QJsonValue files = o->value(QLatin1String("files"));
+            if (!files.isUndefined()) {
+                const QJsonArray named = files.toArray();
+                if (!files.isArray() || named.isEmpty() || named.size() > 10) return std::nullopt;
+                QSet<QByteArray> seen;
+                for (const QJsonValue& v : named) {
+                    const auto f = FileRef::parse(v);
+                    if (!f || seen.contains(f->fileId)) return std::nullopt;
+                    seen.insert(f->fileId);
+                    m.files.append(*f);
+                }
             }
             m.id = *id;
             m.sendId = *sendId;
@@ -909,7 +953,8 @@ namespace synapsys::services::plexusdm {
     inline QString refusalError(const QString& error) {
         static const QStringList known{ QStringLiteral("DEVICES_CHANGED"), QStringLiteral("NO_DM_SESSION"), QStringLiteral("NO_DEVICES"),
                                         QStringLiteral("RECIPIENT_OFFLINE_NO_MAILBOX"), QStringLiteral("MAILBOX_FULL"),
-                                        QStringLiteral("RATE_LIMITED"), QStringLiteral("SERVER_ERROR") };
+                                        QStringLiteral("RATE_LIMITED"), QStringLiteral("SERVER_ERROR"),
+                                        QStringLiteral("FILE_TOO_LARGE"), QStringLiteral("FILE_MISSING") };
         return known.contains(error) ? error : QStringLiteral("SERVER_ERROR");
     }
 

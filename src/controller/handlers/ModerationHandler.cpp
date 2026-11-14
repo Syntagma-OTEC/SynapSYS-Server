@@ -1,6 +1,7 @@
 #include "ModerationHandler.h"
 
 #include "HandlerSupport.h"
+#include "../../services/PlexusDm.h"
 #include "../reflexes/ReflexEngine.h"
 #include "RoleHandler.h"
 #include "../../model/Role.h"
@@ -107,6 +108,8 @@ bool ModerationHandler::handleUserManagementAction(
 
         case UserAction::Ban:
             success = ctx.userDatabase.deactivateUser(target.userId());
+            // What it queued for people on linked servers does not go; nothing is told (17g-3).
+            if (success && ctx.plexusDm) ctx.plexusDm->dropQueued(static_cast<uint64_t>(target.userId()));
             shouldDisconnectTarget = success;
             reasonCode = "BANNED_BY_ADMIN";
             audited = audit::MemberBan;

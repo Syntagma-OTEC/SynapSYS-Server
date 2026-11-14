@@ -1,10 +1,12 @@
 #include "ConsoleController.h"
+#include "../services/PlexusDm.h"
 #include "../services/PlexusLinks.h"
 #include "../services/CredentialVerifier.h"
 #include "../services/DocSeal.h"
 #include "../services/IntegrityAnchor.h"
 #include "../services/RowSeal.h"
 #include "handlers/HandlerSupport.h"
+#include "handlers/PlexusHandler.h"
 #include "handlers/RoleHandler.h"
 #include "reflexes/ReflexEngine.h"
 #include "../model/Role.h"
@@ -1970,6 +1972,9 @@ void ConsoleController::plexus(const QStringList& args) {
             { QStringLiteral("NOT_KEY_CHANGED"), QStringLiteral("that link presented no other key") },
             { QStringLiteral("FINGERPRINT_MISMATCH"), QStringLiteral("that is not the key it presented") },
             { QStringLiteral("SERVER_ERROR"), QStringLiteral("the database did not take it; see the log") },
+            { QStringLiteral("INVALID_FORMAT"), QStringLiteral("give a link's alias or a fingerprint, then a name or #userId") },
+            { QStringLiteral("NAME_UNKNOWN"), QStringLiteral("nobody here talks with anyone of that name there; give their #userId") },
+            { QStringLiteral("TOO_MANY"), QStringLiteral("the most people on other servers that can be blocked are blocked") },
         };
         log("[WARN] " + what.toStdString() + ": " + meaning.value(code, code).toStdString());
     };
@@ -2017,8 +2022,22 @@ void ConsoleController::plexus(const QStringList& args) {
         return;
     }
 
+    // One person on another server (17g-3): by a link's alias or the server's fingerprint, then a name or #userId.
+    if ((sub == QLatin1String("block-user") || sub == QLatin1String("unblock-user")) && args.size() == 3 && ctx_.plexusDm) {
+        const bool block = sub == QLatin1String("block-user");
+        QJsonObject shown;
+        const QString code = ctx_.plexusDm->setUserBlock(args.at(1), args.at(2), block, model::kAuditConsole, &shown);
+        const QString who = shown.value(QStringLiteral("name")).toString().isEmpty()
+            ? QStringLiteral("#") + shown.value(QStringLiteral("userId")).toString()
+            : shown.value(QStringLiteral("name")).toString();
+        done(QStringLiteral("%1 on %2 %3").arg(who, args.at(1), block ? QStringLiteral("blocked") : QStringLiteral("unblocked")), code);
+        if (code.isEmpty()) controller::plexusLinksChanged(ctx_);
+        return;
+    }
+
     log("[WARN] Usage: /plexus add <alias> <address> <fingerprint> | remove <alias> | pause <alias> | resume <alias> | "
-        "approve <alias> <fingerprint> | status [alias] | block-server <fingerprint|alias> | unblock-server <fingerprint>");
+        "approve <alias> <fingerprint> | status [alias] | block-server <fingerprint|alias> | unblock-server <fingerprint> | "
+        "block-user <alias|fingerprint> <name|#userId> | unblock-user <alias|fingerprint> <name|#userId>");
 }
 
 void ConsoleController::showFingerprint() {

@@ -91,7 +91,8 @@ namespace {
             { QStringLiteral("keylog_nodes"),           { {"level", "idx"}, {} } },
             { QStringLiteral("keylog_heads"),           { {"size"}, {} } },
             // Plexus links (17g-1): the links, their queues (a body sealed by its hash in body_hash), blocked servers.
-            { QStringLiteral("plexus_links"),           { {"link_id"}, {} } },
+            // 17g-3a: a linked server's icon is sealed by peer_icon_hash, a remote profile's avatar by avatar_hash.
+            { QStringLiteral("plexus_links"),           { {"link_id"}, {"peer_icon"} } },
             { QStringLiteral("plexus_queue"),           { {"link_id", "seq"}, {"body"} } },
             { QStringLiteral("plexus_blocked_servers"), { {"fingerprint"}, {} } },
             // Cross-server DMs (17g-2a): conversations with people on linked servers, item ids taken, peers' heads.
@@ -99,6 +100,11 @@ namespace {
             { QStringLiteral("plexus_dm_seen"),         { {"link_id", "item_id"}, {} } },
             { QStringLiteral("plexus_peer_heads"),      { {"link_id", "role"}, {} } },
             { QStringLiteral("plexus_dm_sent"),         { {"link_id", "send_id"}, {} } },
+            // Files, profiles, blocks and forgetting across links (17g-3a).
+            { QStringLiteral("plexus_member_blocks"),   { {"local_user_id", "link_id", "remote_user_id"}, {} } },
+            { QStringLiteral("plexus_blocked_users"),   { {"fingerprint", "remote_user_id"}, {} } },
+            { QStringLiteral("plexus_remote_profiles"), { {"link_id", "remote_user_id"}, {"avatar"} } },
+            { QStringLiteral("plexus_profile_sent"),    { {"link_id", "user_id"}, {} } },
         };
         return all;
     }

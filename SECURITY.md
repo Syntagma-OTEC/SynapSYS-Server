@@ -1036,7 +1036,12 @@ is what the software does, not a promise about any particular server.
 | Your account: user id, account id, username (encrypted, see below), a keyed hash of your login credential and the salt it is derived with (see [Your password](#your-password)), hashes of your backup codes' verifiers (a code opened on its own stays in its place, marked spent) and the id of the device that wrote them, your recovery public key and the salt it was derived with (encrypted, see below), when the account was created, whether it is banned, and whether direct messages may wait for you | Until the account is deleted | Logging in, recovery and moderation. A ban marks the account, pauses the reflexes it saved last and starts the 30-day forgetting of its saved values; nothing else is removed |
 | Your profile: display name, avatar, banner, bio and status (display name, bio and status encrypted, see below) | Until you change it, or the account is deleted | Shown to every account on the server |
 | The roles you hold | Until they are changed | Deciding what you may do. Visible to every account |
-| Your conversations with people on linked servers (Plexus): the link, their id there, requested or accepted, and who asked; whether you take requests from other servers | Until the conversation ends, the link is removed or given a new key, or the account is deleted | Letting only agreed conversations through, both ways. Never shown to anyone else |
+| Your conversations with people on linked servers (Plexus): the link, their id there, requested or accepted, and who asked; whether you take requests from other servers | Until the conversation ends, the link is removed or given a new key, or the account is deleted or erased | Letting only agreed conversations through, both ways. Never shown to anyone else |
+| The profile of a person on a linked server you talk with: their username, display name as this server cleaned it, the avatar as it rebuilt it | Until nobody here talks with them, they are forgotten or blocked by the operator, or the link goes | Showing their name and picture to those who talk with them, and only to them |
+| Your blocks of people on linked servers; the operator's blocks of people on other servers (that server's fingerprint, their id, the name and alias then) | Until lifted (yours also with your account) | Dropping what they send without a word; refusing them |
+| Which profile of yours went to which linked server (a hash) | Until the link goes or the account is deleted or erased | Not sending an unchanged one again |
+| A linked server's largest file, its own name and its icon as this server rebuilt it | Until the link goes or takes a new key | Telling members what they may send there; its badge |
+| A file pushed to you from a linked server: the sealed blob, its size, who sent it over which link | 30 days, or until every one of your devices has it | Your devices fetching it |
 | Each linked server's key log head as this server verified it, and two that contradicted each other, as evidence | Until the link is removed or given a new key | Checking that its log only grows; showing a contradiction to members |
 | The ids of the items each linked server delivered, and the ids of the sends queued for one that it has not answered yet (with the two user ids) | A day past the queue's time to live (`PLEXUS_QUEUE_TTL_HOURS`); a send also until it is answered | Delivering a resent item once; telling a sender only about its own sends |
 | A media channel's album: its sealed name, who made it, its cover (one of its items, a picture of the channel, or a picture uploaded for it, whose file is the album's own and whose token is sealed) and the items it holds in order, each with its kind | Until deleted, or the channel is. A deleted item leaves every album, and stops being a cover; an uploaded cover goes when it is replaced or the album goes | Showing albums. Visible to everyone who can see the channel; the name and an uploaded cover only to those who hold its key |
@@ -1122,7 +1127,8 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 |---|---|---|
 | A direct message sent while one of your devices was offline: the ciphertext, sender and sending device, recipient device, time sent, and that device's sealed key and ratchet header; a copy of a message you sent from another of your devices likewise | Until that device has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at its next sign-in. It does not otherwise expire | Delivering it when the device is back. At most 1,000 wait per device, 200 of them from any one person |
 | Conversation requests, acceptances, declines, edits, deletions and endings sent while one of your devices was offline | Until delivered to that device. A new request from the same device replaces the old one | The same. At most 2,000 or 32 MB wait per device, and at most 200 edits from any one person |
-| A direct message, request or receipt queued for a linked server (Plexus): ciphertext, the user ids, the sender's username, ephemeral public keys and device ids (a lookup: the typed name), never a private key or plaintext | Until that server acknowledges it, or it expires (`PLEXUS_QUEUE_TTL_HOURS`, a week; a key question a minute) | Carrying it there; what became of it is told to the sender |
+| A direct message, request or receipt queued for a linked server (Plexus): ciphertext, the user ids, the sender's username, ephemeral public keys and device ids (a lookup: the typed name), never a private key or plaintext; a file's sealed chunks; a profile (username, display name, avatar) | Until that server acknowledges it, or it expires (`PLEXUS_QUEUE_TTL_HOURS`, a week; a key question a minute); a deleted, erased or banned account's at once | Carrying it there; what became of it is told to the sender |
+| A file you uploaded for a person on a linked server | An hour until its message is sent; then until your other devices have it and a send that carried it is delivered, at most 30 days | Pushing it with the message; your other devices; a Retry |
 | What became of a send to someone on a linked server (delivered, expired, refused) | Until a device of the sender acknowledges it | Telling the sender |
 | A direct-message attachment: the encrypted file, who sent it and from which device, which devices may fetch it (the recipient's and the sender's others), which of them have, its size, and which accounts' sync logs keep it | Until every one of those devices has released it after fetching it, or 30 days; while a sync log keeps it, until that log lets go of it | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
 | An upload that never made it into a message | One hour; one cut off by a restart, a day | Files are uploaded before the message that carries them is sent |
@@ -1655,8 +1661,8 @@ conversations already open go on.
 **What the home server could still do.** A member's own server is the one that
 pins the other server's key and passes its answers on. A malicious home server
 could substitute both, and so put itself in the middle of a first contact with
-a person elsewhere. Comparing safety words (and, from 17g-3, contact links that
-carry the other server's fingerprint) catches that, which is why the clients
+a person elsewhere. Comparing safety words (and contact links that carry the
+other server's fingerprint) catches that, which is why the clients
 nudge harder for conversations with people on other servers.
 
 **What happens to a send.** The home server answers a send at once (queued) and
@@ -1684,6 +1690,95 @@ Past a limit an item is dropped (never held against the link) and a lookup is
 answered as rate limited. Removing a link, or approving a new key for it (which
 makes it another server), drops its conversations, its heads and whatever came
 over it.
+
+### Files, profiles, blocks and forgetting across links
+
+These need the link feature `dm/v2` on both sides; a linked server with only
+`dm/v1` gets none of them (members are offered no files for it).
+
+**Files.** A file for a person on a linked server is sealed end to end exactly
+as a local one: the client encrypts it under a key that only travels inside the
+message, so neither server can read it. The sender uploads it to the home
+server, which pushes it with the message that names it, every chunk and then
+the message in one batch of the link's queue (all of it is queued or none), so
+the message never arrives before its file. The other server parks it for the
+person's devices under an id both sides derive from the sender's server and the
+file (the recipient's client finds it by the same derivation), writes its record
+only once every chunk is there, and refuses a message that names a file it does
+not hold whole. What the servers do see: that a file went, its size (padded only
+as far as the encryption pads it), when, from whom to whom. The largest file is
+the lower of both servers' `MAX_ATTACHMENT_MB` and a quarter of the queue
+(`PLEXUS_QUEUE_MAX_MB` / 4). Bounds: files queued for one link take at most half
+its queue and twice that limit per sender, at most two pushes are queued at once;
+the receiving server takes 100 MB an hour per remote person and 2 GB an hour per
+link, and holds at most `PLEXUS_FILES_MAX_MB` (2048 by default) from one link,
+200 files per member and 40 per remote person, counting files still arriving as
+well as whole ones and checked at every chunk, so a server that pushes chunks and
+never the message is bounded too. Past one of them the file is dropped and the
+message naming it refused; the refusal is remembered half an hour at most, so a
+Retry can push it again once the budget has refilled. A file whose message is
+refused or never held keeps only an orphan's day, not a file's thirty days. A parked file lives as a direct-message file does (30
+days, or until every device of the recipient has it); the sender's copy stays
+for the sender's other devices and, for a Retry, until a send that carried it is
+delivered. A file and its message share the link with everyone else's messages
+in order: while a 25 MB file is on the wire, at the default pacing (80 % of
+`PLEXUS_LINK_MB_PER_MIN`), messages queued after it wait about half a minute.
+
+**Profiles.** A member's username, display name and avatar go to a linked
+server only for the people there the member talks with: when a conversation is
+accepted (either way), and again when the member changes them, only to people
+the member has an accepted conversation with (at most once in five minutes per
+link). The receiving server keeps a profile only for its members
+who began or accepted that conversation, never for a stranger's request, and
+gives it (and the avatar, by its hash) only to them. It rebuilds the avatar
+itself, as it rebuilds its own members' (a PNG it made, or a GIF put back
+together without decoding a frame), hashes it itself, and cleans the display
+name by its own rules (one line, nothing invisible, never one that reads as
+everyone or here or mixes look-alike scripts): it never stores or serves what
+came as it came. A profile is forgotten with the last conversation, on a forget,
+on an operator's block and when the link goes. Linked servers also send their
+own name and still icon (rebuilt likewise) for the badges members see. Bounds:
+600 profiles an hour per link, 12 per remote person, 12 server profiles per link.
+
+**Blocks.** A member's block of a person on a linked server is known to the
+member's own server only, and local and remote blocks share one cap (1,000).
+What that person sends the member is taken and dropped without a word: a message
+gets exactly the answer it would get were the member not blocking (the same
+checks of devices, files and reachability, refused where those refuse it), and
+where it would have been delivered it is answered as delivered and dropped, so
+the sender cannot tell; a request is dropped as if requests were off, a lookup
+answers "not found" exactly as for a name nobody has, a pushed file is kept
+only until its message is checked and then discarded, a profile ignored; what they had left in
+the member's mailboxes, their parked files and their open request go when the
+block is made. The other server learns nothing of the block. An operator can
+block one person on another server (`/plexus block-user`, or Server Settings ›
+Plexus), by that server's fingerprint, so the block outlives removing and adding
+the link: every member's conversation with them ends (members are told it was
+the server's doing), what they left here goes, and from then on their messages
+are refused, lookups find nobody and requests reach nobody. Blocks and unblocks
+are in the audit log (`plexus.user_block`, `plexus.user_unblock`).
+
+**Forgetting.** When an account is deleted, or erased by an Apoptosis code, its
+items still queued for linked servers leave the queues and each linked server it
+had a conversation with (or sent a profile or a message to) is told to forget
+it, the same way in both cases. The server told drops, in one transaction, every
+conversation with that person, what they left in the mailboxes, the sends to
+them it was waiting to hear about and their profile, then their parked files,
+and tells its members the conversation ended; blocks of them stay. A parked file
+one of its members' own devices still keep in their synced history (a picture
+that person sent, saved with the conversation) stays as long as that history
+names it, as for a local account that is deleted: it is the member's copy of
+their own conversation, not the other server's data. A server can
+only make the other forget its own members, and a forget is taken once (600 an
+hour per link). A ban only drops the banned account's queued items; nothing is
+told. An Apoptosis erase also drops the account's conversations with people on
+linked servers, its waiting sends, its blocks of them and the profiles it sent,
+and resets its requests setting, as a deletion does; the cached profiles of the
+people it talked with go once nobody else here talks with them. Items queued by
+a server from before this version name no member (they were queued before the
+queue recorded one), so a deletion, erase or ban made right after an upgrade does
+not take them out: they still leave as before, when the other server takes them
+or when they expire (`PLEXUS_QUEUE_TTL_HOURS`).
 
 ---
 

@@ -140,7 +140,11 @@ private slots:
         QVERIFY(rowseal::isSealed("plexus_dm_seen"));
         QVERIFY(rowseal::isSealed("plexus_peer_heads"));
         QVERIFY(rowseal::isSealed("plexus_dm_sent"));
-        QCOMPARE(rowseal::sealedTables().size(), 47);
+        QVERIFY(rowseal::isSealed("plexus_member_blocks"));
+        QVERIFY(rowseal::isSealed("plexus_blocked_users"));
+        QVERIFY(rowseal::isSealed("plexus_remote_profiles"));
+        QVERIFY(rowseal::isSealed("plexus_profile_sent"));
+        QCOMPARE(rowseal::sealedTables().size(), 51);
     }
 };
 

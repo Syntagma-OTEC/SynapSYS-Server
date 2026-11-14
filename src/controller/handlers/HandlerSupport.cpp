@@ -1,4 +1,5 @@
 #include "HandlerSupport.h"
+#include "../../services/PlexusDm.h"
 #include "DeviceRules.h"
 #include "SyncHandler.h"
 #include "SyncRules.h"
@@ -372,6 +373,9 @@ namespace synapsys::controller {
             return false;
         }
 
+        // Where people on linked servers know it, read before the cascade takes the rows (17g-3).
+        const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
+
         // ON DELETE CASCADE takes keys, roles, conversation pairs and mailboxes.
         // Nothing left that names it means the audit log too: what it did and
         // what was done to it stay, by and to nobody in particular, in the
@@ -380,6 +384,9 @@ namespace synapsys::controller {
             reopen();
             return false;
         }
+
+        // Its queued items leave the links, and each linked server it talked with forgets it.
+        if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
 
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));

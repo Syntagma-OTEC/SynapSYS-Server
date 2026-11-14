@@ -2723,8 +2723,9 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
 
     // Its DM keys, its device list and everything waiting to or from it, its
     // sync log, the codes' wraps, the keyring wrap and admit tokens, its
-    // conversations, its blocks of others and every device's way back in
-    // without the password. The files its log kept were let go of with its
+    // conversations (on linked servers' people too), its blocks of others and
+    // every device's way back in without the password; its requests setting
+    // back to the default. The files its log kept were let go of with its
     // others (AttachmentDatabase::purgeOwner()).
     const bool cleared =
            drop("dm_code_wraps", "user_id = :user_id", byUser)
@@ -2741,6 +2742,12 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         && run("DELETE FROM dm_message_mailbox WHERE to_user_id = :user_id OR from_user_id = :user_id")
         && drop("dm_sessions", "user_lo = :user_id OR user_hi = :user_id", byUser)
         && drop("user_blocks", "blocker_id = :user_id", byUser)
+        // Its conversations with people on linked servers, its sends to them waiting for an answer, its blocks of them
+        // and the profiles it sent there (17g-3): as a deletion's cascade takes them.
+        && drop("dm_remote_sessions", "local_user_id = :user_id", byUser)
+        && drop("plexus_dm_sent", "from_user_id = :user_id", byUser)
+        && drop("plexus_member_blocks", "local_user_id = :user_id", byUser)
+        && drop("plexus_profile_sent", "user_id = :user_id", byUser)
         && drop("resume_chains", "user_id = :user_id AND chain_id <> :keep",
                 { { QStringLiteral(":user_id"), id }, { QStringLiteral(":keep"), profile.keepChain } });
     if (!cleared || !forgetInAuditLog(db, userId)) {
@@ -2763,6 +2770,7 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
             dm_public_key = NULL,
             dm_sign_public_key = NULL,
             dm_mailbox_on = 1,
+            plexus_requests = 'linked',
             codes_writer = NULL,
             %1
             wipe_mark = :mark

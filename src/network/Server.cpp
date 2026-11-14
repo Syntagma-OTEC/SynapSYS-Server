@@ -439,6 +439,8 @@ int Server::run(QCoreApplication& app) {
         // Cross-server DMs ride on the links: their item kinds and hooks are in place before any link comes up.
         plexusDm_ = std::make_unique<synapsys::services::PlexusDm>(userDatabase_, *plexus_, keyLog_.get(), *serverIdentity_,
                                                                    services_->chatLimiter, synapsys::controller::plexusDmHost(*ctx));
+        plexusDm_->setFiles(&messageController_->attachments());
+        plexusDm_->setServerProfile(&services_->profile);
         plexusDm_->start();
         serverContext_->plexusDm = plexusDm_.get();
         if (config.testHooks)

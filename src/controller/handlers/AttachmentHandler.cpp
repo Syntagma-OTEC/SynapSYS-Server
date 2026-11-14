@@ -3,6 +3,7 @@
 #include "HandlerSupport.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/MediaAlbums.h"
+#include "../../services/PlexusDm.h"
 #include "../../utils/dotenv.h"
 
 #include <QDateTime>
@@ -193,7 +194,10 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     upload.chunkCount = chunkCountFor(size);
     upload.lastChunkMs = QDateTime::currentMSecsSinceEpoch();
 
-    if (scope == QLatin1String("dm")) {
+    if (scope == QLatin1String("dm") && obj.contains(QLatin1String("toServer"))) {
+        const char* code = nullptr;
+        if (!beginRemote(obj, client, upload, &code)) return refuse(code);
+    } else if (scope == QLatin1String("dm")) {
         bool ok = false;
         const uint64_t to = obj["toUserId"].toString().toULongLong(&ok);
         if (!ok || to == 0 || to == userId) return refuse("INVALID_USER_ID");
@@ -254,6 +258,54 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     });
 }
 
+bool AttachmentHandler::beginRemote(const QJsonObject& obj, Client& client, Upload& upload, const char** code) {
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const auto server = services::plexusdm::serverIn(obj.value(QLatin1String("toServer")));
+    const auto to = services::plexusdm::userIdIn(obj.value(QLatin1String("toUserId")));
+    if (!server || !to) {
+        *code = "INVALID_USER_ID";
+        return false;
+    }
+
+    const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
+    if (!route) {
+        *code = "NOT_LINKED";
+        return false;
+    }
+
+    // From a device the account's list holds now, as a local DM file.
+    if (client.deviceState != model::DeviceState::Linked) {
+        *code = "DEVICE_NOT_LINKED";
+        return false;
+    }
+    const UserDatabase::DeviceList ours = ctx.userDatabase.deviceList(userId, true);
+    if (!ours.found || !ours.devices.contains(client.deviceId)) {
+        *code = "DEVICE_NOT_LINKED";
+        return false;
+    }
+
+    // The conversation, the blocks and the limit are the link service's to say.
+    static thread_local QByteArray error;
+    error = ctx.plexusDm->fileAllowed(*route, userId, *to, upload.size).toLatin1();
+    if (!error.isEmpty()) {
+        *code = error.constData();
+        return false;
+    }
+
+    // Fetched here by the sender's other devices; the person there gets the copy pushed to their server.
+    QStringList fetchers;
+    for (const QString& d : ours.reachable)
+        if (d != client.deviceId) fetchers << QString::number(userId) + QLatin1Char(':') + d;
+
+    upload.dm = true;
+    upload.recipient = 0;
+    upload.ownerDevice = client.deviceId;
+    upload.devices = fetchers;
+    upload.toLinkId = route->linkId;
+    upload.toRemoteUser = *to;
+    return true;
+}
+
 void AttachmentHandler::handleChunk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ATTACH_CHUNK_RESPONSE)) return;
 
@@ -308,7 +360,10 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     record.devices = it->devices;
     record.size = it->size;
     record.chunkCount = it->chunkCount;
-    record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(it->dm ? kParkedLifetimeSecs : kUnsentLifetimeSecs);
+    record.toLinkId = it->toLinkId;
+    record.toRemoteUser = it->toRemoteUser;
+    // A file for a person on a linked server waits for its message as a channel upload does; pushed, it lives as a DM file.
+    record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(it->dm && it->toLinkId == 0 ? kParkedLifetimeSecs : kUnsentLifetimeSecs);
 
     // The upload is done either way; finish() deletes the chunks itself if it fails.
     adjustAnnounced(it->owner, -it->size);

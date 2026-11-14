@@ -1,10 +1,12 @@
 #include "PlexusStore.h"
 
+#include "PlexusWire.h"
 #include "RowSeal.h"
 #include "UserDatabase.h"
 
 #include <sodium.h>
 
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QPair>
 #include <QSet>
@@ -80,6 +82,9 @@ namespace {
         r.rxEpoch = q.value(QStringLiteral("rx_epoch")).toByteArray();
         r.rxLastSeq = q.value(QStringLiteral("rx_last_seq")).toULongLong();
         r.createdAtMs = q.value(QStringLiteral("created_at")).toLongLong();
+        r.peerMaxFileMb = std::clamp(q.value(QStringLiteral("peer_max_file_mb")).toInt(), 0, kMaxAnnouncedAttachmentMb);
+        r.peerName = q.value(QStringLiteral("peer_name")).toString();
+        r.peerIconHash = q.value(QStringLiteral("peer_icon_hash")).toString();
         return r;
     }
 
@@ -105,6 +110,9 @@ namespace {
         q.bindValue(QStringLiteral(":rxepoch"), bytesOrNull(r.rxEpoch));
         q.bindValue(QStringLiteral(":rxlast"), u64(r.rxLastSeq));
         q.bindValue(QStringLiteral(":created"), u64(static_cast<quint64>(std::max<qint64>(0, r.createdAtMs))));
+        q.bindValue(QStringLiteral(":maxfile"), std::clamp(r.peerMaxFileMb, 0, kMaxAnnouncedAttachmentMb));
+        q.bindValue(QStringLiteral(":pname"), textOrNull(r.peerName.left(40)));
+        q.bindValue(QStringLiteral(":piconhash"), textOrNull(r.peerIconHash.left(64)));
     }
 
     /** @brief The row of one link, for reseal(). */
@@ -119,7 +127,8 @@ namespace {
             "UPDATE plexus_links SET fingerprint = :fp, alias = :alias, address = :address, state = :state, paused = :paused, "
             "auto_paused = :auto, pending_fingerprint = :pending, last_error = :error, state_since = :since, features = :features, "
             "link_version = :version, peer_key = :peer, tx_epoch = :txepoch, tx_next_seq = :txnext, rx_epoch = :rxepoch, "
-            "rx_last_seq = :rxlast, created_at = :created WHERE link_id = :id"));
+            "rx_last_seq = :rxlast, created_at = :created, peer_max_file_mb = :maxfile, peer_name = :pname, "
+            "peer_icon_hash = :piconhash WHERE link_id = :id"));
         bindLink(q, r);
         if (!q.exec()) {
             qWarning() << "plexus: a link row could not be written:" << q.lastError().text();
@@ -202,9 +211,10 @@ bool Store::insertLink(const LinkRow& row) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
             "INSERT INTO plexus_links (link_id, fingerprint, alias, address, state, paused, auto_paused, pending_fingerprint, "
-            "last_error, state_since, features, link_version, peer_key, tx_epoch, tx_next_seq, rx_epoch, rx_last_seq, created_at) "
+            "last_error, state_since, features, link_version, peer_key, tx_epoch, tx_next_seq, rx_epoch, rx_last_seq, created_at, "
+            "peer_max_file_mb, peer_name, peer_icon_hash) "
             "VALUES (:id, :fp, :alias, :address, :state, :paused, :auto, :pending, :error, :since, :features, :version, :peer, "
-            ":txepoch, :txnext, :rxepoch, :rxlast, :created)"));
+            ":txepoch, :txnext, :rxepoch, :rxlast, :created, :maxfile, :pname, :piconhash)"));
         bindLink(q, row);
         if (!q.exec()) {
             qWarning() << "plexus: a link could not be added:" << q.lastError().text();
@@ -270,9 +280,10 @@ bool Store::deleteBlocked(const QByteArray& fingerprint) {
 bool Store::enqueue(const LinkRow& link, const QueueItem& item) {
     return inTransaction(db_, "queueing an item", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
-        q.prepare(QStringLiteral("INSERT INTO plexus_queue (link_id, seq, kind, body, body_hash, created_at, expires_at) "
-                                 "VALUES (:id, :seq, :kind, :body, :hash, :created, :expires)"));
+        q.prepare(QStringLiteral("INSERT INTO plexus_queue (link_id, seq, kind, body, body_hash, created_at, expires_at, owner_user_id) "
+                                 "VALUES (:id, :seq, :kind, :body, :hash, :created, :expires, :owner)"));
         q.bindValue(QStringLiteral(":id"), u64(link.id));
+        q.bindValue(QStringLiteral(":owner"), item.ownerUserId != 0 ? u64(item.ownerUserId) : QVariant(QMetaType::fromType<quint64>()));
         q.bindValue(QStringLiteral(":seq"), u64(item.seq));
         q.bindValue(QStringLiteral(":kind"), item.kind);
         q.bindValue(QStringLiteral(":body"), item.body);
@@ -287,6 +298,117 @@ bool Store::enqueue(const LinkRow& link, const QueueItem& item) {
         return rowseal::reseal(db, kQueue, QStringLiteral("link_id = :seal_id AND seq = :seal_seq"),
                                { { QStringLiteral(":seal_id"), u64(link.id) }, { QStringLiteral(":seal_seq"), u64(item.seq) } })
             && writeLink(db, link);
+    });
+}
+
+bool Store::enqueueBatch(const LinkRow& link, quint64 firstSeq, int count, qint64 createdAtMs, qint64 expiresAtMs,
+                         quint64 ownerUserId, qint64 maxBytes, int maxItemBytes, const ItemMaker& make, qint64* bytes) {
+    *bytes = 0;
+    if (count <= 0 || !make) return false;
+
+    return inTransaction(db_, "queueing a batch", [&](QSqlDatabase& db) {
+        for (int i = 0; i < count; ++i) {
+            QString kind;
+            QByteArray body;
+            if (!make(i, &kind, &body) || body.size() > maxItemBytes) return false;
+
+            // Never more than the room the caller found for the whole batch.
+            *bytes += body.size();
+            if (*bytes > maxBytes) return false;
+
+            const quint64 seq = firstSeq + static_cast<quint64>(i);
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral("INSERT INTO plexus_queue (link_id, seq, kind, body, body_hash, created_at, expires_at, owner_user_id) "
+                                     "VALUES (:id, :seq, :kind, :body, :hash, :created, :expires, :owner)"));
+            q.bindValue(QStringLiteral(":id"), u64(link.id));
+            q.bindValue(QStringLiteral(":seq"), u64(seq));
+            q.bindValue(QStringLiteral(":kind"), kind);
+            q.bindValue(QStringLiteral(":body"), body);
+            q.bindValue(QStringLiteral(":hash"), hashOf(body));
+            q.bindValue(QStringLiteral(":created"), u64(static_cast<quint64>(createdAtMs)));
+            q.bindValue(QStringLiteral(":expires"), u64(static_cast<quint64>(expiresAtMs)));
+            q.bindValue(QStringLiteral(":owner"), ownerUserId != 0 ? u64(ownerUserId) : QVariant(QMetaType::fromType<quint64>()));
+            if (!q.exec()) {
+                qWarning() << "plexus: an item of a batch could not be queued:" << q.lastError().text();
+                return false;
+            }
+            if (!rowseal::reseal(db, kQueue, QStringLiteral("link_id = :seal_id AND seq = :seal_seq"),
+                                 { { QStringLiteral(":seal_id"), u64(link.id) }, { QStringLiteral(":seal_seq"), u64(seq) } }))
+                return false;
+        }
+        return writeLink(db, link);
+    });
+}
+
+bool Store::deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes, int* deleted) {
+    *deleted = 0;
+    if (ownerUserId == 0 || prefixes.isEmpty()) return true;
+
+    return inTransaction(db_, "dropping a member's items", [&](QSqlDatabase& db) {
+        QStringList clauses;
+        QVariantMap binds{ { QStringLiteral(":id"), u64(linkId) }, { QStringLiteral(":owner"), u64(ownerUserId) } };
+        for (int i = 0; i < prefixes.size() && i < 8; ++i) {
+            QString prefix = prefixes.at(i);
+            prefix.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+            const QString name = QStringLiteral(":kind%1").arg(i);
+            clauses << QStringLiteral("kind LIKE %1").arg(name);
+            binds.insert(name, prefix + QLatin1Char('%'));
+        }
+        return rowseal::deleteRows(db, kQueue,
+                                   QStringLiteral("link_id = :id AND owner_user_id = :owner AND (%1)").arg(clauses.join(QStringLiteral(" OR "))),
+                                   binds, deleted);
+    });
+}
+
+bool Store::kindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes) {
+    *linkBytes = 0;
+    *ownerBytes = 0;
+    return reading(db_, "counting queued bytes", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT COALESCE(SUM(LENGTH(body)), 0), COALESCE(SUM(CASE WHEN owner_user_id = :owner THEN LENGTH(body) "
+                                 "ELSE 0 END), 0) FROM plexus_queue WHERE link_id = :id AND kind = :kind"));
+        q.bindValue(QStringLiteral(":id"), u64(linkId));
+        q.bindValue(QStringLiteral(":owner"), u64(ownerUserId));
+        q.bindValue(QStringLiteral(":kind"), kind);
+        if (!q.exec() || !q.next()) {
+            qWarning() << "plexus: queued bytes could not be counted:" << q.lastError().text();
+            return false;
+        }
+        *linkBytes = q.value(0).toLongLong();
+        *ownerBytes = q.value(1).toLongLong();
+        return true;
+    });
+}
+
+bool Store::savePeerIcon(quint64 linkId, const QByteArray& iconBase64) {
+    // Out of the row's seal: the row is sealed again with its hash by the save that follows.
+    return reading(db_, "keeping a linked server's icon", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("UPDATE plexus_links SET peer_icon = :icon WHERE link_id = :id"));
+        q.bindValue(QStringLiteral(":icon"), bytesOrNull(iconBase64));
+        q.bindValue(QStringLiteral(":id"), u64(linkId));
+        if (q.exec()) return true;
+        qWarning() << "plexus: a linked server's icon could not be kept:" << q.lastError().text();
+        return false;
+    });
+}
+
+bool Store::peerIcon(quint64 linkId, const QString& hash, QByteArray* iconBase64) {
+    iconBase64->clear();
+    return reading(db_, "reading a linked server's icon", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1, peer_icon FROM plexus_links WHERE link_id = :id").arg(rowseal::selectList(kLinks)));
+        q.bindValue(QStringLiteral(":id"), u64(linkId));
+        if (!q.exec()) return false;
+        if (!q.next() || !rowseal::verify(kLinks, q.record())) return true;
+
+        // The icon is not in the row's seal; its hash is, as members ask for it (the hash of the base64 text).
+        const QByteArray icon = q.value(QStringLiteral("peer_icon")).toByteArray();
+        const QString sealed = q.value(QStringLiteral("peer_icon_hash")).toString();
+        if (icon.isEmpty() || sealed.isEmpty() || sealed != hash) return true;
+        const QString actual = QString::fromLatin1(QCryptographicHash::hash(icon, QCryptographicHash::Sha256).toHex());
+        if (actual == sealed) *iconBase64 = icon;
+        return true;
     });
 }
 
@@ -321,8 +443,25 @@ bool Store::readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<Q
             item.kind = q.value(QStringLiteral("kind")).toString();
             item.createdAtMs = q.value(QStringLiteral("created_at")).toLongLong();
             item.expiresAtMs = q.value(QStringLiteral("expires_at")).toLongLong();
+            item.ownerUserId = q.value(QStringLiteral("owner_user_id")).toULongLong();
             out->push_back(std::move(item));
         }
+        return true;
+    });
+}
+
+bool Store::readQueueSizes(quint64 linkId, quint64 afterSeq, int limit, std::vector<std::pair<quint64, qint64>>* out) {
+    return reading(db_, "reading a queue's sizes", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT seq, LENGTH(body) FROM plexus_queue WHERE link_id = :id AND seq > :after ORDER BY seq LIMIT %1")
+                      .arg(std::max(1, limit)));
+        q.bindValue(QStringLiteral(":id"), u64(linkId));
+        q.bindValue(QStringLiteral(":after"), u64(afterSeq));
+        if (!q.exec()) {
+            qWarning() << "plexus: a queue's sizes could not be read:" << q.lastError().text();
+            return false;
+        }
+        while (q.next()) out->emplace_back(q.value(0).toULongLong(), q.value(1).toLongLong());
         return true;
     });
 }

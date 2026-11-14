@@ -30,6 +30,7 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -158,7 +159,20 @@ namespace synapsys::controller {
             int      received = 0;     ///< Chunks stored so far, which is the index of the next.
             int      chunkCount = 0;   ///< How many chunks that makes.
             qint64   lastChunkMs = 0;  ///< When the last chunk came, for the idle limit.
+            uint64_t toLinkId = 0;     ///< 17g-3: for a person on a linked server, the link it is pushed over; 0 otherwise.
+            uint64_t toRemoteUser = 0; ///< And the person there.
         };
+
+        /**
+         * @brief ATTACH_BEGIN {scope: "dm", toServer, toUserId} (17g-3): a file for a person on a linked server.
+         *
+         * Kept here for the sender's other devices and pushed with the
+         * message that names it; the limit is the lower of both servers'
+         * and a quarter of the link's queue.
+         *
+         * @return false with @p code set when it is refused.
+         */
+        bool beginRemote(const QJsonObject& obj, Client& client, Upload& upload, const char** code);
 
         /** @brief Drops an unfinished upload and deletes what arrived of it. */
         void abandon(const QString& id);

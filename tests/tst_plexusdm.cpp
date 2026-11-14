@@ -6,11 +6,15 @@
  * the recipient's server answers for each state of a pair and setting, that
  * every item kind reads back what it wrote and refuses what a hostile server
  * might send instead, and when a peer's head is kept, asked about or a fork.
+ * 17g-3a (services/PlexusPeopleRules.h): the parked file id and its test
+ * vector, the binary file item, a message's files, profiles, server
+ * profiles, forgets, the file limit and the gates of files and profiles.
  */
 
 #include <QtTest>
 
 #include "src/services/PlexusDmRules.h"
+#include "src/services/PlexusPeopleRules.h"
 
 #include <sodium.h>
 
@@ -462,6 +466,210 @@ private slots:
                                               QStringLiteral("s"));
         QCOMPARE(c.value("toServer").toString(), hex64('c'));
         QCOMPARE(c.value("toUserId").toString(), QStringLiteral("42"));
+    }
+
+    // --- 17g-3a ---------------------------------------------------------------------------------------
+
+    void theParkedIdMatchesTheSharedVector() {
+        QByteArray fingerprint, fileId;
+        for (int i = 0; i < 32; ++i) fingerprint.append(static_cast<char>(i));
+        for (int i = 0xf0; i <= 0xff; ++i) fileId.append(static_cast<char>(i));
+        QCOMPARE(parkedFileId(fingerprint, fileId), QStringLiteral("fcf4e679abb16afc03d0ac570f003cf8"));
+
+        // Another server or another file is another id; the wrong lengths none.
+        QByteArray other = fingerprint;
+        other[0] = 1;
+        QVERIFY(parkedFileId(other, fileId) != parkedFileId(fingerprint, fileId));
+        QVERIFY(parkedFileId(fingerprint.left(31), fileId).isEmpty());
+        QVERIFY(parkedFileId(fingerprint, fileId.left(15)).isEmpty());
+
+        QCOMPARE(fileIdOf(QStringLiteral("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")), fileId);
+        QVERIFY(fileIdOf(QStringLiteral("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF")).isEmpty());
+        QVERIFY(fileIdOf(QStringLiteral("f0f1")).isEmpty());
+    }
+
+    void theFileLimitIsTheLowestOfThree() {
+        const qint64 mb = 1024 * 1024;
+        QCOMPARE(remoteFileLimitMb(25, 100, 256 * mb), 25);
+        QCOMPARE(remoteFileLimitMb(100, 10, 256 * mb), 10);
+        QCOMPARE(remoteFileLimitMb(100, 100, 256 * mb), 64);
+        QCOMPARE(remoteFileLimitMb(25, 0, 256 * mb), 0);
+        QCOMPARE(remoteFileLimitMb(25, 25, 3 * mb), 0);
+        QCOMPARE(blobLimitBytes(0), qint64(0));
+        QCOMPARE(blobLimitBytes(1), mb + mb / 1024 + 4096);
+        QCOMPARE(linkChunksFor(1), 1);
+        QCOMPARE(linkChunksFor(2 * mb), 1);
+        QCOMPARE(linkChunksFor(2 * mb + 1), 2);
+        QCOMPARE(localChunksFor(2 * mb + 1), 9);
+        QCOMPARE(kLocalPerLinkChunk, 8);
+    }
+
+    void aFileItemReadsStrictly() {
+        const qint64 limit = blobLimitBytes(25);
+        FileChunk c;
+        c.id = QByteArray(16, 'a');
+        c.fileId = QByteArray(16, 'b');
+        c.fromUserId = 7;
+        c.toUserId = 9;
+        c.size = 5 * 1024 * 1024 + 3;
+        c.count = linkChunksFor(c.size);
+        c.index = 2;
+        c.data = QByteArray(static_cast<int>(linkChunkSize(c.size, 2)), 'x');
+        QCOMPARE(c.count, 3);
+        QCOMPARE(c.data.size(), 1024 * 1024 + 3);
+
+        const QByteArray body = c.toBody();
+        QVERIFY(body.startsWith("SPF1"));
+        QVERIFY(body.size() <= synapsys::services::plexus::kMaxItemBodyBytes);
+        const auto back = FileChunk::parse(body, limit);
+        QVERIFY(back);
+        QCOMPARE(back->fileId, c.fileId);
+        QCOMPARE(back->index, 2);
+        QCOMPARE(back->count, 3);
+        QCOMPARE(back->size, c.size);
+        QCOMPARE(back->data, c.data);
+
+        // A full chunk fits an item with its header.
+        FileChunk full = c;
+        full.index = 0;
+        full.data = QByteArray(kLinkChunkBytes, 'y');
+        QVERIFY(full.toBody().size() <= synapsys::services::plexus::kMaxItemBodyBytes);
+        QVERIFY(FileChunk::parse(full.toBody(), limit));
+
+        // Wrong magic, a short chunk, a count that does not fit the size, an index past it, larger than taken.
+        QByteArray magic = body;
+        magic[3] = '2';
+        QVERIFY(!FileChunk::parse(magic, limit));
+        QVERIFY(!FileChunk::parse(body.left(body.size() - 1), limit));
+        FileChunk wrong = c;
+        wrong.count = 4;
+        QVERIFY(!FileChunk::parse(wrong.toBody(), limit));
+        wrong = c;
+        wrong.index = 3;
+        QVERIFY(!FileChunk::parse(wrong.toBody(), limit));
+        QVERIFY(!FileChunk::parse(body, 1024));
+        QVERIFY(!FileChunk::parse(QByteArray("SPF1"), limit));
+
+        // A header length past the body, or an empty one.
+        QByteArray longHeader = body;
+        longHeader[4] = '\x7f';
+        QVERIFY(!FileChunk::parse(longHeader, limit));
+        QByteArray noHeader("SPF1\0\0", 6);
+        QVERIFY(!FileChunk::parse(noHeader, limit));
+    }
+
+    void aMessageNamesItsFiles() {
+        MessageItem m;
+        m.id = QByteArray(16, '1');
+        m.sendId = QByteArray(16, '2');
+        m.fromUserId = 5;
+        m.fromDeviceId = deviceId(1);
+        m.toUserId = 6;
+        m.timestampMs = 1000;
+        QString error = parseEnvelope(envelopeJson(QJsonArray{ keyJson(deviceId(2), false) }, false), false, &m.envelope);
+        QVERIFY(error.isEmpty());
+        m.files = { FileRef{ QByteArray(16, 'f'), 3 * 1024 * 1024, 2 } };
+        const auto back = MessageItem::parse(m.toBody());
+        QVERIFY(back);
+        QCOMPARE(back->files.size(), 1);
+        QCOMPARE(back->files.first().size, qint64(3 * 1024 * 1024));
+        QCOMPARE(back->files.first().count, 2);
+
+        // A count that does not fit the size, the same file twice, eleven files, an empty list.
+        QJsonObject o = QJsonDocument::fromJson(m.toBody()).object();
+        o["files"] = QJsonArray{ QJsonObject{ {"fileId", QString::fromLatin1(QByteArray(16, 'f').toBase64())}, {"size", 10}, {"count", 2} } };
+        QVERIFY(!MessageItem::parse(QJsonDocument(o).toJson()));
+        const QJsonObject one{ {"fileId", QString::fromLatin1(QByteArray(16, 'f').toBase64())}, {"size", 10}, {"count", 1} };
+        o["files"] = QJsonArray{ one, one };
+        QVERIFY(!MessageItem::parse(QJsonDocument(o).toJson()));
+        QJsonArray eleven;
+        for (int i = 0; i < 11; ++i)
+            eleven.append(QJsonObject{ {"fileId", QString::fromLatin1(QByteArray(16, static_cast<char>('a' + i)).toBase64())}, {"size", 10}, {"count", 1} });
+        o["files"] = eleven;
+        QVERIFY(!MessageItem::parse(QJsonDocument(o).toJson()));
+        o["files"] = QJsonArray();
+        QVERIFY(!MessageItem::parse(QJsonDocument(o).toJson()));
+
+        // A refusal for a file names one of the known errors.
+        QCOMPARE(refusalError(QStringLiteral("FILE_MISSING")), QStringLiteral("FILE_MISSING"));
+        QCOMPARE(refusalError(QStringLiteral("FILE_TOO_LARGE")), QStringLiteral("FILE_TOO_LARGE"));
+    }
+
+    void profilesServerProfilesAndForgetsReadStrictly() {
+        ProfileItem p;
+        p.id = QByteArray(16, 'p');
+        p.fromUserId = 11;
+        p.toUserIds = { 3, 4 };
+        p.username = QStringLiteral("someone");
+        p.displayName = QStringLiteral("Some One");
+        p.avatar = randomB64(64);
+        const auto back = ProfileItem::parse(p.toBody());
+        QVERIFY(back);
+        QCOMPARE(back->toUserIds, (QList<uint64_t>{ 3, 4 }));
+        QCOMPARE(back->username, p.username);
+        QCOMPARE(back->avatar, p.avatar);
+
+        // Not a username here, nobody named, too many named, an avatar past the bound.
+        ProfileItem bad = p;
+        bad.username = QStringLiteral("no spaces allowed");
+        QVERIFY(!ProfileItem::parse(bad.toBody()));
+        bad = p;
+        bad.toUserIds.clear();
+        QVERIFY(!ProfileItem::parse(bad.toBody()));
+        bad = p;
+        for (uint64_t i = 1; i <= 501; ++i) bad.toUserIds << i;
+        QVERIFY(!ProfileItem::parse(bad.toBody()));
+        bad = p;
+        bad.avatar = QString(kMaxPictureBase64 + 4, QLatin1Char('A'));
+        QVERIFY(!ProfileItem::parse(bad.toBody()));
+        QVERIFY(ProfileItem::hashOf("a", "b", "c") != ProfileItem::hashOf("a", "b", "d"));
+
+        ServerProfileItem sp{ QByteArray(16, 's'), QStringLiteral("Kestrel"), QString() };
+        QVERIFY(ServerProfileItem::parse(sp.toBody()));
+        QVERIFY(ServerProfileItem::parse(sp.toBody())->icon.isEmpty());
+
+        ForgetItem f{ QByteArray(16, 'g'), 42 };
+        const auto forgot = ForgetItem::parse(f.toBody());
+        QVERIFY(forgot);
+        QCOMPARE(forgot->userId, uint64_t(42));
+        QVERIFY(!ForgetItem::parse(R"({"id":"Z2dnZ2dnZ2dnZ2dnZ2dnZw==","userId":"0"})"));
+    }
+
+    void remoteNamesAreCleanedAsOursAre() {
+        QCOMPARE(cleanRemoteDisplayName(QStringLiteral("  Some\tOne  ")), QStringLiteral("Some One"));
+        QCOMPARE(cleanRemoteDisplayName(QStringLiteral("A") + QChar(0x202E) + QStringLiteral("B")), QStringLiteral("AB"));
+        QVERIFY(cleanRemoteDisplayName(QStringLiteral("everyone")).isEmpty());
+        QVERIFY(cleanRemoteDisplayName(QStringLiteral("Here")).isEmpty());
+        QVERIFY(cleanRemoteDisplayName(QString(33, QLatin1Char('x'))).isEmpty());
+        QVERIFY(cleanRemoteDisplayName(QStringLiteral("p") + QChar(0x0430) + QStringLiteral("ypal")).isEmpty());   // Cyrillic a among Latin letters
+        QVERIFY(cleanRemoteDisplayName(QString(QChar(0x200B))).isEmpty());
+
+        QCOMPARE(cleanServerName(QStringLiteral(" Kestrel\nHall ")), QStringLiteral("Kestrel Hall"));
+        QVERIFY(cleanServerName(QStringLiteral("K")).isEmpty());
+        QVERIFY(cleanServerName(QString(41, QLatin1Char('k'))).isEmpty());
+    }
+
+    void filesAndProfilesFollowTheGate() {
+        const PairRow none;
+        const PairRow requestedByThem{ true, false, false };
+        const PairRow requestedByUs{ true, false, true };
+        const PairRow accepted{ true, true, false };
+
+        QVERIFY(!profileShown(none));
+        QVERIFY(!profileShown(requestedByThem));
+        QVERIFY(profileShown(requestedByUs));
+        QVERIFY(profileShown(accepted));
+
+        QVERIFY(fileParked(accepted, false, false, true, false));
+        QVERIFY(fileParked(accepted, false, false, false, true));
+        QVERIFY(!fileParked(accepted, false, false, false, false));
+        QVERIFY(!fileParked(accepted, true, false, true, true));
+        QVERIFY(!fileParked(accepted, false, true, true, true));
+        QVERIFY(!fileParked(requestedByUs, false, false, true, true));
+        QVERIFY(!fileParked(none, false, false, true, true));
+
+        QVERIFY(blockFits(500, 499, 1000));
+        QVERIFY(!blockFits(500, 500, 1000));
     }
 };
 

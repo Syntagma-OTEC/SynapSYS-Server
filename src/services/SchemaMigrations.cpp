@@ -1331,6 +1331,112 @@ namespace synapsys::services {
                     )SQL",
                 }
             },
+            {
+                49,
+                "files, profiles, blocks and forgetting across links",
+                {
+                    // What a linked server said of itself: the largest file it takes
+                    // (its hello's maxAttachmentMb, kept across restarts), its name and
+                    // its icon as this server rebuilt it. The icon (base64 of a PNG) is
+                    // left out of the row's seal and sealed by peer_icon_hash, the hash
+                    // members ask for it by.
+                    R"SQL(
+                        ALTER TABLE plexus_links
+                        ADD COLUMN IF NOT EXISTS peer_max_file_mb INT UNSIGNED NOT NULL DEFAULT 0,
+                        ADD COLUMN IF NOT EXISTS peer_name        VARCHAR(40)  NULL,
+                        ADD COLUMN IF NOT EXISTS peer_icon_hash   VARCHAR(64)  CHARACTER SET ascii NULL,
+                        ADD COLUMN IF NOT EXISTS peer_icon        MEDIUMBLOB   NULL
+                    )SQL",
+
+                    // The member an item was queued for (a send, a file, a request), so
+                    // a deleted, erased or banned account's items leave the queue.
+                    R"SQL(
+                        ALTER TABLE plexus_queue
+                        ADD COLUMN IF NOT EXISTS owner_user_id BIGINT UNSIGNED NULL,
+                        ADD INDEX IF NOT EXISTS idx_plexus_queue_owner (link_id, owner_user_id)
+                    )SQL",
+
+                    // People on linked servers a member blocked: what they send the
+                    // member is taken and dropped. Counted with the member's local
+                    // blocks against one cap. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_member_blocks (
+                            local_user_id  BIGINT UNSIGNED NOT NULL,
+                            link_id        BIGINT UNSIGNED NOT NULL,
+                            remote_user_id BIGINT UNSIGNED NOT NULL,
+                            created_at     BIGINT UNSIGNED NOT NULL,
+                            row_mac        VARBINARY(32)   NULL,
+                            PRIMARY KEY (local_user_id, link_id, remote_user_id),
+                            KEY idx_plexus_member_blocks_remote (link_id, remote_user_id),
+                            CONSTRAINT fk_plexus_member_blocks_user FOREIGN KEY (local_user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_plexus_member_blocks_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // People on other servers the operator blocked, by their server's
+                    // fingerprint (so a block outlives removing and adding the link),
+                    // with the name and alias they had when blocked. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_blocked_users (
+                            fingerprint    BINARY(32)      NOT NULL,
+                            remote_user_id BIGINT UNSIGNED NOT NULL,
+                            name           VARCHAR(32)     CHARACTER SET ascii NULL,
+                            alias_at_block VARCHAR(32)     CHARACTER SET ascii NULL,
+                            since          BIGINT UNSIGNED NOT NULL,
+                            row_mac        VARBINARY(32)   NULL,
+                            PRIMARY KEY (fingerprint, remote_user_id)
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Profiles of people on linked servers that members talk with: the
+                    // name there, the display name as this server cleaned it, and the
+                    // avatar as this server rebuilt it (base64, left out of the seal
+                    // and sealed by avatar_hash). Gone with the last conversation. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_remote_profiles (
+                            link_id        BIGINT UNSIGNED NOT NULL,
+                            remote_user_id BIGINT UNSIGNED NOT NULL,
+                            username       VARCHAR(32)     CHARACTER SET ascii NOT NULL,
+                            display_name   VARCHAR(32)     NULL,
+                            avatar         MEDIUMBLOB      NULL,
+                            avatar_hash    VARCHAR(64)     CHARACTER SET ascii NULL,
+                            updated_at     BIGINT UNSIGNED NOT NULL,
+                            row_mac        VARBINARY(32)   NULL,
+                            PRIMARY KEY (link_id, remote_user_id),
+                            KEY idx_plexus_remote_profiles_avatar (avatar_hash),
+                            CONSTRAINT fk_plexus_remote_profiles_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Which profile of each member went to each linked server (its
+                    // hash), so an unchanged one is not sent again. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_profile_sent (
+                            link_id  BIGINT UNSIGNED NOT NULL,
+                            user_id  BIGINT UNSIGNED NOT NULL,
+                            hash     BINARY(32)      NOT NULL,
+                            sent_at  BIGINT UNSIGNED NOT NULL,
+                            row_mac  VARBINARY(32)   NULL,
+                            PRIMARY KEY (link_id, user_id),
+                            CONSTRAINT fk_plexus_profile_sent_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_plexus_profile_sent_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
 
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.

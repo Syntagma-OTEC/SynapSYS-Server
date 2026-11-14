@@ -8,6 +8,7 @@
 #include "../../network/SecureProtocol.h"
 #include "../../services/ApoptosisSwitch.h"
 #include "../../services/CredentialVerifier.h"
+#include "../../services/PlexusDm.h"
 #include "../../utils/NetworkKeys.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
@@ -746,7 +747,13 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["motd"] = profile->motd;
     payload["serverPicture"] = QJsonObject{ {"animated", profile->animatedHash} };
     // Whom this account blocked, before any history arrives that would show them.
-    payload["blocks"] = proof.slotAfter ? QJsonArray() : ctx.services.blocks.json(userId);
+    // People on linked servers come after, with the server they are on (17g-3).
+    {
+        QJsonArray blocks = proof.slotAfter ? QJsonArray() : ctx.services.blocks.json(userId);
+        if (!proof.slotAfter && ctx.plexusDm)
+            for (const QJsonValue& v : ctx.plexusDm->memberBlocksJson(static_cast<uint64_t>(userId))) blocks.append(v);
+        payload["blocks"] = blocks;
+    }
     // Where this account stands with the rules: whether it must agree before writing.
     {
         // Which channel holds them, only to one who sees it.
@@ -902,8 +909,14 @@ bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedP
         return false;
     }
 
+    // Where people on linked servers know it, read before its rows go (17g-3).
+    const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
+
     // Then what the users database holds, the code last.
     if (!ctx.userDatabase.eraseAccountData(userId, profile)) return false;
+
+    // Each linked server it talked with forgets it, exactly as for a deleted account: nothing says which it was.
+    if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
 
     // Memory follows the rows: whom it blocked, the invites it made.
     ctx.services.blocks.forgetBlocksBy(userId);
@@ -1446,6 +1459,9 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
                 ctx.services.loginLimiter.recordSuccess(limiterKey);
                 disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket);
             }
+
+            // People on linked servers who talk with them see the new name or picture (17g-3); unchanged, nothing goes.
+            if (ctx.plexusDm) ctx.plexusDm->profileChanged(static_cast<uint64_t>(userId));
             return true;
         }
 
@@ -1488,6 +1504,7 @@ namespace {
         qsizetype next = 0;     ///< The first not read yet.
         qsizetype total = 0;    ///< Bytes of pictures sent so far.
         QJsonArray deferred;    ///< Left for the client to ask for again.
+        uint64_t userId = 0;    ///< Who asks: pictures of people on linked servers only reach those who talk with them.
     };
 
     /**
@@ -1532,6 +1549,13 @@ namespace {
 
             // A reflex's picture is asked for the same way, by the hash its posts carry.
             if (ctx.reflexes && found.size() < asked.size()) found.insert(ctx.reflexes->picturesByHash(asked));
+
+            // People on linked servers (17g-3): only those the asker talks with; and linked servers' icons.
+            if (ctx.plexusDm && answer->userId != 0 && found.size() < asked.size()) {
+                QSet<QString> rest = asked;
+                for (auto it = found.constBegin(); it != found.constEnd(); ++it) rest.remove(it.key());
+                found.insert(ctx.plexusDm->avatarsFor(answer->userId, rest));
+            }
 
             for (const QString& hash : batch) {
                 const auto it = found.constFind(hash);
@@ -1590,6 +1614,7 @@ void AuthHandler::handleAvatarRequest(const std::string& message, SocketType cli
 
     auto answer = std::make_shared<AvatarAnswer>();
     answer->order = QStringList(wanted.cbegin(), wanted.cend());
+    answer->userId = userIdOn(ctx, clientSocket);
     sendAvatars(ctx, answer, clientSocket, secureLayer);
 }
 

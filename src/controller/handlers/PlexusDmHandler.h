@@ -7,7 +7,8 @@
  * that names a server is this handler's alone, and DMHandler refuses any
  * that does, so a remote id can never be read as a local one. A frame
  * without one is local and keeps its pre-60 shape exactly. New frames:
- * PLEXUS_PEERS_FETCH, PLEXUS_DM_LOOKUP, PLEXUS_REQUESTS_SET.
+ * PLEXUS_PEERS_FETCH, PLEXUS_DM_LOOKUP, PLEXUS_REQUESTS_SET; with 17g-3
+ * BLOCK_SET takes `server` too, and PLEXUS_PROFILES_FETCH is new.
  *
  * Answers to the client name the server as it was asked (`server`, or
  * `toServer` for sends) and add `alias`, the operator's name for it, for
@@ -71,6 +72,9 @@ namespace synapsys::controller {
         /** @brief PLEXUS_REQUESTS_SET {mode: linked|off}. */
         void handleRequestsSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief PLEXUS_PROFILES_FETCH {server, userIds}: kept profiles of people there one talks with (17g-3). */
+        void handleProfilesFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief kPlexusTestDmTtl; the caller checked the test hooks are on. */
         void handleTestTtl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
@@ -82,6 +86,7 @@ namespace synapsys::controller {
         void answerRequest(quint32 magic, const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void end(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void send(const QJsonObject& request, bool edit, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+        void blockSet(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         ServerContext& ctx;
     };

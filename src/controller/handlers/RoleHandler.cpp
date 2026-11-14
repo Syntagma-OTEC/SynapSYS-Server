@@ -1,6 +1,7 @@
 #include "RoleHandler.h"
 
 #include "HandlerSupport.h"
+#include "../../services/PlexusDm.h"
 #include "../PresenceController.h"
 #include "../../network/SecureProtocol.h"
 #include "../../model/Expressions.h"
@@ -369,6 +370,9 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
     const bool pictureChanged = icon != now->icon || animated != now->animated;
     if (nameChanged || motdChanged || pictureChanged) {
         if (!ctx.services.profile.store(name, motd, icon, animated)) return refuse("ACTION_FAILED");
+
+        // Linked servers show the new name and icon on their members' badges (17g-3).
+        if (ctx.plexusDm) ctx.plexusDm->serverProfileChanged();
 
         QJsonObject details;
         if (nameChanged) {

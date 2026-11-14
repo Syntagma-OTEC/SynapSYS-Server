@@ -244,8 +244,54 @@ namespace synapsys::services {
         /** @brief Queues one item for the link to the server with raw fingerprint @p link. Any thread. */
         EnqueueResult enqueue(const QByteArray& link, const QString& kind, const QByteArray& body);
 
-        /** @brief As enqueue(), with a time to live of its own (17g-2: a key question lives a minute). */
-        EnqueueResult enqueueWithTtl(const QByteArray& link, const QString& kind, const QByteArray& body, qint64 ttlMs);
+        /**
+         * @brief As enqueue(), with a time to live of its own (17g-2: a key question lives a minute).
+         * @param ownerUserId The member it is queued for (17g-3), so deleteOwned() finds it; 0 for none.
+         */
+        EnqueueResult enqueueWithTtl(const QByteArray& link, const QString& kind, const QByteArray& body, qint64 ttlMs,
+                                     quint64 ownerUserId = 0);
+
+        /**
+         * @brief Queues @p count items made by @p make, in order and one after another, all or none (17g-3: a file's chunks).
+         *
+         * Each body is made just before it is written, inside the batch's
+         * transaction. The queue must have room for @p count items and
+         * @p maxBytes bytes before it starts; a maker that fails, or bodies
+         * past @p maxBytes, leave nothing queued (StorageError).
+         *
+         * @param ttlMs The life of every item, 0 for the queue's own.
+         */
+        EnqueueResult enqueueBatch(const QByteArray& link, int count, qint64 maxBytes, qint64 ttlMs, quint64 ownerUserId,
+                                   const plexus::Store::ItemMaker& make);
+
+        /**
+         * @brief Deletes what is queued on @p linkId for @p ownerUserId, of kinds starting with one of @p prefixes (17g-3).
+         *
+         * What was on the wire is sent again from the oldest left, the
+         * first marked as a jump, as after the items before it expired.
+         *
+         * @return How many went; -1 on failure.
+         */
+        int deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes);
+
+        /** @brief Body bytes of items of @p kind queued on @p linkId, and of those, for @p ownerUserId. */
+        bool queuedKindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes);
+
+        /** @return The most bytes one link's queue holds (PLEXUS_QUEUE_MAX_MB). */
+        qint64 queueMaxBytes() const { return config_.queueMaxBytes; }
+
+        /** @return The largest file this server takes, in MB, as its hellos say. */
+        int ownMaxAttachmentMb() const { return config_.maxAttachmentMb; }
+
+        /**
+         * @brief Keeps what a linked server said of itself (srv/profile/v1, 17g-3): its name and its icon, rebuilt here.
+         * @param iconBase64 Base64 of the PNG this server made, empty for none; @p iconHash the hash members ask for it by.
+         * @return false on a write error, or when the link is gone.
+         */
+        bool setPeerProfile(quint64 linkId, const QString& name, const QByteArray& iconBase64, const QString& iconHash);
+
+        /** @return A linked server's icon (base64) if @p hash is the one it has; empty otherwise. */
+        QByteArray peerIcon(quint64 linkId, const QString& hash);
 
         /** @brief What a member's client is told of one link (PLEXUS_PEERS_FETCH), and what 17g-2 routes by. */
         struct Peer {
@@ -258,6 +304,9 @@ namespace synapsys::services {
             bool blocked = false;
             bool paused = false;
             bool keyChanged = false;  ///< Waiting for the operator to approve another key.
+            int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said (17g-3).
+            QString peerName;         ///< Its own name for itself, cleaned (17g-3); empty for none.
+            QString peerIconHash;     ///< Its icon's hash (17g-3); empty for none.
         };
 
         /** @return Every link, as members may see it. Any thread. */

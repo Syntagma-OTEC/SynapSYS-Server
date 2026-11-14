@@ -100,8 +100,11 @@ namespace synapsys::services::plexus {
     /** @brief Cross-server DMs (17g-2): the item kinds of services/PlexusDmRules.h. */
     inline const QString kFeatureDm = QStringLiteral("dm/v1");
 
+    /** @brief Files, profiles, blocks and forgetting across links (17g-3): the item kinds of services/PlexusPeopleRules.h. */
+    inline const QString kFeatureDm2 = QStringLiteral("dm/v2");
+
     /** @return Every feature this server announces in its hello, in its order. */
-    inline QStringList ownFeatures() { return { kFeatureLink, kFeatureDm }; }
+    inline QStringList ownFeatures() { return { kFeatureLink, kFeatureDm, kFeatureDm2 }; }
 
     /** @brief Most features one side may announce, and the longest name of one. */
     inline constexpr int kMaxFeatures = 16;

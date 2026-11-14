@@ -197,6 +197,118 @@ namespace synapsys::services {
             /** @brief Records only the item id: for an item that delivers nothing held. Duplicate as deliver(). */
             Delivered markSeen(quint64 linkId, const QByteArray& itemId);
 
+            // --- 17g-3: blocks, profiles, forgetting --------------------------------------------------
+
+            /** @return This server's members with any conversation row with @p remoteUserId over @p linkId; a few thousand at most. */
+            QSet<uint64_t> membersWithRow(quint64 linkId, uint64_t remoteUserId);
+
+            /** @return Of those, the ones a profile may be kept for: rows they began or accepted (profileShown()). */
+            QSet<uint64_t> profileMembers(quint64 linkId, uint64_t remoteUserId);
+
+            /** @return Per link, the people there @p localUserId has an accepted conversation with (where profile changes go). */
+            QHash<quint64, QList<uint64_t>> profilePartners(uint64_t localUserId);
+
+            /** @return Every link @p localUserId has anything kept for: conversations, sent profiles, sends waiting for an answer. */
+            QSet<quint64> linksOfMember(uint64_t localUserId);
+
+            /**
+             * @brief Forgets one person there, in one transaction: the item's id (when given), every conversation with them,
+             *        what came from them in the mailboxes, sends to them waiting for an answer, their profile; then holds
+             *        @p controls (the endings that tell members).
+             *
+             * Member and operator blocks of them stay.
+             */
+            Delivered forgetRemote(quint64 linkId, const QByteArray& itemId, uint64_t remoteUserId, std::vector<RemoteControl>& controls);
+
+            /** @brief A member's block of a person there. */
+            struct MemberBlock {
+                quint64 linkId = 0;
+                uint64_t remoteUserId = 0;
+                qint64 atMs = 0;
+            };
+
+            /** @return Whether @p localUserId blocked @p remoteUserId over @p linkId; a row failing its seal is no block. */
+            bool memberBlocked(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId);
+
+            /** @return The members among @p members who blocked @p remoteUserId over @p linkId. */
+            QSet<uint64_t> membersBlocking(quint64 linkId, uint64_t remoteUserId);
+
+            /** @brief Most blocks of people on linked servers one member's list reads: the shared cap (BlockSet::kMaxPerUser). */
+            static constexpr int kMaxMemberBlocks = 1000;
+
+            /** @return Every block @p localUserId made of people on linked servers, newest first; at most kMaxMemberBlocks. */
+            std::vector<MemberBlock> memberBlocks(uint64_t localUserId);
+
+            /**
+             * @brief Blocks: the row, and in the same transaction what came from them for the member (mailbox rows) and
+             *        their open request to the member. An accepted conversation stays.
+             * @param atMs Set to when the block was made; the old time when it was there already.
+             * @return false on a write error.
+             */
+            bool addMemberBlock(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId, qint64* atMs);
+
+            /** @brief Lifts a block. @return false on a write error; true when there was none. */
+            bool removeMemberBlock(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId);
+
+            /** @brief A person there the operator blocked, by the server's fingerprint. */
+            struct BlockedUser {
+                QByteArray fingerprint;
+                uint64_t remoteUserId = 0;
+                QString name;
+                QString alias;
+                qint64 sinceMs = 0;
+            };
+
+            /** @brief Every operator block whose row holds its seal, at most @p limit. */
+            bool loadBlockedUsers(std::vector<BlockedUser>* out, int limit);
+            bool insertBlockedUser(const BlockedUser& row);
+            bool deleteBlockedUser(const QByteArray& fingerprint, uint64_t remoteUserId);
+
+            /** @brief A remote person's profile as this server keeps it. */
+            struct Profile {
+                uint64_t remoteUserId = 0;
+                QString username;
+                QString displayName;
+                QString avatarHash;
+            };
+
+            /** @return The profile kept for @p remoteUserId over @p linkId; nothing when none holds its seal. */
+            std::optional<Profile> profile(quint64 linkId, uint64_t remoteUserId);
+
+            /** @return The profiles kept over @p linkId for @p remoteUserIds that @p requester began or accepted a conversation with. */
+            std::vector<Profile> profilesFor(uint64_t requester, quint64 linkId, const QList<uint64_t>& remoteUserIds);
+
+            /** @return The id of the person over @p linkId whose kept profile has @p username; 0 for none. @p matches: how many rows have it. */
+            uint64_t remoteUserNamed(quint64 linkId, const QString& username, int* matches);
+
+            /** @return How many people on linked servers @p localUserId blocked. */
+            int memberBlockCount(uint64_t localUserId);
+
+            /** @return Whether the item @p itemId of @p linkId was taken before (its id recorded). */
+            bool seen(quint64 linkId, const QByteArray& itemId);
+
+            /** @return (link, person there) of every conversation row of @p localUserId; at most a few thousand. */
+            std::vector<std::pair<quint64, uint64_t>> pairsOfMember(uint64_t localUserId);
+
+            /** @brief Keeps a profile (the avatar as this server rebuilt it, its hash as members ask for it). */
+            bool saveProfile(quint64 linkId, const Profile& profile, const QByteArray& avatarBase64);
+
+            /** @brief Forgets a kept profile. */
+            bool dropProfile(quint64 linkId, uint64_t remoteUserId);
+
+            /** @brief Forgets the profile of a person nobody here has a conversation with any more. */
+            bool dropProfileIfUnused(quint64 linkId, uint64_t remoteUserId);
+
+            /**
+             * @return Avatars (hash -> base64) of people on linked servers among @p hashes, only of those @p requester began
+             *         or accepted a conversation with; each checked against its sealed hash.
+             */
+            QHash<QString, QString> avatarsFor(uint64_t requester, const QSet<QString>& hashes);
+
+            /** @return The hash of the profile last sent for @p userId over @p linkId; empty for none. */
+            QByteArray profileSent(quint64 linkId, uint64_t userId);
+            bool recordProfileSent(quint64 linkId, uint64_t userId, const QByteArray& hash);
+
         private:
             UserDatabase& db_;
         };

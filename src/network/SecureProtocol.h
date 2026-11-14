@@ -635,7 +635,12 @@
 #define MAGIC_PLEXUS_LINK_APPROVE_RESPONSE 0x101C0005 // server -> client, {status, alias} or {alias, error}
 #define MAGIC_PLEXUS_SERVER_BLOCK         0x001C0006  // client -> server, {fingerprint, blocked}: cuts and refuses a server, linked or not
 #define MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE 0x101C0006 // server -> client, {status, fingerprint, blocked} or {fingerprint, error}
+#define MAGIC_PLEXUS_USER_BLOCK           0x001C0007  // client -> server, {fingerprint|alias (one), name|userId (one), blocked}: an operator blocks one remote person
+#define MAGIC_PLEXUS_USER_BLOCK_RESPONSE  0x101C0007  // server -> client, {status, blocked, fingerprint, userId} or {error, blocked} (INVALID_FORMAT, NOT_FOUND,
+                                                      //   NAME_UNKNOWN, NAME_AMBIGUOUS, TOO_MANY, NO_PERMISSION, RATE_LIMITED, NOT_CONNECTED, SERVER_ERROR);
+                                                      //   success → LINKS_CHANGED. On the console a person is a name or #userId.
 #define MAGIC_PLEXUS_LINKS_CHANGED        0x201C0001  // server -> those allowed to see the page, {}: fetch again
+// protocol 61: LINKS_FETCH_RESPONSE also carries blockedUsers:[{fingerprint, alias, userId, name, since}].
 
 // Cross-server DMs (protocol 60, 17g-2). A remote person is (their server's identity key, their userId) as 17f binds it
 // into the DM associated data; on the wire the server is named by its 64-hex fingerprint. The existing 0xEE frames take
@@ -659,6 +664,30 @@
                                                       //   sender's control mailbox until acked, like other controls
 #define MAGIC_PLEXUS_REQUESTS_SET         0x001C0023  // client -> server, {mode: linked|off}: User Settings › Privacy › Requests from other servers
 #define MAGIC_PLEXUS_REQUESTS_SET_RESPONSE 0x101C0023 // server -> client, {status, mode} or {error}; the login profile carries plexusRequests
+
+// Protocol 61 (17g-3, link feature "dm/v2"): files, profiles, blocks and forgetting across links.
+// - Files: ATTACH_BEGIN takes `toServer` (+ toUserId) for a remote person; remote DM_MESSAGE_SEND / EDIT take
+//   `files:[attachmentId]` (at most 10, finished uploads of the sender for that pair). The home server pushes each file
+//   before the message over the link; the person's server parks it under the id
+//   hex(BLAKE2b-128("SynapSYS/plexus/file/v1" || senderServerFingerprint (32 raw bytes) || fileId (16 raw bytes)))
+//   and the recipient's client rewrites the ids in the decrypted markup to that id before history (test vector:
+//   fingerprint 00 01 .. 1f, fileId f0 .. ff -> fcf4e679abb16afc03d0ac570f003cf8). The remote limit is
+//   min(own MAX_ATTACHMENT_MB, the peer's, PLEXUS_QUEUE_MAX_MB / 4): PEERS servers carry `maxFileMb` (0 = no files).
+// - Blocks: BLOCK_SET / BLOCK_SET_RESPONSE / BLOCKS_CHANGED and the login `blocks` list take `server` (+ userId) for a
+//   remote person; PEERS servers carry `iconHash` (the server's icon, fetched like avatars) and `name`.
+//   BLOCK_SET_RESPONSE remote: {status, server, alias, userId} or {error, server, userId} (INVALID_FORMAT, RATE_LIMITED +
+//   retryAfterSeconds, NOT_LINKED, BLOCK_LIMIT, SERVER_ERROR); BLOCKS_CHANGED remote: {server, alias, userId, blocked,
+//   at}; login `blocks` remote entries {server, alias, userId, at} follow the local ones. AVATAR_REQUEST also answers
+//   remote profile avatars (only to members who began or accepted that conversation) and linked servers' icon hashes.
+// - Errors: ATTACH_BEGIN with toServer: NOT_LINKED, NOT_SUPPORTED, NO_DM_SESSION, BLOCKED_BY_YOU, ATTACHMENT_TOO_LARGE,
+//   DEVICE_NOT_LINKED, INVALID_USER_ID; remote sends with `files`: ATTACHMENT_INVALID, NOT_SUPPORTED, PEER_UNREACHABLE (file
+//   budget), SERVER_BUSY; STATUS refused adds FILE_MISSING, FILE_TOO_LARGE, MAILBOX_FULL.
+// - Remote DM_SESSION_END deliveries may carry `forgotten: true` (the person's account is gone there) or `by: "server"`
+//   (this server's operator blocked them); those two carry no fromDeviceId.
+#define MAGIC_PLEXUS_PROFILES_FETCH       0x001C0024  // client -> server, {server, userIds:[≤100]}: cached profiles of remote people one has a conversation with
+#define MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE 0x101C0024 // server -> client, {status, server, alias, profiles:[{userId, username, displayName, avatarHash}]}
+                                                      //   or {server, error: INVALID_FORMAT|NOT_LINKED}
+#define MAGIC_PLEXUS_PROFILE_CHANGED      0x201C0024  // server -> members with a conversation, {server, alias, userId, username, displayName, avatarHash}
 
 // Server to server, on a link only (never from a client). The dialing server is the SecureLayer client and pins the
 // other's identity key by its fingerprint. The dialer signs first, so an answerer reveals nothing to a server that
@@ -933,7 +962,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 60;
+    constexpr quint8 kProtocolVersion = 61;
 
     /**
      * @brief Largest body a frame may declare.

@@ -5,6 +5,7 @@
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/PlexusDmRules.h"
+#include "../../services/PlexusPeopleRules.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -81,6 +82,7 @@ bool PlexusDmHandler::takesRemote(quint32 magic) {
         case MAGIC_DM_MESSAGE_EDIT:
         case MAGIC_KEYLOG_HEAD:
         case MAGIC_KEYLOG_CONSISTENCY:
+        case MAGIC_BLOCK_SET:
             return true;
         default:
             return false;
@@ -93,7 +95,6 @@ bool PlexusDmHandler::localOnly(quint32 magic) {
         case MAGIC_PREKEY_UPLOAD:
         case MAGIC_DM_MAILBOX_PREF_UPDATE:
         case MAGIC_DM_MAILBOX_ACK:
-        case MAGIC_BLOCK_SET:
             return true;
         default:
             return false;
@@ -123,6 +124,7 @@ void PlexusDmHandler::handleRemote(quint32 magic, const QJsonObject& request, So
         case MAGIC_DM_SESSION_END:      end(request, clientSocket, client, secureLayer); break;
         case MAGIC_DM_MESSAGE_SEND:     send(request, false, clientSocket, client, secureLayer); break;
         case MAGIC_DM_MESSAGE_EDIT:     send(request, true, clientSocket, client, secureLayer); break;
+        case MAGIC_BLOCK_SET:           blockSet(request, clientSocket, client, secureLayer); break;
         default: break;
     }
 }
@@ -370,6 +372,24 @@ void PlexusDmHandler::send(const QJsonObject& request, bool edit, SocketType cli
         return;
     }
 
+    // 17g-3: the sender's uploads for this person, pushed before the message; at most ten, each once.
+    if (request.contains(QLatin1String("files"))) {
+        const QJsonValue files = request.value(QLatin1String("files"));
+        const QJsonArray named = files.toArray();
+        if (!files.isArray() || named.isEmpty() || named.size() > kMaxFilesPerMessage) {
+            refuse(QStringLiteral("INVALID_FORMAT"));
+            return;
+        }
+        for (const QJsonValue& v : named) {
+            const QString id = v.toString();
+            if (!v.isString() || fileIdOf(id).isEmpty() || s.files.contains(id)) {
+                refuse(QStringLiteral("ATTACHMENT_INVALID"));
+                return;
+            }
+            s.files << id;
+        }
+    }
+
     // As locally: the chat limiter's budget for direct messages.
     const QString key = QStringLiteral("dm:") + QString::number(client.user.userId());
     if (!ctx.services.chatLimiter.isAllowed(key)) {
@@ -405,6 +425,98 @@ void PlexusDmHandler::send(const QJsonObject& request, bool edit, SocketType cli
     queued.insert(QStringLiteral("queued"), true);
     queued.insert(QStringLiteral("alias"), route->alias);
     secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 0, queued);
+}
+
+// --- Blocks (17g-3) -----------------------------------------------------------------------------------
+
+void PlexusDmHandler::blockSet(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_BLOCK_SET_RESPONSE)) return;
+
+    // Every answer names the person as it was asked about.
+    const auto server = serverNamed(request, "server");
+    const auto who = userIdIn(request.value(QLatin1String("userId")));
+    QJsonObject naming{ {"server", serverText(request, "server")}, {"userId", userText(request, "userId")} };
+    const auto refuse = [&](const QString& error, QJsonObject extra = {}) {
+        for (auto it = naming.constBegin(); it != naming.constEnd(); ++it) extra.insert(it.key(), it.value());
+        extra.insert(QStringLiteral("error"), error);
+        secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 1, extra);
+    };
+    if (!onlyKey(request, "server") || !server || !who || !request.value(QLatin1String("blocked")).isBool()) {
+        refuse(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    // The local budget: each change reaches every device of the account.
+    const uint64_t by = static_cast<uint64_t>(client.user.userId());
+    const QString key = QStringLiteral("block:") + QString::number(by);
+    if (!ctx.services.chatLimiter.isAllowed(key)) {
+        refuse(QStringLiteral("RATE_LIMITED"), {{"retryAfter", std::max(1, ctx.services.chatLimiter.secondsUntilUnlocked(key))}});
+        return;
+    }
+    ctx.services.chatLimiter.recordFailure(key);
+
+    const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
+    if (!route) {
+        refuse(QStringLiteral("NOT_LINKED"));
+        return;
+    }
+
+    const bool blocked = request.value(QLatin1String("blocked")).toBool();
+    qint64 atMs = 0;
+    const int localBlocks = static_cast<int>(ctx.services.blocks.blockedBy(by).size());
+    if (const QString error = ctx.plexusDm->setMemberBlock(*route, by, *who, blocked, localBlocks, &atMs); !error.isEmpty()) {
+        refuse(error);
+        return;
+    }
+
+    QJsonObject answer = naming;
+    answer.insert(QStringLiteral("status"), QStringLiteral("success"));
+    answer.insert(QStringLiteral("alias"), route->alias);
+    secureLayer->sendSecure(clientSocket, MAGIC_BLOCK_SET_RESPONSE, 0, answer);
+
+    // Every device of the account hides them, or shows them again, at once.
+    deliverToAccounts(ctx, QSet<uint64_t>{ by }, MAGIC_BLOCKS_CHANGED,
+                      {{"server", route->server}, {"alias", route->alias}, {"userId", QString::number(*who)}, {"blocked", blocked},
+                       {"at", QString::number(atMs)}});
+}
+
+// --- Profiles (17g-3) ---------------------------------------------------------------------------------
+
+void PlexusDmHandler::handleProfilesFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE)) return;
+    if (!requestBudget(ctx.services.queryLimiter, QStringLiteral("profiles:") + QString::number(client.user.userId()), clientSocket,
+                       secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE))
+        return;
+
+    const QJsonObject request = parse(message);
+    const auto server = serverNamed(request, "server");
+    const QJsonValue ids = request.value(QLatin1String("userIds"));
+    QJsonObject out{ {"server", serverText(request, "server")} };
+    QList<uint64_t> wanted;
+    bool valid = server && ids.isArray() && !ids.toArray().isEmpty() && ids.toArray().size() <= kMaxProfileFetch;
+    for (const QJsonValue& v : ids.toArray()) {
+        const auto id = userIdIn(v);
+        if (!id) valid = false;
+        else if (!wanted.contains(*id)) wanted << *id;
+    }
+    if (!valid) {
+        out.insert(QStringLiteral("error"), QStringLiteral("INVALID_FORMAT"));
+        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 1, out);
+        return;
+    }
+
+    const auto route = ctx.plexusDm ? ctx.plexusDm->route(*server) : std::nullopt;
+    if (!route) {
+        out.insert(QStringLiteral("error"), QStringLiteral("NOT_LINKED"));
+        secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 1, out);
+        return;
+    }
+
+    // Only of people the member began or accepted a conversation with; the others are left out without a word.
+    out.insert(QStringLiteral("status"), QStringLiteral("success"));
+    out.insert(QStringLiteral("alias"), route->alias);
+    out.insert(QStringLiteral("profiles"), ctx.plexusDm->profilesJson(static_cast<uint64_t>(client.user.userId()), *route, wanted));
+    secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE, 0, out);
 }
 
 // --- The new frames -----------------------------------------------------------------------------------
@@ -559,6 +671,29 @@ services::PlexusDm::Host plexusDmHost(ServerContext& ctx) {
 
     host.audit = [&ctx](const QString& action, const QJsonObject& details) {
         recordAudit(ctx, model::kAuditConsole, action, model::AuditTarget::None, 0, details);
+    };
+
+    host.auditAs = [&ctx](uint64_t actor, const QString& action, const QJsonObject& details) {
+        recordAudit(ctx, actor, action, model::AuditTarget::None, 0, details);
+    };
+
+    host.online = [&ctx](uint64_t userId) {
+        // Invisible counts as connected here: the sender's text reaches them live anyway, so nothing new is told.
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients)
+            if (static_cast<uint64_t>(c.user.userId()) == userId) return true;
+        return false;
+    };
+
+    host.connected = [&ctx](uint64_t userId, const QString& deviceId) {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        for (const auto& c : ctx.state.clients) {
+            if (static_cast<uint64_t>(c.user.userId()) != userId || c.deviceId != deviceId || c.deviceState != model::DeviceState::Linked)
+                continue;
+            const auto it = ctx.state.channels.find(c.socket);
+            if (it != ctx.state.channels.end() && it->second && it->second->usable()) return true;
+        }
+        return false;
     };
     return host;
 }

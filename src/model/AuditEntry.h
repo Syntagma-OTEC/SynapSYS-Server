@@ -246,6 +246,8 @@ namespace synapsys::model {
         inline const QString PlexusServerBlock    = QStringLiteral("plexus.server_block");
         inline const QString PlexusServerUnblock  = QStringLiteral("plexus.server_unblock");
         inline const QString PlexusPeerLogForked  = QStringLiteral("plexus.peer_log_forked");
+        inline const QString PlexusUserBlock      = QStringLiteral("plexus.user_block");
+        inline const QString PlexusUserUnblock    = QStringLiteral("plexus.user_unblock");
     }
 
     /** @return Every action there is. */
@@ -278,7 +280,7 @@ namespace synapsys::model {
             ReflexPress, ReflexStopRun, ReflexRunAgain, ReflexRunNow,
             PlexusLinkAdd, PlexusLinkRemove, PlexusLinkPause, PlexusLinkResume, PlexusLinkAutoPause,
             PlexusLinkKeyChanged, PlexusLinkApprove, PlexusLinkKeyKept, PlexusServerBlock, PlexusServerUnblock,
-            PlexusPeerLogForked,
+            PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock,
         };
         return all;
     }

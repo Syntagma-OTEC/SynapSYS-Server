@@ -57,6 +57,16 @@ namespace synapsys::services {
         uint64_t albumId = 0;     ///< The media album whose cover it is; 0 for any other file.
         QDateTime expiresAt;      ///< When it goes if nothing keeps it; invalid once kept.
         QList<uint64_t> syncPins; ///< For a DM file, the accounts whose sync log keeps it: not deleted, and not expiring, while any does.
+
+        // 17g-3: files that cross a Plexus link. A file for a person on a linked server is uploaded here (toLinkId,
+        // toRemoteUser; recipient 0; devices the sender's others) and pushed with its message; one pushed here from a
+        // linked server is parked for its recipient under a derived id (fromLinkId, fromRemoteUser; owner 0).
+        uint64_t toLinkId = 0;        ///< The link it goes over; 0 for a file that stays here.
+        uint64_t toRemoteUser = 0;    ///< The person there it is for.
+        QStringList pushedFor;        ///< The sends (base64 sendIds) it was pushed with and no delivery was heard of yet.
+        bool pushDelivered = false;   ///< A send it was pushed with was delivered: it goes once the sender's devices have it.
+        uint64_t fromLinkId = 0;      ///< The link it came over; 0 for a file uploaded here.
+        uint64_t fromRemoteUser = 0;  ///< The person there who sent it.
     };
 
     /** @brief How long a DM file waits for its devices, from its upload, unless a sync log keeps it. */
@@ -352,6 +362,63 @@ namespace synapsys::services {
          * @return true if the file is gone now.
          */
         bool releaseByDevice(const QString& id, const QString& device);
+
+        // --- Files across Plexus links (17g-3) ---------------------------------------------------------
+
+        /**
+         * @brief Stores one chunk of a file pushed from a linked server, under its parked id; storing it again is no error.
+         * @param linkId The link it came over, and @p remoteUser the sender there: what purgeRemote() finds it by.
+         */
+        bool putRemoteChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt, uint64_t linkId,
+                            uint64_t remoteUser, uint64_t recipient);
+
+        /** @brief What files pushed from linked servers hold now, finished or not, as their stored chunks say. */
+        struct RemoteUsage {
+            qint64 linkBytes = 0;       ///< Bytes stored from the link.
+            int remoteFiles = 0;        ///< Files stored from that person over the link.
+            int recipientFiles = 0;     ///< Files stored from any link for the recipient.
+            bool ok = false;            ///< false: the store did not answer (callers refuse).
+        };
+
+        /** @return The usage of @p linkId, of @p remoteUser over it, and of every link's files for @p recipient. */
+        RemoteUsage remoteUsage(uint64_t linkId, uint64_t remoteUser, uint64_t recipient);
+
+        /** @return How many local DM files (not pushed from a link) are parked for @p recipient and not expired. */
+        int parkedLocalCountForRecipient(uint64_t recipient);
+
+        /** @brief Sets the life of parked files @p ids (records and chunks) to @p until: 30 days once their message is held. */
+        bool extendParked(const QStringList& ids, const QDateTime& until);
+
+        /** @return Whether chunk @p index of @p id is stored. */
+        bool hasChunk(const QString& id, int index);
+
+        /** @return How many chunks of @p id are stored. */
+        int storedChunkCount(const QString& id);
+
+        /** @return How many files from @p remoteUser over @p linkId are parked for @p recipient and not expired. */
+        int parkedCountFromRemote(uint64_t recipient, uint64_t linkId, uint64_t remoteUser);
+
+
+        /**
+         * @brief Deletes what was pushed over @p linkId: parked files and chunks of unfinished ones; with @p remoteUser
+         *        only that person's, with @p recipient only those for that member. A file a sync log keeps stays.
+         * @return How many files went.
+         */
+        int purgeRemote(uint64_t linkId, uint64_t remoteUser = 0, uint64_t recipient = 0);
+
+        /**
+         * @brief Notes that the sender's uploads @p ids were pushed with send @p sendId: they now live for their devices,
+         *        as a DM file does (kDmFileLifetimeSecs), and until a delivery of a send that carried them is heard of.
+         * @return false if any of them could not be written.
+         */
+        bool markPushed(const QStringList& ids, uint64_t owner, const QString& sendId);
+
+        /**
+         * @brief A send of @p owner's over @p linkId was answered (delivered, refused or expired): it is no longer one the
+         *        files wait for. A file goes once a send carrying it was delivered, no other send carrying it is still
+         *        waiting, and every device of the sender has it; otherwise it is kept for a Retry until it expires.
+         */
+        void pushAnswered(uint64_t linkId, uint64_t owner, const QString& sendId, bool delivered);
 
     private:
         /** @brief Creates the chunks' TTL index and the lookup indexes, and drops the records' old TTL index; harmless when done. */

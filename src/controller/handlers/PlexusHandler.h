@@ -64,6 +64,9 @@ namespace synapsys::controller {
         /** @brief Blocks or unblocks a server, linked or not: {fingerprint, blocked}. */
         void handleBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /** @brief PLEXUS_USER_BLOCK {fingerprint|alias, name|userId, blocked} (17g-3): one person on another server. */
+        void handleUserBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief Test hooks: one of kPlexusTestEnqueue, kPlexusTestObserved. The caller checked the hooks are on. */
         void handleTest(quint32 magic, const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 

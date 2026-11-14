@@ -1,16 +1,20 @@
 #include "PlexusDmStore.h"
+#include "PlexusPeopleRules.h"
 
 #include "RowSeal.h"
 #include "UserDatabase.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDebug>
+#include <QJsonDocument>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QVariant>
 
 #include <exception>
+#include <tuple>
 
 namespace synapsys::services::plexusdm {
 
@@ -116,8 +120,10 @@ namespace {
         const QByteArray payload = QJsonDocument(c.payload).toJson(QJsonDocument::Compact);
         if (payload.size() > kMaxControlPayloadBytes) return true;
 
-        // A new request or ending from the same device to the same device replaces the one before it, as locally.
-        if (c.kind == QLatin1String("REQUEST") || c.kind == QLatin1String("END") || c.kind == QLatin1String("REJECT")) {
+        // A new request or ending from the same device to the same device replaces the one before it, as locally. An
+        // ending the server made (no device: a forget, an operator's block) never replaces one held before it.
+        if (!c.fromDeviceId.isEmpty()
+            && (c.kind == QLatin1String("REQUEST") || c.kind == QLatin1String("END") || c.kind == QLatin1String("REJECT"))) {
             QSqlQuery supersede(db);
             supersede.prepare(QStringLiteral(
                 "DELETE FROM dm_control_mailbox WHERE to_user_id = :to AND to_device_id = :dev AND from_link_id = :k "
@@ -357,7 +363,10 @@ bool Store::dropLink(quint64 linkId) {
         if (!rowseal::deleteRows(db, kSessions, QStringLiteral("link_id = :k"), binds)
             || !rowseal::deleteRows(db, kHeads, QStringLiteral("link_id = :k"), binds)
             || !rowseal::deleteRows(db, kSeen, QStringLiteral("link_id = :k"), binds)
-            || !rowseal::deleteRows(db, QStringLiteral("plexus_dm_sent"), QStringLiteral("link_id = :k"), binds))
+            || !rowseal::deleteRows(db, QStringLiteral("plexus_dm_sent"), QStringLiteral("link_id = :k"), binds)
+            || !rowseal::deleteRows(db, QStringLiteral("plexus_remote_profiles"), QStringLiteral("link_id = :k"), binds)
+            || !rowseal::deleteRows(db, QStringLiteral("plexus_profile_sent"), QStringLiteral("link_id = :k"), binds)
+            || !rowseal::deleteRows(db, QStringLiteral("plexus_member_blocks"), QStringLiteral("link_id = :k"), binds))
             return false;
 
         // What came over it, and copies of what went to it: they would be shown as the new key's.
@@ -563,6 +572,487 @@ Delivered Store::markSeen(quint64 linkId, const QByteArray& itemId) {
     std::vector<RemoteControl> none;
     std::vector<RemoteMessage> noMessages;
     return deliver(linkId, itemId, 0, none, noMessages);
+}
+
+}
+
+// --- 17g-3: blocks, profiles, forgetting -------------------------------------------------------------------
+
+namespace synapsys::services::plexusdm {
+
+namespace {
+    const QString kMemberBlocks = QStringLiteral("plexus_member_blocks");
+    const QString kBlockedUsers = QStringLiteral("plexus_blocked_users");
+    const QString kProfiles = QStringLiteral("plexus_remote_profiles");
+    const QString kProfileSent = QStringLiteral("plexus_profile_sent");
+
+    QString avatarHashOf(const QByteArray& base64) {
+        return QString::fromLatin1(QCryptographicHash::hash(base64, QCryptographicHash::Sha256).toHex());
+    }
+
+    /** @brief Members with a row with the person, verified; @p where adds to the pair's condition. */
+    QSet<uint64_t> membersWhere(UserDatabase& pool, quint64 linkId, uint64_t remoteUserId, bool onlyShown) {
+        QSet<uint64_t> out;
+        reading(pool, "reading conversations", [&](QSqlDatabase& db) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral("SELECT %1 FROM dm_remote_sessions WHERE link_id = :k AND remote_user_id = :r LIMIT 5000")
+                          .arg(rowseal::selectList(kSessions)));
+            q.bindValue(QStringLiteral(":k"), u64(linkId));
+            q.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+            if (!exec(q, "reading conversations")) return false;
+            while (q.next()) {
+                if (!rowseal::verify(kSessions, q.record())) continue;
+                const bool accepted = q.value(QStringLiteral("state")).toString() == QLatin1String("accepted");
+                const bool byLocal = q.value(QStringLiteral("requested_by_local")).toInt() != 0;
+                if (onlyShown && !accepted && !byLocal) continue;
+                out.insert(q.value(QStringLiteral("local_user_id")).toULongLong());
+            }
+            return true;
+        });
+        return out;
+    }
+}
+
+QSet<uint64_t> Store::membersWithRow(quint64 linkId, uint64_t remoteUserId) {
+    return membersWhere(db_, linkId, remoteUserId, false);
+}
+
+QSet<uint64_t> Store::profileMembers(quint64 linkId, uint64_t remoteUserId) {
+    return membersWhere(db_, linkId, remoteUserId, true);
+}
+
+QHash<quint64, QList<uint64_t>> Store::profilePartners(uint64_t localUserId) {
+    QHash<quint64, QList<uint64_t>> out;
+    reading(db_, "reading conversations", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM dm_remote_sessions WHERE local_user_id = :l LIMIT 5000").arg(rowseal::selectList(kSessions)));
+        q.bindValue(QStringLiteral(":l"), u64(localUserId));
+        if (!exec(q, "reading conversations")) return false;
+        while (q.next()) {
+            if (!rowseal::verify(kSessions, q.record())) continue;
+            // A changed profile goes only to people the member talks with: accepted conversations.
+            if (q.value(QStringLiteral("state")).toString() != QLatin1String("accepted")) continue;
+            out[q.value(QStringLiteral("link_id")).toULongLong()] << q.value(QStringLiteral("remote_user_id")).toULongLong();
+        }
+        return true;
+    });
+    return out;
+}
+
+QSet<quint64> Store::linksOfMember(uint64_t localUserId) {
+    QSet<quint64> out;
+    reading(db_, "reading a member's links", [&](QSqlDatabase& db) {
+        // Only where to tell: a row someone forged here makes a link hear of a deletion, nothing more.
+        for (const char* sql : { "SELECT DISTINCT link_id FROM dm_remote_sessions WHERE local_user_id = :u",
+                                 "SELECT DISTINCT link_id FROM plexus_profile_sent WHERE user_id = :u",
+                                 "SELECT DISTINCT link_id FROM plexus_dm_sent WHERE from_user_id = :u" }) {
+            QSqlQuery q(db);
+            q.prepare(QLatin1String(sql));
+            q.bindValue(QStringLiteral(":u"), u64(localUserId));
+            if (!exec(q, "reading a member's links")) return false;
+            while (q.next() && out.size() < 4096) out.insert(q.value(0).toULongLong());
+        }
+        return true;
+    });
+    return out;
+}
+
+Delivered Store::forgetRemote(quint64 linkId, const QByteArray& itemId, uint64_t remoteUserId, std::vector<RemoteControl>& controls) {
+    bool duplicate = false;
+    const bool ok = inTransaction(db_, "forgetting a person there", [&](QSqlDatabase& db) {
+        if (!itemId.isEmpty() && !insertSeen(db, linkId, itemId, &duplicate)) return false;
+
+        const QVariantMap person{ { QStringLiteral(":k"), u64(linkId) }, { QStringLiteral(":r"), u64(remoteUserId) } };
+        if (!rowseal::deleteRows(db, kSessions, QStringLiteral("link_id = :k AND remote_user_id = :r"), person)
+            || !rowseal::deleteRows(db, QStringLiteral("plexus_dm_sent"), QStringLiteral("link_id = :k AND to_user_id = :r"), person)
+            || !rowseal::deleteRows(db, kProfiles, QStringLiteral("link_id = :k AND remote_user_id = :r"), person))
+            return false;
+
+        // What came from them, and copies of what went to them: none of it is anyone's conversation any more.
+        for (const char* sql : { "DELETE FROM dm_message_mailbox WHERE from_link_id = :k AND from_remote_user = :r",
+                                 "DELETE FROM dm_message_mailbox WHERE copy_to_link_id = :k AND copy_to = :r",
+                                 "DELETE FROM dm_control_mailbox WHERE from_link_id = :k AND from_remote_user = :r "
+                                 "AND NOT (kind = 'END' AND from_device_id = '')" }) {
+            QSqlQuery q(db);
+            q.prepare(QLatin1String(sql));
+            q.bindValue(QStringLiteral(":k"), u64(linkId));
+            q.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+            if (!exec(q, "dropping a person's mailbox rows")) return false;
+        }
+
+        for (RemoteControl& c : controls)
+            if (!holdControl(db, linkId, remoteUserId, c)) return false;
+        return true;
+    });
+
+    if (duplicate) return Delivered::Duplicate;
+    if (ok) return Delivered::Done;
+    for (RemoteControl& c : controls) c.rowId = 0;
+    return Delivered::Failed;
+}
+
+bool Store::memberBlocked(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId) {
+    bool blocked = false;
+    reading(db_, "reading a block", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM plexus_member_blocks WHERE local_user_id = :l AND link_id = :k AND remote_user_id = :r")
+                      .arg(rowseal::selectList(kMemberBlocks)));
+        q.bindValue(QStringLiteral(":l"), u64(localUserId));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+        if (!exec(q, "reading a block")) return false;
+        blocked = q.next() && rowseal::verify(kMemberBlocks, q.record());
+        return true;
+    });
+    return blocked;
+}
+
+QSet<uint64_t> Store::membersBlocking(quint64 linkId, uint64_t remoteUserId) {
+    QSet<uint64_t> out;
+    reading(db_, "reading blocks", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM plexus_member_blocks WHERE link_id = :k AND remote_user_id = :r LIMIT 5000")
+                      .arg(rowseal::selectList(kMemberBlocks)));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+        if (!exec(q, "reading blocks")) return false;
+        while (q.next())
+            if (rowseal::verify(kMemberBlocks, q.record())) out.insert(q.value(QStringLiteral("local_user_id")).toULongLong());
+        return true;
+    });
+    return out;
+}
+
+std::vector<Store::MemberBlock> Store::memberBlocks(uint64_t localUserId) {
+    std::vector<MemberBlock> out;
+    reading(db_, "reading blocks", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM plexus_member_blocks WHERE local_user_id = :l ORDER BY created_at DESC LIMIT %2")
+                      .arg(rowseal::selectList(kMemberBlocks)).arg(kMaxMemberBlocks));
+        q.bindValue(QStringLiteral(":l"), u64(localUserId));
+        if (!exec(q, "reading blocks")) return false;
+        while (q.next()) {
+            if (!rowseal::verify(kMemberBlocks, q.record())) continue;
+            out.push_back(MemberBlock{ q.value(QStringLiteral("link_id")).toULongLong(), q.value(QStringLiteral("remote_user_id")).toULongLong(),
+                                       q.value(QStringLiteral("created_at")).toLongLong() });
+        }
+        return true;
+    });
+    return out;
+}
+
+bool Store::addMemberBlock(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId, qint64* atMs) {
+    *atMs = 0;
+    return inTransaction(db_, "blocking a person there", [&](QSqlDatabase& db) {
+        const QString where = QStringLiteral("local_user_id = :seal_l AND link_id = :seal_k AND remote_user_id = :seal_r");
+        const QVariantMap binds = pairBinds(localUserId, linkId, remoteUserId);
+
+        // Blocked already: kept, with its time.
+        QSqlQuery existing(db);
+        existing.prepare(QStringLiteral("SELECT %1 FROM plexus_member_blocks WHERE %2 FOR UPDATE").arg(rowseal::selectList(kMemberBlocks), where));
+        for (auto it = binds.constBegin(); it != binds.constEnd(); ++it) existing.bindValue(it.key(), it.value());
+        if (!exec(existing, "reading a block")) return false;
+        if (existing.next() && rowseal::verify(kMemberBlocks, existing.record())) {
+            *atMs = existing.value(QStringLiteral("created_at")).toLongLong();
+            return true;
+        }
+        existing.finish();
+
+        // A row there that failed its seal is written over whole.
+        const qint64 now = nowMs();
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("INSERT INTO plexus_member_blocks (local_user_id, link_id, remote_user_id, created_at) VALUES (:l, :k, :r, :at) "
+                                 "ON DUPLICATE KEY UPDATE created_at = VALUES(created_at)"));
+        q.bindValue(QStringLiteral(":l"), u64(localUserId));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+        q.bindValue(QStringLiteral(":at"), u64(static_cast<quint64>(now)));
+        if (!exec(q, "saving a block") || !rowseal::reseal(db, kMemberBlocks, where, binds)) return false;
+
+        // What they left for the member goes, and their open request with it; an accepted conversation stays.
+        for (const char* sql : { "DELETE FROM dm_message_mailbox WHERE to_user_id = :l AND from_link_id = :k AND from_remote_user = :r",
+                                 "DELETE FROM dm_control_mailbox WHERE to_user_id = :l AND from_link_id = :k AND from_remote_user = :r "
+                                 "AND NOT (kind = 'END' AND from_device_id = '')" }) {
+            QSqlQuery d(db);
+            d.prepare(QLatin1String(sql));
+            d.bindValue(QStringLiteral(":l"), u64(localUserId));
+            d.bindValue(QStringLiteral(":k"), u64(linkId));
+            d.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+            if (!exec(d, "dropping what a blocked person left")) return false;
+        }
+        if (dropIn(db, localUserId, linkId, remoteUserId, true) == Step::Fail) return false;
+
+        *atMs = now;
+        return true;
+    });
+}
+
+bool Store::removeMemberBlock(uint64_t localUserId, quint64 linkId, uint64_t remoteUserId) {
+    return inTransaction(db_, "unblocking a person there", [&](QSqlDatabase& db) {
+        return rowseal::deleteRows(db, kMemberBlocks, QStringLiteral("local_user_id = :l AND link_id = :k AND remote_user_id = :r"),
+                                   { { QStringLiteral(":l"), u64(localUserId) }, { QStringLiteral(":k"), u64(linkId) },
+                                     { QStringLiteral(":r"), u64(remoteUserId) } });
+    });
+}
+
+bool Store::loadBlockedUsers(std::vector<BlockedUser>* out, int limit) {
+    return reading(db_, "reading blocked people", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        if (!q.exec(QStringLiteral("SELECT %1 FROM plexus_blocked_users ORDER BY since LIMIT %2")
+                        .arg(rowseal::selectList(kBlockedUsers)).arg(std::max(1, limit))))
+            return false;
+        while (q.next()) {
+            if (!rowseal::verify(kBlockedUsers, q.record())) continue;
+            out->push_back(BlockedUser{ q.value(QStringLiteral("fingerprint")).toByteArray(), q.value(QStringLiteral("remote_user_id")).toULongLong(),
+                                        q.value(QStringLiteral("name")).toString(), q.value(QStringLiteral("alias_at_block")).toString(),
+                                        q.value(QStringLiteral("since")).toLongLong() });
+        }
+        return true;
+    });
+}
+
+bool Store::insertBlockedUser(const BlockedUser& row) {
+    return inTransaction(db_, "blocking a person on another server", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("INSERT INTO plexus_blocked_users (fingerprint, remote_user_id, name, alias_at_block, since) "
+                                 "VALUES (:fp, :r, :name, :alias, :since) "
+                                 "ON DUPLICATE KEY UPDATE name = VALUES(name), alias_at_block = VALUES(alias_at_block), since = VALUES(since)"));
+        q.bindValue(QStringLiteral(":fp"), row.fingerprint);
+        q.bindValue(QStringLiteral(":r"), u64(row.remoteUserId));
+        q.bindValue(QStringLiteral(":name"), row.name.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(row.name.left(32)));
+        q.bindValue(QStringLiteral(":alias"), row.alias.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(row.alias.left(32)));
+        q.bindValue(QStringLiteral(":since"), u64(static_cast<quint64>(std::max<qint64>(0, row.sinceMs))));
+        if (!exec(q, "saving a blocked person")) return false;
+        return rowseal::reseal(db, kBlockedUsers, QStringLiteral("fingerprint = :seal_fp AND remote_user_id = :seal_r"),
+                               { { QStringLiteral(":seal_fp"), row.fingerprint }, { QStringLiteral(":seal_r"), u64(row.remoteUserId) } });
+    });
+}
+
+bool Store::deleteBlockedUser(const QByteArray& fingerprint, uint64_t remoteUserId) {
+    return inTransaction(db_, "unblocking a person on another server", [&](QSqlDatabase& db) {
+        return rowseal::deleteRows(db, kBlockedUsers, QStringLiteral("fingerprint = :fp AND remote_user_id = :r"),
+                                   { { QStringLiteral(":fp"), fingerprint }, { QStringLiteral(":r"), u64(remoteUserId) } });
+    });
+}
+
+namespace {
+    Store::Profile profileFrom(const QSqlQuery& q) {
+        Store::Profile p;
+        p.remoteUserId = q.value(QStringLiteral("remote_user_id")).toULongLong();
+        p.username = q.value(QStringLiteral("username")).toString();
+        p.displayName = q.value(QStringLiteral("display_name")).toString();
+        p.avatarHash = q.value(QStringLiteral("avatar_hash")).toString();
+        return p;
+    }
+}
+
+std::optional<Store::Profile> Store::profile(quint64 linkId, uint64_t remoteUserId) {
+    std::optional<Profile> out;
+    reading(db_, "reading a profile", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM plexus_remote_profiles WHERE link_id = :k AND remote_user_id = :r")
+                      .arg(rowseal::selectList(kProfiles)));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+        if (!exec(q, "reading a profile")) return false;
+        if (q.next() && rowseal::verify(kProfiles, q.record())) out = profileFrom(q);
+        return true;
+    });
+    return out;
+}
+
+std::vector<Store::Profile> Store::profilesFor(uint64_t requester, quint64 linkId, const QList<uint64_t>& remoteUserIds) {
+    std::vector<Profile> out;
+    if (remoteUserIds.isEmpty()) return out;
+
+    // Only of people the requester began or accepted a conversation with; the ids are numbers, bound one by one.
+    const QSet<uint64_t> wanted(remoteUserIds.cbegin(), remoteUserIds.cend());
+    for (const uint64_t remote : wanted) {
+        if (out.size() >= 100) break;
+        if (!profileShown(pair(requester, linkId, remote))) continue;
+        if (const auto p = profile(linkId, remote)) out.push_back(*p);
+    }
+    return out;
+}
+
+uint64_t Store::remoteUserNamed(quint64 linkId, const QString& username, int* matches) {
+    uint64_t found = 0;
+    *matches = 0;
+    reading(db_, "finding a profile by name", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM plexus_remote_profiles WHERE link_id = :k AND username = :n LIMIT 3")
+                      .arg(rowseal::selectList(kProfiles)));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":n"), username);
+        if (!exec(q, "finding a profile by name")) return false;
+        while (q.next())
+            if (rowseal::verify(kProfiles, q.record()) && q.value(QStringLiteral("username")).toString() == username) {
+                found = q.value(QStringLiteral("remote_user_id")).toULongLong();
+                ++*matches;
+            }
+        return true;
+    });
+    return found;
+}
+
+bool Store::saveProfile(quint64 linkId, const Profile& p, const QByteArray& avatarBase64) {
+    return inTransaction(db_, "keeping a profile", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("INSERT INTO plexus_remote_profiles (link_id, remote_user_id, username, display_name, avatar, avatar_hash, updated_at) "
+                                 "VALUES (:k, :r, :name, :shown, :avatar, :hash, :at) "
+                                 "ON DUPLICATE KEY UPDATE username = VALUES(username), display_name = VALUES(display_name), "
+                                 "avatar = VALUES(avatar), avatar_hash = VALUES(avatar_hash), updated_at = VALUES(updated_at)"));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":r"), u64(p.remoteUserId));
+        q.bindValue(QStringLiteral(":name"), p.username.left(32));
+        q.bindValue(QStringLiteral(":shown"), p.displayName.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(p.displayName.left(32)));
+        q.bindValue(QStringLiteral(":avatar"), avatarBase64.isEmpty() ? QVariant(QMetaType::fromType<QByteArray>()) : QVariant(avatarBase64));
+        q.bindValue(QStringLiteral(":hash"), p.avatarHash.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(p.avatarHash));
+        q.bindValue(QStringLiteral(":at"), u64(static_cast<quint64>(nowMs())));
+        if (!exec(q, "keeping a profile")) return false;
+        return rowseal::reseal(db, kProfiles, QStringLiteral("link_id = :seal_k AND remote_user_id = :seal_r"),
+                               { { QStringLiteral(":seal_k"), u64(linkId) }, { QStringLiteral(":seal_r"), u64(p.remoteUserId) } });
+    });
+}
+
+bool Store::dropProfile(quint64 linkId, uint64_t remoteUserId) {
+    return inTransaction(db_, "forgetting a profile", [&](QSqlDatabase& db) {
+        return rowseal::deleteRows(db, kProfiles, QStringLiteral("link_id = :k AND remote_user_id = :r"),
+                                   { { QStringLiteral(":k"), u64(linkId) }, { QStringLiteral(":r"), u64(remoteUserId) } });
+    });
+}
+
+bool Store::dropProfileIfUnused(quint64 linkId, uint64_t remoteUserId) {
+    return inTransaction(db_, "forgetting a profile nobody needs", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT COUNT(*) FROM dm_remote_sessions WHERE link_id = :k AND remote_user_id = :r"));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":r"), u64(remoteUserId));
+        if (!exec(q, "counting conversations") || !q.next()) return false;
+        if (q.value(0).toLongLong() > 0) return true;
+        q.finish();
+        return rowseal::deleteRows(db, kProfiles, QStringLiteral("link_id = :k AND remote_user_id = :r"),
+                                   { { QStringLiteral(":k"), u64(linkId) }, { QStringLiteral(":r"), u64(remoteUserId) } });
+    });
+}
+
+QHash<QString, QString> Store::avatarsFor(uint64_t requester, const QSet<QString>& hashes) {
+    QHash<QString, QString> out;
+    if (hashes.isEmpty()) return out;
+
+    reading(db_, "reading avatars of people there", [&](QSqlDatabase& db) {
+        // The hashes are 64 lower-case hex digits, checked by the caller; bound one by one all the same.
+        QStringList marks;
+        int i = 0;
+        for (auto it = hashes.cbegin(); it != hashes.cend() && i < 64; ++it, ++i) marks << QStringLiteral(":h%1").arg(i);
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1, avatar FROM plexus_remote_profiles WHERE avatar_hash IN (%2) LIMIT 256")
+                      .arg(rowseal::selectList(kProfiles), marks.join(QLatin1Char(','))));
+        i = 0;
+        for (auto it = hashes.cbegin(); it != hashes.cend() && i < 64; ++it, ++i) q.bindValue(QStringLiteral(":h%1").arg(i), *it);
+        if (!exec(q, "reading avatars of people there")) return false;
+
+        std::vector<std::tuple<quint64, uint64_t, QString, QByteArray>> rows;
+        while (q.next()) {
+            if (!rowseal::verify(kProfiles, q.record())) continue;
+            const QByteArray avatar = q.value(QStringLiteral("avatar")).toByteArray();
+            const QString hash = q.value(QStringLiteral("avatar_hash")).toString();
+            if (avatar.isEmpty() || avatarHashOf(avatar) != hash) continue;
+            rows.emplace_back(q.value(QStringLiteral("link_id")).toULongLong(), q.value(QStringLiteral("remote_user_id")).toULongLong(), hash, avatar);
+        }
+        q.finish();
+
+        // Only of a person the requester began or accepted a conversation with.
+        for (const auto& [link, remote, hash, avatar] : rows) {
+            if (out.contains(hash)) continue;
+            QSqlQuery s(db);
+            s.prepare(QStringLiteral("SELECT %1 FROM dm_remote_sessions WHERE local_user_id = :l AND link_id = :k AND remote_user_id = :r")
+                          .arg(rowseal::selectList(kSessions)));
+            s.bindValue(QStringLiteral(":l"), u64(requester));
+            s.bindValue(QStringLiteral(":k"), u64(link));
+            s.bindValue(QStringLiteral(":r"), u64(remote));
+            if (!exec(s, "reading a conversation")) return false;
+            if (!s.next() || !rowseal::verify(kSessions, s.record())) continue;
+            const bool accepted = s.value(QStringLiteral("state")).toString() == QLatin1String("accepted");
+            const bool byLocal = s.value(QStringLiteral("requested_by_local")).toInt() != 0;
+            if (accepted || byLocal) out.insert(hash, QString::fromLatin1(avatar));
+        }
+        return true;
+    });
+    return out;
+}
+
+QByteArray Store::profileSent(quint64 linkId, uint64_t userId) {
+    QByteArray out;
+    reading(db_, "reading a sent profile", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM plexus_profile_sent WHERE link_id = :k AND user_id = :u").arg(rowseal::selectList(kProfileSent)));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":u"), u64(userId));
+        if (!exec(q, "reading a sent profile")) return false;
+        if (q.next() && rowseal::verify(kProfileSent, q.record())) out = q.value(QStringLiteral("hash")).toByteArray();
+        return true;
+    });
+    return out;
+}
+
+bool Store::recordProfileSent(quint64 linkId, uint64_t userId, const QByteArray& hash) {
+    return inTransaction(db_, "recording a sent profile", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("INSERT INTO plexus_profile_sent (link_id, user_id, hash, sent_at) VALUES (:k, :u, :h, :at) "
+                                 "ON DUPLICATE KEY UPDATE hash = VALUES(hash), sent_at = VALUES(sent_at)"));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":u"), u64(userId));
+        q.bindValue(QStringLiteral(":h"), hash);
+        q.bindValue(QStringLiteral(":at"), u64(static_cast<quint64>(nowMs())));
+        if (!exec(q, "recording a sent profile")) return false;
+        return rowseal::reseal(db, kProfileSent, QStringLiteral("link_id = :seal_k AND user_id = :seal_u"),
+                               { { QStringLiteral(":seal_k"), u64(linkId) }, { QStringLiteral(":seal_u"), u64(userId) } });
+    });
+}
+
+}
+
+namespace synapsys::services::plexusdm {
+
+int Store::memberBlockCount(uint64_t localUserId) {
+    int n = 0;
+    reading(db_, "counting blocks", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT COUNT(*) FROM plexus_member_blocks WHERE local_user_id = :l"));
+        q.bindValue(QStringLiteral(":l"), u64(localUserId));
+        if (!exec(q, "counting blocks") || !q.next()) return false;
+        n = q.value(0).toInt();
+        return true;
+    });
+    return n;
+}
+
+bool Store::seen(quint64 linkId, const QByteArray& itemId) {
+    bool found = false;
+    reading(db_, "reading an item id", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT %1 FROM plexus_dm_seen WHERE link_id = :k AND item_id = :id").arg(rowseal::selectList(kSeen)));
+        q.bindValue(QStringLiteral(":k"), u64(linkId));
+        q.bindValue(QStringLiteral(":id"), itemId);
+        if (!exec(q, "reading an item id")) return false;
+        found = q.next() && rowseal::verify(kSeen, q.record());
+        return true;
+    });
+    return found;
+}
+
+std::vector<std::pair<quint64, uint64_t>> Store::pairsOfMember(uint64_t localUserId) {
+    std::vector<std::pair<quint64, uint64_t>> out;
+    reading(db_, "reading a member's conversations", [&](QSqlDatabase& db) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT link_id, remote_user_id FROM dm_remote_sessions WHERE local_user_id = :l LIMIT 5000"));
+        q.bindValue(QStringLiteral(":l"), u64(localUserId));
+        if (!exec(q, "reading a member's conversations")) return false;
+        while (q.next()) out.emplace_back(q.value(0).toULongLong(), q.value(1).toULongLong());
+        return true;
+    });
+    return out;
 }
 
 }

@@ -19,6 +19,7 @@
 #include <QStringList>
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace synapsys::services {
@@ -47,6 +48,9 @@ namespace synapsys::services {
             QByteArray rxEpoch;            ///< Its queue's epoch as last seen; empty before.
             quint64 rxLastSeq = 0;         ///< The last item taken from it under rxEpoch.
             qint64 createdAtMs = 0;
+            int peerMaxFileMb = 0;         ///< The largest file it takes, as its last hello said (17g-3); 0 before one.
+            QString peerName;              ///< Its server name as it last said (srv/profile/v1), cleaned; empty for none.
+            QString peerIconHash;          ///< The hash of its icon as this server rebuilt it; empty for none.
         };
 
         /** @brief One row of plexus_blocked_servers. */
@@ -63,6 +67,7 @@ namespace synapsys::services {
             QByteArray body;
             qint64 createdAtMs = 0;
             qint64 expiresAtMs = 0;
+            quint64 ownerUserId = 0;  ///< The member it was queued for (17g-3); 0 for none.
         };
 
         /** @brief What one link's queue holds. */
@@ -107,11 +112,53 @@ namespace synapsys::services {
             bool enqueue(const LinkRow& link, const QueueItem& item);
 
             /**
+             * @brief Makes the next item of a batch, inside the batch's transaction; false aborts the batch.
+             *
+             * Called once per item, in order; the item's seq, times and owner are set by enqueueBatch().
+             */
+            using ItemMaker = std::function<bool(int index, QString* kind, QByteArray* body)>;
+
+            /**
+             * @brief Adds @p count items made by @p make to the queue of @p link, all or none, and writes @p link (17g-3).
+             *
+             * Each body is made just before it is written, so a batch of
+             * file chunks holds one chunk in memory at a time. The batch is
+             * refused whole when it would hold more than @p maxBytes of
+             * bodies, or when any body is over @p maxItemBytes.
+             *
+             * @param link The link row with tx_next_seq already moved past the batch.
+             * @param firstSeq The seq of the first item.
+             */
+            bool enqueueBatch(const LinkRow& link, quint64 firstSeq, int count, qint64 createdAtMs, qint64 expiresAtMs,
+                              quint64 ownerUserId, qint64 maxBytes, int maxItemBytes, const ItemMaker& make, qint64* bytes);
+
+            /**
+             * @brief Deletes the items of @p linkId queued for @p ownerUserId whose kind starts with one of @p prefixes (17g-3).
+             * @param deleted Set to how many went.
+             */
+            bool deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes, int* deleted);
+
+            /** @brief Body bytes of items of @p kind queued on @p linkId, and of those, for @p ownerUserId (0: not counted). */
+            bool kindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes);
+
+            /** @brief Writes a linked server's icon (base64 of a PNG, empty for none) over its row; the caller then saves the row. */
+            bool savePeerIcon(quint64 linkId, const QByteArray& iconBase64);
+
+            /** @brief A linked server's icon, if it matches the hash its sealed row names. */
+            bool peerIcon(quint64 linkId, const QString& hash, QByteArray* iconBase64);
+
+            /**
              * @brief The items of @p linkId after @p afterSeq, in order, at most @p limit.
              *
              * An item whose row or body fails its seal is left out, as not there.
              */
             bool readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out);
+
+            /**
+             * @brief The numbers and body sizes of the items of @p linkId after @p afterSeq, in order, at most @p limit;
+             *        bodies are not read (the sender picks what fits its window first).
+             */
+            bool readQueueSizes(quint64 linkId, quint64 afterSeq, int limit, std::vector<std::pair<quint64, qint64>>* out);
 
             /**
              * @brief Deletes every item of @p linkId whose kind starts with one of @p prefixes (17g-2: a link's new key is another server).

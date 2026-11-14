@@ -37,6 +37,11 @@
  * (plexus.peer_log_forked), shows as logForked, and refuses key fetches from
  * that server from then on; messages in conversations already open go on.
  *
+ * 17g-3a (link feature "dm/v2", PlexusDmPeople.cpp): files pushed with
+ * their messages and parked under a derived id, profiles kept only for
+ * members who talk with the person, members' and the operator's blocks of
+ * people on linked servers, and forgetting an account that is gone.
+ *
  * Threads: item handlers run on the link's receiving worker, the expiry hook
  * and tick() on the link layer's tick thread, the home-side calls on client
  * workers. Memory state is under one mutex, never held across a database
@@ -47,6 +52,7 @@
 
 #include "PlexusDmRules.h"
 #include "PlexusDmStore.h"
+#include "PlexusPeopleRules.h"
 #include "PlexusLinks.h"
 #include "RateLimiter.h"
 
@@ -73,6 +79,8 @@ namespace synapsys::services {
 
     class UserDatabase;
     class KeyLog;
+    class AttachmentDatabase;
+    class ServerProfile;
 
     /**
      * @class PlexusDm
@@ -93,6 +101,15 @@ namespace synapsys::services {
 
             /** @brief Records an audit entry as the console. */
             std::function<void(const QString& action, const QJsonObject& details)> audit;
+
+            /** @brief 17g-3: whether a member has a connection now (Invisible counts: their text arrives live anyway). */
+            std::function<bool(uint64_t userId)> online;
+
+            /** @brief 17g-3: whether one device of a member has a connection now, without sending anything. */
+            std::function<bool(uint64_t userId, const QString& deviceId)> connected;
+
+            /** @brief 17g-3: records an audit entry as @p actor (an operator's block of a person on another server). */
+            std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)> auditAs;
         };
 
         /** @brief One linked server as a frame is routed to it. */
@@ -105,6 +122,8 @@ namespace synapsys::services {
             bool up = false;
             bool dm = false;          ///< The link agreed on dm/v1.
             bool forked = false;      ///< Its key log contradicted itself.
+            bool dm2 = false;         ///< The link agreed on dm/v2 (17g-3): files, profiles, blocks, forgetting.
+            int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said.
         };
 
         /** @brief A key question from a member's device. */
@@ -128,6 +147,7 @@ namespace synapsys::services {
             qint64 timestampMs = 0;
             plexusdm::Envelope envelope;   ///< With the sender's own devices' keys.
             QString edit;                  ///< The edited message's id; empty for a send.
+            QStringList files;             ///< 17g-3: the sender's uploads for this person, pushed before it (attachment ids).
         };
 
         /** @brief A refusal of a send, with what the client needs to try again. */
@@ -200,6 +220,78 @@ namespace synapsys::services {
         /** @brief A member's device list changed: told to the people on linked servers they talk with. */
         void announceDeviceList(uint64_t userId, quint32 version);
 
+        // --- 17g-3: files, profiles, blocks and forgetting -----------------------------------------------
+
+        /** @brief Where files are kept and the server's own profile; set by the wiring before start(). */
+        void setFiles(AttachmentDatabase* attachments) { attachments_ = attachments; }
+        void setServerProfile(ServerProfile* profile) { serverProfile_ = profile; }
+
+        /** @return The largest file a member may send to a person over @p route, in MB (remoteFileLimitMb()); 0 for none. */
+        int fileLimitMb(const Route& route) const;
+
+        /**
+         * @brief Whether a member may upload a file of @p size bytes for a person over @p route (ATTACH_BEGIN with toServer).
+         * @return Empty when it may; else NOT_SUPPORTED, NO_DM_SESSION, BLOCKED_BY_YOU, ATTACHMENT_TOO_LARGE or SERVER_BUSY.
+         */
+        QString fileAllowed(const Route& route, uint64_t fromUserId, uint64_t toUserId, qint64 size);
+
+        /** @brief A member's profile changed: sent to the links where people talk with them, at most once in five minutes. */
+        void profileChanged(uint64_t userId);
+
+        /** @brief The server's own name or icon changed: sent to every link with dm/v2. */
+        void serverProfileChanged();
+
+        /** @return [{userId, username, displayName, avatarHash}] of the people over @p route that @p requester talks with. */
+        QJsonArray profilesJson(uint64_t requester, const Route& route, const QList<uint64_t>& remoteUserIds);
+
+        /** @return Avatars (hash -> base64) of people there @p requester talks with, and icons of linked servers, among @p hashes. */
+        QHash<QString, QString> avatarsFor(uint64_t requester, const QSet<QString>& hashes);
+
+        /**
+         * @brief A member blocks or unblocks a person over @p route (BLOCK_SET with server).
+         * @param localBlocks How many local blocks the member has: both kinds share BlockSet::kMaxPerUser.
+         * @param atMs Set to when the block was made.
+         * @return Empty when done; else BLOCK_LIMIT or SERVER_ERROR.
+         */
+        QString setMemberBlock(const Route& route, uint64_t member, uint64_t remoteUserId, bool blocked, int localBlocks, qint64* atMs);
+
+        /** @return How many people on linked servers @p member blocked (the shared cap with local blocks). */
+        int memberBlockCount(uint64_t member) { return store_.memberBlockCount(member); }
+
+        /** @return [{server, alias, userId, at}] of the member's blocks of people on linked servers (for the login and fetches). */
+        QJsonArray memberBlocksJson(uint64_t member);
+
+        /**
+         * @brief The operator blocks or unblocks one person on another server (console block-user, PLEXUS_USER_BLOCK).
+         * @param server A link's alias, or a server's fingerprint (any case, spaces or colons).
+         * @param person A name (as their profile here has it) or "#<userId>".
+         * @param shown Set to {fingerprint, alias, userId, name} acted on.
+         * @return Empty when done; else INVALID_FORMAT, NOT_FOUND, NAME_UNKNOWN, NAME_AMBIGUOUS, TOO_MANY or SERVER_ERROR.
+         */
+        QString setUserBlock(const QString& server, const QString& person, bool blocked, uint64_t actor, QJsonObject* shown);
+
+        /** @return [{fingerprint, alias, userId, name, since}] for LINKS_FETCH's blockedUsers. */
+        QJsonArray blockedUsersJson() const;
+
+        /** @return Whether the operator blocked @p remoteUserId of the server with raw fingerprint @p fingerprint. */
+        bool operatorBlocked(const QByteArray& fingerprint, uint64_t remoteUserId) const;
+
+        /** @brief The links a member's account has anything at: read before it goes, told after. */
+        struct ForgetPlan {
+            uint64_t userId = 0;
+            QSet<quint64> links;
+            std::vector<std::pair<quint64, uint64_t>> pairs;   ///< Its conversations: their cached profiles go once unused.
+        };
+
+        /** @return Where a member about to be deleted or erased is known. Read before the rows go. */
+        ForgetPlan forgetPlan(uint64_t userId);
+
+        /** @brief The member is gone (deleted, or erased by Apoptosis): its queued items leave, and each link is told to forget it. */
+        void forget(const ForgetPlan& plan);
+
+        /** @brief A ban: the member's queued items leave every link; nothing is told. */
+        void dropQueued(uint64_t userId);
+
         // --- Test hooks --------------------------------------------------------------------------------
 
         /** @brief PLEXUS_TEST_HOOKS only: the time to live of message and request items, 0 for the queue's own. */
@@ -246,6 +338,47 @@ namespace synapsys::services {
         Handled onHead(const Item& item);
         Handled onConsQuestion(const Item& item);
         Handled onConsAnswer(const Item& item);
+        Handled onFile(const Item& item);
+        Handled onProfile(const Item& item);
+        Handled onServerProfile(const Item& item);
+        Handled onForget(const Item& item);
+
+        /** @brief Queues @p send's files and its message as one batch; the message item is made by @p message. */
+        QString pushWithFiles(const Route& route, const Send& send, const QByteArray& messageBody);
+
+        /**
+         * @brief Whether every file a remote message names is here whole (or parked already, for the same people).
+         * @param fresh Set to the parked ids that still need their record.
+         * @return Empty when they are; else the refusal (FILE_MISSING, FILE_TOO_LARGE, MAILBOX_FULL), or RETRY.
+         */
+        QString checkFiles(const Route& route, const plexusdm::MessageItem& m, QStringList* fresh);
+
+        /** @brief Writes the records of @p fresh for @p m's recipient, with an orphan's life until the message is held. */
+        QString parkFiles(const Route& route, const plexusdm::MessageItem& m, const QStringList& fresh);
+
+        /** @brief Notes a pushed file refused over a cap or a budget, for the message that names it (30 minutes at most). */
+        void refuseFile(const QString& parkedId, const QString& why);
+
+        /** @return Why a pushed file was refused, taking the note (the message naming it is refused once); empty for none. */
+        QString takeRefusal(const QString& parkedId, bool take);
+
+        /** @brief Sends a member's profile over @p route to @p toUserIds there (a request, an acceptance, or a change). */
+        void sendProfile(const Route& route, uint64_t userId, const QList<uint64_t>& toUserIds, bool always);
+
+        /** @brief Sends the server's own profile over @p route. */
+        void sendServerProfile(const Route& route);
+
+        /** @brief Forgets a person there: rows, mailboxes, profile, parked files; members told with an ending. */
+        Handled forgetPerson(const Route& route, const QByteArray& itemId, uint64_t remoteUserId, const QString& why);
+
+        /** @brief Whether a person there is blocked by the operator or by @p member. */
+        bool blockedEitherWay(const Route& route, uint64_t member, uint64_t remoteUserId);
+
+        /** @brief Whether a person there blocked by the operator (by fingerprint). */
+        bool operatorBlockedRoute(const Route& route, uint64_t remoteUserId) const { return operatorBlocked(route.fingerprint, remoteUserId); }
+
+        /** @brief Logged once per link: a peer with only dm/v1 gets no files, profiles or forgets. */
+        void noDm2(const Route& route, const char* what);
 
         void onExpired(const PlexusLinks::Expired& expired);
 
@@ -255,6 +388,7 @@ namespace synapsys::services {
         /** @brief The send an item of ours was, if it was one: {from, to, sendId}. */
         static std::optional<std::tuple<uint64_t, uint64_t, QByteArray>> sendOf(const QString& kind, const QByteArray& body);
         void tick();
+        void tickPeople(qint64 nowSteadyMs);
         void peersChanged();
         void linkDropped(quint64 linkId, bool removed);
 
@@ -290,7 +424,7 @@ namespace synapsys::services {
         bool pushMessage(const Route& route, uint64_t fromUserId, const plexusdm::RemoteMessage& m);
 
         /** @brief Queues an item, with the time to live the kind has. */
-        PlexusLinks::Enqueued enqueue(const Route& route, const QString& kind, const QByteArray& body, qint64 ttlMs = 0);
+        PlexusLinks::Enqueued enqueue(const Route& route, const QString& kind, const QByteArray& body, qint64 ttlMs = 0, uint64_t owner = 0);
 
         /** @brief A done (or a refusal) for a send, back to its sender's server. */
         void receipt(const Route& route, const QByteArray& sendId, uint64_t fromUserId, uint64_t toUserId);
@@ -350,6 +484,28 @@ namespace synapsys::services {
         RateLimiter requestsPerMember_;
         RateLimiter rejectsPerRemote_;
         RateLimiter receiptsPerLink_;
+
+        // 17g-3.
+        AttachmentDatabase* attachments_ = nullptr;
+        ServerProfile* serverProfile_ = nullptr;
+        std::atomic<int> pushing_{0};                       ///< Pushes being queued now (kMaxConcurrentPushes).
+        RateLimiter fileBytesPerRemote_;                    ///< Bytes, in pieces of 64 KiB, per (link, person there) an hour.
+        RateLimiter fileBytesPerLink_;
+        RateLimiter profilesPerLink_;
+        RateLimiter profilesPerRemote_;
+        RateLimiter profilesOut_;                           ///< Per (link, member): profiles sent with requests and acceptances.
+        RateLimiter serverProfilesPerLink_;
+        RateLimiter forgetsPerLink_;
+        qint64 filesMaxBytes_ = 0;                          ///< PLEXUS_FILES_MAX_MB: parked bytes one link may hold.
+        QHash<QString, std::pair<QString, qint64>> refusedFiles_;  ///< Parked id -> (why, steady ms): chunks dropped over a cap.
+        std::deque<QString> refusedOrder_;
+        std::map<std::pair<quint64, uint64_t>, qint64> profileDue_;   ///< (link, member) -> steady ms a changed profile may go.
+        std::map<std::pair<quint64, uint64_t>, qint64> profileSentAt_;///< (link, member) -> steady ms one went.
+        std::map<quint64, std::pair<QByteArray, qint64>> serverProfileSent_;  ///< link -> (hash, steady ms) of the last sent.
+        std::map<quint64, qint64> upSince_;                 ///< link -> steady ms it was first seen up with dm/v2.
+        QSet<quint64> noDm2Logged_;
+        mutable std::mutex blockedMutex_;
+        std::map<std::pair<QByteArray, uint64_t>, plexusdm::Store::BlockedUser> blockedUsers_;  ///< The operator's, by (fingerprint, id).
     };
 
 }

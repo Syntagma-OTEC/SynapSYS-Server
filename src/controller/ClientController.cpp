@@ -502,6 +502,8 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_PLEXUS_PEERS_FETCH:      return MAGIC_PLEXUS_PEERS_FETCH_RESPONSE;
         case MAGIC_PLEXUS_DM_LOOKUP:        return MAGIC_PLEXUS_DM_LOOKUP_RESPONSE;
         case MAGIC_PLEXUS_REQUESTS_SET:     return MAGIC_PLEXUS_REQUESTS_SET_RESPONSE;
+        case MAGIC_PLEXUS_USER_BLOCK:       return MAGIC_PLEXUS_USER_BLOCK_RESPONSE;
+        case MAGIC_PLEXUS_PROFILES_FETCH:   return MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE;
         default:                            return 0;
     }
 }
@@ -642,6 +644,12 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_PLEXUS_PEERS_FETCH:
         case MAGIC_PLEXUS_DM_LOOKUP:
         case MAGIC_PLEXUS_REQUESTS_SET:
+            return 4 * KiB;
+
+        // A server and up to 100 ids; a server, a person and a flag (17g-3).
+        case MAGIC_PLEXUS_PROFILES_FETCH:
+            return 8 * KiB;
+        case MAGIC_PLEXUS_USER_BLOCK:
             return 4 * KiB;
 
         // A signed list of five devices and those that leave it.
@@ -1526,6 +1534,8 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_PLEXUS_LINK_PAUSE:      plexusAdmin_.handlePause(messageStr, socket, client, secureLayer.get());              break;
         case MAGIC_PLEXUS_LINK_APPROVE:    plexusAdmin_.handleApprove(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_PLEXUS_SERVER_BLOCK:    plexusAdmin_.handleBlock(messageStr, socket, client, secureLayer.get());              break;
+        case MAGIC_PLEXUS_USER_BLOCK:      plexusAdmin_.handleUserBlock(messageStr, socket, client, secureLayer.get());          break;
+        case MAGIC_PLEXUS_PROFILES_FETCH:  plexusDm_.handleProfilesFetch(messageStr, socket, client, secureLayer.get());         break;
         case MAGIC_PLEXUS_PEERS_FETCH:     plexusDm_.handlePeersFetch(messageStr, socket, client, secureLayer.get());            break;
         case MAGIC_PLEXUS_DM_LOOKUP:       plexusDm_.handleLookup(messageStr, socket, client, secureLayer.get());                break;
         case MAGIC_PLEXUS_REQUESTS_SET:    plexusDm_.handleRequestsSet(messageStr, socket, client, secureLayer.get());           break;
