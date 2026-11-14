@@ -1119,7 +1119,13 @@ void DMHandler::handleDmRequestAccept(const std::string& message, SocketType cli
     // Only the person the request was sent to can accept it, and only once:
     // their other devices learn of it from this one, not from here.
     if (!ctx.userDatabase.acceptDmSession(fromUserId, toUserId)) {
-        qWarning() << "Ignoring a DM accept from" << fromUserId << "for" << toUserId << "with no matching request";
+        // Accepted already (another device of the same person was first): silent, as before. No request left at all
+        // (canceled, or the requester gone; protocol 62): said, so the device drops it quietly. Nothing else is told.
+        if (ctx.userDatabase.dmSessionAccepted(fromUserId, toUserId)) {
+            qWarning() << "Ignoring a DM accept from" << fromUserId << "for" << toUserId << "accepted already";
+            return;
+        }
+        secureLayer->sendSecure(clientSocket, MAGIC_ERROR, 1, {{"error", "NO_REQUEST"}, {"toUserId", QString::number(toUserId)}});
         return;
     }
 

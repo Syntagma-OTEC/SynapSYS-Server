@@ -203,7 +203,12 @@ namespace synapsys::services {
          */
         Refusal request(const Route& route, plexusdm::RequestItem item);
 
-        /** @brief Accepts the request of a person there. @return Empty when queued or when there was nothing to accept. */
+        /**
+         * @brief Accepts the request of a person there.
+         * @return Empty when queued, or when the pair was accepted already (another device of the member); NO_REQUEST
+         *         when there is no request left (canceled, or the person forgotten; protocol 62); else SERVER_BUSY,
+         *         NOT_SUPPORTED, BLOCKED_BY_YOU or the queue's error.
+         */
         QString accept(const Route& route, uint64_t fromUserId, const QString& fromName, const QString& fromDeviceId, uint64_t toUserId,
                        const QString& toDeviceId);
 

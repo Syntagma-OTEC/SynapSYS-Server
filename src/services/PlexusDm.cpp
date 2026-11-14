@@ -461,8 +461,11 @@ QString PlexusDm::accept(const Route& route, uint64_t fromUserId, const QString&
 
     // Only the person asked accepts, and only once: their other devices learn of it from this one.
     if (!store_.accept(fromUserId, route.linkId, toUserId, false)) {
+        // Accepted already (another device of the member was first): silent. No request left (canceled, or the person
+        // forgotten; protocol 62): NO_REQUEST, so the device drops it quietly.
+        if (store_.acceptedMembers(route.linkId, toUserId).contains(fromUserId)) return QString();
         qWarning() << "plexus dm: an accept from" << fromUserId << "with no request to answer";
-        return QString();
+        return QStringLiteral("NO_REQUEST");
     }
 
     ControlItem c{ newId(), fromUserId, fromDeviceId, toUserId, toDeviceId, fromName };

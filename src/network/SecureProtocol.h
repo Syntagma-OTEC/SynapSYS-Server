@@ -689,6 +689,11 @@
                                                       //   or {server, error: INVALID_FORMAT|NOT_LINKED}
 #define MAGIC_PLEXUS_PROFILE_CHANGED      0x201C0024  // server -> members with a conversation, {server, alias, userId, username, displayName, avatarHash}
 
+// Protocol 62 (17g-3b): a canceled request. The sender ends it with DM_SESSION_END (local) or the remote END; the asked
+// person's devices drop it without a word. An accept that finds no request left (canceled, or the requester gone) is
+// answered MAGIC_ERROR {error:"NO_REQUEST", toUserId}, with toServer for a remote pair; the device drops the request
+// quietly. An accept for a pair already accepted (by another device of the same person) still gets no answer.
+
 // Server to server, on a link only (never from a client). The dialing server is the SecureLayer client and pins the
 // other's identity key by its fingerprint. The dialer signs first, so an answerer reveals nothing to a server that
 // cannot prove a pinned key: its HELLO signature is plexusLinkMessage(dialerKey, answererKey, dialerNonce, binding).
@@ -962,7 +967,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 61;
+    constexpr quint8 kProtocolVersion = 62;
 
     /**
      * @brief Largest body a frame may declare.

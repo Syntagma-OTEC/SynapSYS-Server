@@ -133,6 +133,9 @@ namespace synapsys::controller {
 
         /**
          * @brief Relays an acceptance back to whoever asked.
+         *
+         * No request left (canceled, or the requester gone): MAGIC_ERROR {error: NO_REQUEST, toUserId} (protocol 62).
+         * A pair accepted already (by another device of the same person): no answer.
          * @param message      Decrypted request body.
          * @param clientSocket Socket the request arrived on.
          * @param client       This connection's client record.
