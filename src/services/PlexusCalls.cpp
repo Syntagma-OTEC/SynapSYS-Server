@@ -1020,6 +1020,12 @@ void PlexusCalls::loop() {
                 lastSweepMs_ = now;
                 sweep(now);
             }
+
+            // LiveKit's own list of rooms, at the start and now and then: people a restart forgot are taken out too.
+            if (hosts() && (lastRoomListMs_ < 0 || now - lastRoomListMs_ >= roomListMs())) {
+                lastRoomListMs_ = now;
+                sweepListedRooms();
+            }
             if (now - lastResolveMs_ >= kResolveEveryMs || (resolving_ && resolving_->done.load())) resolveMedia();
 
             // This machine's own addresses, kept out of the allowlist: written again when they change.
@@ -1161,8 +1167,27 @@ void PlexusCalls::sweepRooms(qint64 now, std::map<QString, QStringList> seen) {
     for (const QString& room : recent)
         if (const auto present = liveKit_.participants(room)) seen[room] = *present;
 
+    removeStrays(seen);
+}
+
+void PlexusCalls::sweepListedRooms() {
+    const auto rooms = liveKit_.rooms();
+    if (!rooms) return;
+
+    // Only the rooms of calls across links, as many as one pass may ask about; the rest wait for the next.
+    std::map<QString, QStringList> seen;
+    int asked = 0;
+    for (const QString& room : *rooms) {
+        if (!isLinkRoom(room)) continue;
+        if (++asked > kMaxListedRooms) break;
+        if (const auto present = liveKit_.participants(room)) seen[room] = *present;
+    }
+    removeStrays(seen);
+}
+
+void PlexusCalls::removeStrays(const std::map<QString, QStringList>& seen) {
     // A remote participant no session holds goes, whatever brought it in (a token LiveKit refreshed through the tunnel,
-    // an old slot, a link gone): such a token buys at most one sweep.
+    // an old slot, a link gone, a call this server forgot when it restarted): such a token buys at most one sweep.
     std::vector<std::pair<QString, QString>> orphans;
     {
         std::lock_guard<std::mutex> lock(mutex_);

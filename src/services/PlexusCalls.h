@@ -24,7 +24,9 @@
  * PLEXUS_CALL_MAX_HOURS, and tells the other side (end); it also takes out
  * every r... participant of its x... rooms (and of those it ended lately)
  * that no session holds, as a token LiveKit refreshed through the tunnel
- * would bring back.
+ * would bring back. At its start and every kRoomListMs it lists LiveKit's
+ * rooms and does the same in every x... room (at most kMaxListedRooms a
+ * pass): a restart forgets every call, not the people LiveKit still has.
  *
  * There (the other server hosts): its member's device gets TURN credentials
  * for this server's relay and the call goes through its tunnel: what the
@@ -241,6 +243,10 @@ namespace synapsys::services {
         void resolveOwn();
         QStringList ownAddresses() const;
         void sweepRooms(qint64 now, std::map<QString, QStringList> seen);
+        void sweepListedRooms();
+
+        /** @brief Takes out of each room in @p seen (who LiveKit has there) every remote participant no hosted call holds. */
+        void removeStrays(const std::map<QString, QStringList>& seen);
         void sweepHomes(qint64 now);
 
         /** @brief Cancels the relay sessions of @p callIds at coturn's console, on a detached worker; nothing comes back. */
@@ -282,6 +288,7 @@ namespace synapsys::services {
         qint64 sweepMs() const { return config_.testHooks ? plexuscall::kTestSweepMs : plexuscall::kSweepMs; }
         qint64 absentMs() const { return config_.testHooks ? plexuscall::kTestMemberAbsentMs : plexuscall::kMemberAbsentMs; }
         qint64 linkDownMs() const { return config_.testHooks ? plexuscall::kTestLinkDownMs : plexuscall::kLinkDownMs; }
+        qint64 roomListMs() const { return config_.testHooks ? plexuscall::kTestRoomListMs : plexuscall::kRoomListMs; }
 
         PlexusLinks& links_;
         PlexusDm& dm_;
@@ -328,6 +335,7 @@ namespace synapsys::services {
         qint64 lastResolveMs_ = 0;
         qint64 lastResolveOwnMs_ = 0;
         qint64 lastSweepMs_ = 0;
+        qint64 lastRoomListMs_ = -1;                              ///< Service thread: when LiveKit's rooms were last listed; -1: not yet.
 
         /** @brief Call ids waiting for coturn's console, shared with its worker (which may outlive this object). */
         struct CliQueue {

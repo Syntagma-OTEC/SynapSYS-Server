@@ -81,6 +81,12 @@ private slots:
         QVERIFY(serverTag(QByteArray(31, 'x')).isEmpty());
 
         QCOMPARE(roomFor(7, 11, 13), QStringLiteral("x7_11_13"));
+
+        // The rooms the host's sweep of LiveKit's list looks into: exactly roomFor()'s shape.
+        QVERIFY(isLinkRoom(roomFor(7, 11, 13)));
+        QVERIFY(isLinkRoom(roomFor(18446744073709551615ULL, 0, 18446744073709551615ULL)));
+        for (const char* other : { "x7_11", "x7_11_13_", "x07_11_13", "x7_11_013", "c7", "d7_11", "X7_11_13", "x7_11_13 ", "x_11_13", "xa_1_2", "" })
+            QVERIFY2(!isLinkRoom(QString::fromLatin1(other)), other);
         const QString slot(32, QLatin1Char('a'));
         QCOMPARE(remoteIdentity(tag, 99, slot), QStringLiteral("r%1-99.%2").arg(tag, slot));
 

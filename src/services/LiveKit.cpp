@@ -212,19 +212,21 @@ QString LiveKit::joinToken(const QString& room, const QString& identity, quint8 
     }, apiSecret_);
 }
 
-QByteArray LiveKit::call(const QString& method, const QString& room, const QJsonObject& body, int* status) const {
+QByteArray LiveKit::call(const QString& method, const QString& room, const QJsonObject& body, int* status, qint64 maxBytes) const {
     *status = 0;
     if (!enabled_) return {};
 
     // Down a moment ago, twice running: no waiting for a third answer that will not come.
     if (QDateTime::currentMSecsSinceEpoch() < downUntilMs_.load()) return {};
 
-    // Each call carries a short admin token for its one room.
+    // Each call carries a short admin token for its one room, or one that may only list the rooms.
     const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const QJsonObject grant = room.isEmpty() ? QJsonObject{ { "roomList", true } }
+                                             : QJsonObject{ { "roomAdmin", true }, { "room", room } };
     const QString token = sign({
         { "iss", apiKey_ },
         { "exp", now + 60 },
-        { "video", QJsonObject{ { "roomAdmin", true }, { "room", room } } },
+        { "video", grant },
     }, apiSecret_);
 
     QUrl url = apiUrl_;
@@ -251,8 +253,8 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
     }
 
     bool tooLarge = false;
-    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&tooLarge, reply](qint64 got, qint64 total) {
-        if (got > kMaxAnswerBytes || total > kMaxAnswerBytes) {
+    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [&tooLarge, reply, maxBytes](qint64 got, qint64 total) {
+        if (got > maxBytes || total > maxBytes) {
             tooLarge = true;
             reply->abort();
         }
@@ -266,7 +268,7 @@ QByteArray LiveKit::call(const QString& method, const QString& room, const QJson
     QByteArray answer;
     if (reply->isFinished() && !tooLarge) {
         *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        answer = reply->read(kMaxAnswerBytes);
+        answer = reply->read(maxBytes);
     } else {
         reply->abort();
     }
@@ -302,6 +304,19 @@ std::optional<QStringList> LiveKit::participants(const QString& room) const {
     for (const QJsonValue& p : QJsonDocument::fromJson(answer).object().value(QStringLiteral("participants")).toArray()) {
         const QString identity = p.toObject().value(QStringLiteral("identity")).toString();
         if (!identity.isEmpty() && identity.size() <= 128) out << identity;
+    }
+    return out;
+}
+
+std::optional<QStringList> LiveKit::rooms() const {
+    int status = 0;
+    const QByteArray answer = call(QStringLiteral("ListRooms"), QString(), QJsonObject{}, &status, kMaxRoomListBytes);
+    if (status != 200) return std::nullopt;
+
+    QStringList out;
+    for (const QJsonValue& r : QJsonDocument::fromJson(answer).object().value(QStringLiteral("rooms")).toArray()) {
+        const QString name = r.toObject().value(QStringLiteral("name")).toString();
+        if (!name.isEmpty() && name.size() <= 256) out << name;
     }
     return out;
 }

@@ -66,6 +66,9 @@ namespace synapsys::services {
         /** @brief The largest server API answer read, in bytes. */
         static constexpr qint64 kMaxAnswerBytes = 64 * 1024;
 
+        /** @brief The largest room list read, in bytes: every room LiveKit has, a few hundred bytes each. */
+        static constexpr qint64 kMaxRoomListBytes = 2 * 1024 * 1024;
+
         /** @brief The shortest secret LiveKit accepts. */
         static constexpr int kMinSecretLength = 32;
 
@@ -148,6 +151,12 @@ namespace synapsys::services {
          */
         std::optional<QStringList> participants(const QString& room) const;
 
+        /**
+         * @brief Every room LiveKit has now, by name (Twirp ListRooms, with a token that may list rooms and nothing else). Blocks.
+         * @return Their names; nothing when LiveKit did not answer.
+         */
+        std::optional<QStringList> rooms() const;
+
         /** @return How this server reaches LiveKit: its server API's address, which also takes signal connections (17g-4). */
         QUrl apiUrl() const { return apiUrl_; }
 
@@ -163,10 +172,13 @@ namespace synapsys::services {
     private:
         /**
          * @brief One server API call: POST /twirp/livekit.RoomService/@p method.
+         * @param room The one room its admin token is for; empty: a token that only lists rooms.
          * @param status Set to the HTTP status, or 0 when nothing came back.
-         * @return The answer's body, at most kMaxAnswerBytes.
+         * @param maxBytes The largest answer taken; a longer one counts as none.
+         * @return The answer's body.
          */
-        QByteArray call(const QString& method, const QString& room, const QJsonObject& body, int* status) const;
+        QByteArray call(const QString& method, const QString& room, const QJsonObject& body, int* status,
+                        qint64 maxBytes = kMaxAnswerBytes) const;
 
         void configure(const QString& clientUrl, const QString& apiUrl, const QString& apiKey, const QString& apiSecret,
                        const QString& tlsPins);

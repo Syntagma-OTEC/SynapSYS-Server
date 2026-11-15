@@ -122,6 +122,15 @@ namespace synapsys::services::plexuscall {
     inline constexpr qint64 kRecentRoomMs = 15 * 60 * 1000;
     inline constexpr int kMaxRecentRooms = 64;
 
+    /**
+     * @brief How often the host lists LiveKit's rooms (and once at its start) for remote participants no call holds,
+     *        as after a restart, which forgets every call; the same under PLEXUS_TEST_HOOKS; and the most link rooms
+     *        one pass looks into.
+     */
+    inline constexpr qint64 kRoomListMs = 60000;
+    inline constexpr qint64 kTestRoomListMs = 2000;
+    inline constexpr int kMaxListedRooms = 256;
+
     // --- Fields -----------------------------------------------------------------------------------------
 
     /** @brief Whether @p text is 32 lower-case hex digits: a call id or a slot. */
@@ -212,6 +221,15 @@ namespace synapsys::services::plexuscall {
     /** @return The host's room for a call between its member and a person over a link. */
     inline QString roomFor(quint64 linkId, uint64_t member, uint64_t remote) {
         return QStringLiteral("x%1_%2_%3").arg(linkId).arg(member).arg(remote);
+    }
+
+    /**
+     * @return Whether @p room is named as roomFor() names one: x<link>_<member>_<remote>, each a number without
+     *         leading zeros. The host's sweep of LiveKit's rooms looks into these and no other.
+     */
+    inline bool isLinkRoom(const QString& room) {
+        static const QRegularExpression shape(QStringLiteral("^x(?:0|[1-9][0-9]{0,19})_(?:0|[1-9][0-9]{0,19})_(?:0|[1-9][0-9]{0,19})$"));
+        return room.size() <= 64 && shape.match(room).hasMatch();
     }
 
     /** @return A remote participant at the host: their store key on the member's client, and the call's slot. */
