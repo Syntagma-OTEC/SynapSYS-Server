@@ -94,6 +94,15 @@ namespace {
             { "reflex_channels",      { {}, { "data" } } },
             { "attachments",          { {}, {} } },
             { "attachment_uses",      { {}, {} } },
+            // Plexus Hubs this server hosts (17g-5); post texts are sealed (ContentCipher.h) and in the seal by their hash.
+            { "hubs",                 { {}, {} } },
+            { "hub_servers",          { {}, {} } },
+            { "hub_members",          { {}, {} } },
+            { "hub_channels",         { {}, {} } },
+            { "hub_posts",            { {}, { "text", "edit" } } },
+            { "hub_reactions",        { {}, {} } },
+            { "hub_avatars",          { {}, { "data" } } },
+            { "hub_cards",            { {}, {} } },
         };
         return all;
     }

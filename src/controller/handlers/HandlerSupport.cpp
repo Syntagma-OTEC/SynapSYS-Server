@@ -1,5 +1,6 @@
 #include "HandlerSupport.h"
 #include "../../services/PlexusDm.h"
+#include "../../services/PlexusHubs.h"
 #include "DeviceRules.h"
 #include "SyncHandler.h"
 #include "SyncRules.h"
@@ -375,6 +376,7 @@ namespace synapsys::controller {
 
         // Where people on linked servers know it, read before the cascade takes the rows (17g-3).
         const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
+        const auto hubPlan = ctx.plexusHubs ? ctx.plexusHubs->leavePlan(userId) : services::PlexusHubs::LeavePlan{};
 
         // ON DELETE CASCADE takes keys, roles, conversation pairs and mailboxes.
         // Nothing left that names it means the audit log too: what it did and
@@ -387,6 +389,11 @@ namespace synapsys::controller {
 
         // Its queued items leave the links, and each linked server it talked with forgets it.
         if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
+
+        // Out of every hub (17g-5): its posts there go as its messages here did; signed posts cannot be made nobody's,
+        // so asking for no trace takes them too.
+        if (ctx.plexusHubs)
+            ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), options.removeMessages || options.removeMetadata, options.removeMetadata);
 
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));

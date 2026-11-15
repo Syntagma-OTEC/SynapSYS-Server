@@ -106,10 +106,21 @@ namespace synapsys::services::plexus {
     /** @brief DM calls across links (17g-4): the live lane and the item kind of services/PlexusCallRules.h. */
     inline const QString kFeatureCall = QStringLiteral("call/v1");
 
-    /** @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in calls. */
+    /** @brief Plexus Hubs (17g-5): the item kinds and live ops of services/PlexusHubRules.h. */
+    inline const QString kFeatureHub = QStringLiteral("hub/v1");
+
+    /** @brief Frames a second and bytes a minute of the hub live lane, each way, apart from the call lane's (17g-5). */
+    inline constexpr int kHubLiveFramesPerSecond = 100;
+    inline constexpr qint64 kHubLiveBytesPerMinute = 16 * 1024 * 1024;
+
+    /**
+     * @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in
+     *         calls; hub/v1 always (17g-5).
+     */
     inline QStringList ownFeatures(bool calls = false) {
         QStringList out{ kFeatureLink, kFeatureDm, kFeatureDm2 };
         if (calls) out << kFeatureCall;
+        out << kFeatureHub;
         return out;
     }
 

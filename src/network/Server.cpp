@@ -19,6 +19,7 @@
 #include "src/controller/handlers/AttachmentHandler.h"
 #include "src/controller/handlers/PlexusHandler.h"
 #include "src/controller/handlers/PlexusDmHandler.h"
+#include "src/controller/handlers/HubHandler.h"
 #include "src/controller/reflexes/ReflexEngine.h"
 #include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"
@@ -443,6 +444,17 @@ int Server::run(QCoreApplication& app) {
         plexusDm_->setServerProfile(&services_->profile);
         plexusDm_->start();
         serverContext_->plexusDm = plexusDm_.get();
+
+        // Plexus Hubs (17g-5): their item kinds, the hub lane and hooks, before any link comes up.
+        QStringList hubWarnings;
+        const auto hubConfig = synapsys::services::PlexusHubs::Config::fromEnv(&hubWarnings);
+        for (const QString& warning : hubWarnings) std::cerr << "[WARN] " << warning.toStdString() << "\n";
+        plexusHubs_ = std::make_unique<synapsys::services::PlexusHubs>(userDatabase_, *plexus_, *serverIdentity_, hubConfig,
+                                                                       synapsys::controller::plexusHubsHost(*ctx));
+        plexusHubs_->setServerProfile(&services_->profile);
+        plexusHubs_->start();
+        if (!plexusHubs_->ready()) std::cerr << "[WARN] Plexus Hubs: the hub collections could not be opened; hubs are off.\n";
+        serverContext_->plexusHubs = plexusHubs_.get();
         if (config.testHooks)
             std::cerr << "[WARN] PLEXUS_TEST_HOOKS is on: test-only Plexus requests and short timers. Never on a real server.\n";
     }
@@ -602,6 +614,7 @@ int Server::run(QCoreApplication& app) {
 
     // No more dials, and every link cut, before the reactor that carries them stops; nothing more queued for them first.
     if (plexusCalls_) plexusCalls_->stop();
+    if (plexusHubs_) plexusHubs_->stop();
     if (plexusDm_) plexusDm_->stop();
     if (plexus_) plexus_->stop();
 

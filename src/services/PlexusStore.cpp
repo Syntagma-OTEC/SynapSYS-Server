@@ -1,5 +1,6 @@
 #include "PlexusStore.h"
 
+#include "ContentCipher.h"
 #include "PlexusWire.h"
 #include "RowSeal.h"
 #include "UserDatabase.h"
@@ -16,8 +17,10 @@
 #include <QVariant>
 
 #include <algorithm>
+#include <cstdint>
 #include <exception>
 #include <mutex>
+#include <optional>
 
 namespace synapsys::services::plexus {
 
@@ -52,6 +55,38 @@ namespace {
             told.insert({ linkId, seq });
         }
         qWarning().noquote() << "plexus: item" << seq << "of link" << linkId << what;
+    }
+
+    /** @brief Where a queued body's seal is bound: the queue, the link, the item's number (ContentCipher.h). */
+    content::Binding bodyBinding(quint64 linkId, quint64 seq) {
+        return content::Binding{ "plexus_queue", "k:link=" + std::to_string(linkId) + ";seq=" + std::to_string(seq) };
+    }
+
+    /**
+     * @brief A body as it is stored (17g-5): sealed under the content key for its own item, so what waits for a linked
+     *        server (a hub post's words among it) is not readable in the database without the server key.
+     *
+     * Without an installed key (unit tests) it is stored as it is.
+     */
+    QByteArray sealedBody(quint64 linkId, quint64 seq, const QByteArray& body) {
+        if (body.isEmpty() || !content::ready()) return body;
+        const std::vector<std::uint8_t> sealed = content::seal(bodyBinding(linkId, seq), "body", body.constData(),
+                                                               static_cast<std::size_t>(body.size()));
+        return QByteArray(reinterpret_cast<const char*>(sealed.data()), static_cast<qsizetype>(sealed.size()));
+    }
+
+    /**
+     * @brief A stored body opened; one written before bodies were sealed (it starts with '{' or "SPF1", never a seal's
+     *        version byte) is read as it is. Nothing for a seal that does not open.
+     */
+    std::optional<QByteArray> openedBody(quint64 linkId, quint64 seq, const QByteArray& stored) {
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(stored.constData());
+        if (stored.isEmpty() || !content::looksSealed(bytes, static_cast<std::size_t>(stored.size()))) return stored;
+        std::optional<std::string> plain = content::open(bodyBinding(linkId, seq), "body", bytes, static_cast<std::size_t>(stored.size()));
+        if (!plain) return std::nullopt;
+        QByteArray out(plain->data(), static_cast<qsizetype>(plain->size()));
+        sodium_memzero(plain->data(), plain->size());
+        return out;
     }
 
     QByteArray hashOf(const QByteArray& body) {
@@ -286,8 +321,9 @@ bool Store::enqueue(const LinkRow& link, const QueueItem& item) {
         q.bindValue(QStringLiteral(":owner"), item.ownerUserId != 0 ? u64(item.ownerUserId) : QVariant(QMetaType::fromType<quint64>()));
         q.bindValue(QStringLiteral(":seq"), u64(item.seq));
         q.bindValue(QStringLiteral(":kind"), item.kind);
-        q.bindValue(QStringLiteral(":body"), item.body);
-        q.bindValue(QStringLiteral(":hash"), hashOf(item.body));
+        const QByteArray stored = sealedBody(link.id, item.seq, item.body);
+        q.bindValue(QStringLiteral(":body"), stored);
+        q.bindValue(QStringLiteral(":hash"), hashOf(stored));
         q.bindValue(QStringLiteral(":created"), u64(static_cast<quint64>(item.createdAtMs)));
         q.bindValue(QStringLiteral(":expires"), u64(static_cast<quint64>(item.expiresAtMs)));
         if (!q.exec()) {
@@ -323,8 +359,9 @@ bool Store::enqueueBatch(const LinkRow& link, quint64 firstSeq, int count, qint6
             q.bindValue(QStringLiteral(":id"), u64(link.id));
             q.bindValue(QStringLiteral(":seq"), u64(seq));
             q.bindValue(QStringLiteral(":kind"), kind);
-            q.bindValue(QStringLiteral(":body"), body);
-            q.bindValue(QStringLiteral(":hash"), hashOf(body));
+            const QByteArray stored = sealedBody(link.id, seq, body);
+            q.bindValue(QStringLiteral(":body"), stored);
+            q.bindValue(QStringLiteral(":hash"), hashOf(stored));
             q.bindValue(QStringLiteral(":created"), u64(static_cast<quint64>(createdAtMs)));
             q.bindValue(QStringLiteral(":expires"), u64(static_cast<quint64>(expiresAtMs)));
             q.bindValue(QStringLiteral(":owner"), ownerUserId != 0 ? u64(ownerUserId) : QVariant(QMetaType::fromType<quint64>()));
@@ -357,6 +394,44 @@ bool Store::deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& 
         return rowseal::deleteRows(db, kQueue,
                                    QStringLiteral("link_id = :id AND owner_user_id = :owner AND (%1)").arg(clauses.join(QStringLiteral(" OR "))),
                                    binds, deleted);
+    });
+}
+
+bool Store::deleteOwnedMatching(quint64 linkId, quint64 ownerUserId, const QString& kind,
+                                const std::function<bool(const QByteArray&)>& match, int* deleted) {
+    *deleted = 0;
+    if (!match) return true;
+
+    return inTransaction(db_, "dropping a member's matching items", [&](QSqlDatabase& db) {
+        // The member's items of that kind (owner 0: the items no member owns), locked, oldest first.
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT seq, body FROM plexus_queue WHERE link_id = :id AND %1 AND kind = :kind "
+                                 "ORDER BY seq LIMIT 10000 FOR UPDATE")
+                      .arg(ownerUserId != 0 ? QStringLiteral("owner_user_id = :owner") : QStringLiteral("owner_user_id IS NULL")));
+        q.bindValue(QStringLiteral(":id"), u64(linkId));
+        if (ownerUserId != 0) q.bindValue(QStringLiteral(":owner"), u64(ownerUserId));
+        q.bindValue(QStringLiteral(":kind"), kind);
+        if (!q.exec()) {
+            qWarning() << "plexus: a member's items could not be read:" << q.lastError().text();
+            return false;
+        }
+
+        std::vector<quint64> seqs;
+        while (q.next()) {
+            const quint64 seq = q.value(0).toULongLong();
+            const auto body = openedBody(linkId, seq, q.value(1).toByteArray());
+            if (body && match(*body)) seqs.push_back(seq);
+        }
+        q.finish();
+
+        for (const quint64 seq : seqs) {
+            int one = 0;
+            if (!rowseal::deleteRows(db, kQueue, QStringLiteral("link_id = :id AND seq = :seq"),
+                                     { { QStringLiteral(":id"), u64(linkId) }, { QStringLiteral(":seq"), u64(seq) } }, &one))
+                return false;
+            *deleted += one;
+        }
+        return true;
     });
 }
 
@@ -432,12 +507,18 @@ bool Store::readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<Q
             }
 
             QueueItem item;
-            item.body = q.value(QStringLiteral("body")).toByteArray();
+            const QByteArray stored = q.value(QStringLiteral("body")).toByteArray();
             // The body is not in the row's seal; its hash is.
-            if (hashOf(item.body) != q.value(QStringLiteral("body_hash")).toByteArray()) {
+            if (hashOf(stored) != q.value(QStringLiteral("body_hash")).toByteArray()) {
                 reportBroken(linkId, seq, "has a body that does not match its sealed hash and is not sent");
                 continue;
             }
+            const auto opened = openedBody(linkId, seq, stored);
+            if (!opened) {
+                reportBroken(linkId, seq, "has a body that does not open under this server's key and is not sent");
+                continue;
+            }
+            item.body = *opened;
 
             item.seq = q.value(QStringLiteral("seq")).toULongLong();
             item.kind = q.value(QStringLiteral("kind")).toString();
@@ -497,8 +578,10 @@ bool Store::takeExpired(quint64 linkId, qint64 nowMs, quint64 afterSeq, int limi
             highest = std::max(highest, item.seq);
             ++rows;
 
-            item.body = q.value(QStringLiteral("body")).toByteArray();
-            if (!rowseal::verify(kQueue, q.record()) || hashOf(item.body) != q.value(QStringLiteral("body_hash")).toByteArray()) {
+            const QByteArray stored = q.value(QStringLiteral("body")).toByteArray();
+            const auto opened = openedBody(linkId, item.seq, stored);
+            if (opened) item.body = *opened;
+            if (!rowseal::verify(kQueue, q.record()) || hashOf(stored) != q.value(QStringLiteral("body_hash")).toByteArray() || !opened) {
                 qWarning().noquote() << "plexus: expired item" << item.seq << "of link" << linkId
                                      << "does not hold its seal; it is dropped without telling the hook";
                 continue;

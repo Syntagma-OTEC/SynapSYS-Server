@@ -1,0 +1,82 @@
+/**
+ * @file HubHandler.h
+ * @brief Plexus Hubs (17g-5, protocol 64): every client frame of 0x1D, for members and for the operator.
+ *
+ * Members: HUB_LIST, HUB_JOIN, HUB_LEAVE, HUB_HISTORY, HUB_MEMBERS, HUB_OP,
+ * HUB_UNSEND, HUB_AVATAR. A frame names a hub by (hostFp, hub): hostFp empty
+ * for a hub hosted here (served from the host store at once), else the
+ * host's fingerprint (forwarded over the link, services/PlexusHubs.h). A
+ * member sees only hubs this server hosts or takes part in. Acts, joins and
+ * leaves are held to the chat limiter as messages are; reads to the query
+ * budget.
+ *
+ * Server Settings › Plexus › Hubs: HUB_ADMIN_FETCH, HUB_NEW, HUB_INVITE,
+ * HUB_ANSWER, HUB_WITHDRAW, HUB_REMOVE_SERVER, HUB_CLOSE, HUB_MAY_JOIN,
+ * HUB_CHANNEL, for an Administrator or the owner only (NOT_ALLOWED
+ * otherwise), every change audited under the account that made it and
+ * followed by HUB_ADMIN_CHANGED to those allowed.
+ *
+ * With PLEXUS_TEST_HOOKS=1 only, kPlexusTestHubTtl sets the life of hub/op
+ * items, as the DM one does for messages; its magic is here, not in the
+ * shared header.
+ */
+
+#pragma once
+
+#include "../../model/ServerContext.h"
+#include "../../services/PlexusHubs.h"
+
+#include <string>
+
+using synapsys::model::ServerContext;
+using synapsys::model::Client;
+
+namespace synapsys::controller {
+
+    using SocketType = int;
+
+    /** @brief Test hooks only: {ttlSeconds} -> {status, ttlSeconds} or {error}: the life of hub/op items, 0 for the queue's own. */
+    inline constexpr quint32 kPlexusTestHubTtl = 0x001C00F3;
+    inline constexpr quint32 kPlexusTestHubTtlResponse = 0x101C00F3;
+
+    /**
+     * @class HubHandler
+     * @brief The 0x1D frames.
+     */
+    class HubHandler {
+    public:
+        explicit HubHandler(ServerContext& context);
+
+        /** @return Whether @p magic is one of this handler's. */
+        static bool handles(quint32 magic);
+
+        /** @return The response magic of one of this handler's requests; 0 for any other. */
+        static quint32 responseFor(quint32 magic);
+
+        /** @brief One frame of this handler's. */
+        void handle(quint32 magic, const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief kPlexusTestHubTtl; the caller checked the test hooks are on. */
+        void handleTestTtl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+    private:
+        void list(SocketType socket, uint64_t userId, SecureLayer* layer);
+        void join(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void leave(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void history(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void members(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void op(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void unsend(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void avatar(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void admin(quint32 magic, const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+
+        /** @return A reply that answers on this connection later, if it is still there. */
+        services::PlexusHubs::Reply replyOn(SocketType socket, quint32 magic);
+
+        ServerContext& ctx;
+    };
+
+    /** @brief The wiring of services/PlexusHubs.h: connections, HUB_CHANGED, HUB_ADMIN_CHANGED, the audit log. */
+    services::PlexusHubs::Host plexusHubsHost(ServerContext& ctx);
+
+}

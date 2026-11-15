@@ -2,6 +2,7 @@
 
 #include "HandlerSupport.h"
 #include "../../services/PlexusDm.h"
+#include "../../services/PlexusHubs.h"
 #include "../reflexes/ReflexEngine.h"
 #include "RoleHandler.h"
 #include "../../model/Role.h"
@@ -110,6 +111,11 @@ bool ModerationHandler::handleUserManagementAction(
             success = ctx.userDatabase.deactivateUser(target.userId());
             // What it queued for people on linked servers does not go; nothing is told (17g-3).
             if (success && ctx.plexusDm) ctx.plexusDm->dropQueued(static_cast<uint64_t>(target.userId()));
+            // Out of every hub (17g-5); its posts there stay, as its messages here do.
+            if (success && ctx.plexusHubs) {
+                const auto userId = static_cast<uint64_t>(target.userId());
+                ctx.plexusHubs->leaveAll(ctx.plexusHubs->leavePlan(userId), QStringLiteral("banned"), false, false);
+            }
             shouldDisconnectTarget = success;
             reasonCode = "BANNED_BY_ADMIN";
             audited = audit::MemberBan;

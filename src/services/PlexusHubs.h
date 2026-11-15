@@ -1,0 +1,414 @@
+/**
+ * @file PlexusHubs.h
+ * @brief Plexus Hubs (17g-5, link feature "hub/v1"): shared channels for members of linked servers, kept on one host.
+ *
+ * The host is the server that created a hub. It holds the hub's only copy
+ * (PlexusHubStore.h HostStore), orders the posts, checks every right and
+ * every signature, and keeps the history, sealed like its own channels. Its
+ * own members use the hub directly; members of a taking-part server use it
+ * through their home server, which forwards over the link: membership and
+ * acts (post, edit, delete, react, unreact) as queued items that wait up to
+ * the queue's time to live (seven days) for a host that is down; history,
+ * members and pictures as live requests answered within ten seconds or not
+ * at all (HOST_OFFLINE); live events from the host to every taking-part
+ * server, which hands them to its joined members online. A taking-part
+ * server keeps only which hubs it takes part in and which of its own members
+ * joined (PlexusHubStore.h LocalStore); queued items in transit are the only
+ * content on its disk.
+ *
+ * Authors: the home server signs each member's card at join with its
+ * identity key (hubMemberMessage()); the author's client signs every act with
+ * the account's identity signing key (hubPostMessage()), which the card
+ * names. The host checks both, a home server checks its own members' acts
+ * before it queues them, and every viewer's client checks posts again. An
+ * act from a link that fails its signature, or is malformed, is refused and
+ * strikes the link (PlexusLinks::strikeLink()). Reaction counts are the
+ * host's (checked there, not shown signed).
+ *
+ * Limits (D9): MAX_HUBS_PER_SERVER, MAX_HUB_MEMBERS, MAX_HUB_SERVERS from the
+ * .env; 32 hubs taken part in, 50 channels, names, texts and emoji per
+ * PlexusHubRules.h. On the host, 10 acts per member and 200 per server in ten
+ * seconds, and 30 joins per server a minute; on a home server, its members'
+ * acts are held to the chat limiter as their messages are.
+ *
+ * Threads: item handlers and live frames on the link's receiving worker,
+ * the tick hook and expiry on the link layer's tick thread, everything else
+ * on client workers and the console. Memory state is under one mutex, never
+ * held across a database call, an enqueue or a send; acts on hosted hubs are
+ * applied one at a time (opMutex_), so a post's number and its checks never
+ * race another act.
+ */
+
+#pragma once
+
+#include "PlexusHubRules.h"
+#include "PlexusHubStore.h"
+#include "PlexusLinks.h"
+#include "RateLimiter.h"
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace synapsys::network { class ServerIdentity; }
+
+namespace synapsys::services {
+
+    class UserDatabase;
+    class ServerProfile;
+
+    /**
+     * @class PlexusHubs
+     * @brief The service: hosted hubs, hubs taken part in, the item kinds, the live lane, the members' and operators' requests.
+     */
+    class PlexusHubs {
+    public:
+        /** @brief The operator's limits, from the .env. */
+        struct Config {
+            int maxHosted = plexushub::kDefaultMaxHosted;
+            int maxMembers = plexushub::kDefaultMaxMembers;
+            int maxServers = plexushub::kDefaultMaxServers;
+
+            /** @brief Reads MAX_HUBS_PER_SERVER, MAX_HUB_MEMBERS and MAX_HUB_SERVERS, each clamped; @p warnings gets what was out of range. */
+            static Config fromEnv(QStringList* warnings);
+        };
+
+        /** @brief What the service needs of the connections and the audit log; set by the server's wiring. */
+        struct Host {
+            /** @brief Sends a frame to every session of these accounts; how many took it. */
+            std::function<int(const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload)> toAccounts;
+
+            /** @brief Tells every member online the hub list changed (HUB_CHANGED). */
+            std::function<void()> hubsChanged;
+
+            /** @brief Tells those who may see Server Settings › Plexus › Hubs that it changed (HUB_ADMIN_CHANGED). */
+            std::function<void()> adminChanged;
+
+            /** @brief Records an audit entry as @p actor (model::kAuditConsole for the console or the server itself). */
+            std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)> audit;
+        };
+
+        /** @brief Answers the client that made a live request: called exactly once, on any thread. */
+        using Reply = std::function<void(quint8 status, const QJsonObject& payload)>;
+
+        /** @brief How a member's act went: stored here (with its seq), queued for the host, or refused (error). */
+        struct OpOutcome {
+            QString error;
+            QString status;    ///< stored or queued.
+            qint64 seq = 0;
+        };
+
+        /** @brief Where a member about to go (deleted, erased, banned) is in hubs: read before the rows go. */
+        struct LeavePlan {
+            uint64_t userId = 0;
+            std::vector<std::pair<quint64, QString>> remote;   ///< (link, hub) of hubs hosted elsewhere it joined or is joining.
+            std::vector<std::pair<quint64, QString>> taken;    ///< (link, hub) of every hub hosted elsewhere taken part in: a
+                                                                ///< deletion is told to each, joined or left (the host ignores
+                                                                ///< those it has never seen).
+            std::vector<QString> hosted;                        ///< Hubs hosted here it is or was in.
+        };
+
+        PlexusHubs(UserDatabase& database, PlexusLinks& links, const network::ServerIdentity& identity, Config config, Host host);
+        ~PlexusHubs();
+
+        PlexusHubs(const PlexusHubs&) = delete;
+        PlexusHubs& operator=(const PlexusHubs&) = delete;
+
+        /** @brief The server's own profile (its name, for "hosted on"); set by the wiring before start(). */
+        void setServerProfile(ServerProfile* profile) { serverProfile_ = profile; }
+
+        /** @brief Registers the item kinds, the hub lane and the hooks with the links; before they start. */
+        void start();
+
+        /** @brief Second Apoptosis or shutdown: nothing more is queued or answered. */
+        void stop();
+
+        /** @return Whether the hosted hubs' store could be opened. */
+        bool ready() const { return hostStore_.ready(); }
+
+        const Config& config() const { return config_; }
+
+        // --- Members --------------------------------------------------------------------------------------
+
+        /** @return HUB_LIST_RESPONSE's hubs, as @p userId sees them. */
+        QJsonArray listFor(uint64_t userId);
+
+        /** @brief HUB_JOIN. @param status Set to joined or queued. @return Empty when done; else the error. */
+        QString join(uint64_t userId, const QString& hostFp, const QString& hub, QString* status);
+
+        /** @brief HUB_LEAVE. @return Empty when done; else the error. */
+        QString leave(uint64_t userId, const QString& hostFp, const QString& hub);
+
+        /** @brief HUB_HISTORY; @p reply gets the response (now, or when the host answers or does not in 10 s). */
+        void history(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit, Reply reply);
+
+        /** @brief HUB_MEMBERS, as history(). */
+        void members(uint64_t userId, const QString& hostFp, const QString& hub, int offset, int limit, Reply reply);
+
+        /** @brief HUB_AVATAR, as history(). */
+        void avatar(uint64_t userId, const QString& hostFp, const QString& hub, const QString& fp, uint64_t memberId, const QString& hash,
+                    Reply reply);
+
+        /** @brief HUB_OP. */
+        OpOutcome op(uint64_t userId, const QString& hostFp, const QString& hub, const plexushub::Act& act);
+
+        /** @brief HUB_UNSEND. @return Empty when the op went from the queue; NOT_FOUND when it was sent already; else the error. */
+        QString unsend(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId);
+
+        // --- The operator (Server Settings › Plexus › Hubs, the console) ----------------------------------
+
+        /** @return HUB_ADMIN_FETCH_RESPONSE's content, without status. */
+        QJsonObject adminPage();
+
+        /** @param creator The member who becomes the hub's admin (the owner, from the console). */
+        QString create(uint64_t actor, uint64_t creator, const QString& name, const QString& description, QString* hubId);
+        QString invite(uint64_t actor, const QString& hub, const QString& alias);
+        QString answer(uint64_t actor, const QString& hostFp, const QString& hub, bool accept);
+        QString withdraw(uint64_t actor, const QString& hostFp, const QString& hub);
+        QString removeServer(uint64_t actor, const QString& hub, const QString& fp);
+        QString close(uint64_t actor, const QString& hub);
+        QString setMayJoin(uint64_t actor, const QString& hostFp, const QString& hub, bool on);
+
+        /**
+         * @brief HUB_CHANNEL: add, rename, remove or move a channel of a hub hosted here.
+         * @param channelOut Set to the channel acted on (the new one's id for add).
+         */
+        QString channelOp(uint64_t actor, const QString& hub, const QString& op, const QString& channel, const QString& name,
+                          const QString& type, int position, QString* channelOut);
+
+        /** @brief A hub as the console names it: its id, or its name (hosted here or taken part in). @return (hostFp, hub). */
+        std::optional<std::pair<QString, QString>> resolve(const QString& text);
+
+        /** @brief A server of a hosted hub as the console names it: a link's alias or a fingerprint. @return Its fp, empty for none. */
+        QString serverFp(const QString& text) const;
+
+        /** @return /plexus hub status: every hub, or the one named. */
+        QStringList statusLines(const QString& hub = QString());
+
+        // --- Accounts ---------------------------------------------------------------------------------------
+
+        /** @return Where @p userId is in hubs. Read before the account's rows go. */
+        LeavePlan leavePlan(uint64_t userId);
+
+        /**
+         * @brief The member is gone or banned: out of every hub (D8).
+         * @param reason deleted or banned.
+         * @param removePosts, removeReactions What the server did with the account's own channel messages and reactions:
+         *        the hubs do the same with its posts.
+         */
+        void leaveAll(const LeavePlan& plan, const QString& reason, bool removePosts, bool removeReactions);
+
+        /**
+         * @brief A member started over with new DM identity keys: every card of theirs names the old signing key.
+         *
+         * Hubs hosted here get the new card at once; for each hub hosted elsewhere the member joined (or is joining) a
+         * fresh card goes to the host as hub/join, ahead of any act signed with the new key, which the host takes in
+         * place of the old one.
+         */
+        void keyChanged(uint64_t userId);
+
+        // --- Test hooks ---------------------------------------------------------------------------------------
+
+        /** @brief PLEXUS_TEST_HOOKS only: the time to live of hub/op items, 0 for the queue's own. */
+        void setTestTtl(qint64 ms) { testTtlMs_.store(ms); }
+
+    private:
+        using Item = PlexusLinks::Item;
+        using Handled = PlexusLinks::Handled;
+
+        /** @brief One linked server as hubs route to it. */
+        struct Route {
+            quint64 linkId = 0;
+            QString fp;              ///< 64 lower-case hex digits.
+            QString alias;
+            QByteArray key;          ///< Its identity key as its hellos proved it; empty before one.
+            QString name;            ///< Its own name for itself, cleaned (17g-3).
+            QString iconHash;
+            bool up = false;
+            bool hub = false;        ///< The link agreed on hub/v1.
+            bool blocked = false;
+        };
+
+        /** @brief A live request waiting for the host's answer. */
+        struct Pending {
+            quint64 linkId = 0;
+            uint64_t userId = 0;
+            QString op;              ///< history, members or avatar.
+            QString hub;
+            QString channel;
+            QString fp;              ///< avatar: whose.
+            uint64_t memberId = 0;
+            QString hash;
+            qint64 deadlineMs = 0;   ///< Steady clock.
+            Reply reply;
+            QString avatarData;      ///< avatar: the pieces so far.
+            int avatarParts = 0;
+            int avatarNext = 0;
+        };
+
+        // Routes.
+        std::optional<Route> routeByFp(const QString& fp) const;
+        std::optional<Route> routeById(quint64 linkId) const;
+        std::optional<Route> routeByAlias(const QString& alias) const;
+        std::vector<Route> routes() const;
+
+        /** @return This server's fingerprint, as hubs name it. */
+        QString ownFp() const { return ownFp_; }
+        QString ownName() const;
+
+        // Item kinds, on the receiving worker.
+        Handled onInvite(const Item& item);
+        Handled onAnswer(const Item& item);
+        Handled onWithdraw(const Item& item);
+        Handled onRemoved(const Item& item);
+        Handled onInfo(const Item& item);
+        Handled onJoin(const Item& item);
+        Handled onJoined(const Item& item);
+        Handled onLeave(const Item& item);
+        Handled onOp(const Item& item);
+        Handled onOpState(const Item& item);
+
+        /** @brief A frame of the hub lane. */
+        void onLive(quint64 linkId, const QJsonObject& frame);
+        void answerLive(const Route& route, const QJsonObject& frame);
+        void takeAnswer(const Route& route, const QJsonObject& frame);
+        void forwardEvent(const Route& route, const QJsonObject& frame);
+
+        void onExpired(const PlexusLinks::Expired& expired);
+        void tick();
+        void peersChanged();
+        void linkDropping(quint64 linkId);
+        void linkDropped(quint64 linkId, bool removed);
+        void linkCut(quint64 linkId);
+
+        /** @brief Queues an item for @p route; the queue's error, or empty. */
+        QString enqueue(const Route& route, const QString& kind, const QByteArray& body, uint64_t owner = 0, qint64 ttlMs = 0);
+
+        // The host's side.
+
+        /** @brief What applying an act did. */
+        struct Applied {
+            QString error;
+            qint64 seq = 0;
+            QString kind;            ///< The event: post, edit, delete, react; empty when nothing changed (a resend).
+            plexushub::Post post;
+            QString emoji;
+            bool on = false;
+        };
+
+        /** @brief Checks and applies one act of member (@p fp, @p userId) of a hosted hub; @p authorKey their server's key. */
+        Applied apply(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& authorKey, const plexushub::Act& act);
+
+        /** @brief Tells the hub's joined members the act: those of this server directly, the others' servers over the lane. */
+        void publish(const QString& hub, const Applied& applied, const QString& actorFp, uint64_t actorUserId);
+
+        /** @brief A hosted hub's channels, servers and counts changed: hub/info to its servers (at most every kInfoMinGapMs). */
+        void infoChanged(const QString& hub);
+        void sendInfo(const QString& hub);
+
+        /** @return A joining member's card, signed by this server for @p hub on the host with @p hostKey; nothing without DM keys. */
+        std::optional<plexushub::Card> cardFor(uint64_t userId, const QString& hub, const QByteArray& hostKey, QString* avatar);
+
+        /** @brief The answers to a history, members or avatar request for a member of a hosted hub. */
+        QJsonObject historyAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,
+                                  QString* error);
+        QJsonObject membersAnswer(const QString& hub, int offset, int limit, QString* error);
+
+        /** @return For each of @p posts, the card whose signing key signed it, its edit and its deletion, current or superseded. */
+        QJsonArray cardsFor(const QString& hub, const std::vector<plexushub::Post>& posts);
+
+        /** @return Whether member (@p fp, @p userId) is joined to hosted @p hub. */
+        bool joinedHere(const QString& hub, const QString& fp, uint64_t userId);
+
+        /** @return Whether (@p fp, @p userId) is the hub's admin: its creator, on this server. */
+        bool isAdmin(const plexushub::Hub& hub, const QString& fp, uint64_t userId) const { return fp == ownFp_ && userId == hub.creator; }
+
+        /** @brief A server left a hosted hub (withdrew, was removed, unlinked or blocked). */
+        void serverGone(const QString& hub, const QString& fp, bool tell);
+
+        /** @brief A member left a hosted hub; on deleted, their posts and reactions as @p removePosts / @p removeReactions say. */
+        void memberGone(const QString& hub, const QString& fp, uint64_t userId, bool removePosts, bool removeReactions, bool deleted);
+
+        /** @brief A taking-part hub is gone here (removed, closed, withdrawn, unlinked): its rows, and its members told. */
+        void takenGone(quint64 linkId, const QString& hub);
+
+        /** @brief Tells a member's devices what became of an op (HUB_OP_STATE). */
+        void opState(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId, const QString& state, qint64 seq,
+                     const QString& error);
+
+        /** @return Under which keys cards for @p route's hubs are issued: hex BLAKE2b-256(own key || host key). */
+        QString cardKeysFor(const Route& route) const;
+
+        /** @brief Sends @p member a fresh card for a hub hosted elsewhere (hub/join), and records the key it names. */
+        QString reissue(const Route& route, const plexushub::LocalMember& member);
+
+        /** @brief Gives this server's members of hosted @p hub cards under its current key. The caller holds opMutex_. */
+        void reissueHosted(const QString& hub, uint64_t onlyUserId = 0);
+
+        /** @brief Re-issues the cards of hubs taken part in whose card keys no longer fit (a key of either server changed). */
+        void checkCardKeys();
+
+        /** @brief Queues a hub/info for @p route, in place of one for the same hub that waits there still. */
+        void enqueueInfo(const Route& route, const QString& hub, const QByteArray& body);
+
+        /** @brief Drops what @p userId still has waiting on @p linkId for @p hub (acts, a join); other hubs' items stay. */
+        void dropWaiting(quint64 linkId, uint64_t userId, const QString& hub);
+
+        /** @brief Sends a live request and keeps it waiting; @p reply gets HOST_OFFLINE when it cannot go. */
+        void ask(const Route& route, Pending pending, QJsonObject frame);
+
+        /** @brief Whether a refilling budget has room for @p key, spending one. */
+        static bool spend(RateLimiter& limiter, const QString& key);
+
+        void audit(uint64_t actor, const QString& action, const QJsonObject& details);
+        void hubsChanged();
+        void adminChanged();
+
+        UserDatabase& db_;
+        PlexusLinks& links_;
+        const network::ServerIdentity& identity_;
+        const Config config_;
+        Host host_;
+        plexushub::HostStore hostStore_;
+        plexushub::LocalStore localStore_;
+        ServerProfile* serverProfile_ = nullptr;
+        QByteArray ownKey_;
+        QString ownFp_;
+
+        std::atomic<bool> stopped_{false};
+        std::atomic<qint64> testTtlMs_{0};
+
+        std::mutex opMutex_;   ///< Acts and membership changes on hosted hubs, one at a time.
+
+        mutable std::mutex mutex_;
+        std::map<QString, Pending> pending_;            ///< By request id.
+        QHash<uint64_t, int> pendingPerUser_;
+        std::map<quint64, qint64> downSince_;           ///< Wall ms each link with hub/v1 was first seen down; absent while up.
+        std::map<quint64, bool> wasUp_;
+        std::map<quint64, QString> droppingFp_;         ///< Noted before a link goes: the fingerprint it had.
+        std::map<QString, qint64> infoDue_;             ///< Hosted hub -> steady ms its hub/info may go; 0 for now.
+        std::map<QString, qint64> infoSentAt_;
+
+        RateLimiter opsPerMember_;
+        RateLimiter opsPerServer_;
+        RateLimiter joinsPerServer_;
+        RateLimiter readsPerMember_;     ///< Host: history and members requests per (server, member).
+        RateLimiter avatarsPerMember_;   ///< Host: picture requests per (server, member).
+        qint64 lastInviteSweepMs_ = 0;   ///< Tick thread: when invites past their 30 days were last dropped.
+    };
+
+}

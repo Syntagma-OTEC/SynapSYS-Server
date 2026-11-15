@@ -252,6 +252,15 @@ namespace synapsys::model {
         // call this server hosts for a person over a link (counts only: no names, no content).
         inline const QString PlexusMediaChanged   = QStringLiteral("plexus.media_changed");
         inline const QString PlexusCallTicket     = QStringLiteral("plexus.call_ticket");
+        // Plexus Hubs (17g-5): the operator's changes to hubs hosted here and to those taken part in.
+        inline const QString PlexusHubNew          = QStringLiteral("plexus.hub_new");
+        inline const QString PlexusHubInvite       = QStringLiteral("plexus.hub_invite");
+        inline const QString PlexusHubAnswer       = QStringLiteral("plexus.hub_answer");
+        inline const QString PlexusHubWithdraw     = QStringLiteral("plexus.hub_withdraw");
+        inline const QString PlexusHubRemoveServer = QStringLiteral("plexus.hub_remove_server");
+        inline const QString PlexusHubClose        = QStringLiteral("plexus.hub_close");
+        inline const QString PlexusHubMayJoin      = QStringLiteral("plexus.hub_may_join");
+        inline const QString PlexusHubChannel      = QStringLiteral("plexus.hub_channel");
     }
 
     /** @return Every action there is. */
@@ -285,6 +294,8 @@ namespace synapsys::model {
             PlexusLinkAdd, PlexusLinkRemove, PlexusLinkPause, PlexusLinkResume, PlexusLinkAutoPause,
             PlexusLinkKeyChanged, PlexusLinkApprove, PlexusLinkKeyKept, PlexusServerBlock, PlexusServerUnblock,
             PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock, PlexusMediaChanged, PlexusCallTicket,
+            PlexusHubNew, PlexusHubInvite, PlexusHubAnswer, PlexusHubWithdraw, PlexusHubRemoveServer, PlexusHubClose,
+            PlexusHubMayJoin, PlexusHubChannel,
         };
         return all;
     }

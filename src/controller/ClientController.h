@@ -62,6 +62,7 @@
 #include "handlers/WatchHandler.h"
 #include "handlers/PlexusHandler.h"
 #include "handlers/PlexusDmHandler.h"
+#include "handlers/HubHandler.h"
 #include "../services/PlexusSession.h"
 
 #include <QByteArray>
@@ -436,6 +437,7 @@ private:
     ReflexHandler reflexes_;
     PlexusHandler plexusAdmin_;
     PlexusDmHandler plexusDm_;
+    HubHandler hubs_;
 
     /** @brief The authenticated account, empty until login succeeds. */
     User user;

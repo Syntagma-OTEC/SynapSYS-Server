@@ -10,6 +10,7 @@
 #include "../../services/CredentialVerifier.h"
 #include "../../services/PlexusCalls.h"
 #include "../../services/PlexusDm.h"
+#include "../../services/PlexusHubs.h"
 #include "../../utils/NetworkKeys.h"
 #include "../../utils/AuthUtils.h"
 #include "../../utils/CoreUtils.h"
@@ -914,12 +915,16 @@ bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedP
 
     // Where people on linked servers know it, read before its rows go (17g-3).
     const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
+    const auto hubPlan = ctx.plexusHubs ? ctx.plexusHubs->leavePlan(userId) : services::PlexusHubs::LeavePlan{};
 
     // Then what the users database holds, the code last.
     if (!ctx.userDatabase.eraseAccountData(userId, profile)) return false;
 
     // Each linked server it talked with forgets it, exactly as for a deleted account: nothing says which it was.
     if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
+
+    // Out of every hub (17g-5), as a deleted account that left no trace: its posts and reactions there go too.
+    if (ctx.plexusHubs) ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), true, true);
 
     // Memory follows the rows: whom it blocked, the invites it made.
     ctx.services.blocks.forgetBlocksBy(userId);

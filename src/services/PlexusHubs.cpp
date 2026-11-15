@@ -1,0 +1,1135 @@
+#include "PlexusHubs.h"
+
+#include "ServerProfile.h"
+#include "UserDatabase.h"
+#include "../controller/handlers/UploadedPicture.h"
+#include "../model/AuditEntry.h"
+#include "../model/User.h"
+#include "../network/SecureProtocol.h"
+#include "../network/ServerIdentity.h"
+#include "../utils/dotenv.h"
+
+#include <QDateTime>
+#include <QDebug>
+#include <QJsonDocument>
+
+#include <algorithm>
+#include <chrono>
+
+namespace synapsys::services {
+
+using namespace plexushub;
+
+namespace {
+    qint64 steadyNowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    qint64 wallNowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+
+    /** @brief The error of a refused enqueue, as the client is told. */
+    QString enqueueError(PlexusLinks::Enqueued e) {
+        switch (e) {
+            case PlexusLinks::Enqueued::Ok:           return QString();
+            case PlexusLinks::Enqueued::NoSuchLink:
+            case PlexusLinks::Enqueued::Blocked:      return QStringLiteral("NOT_LINKED");
+            case PlexusLinks::Enqueued::QueueFull:    return QStringLiteral("PEER_UNREACHABLE");
+            case PlexusLinks::Enqueued::TooLarge:     return QStringLiteral("TOO_LONG");
+            case PlexusLinks::Enqueued::Stopped:
+            case PlexusLinks::Enqueued::InvalidKind:
+            case PlexusLinks::Enqueued::StorageError: return QStringLiteral("SERVER_ERROR");
+        }
+        return QStringLiteral("SERVER_ERROR");
+    }
+
+    int clampedEnv(const char* name, int fallback, int ceiling, QStringList* warnings) {
+        const int value = dotenv::config.get<int>(name, fallback);
+        if (value < 1 || value > ceiling) {
+            if (warnings) warnings->append(QStringLiteral("%1=%2 is out of range (1..%3); %4 is used").arg(QLatin1String(name)).arg(value)
+                                               .arg(ceiling).arg(std::clamp(value, 1, ceiling)));
+            return std::clamp(value, 1, ceiling);
+        }
+        return value;
+    }
+}
+
+PlexusHubs::Config PlexusHubs::Config::fromEnv(QStringList* warnings) {
+    Config c;
+    c.maxHosted = clampedEnv("MAX_HUBS_PER_SERVER", kDefaultMaxHosted, kMaxHostedCeiling, warnings);
+    c.maxMembers = clampedEnv("MAX_HUB_MEMBERS", kDefaultMaxMembers, kMaxMembersCeiling, warnings);
+    // The host is one of them: at least two, or a hub could take nobody in.
+    c.maxServers = std::max(2, clampedEnv("MAX_HUB_SERVERS", kDefaultMaxServers, kMaxServersCeiling, warnings));
+    return c;
+}
+
+PlexusHubs::PlexusHubs(UserDatabase& database, PlexusLinks& links, const network::ServerIdentity& identity, Config config, Host host)
+    : db_(database), links_(links), identity_(identity), config_(config), host_(std::move(host)), localStore_(database),
+      opsPerMember_(RateLimiter::refilling(kOpsPerMember, kOpWindowSeconds)),
+      opsPerServer_(RateLimiter::refilling(kOpsPerServer, kOpWindowSeconds)),
+      joinsPerServer_(RateLimiter::refilling(kJoinsPerServerPerMinute, 60)),
+      readsPerMember_(RateLimiter::refilling(kReadsPerMember, kOpWindowSeconds)),
+      avatarsPerMember_(RateLimiter::refilling(kAvatarsPerMember, kOpWindowSeconds)) {
+    ownKey_ = identity_.publicKeyBytes();
+    ownFp_ = fpOf(ownKey_);
+}
+
+PlexusHubs::~PlexusHubs() = default;
+
+void PlexusHubs::start() {
+    const auto bind = [this](Handled (PlexusHubs::*handler)(const Item&)) {
+        return [this, handler](const Item& item) { return stopped_.load() ? Handled::Retry : (this->*handler)(item); };
+    };
+    links_.registerKind(kind::Invite, bind(&PlexusHubs::onInvite));
+    links_.registerKind(kind::Answer, bind(&PlexusHubs::onAnswer));
+    links_.registerKind(kind::Withdraw, bind(&PlexusHubs::onWithdraw));
+    links_.registerKind(kind::Removed, bind(&PlexusHubs::onRemoved));
+    links_.registerKind(kind::Info, bind(&PlexusHubs::onInfo));
+    links_.registerKind(kind::Join, bind(&PlexusHubs::onJoin));
+    links_.registerKind(kind::Joined, bind(&PlexusHubs::onJoined));
+    links_.registerKind(kind::Leave, bind(&PlexusHubs::onLeave));
+    links_.registerKind(kind::Op, bind(&PlexusHubs::onOp));
+    links_.registerKind(kind::OpState, bind(&PlexusHubs::onOpState));
+
+    links_.setHubLiveHandler([this](quint64 linkId, const QJsonObject& frame) { if (!stopped_.load()) onLive(linkId, frame); });
+    links_.onExpired([this](const PlexusLinks::Expired& e) { if (!stopped_.load()) onExpired(e); });
+    links_.setTickHook([this] { if (!stopped_.load()) tick(); });
+    links_.setPeersListener([this] { if (!stopped_.load()) peersChanged(); });
+    links_.setLinkDroppingHook([this](quint64 linkId) { if (!stopped_.load()) linkDropping(linkId); });
+    links_.setLinkDropHook([this](quint64 linkId, bool removed) { if (!stopped_.load()) linkDropped(linkId, removed); });
+    links_.setLinkCutHook([this](quint64 linkId) { if (!stopped_.load()) linkCut(linkId); });
+
+    // This server's own key changed since it last ran: its hosted hubs go under its new fingerprint, its members' cards
+    // under its new key.
+    if (hostStore_.ready()) {
+        std::lock_guard<std::mutex> lock(opMutex_);
+        QSet<QString> oldOwn;
+        std::vector<QString> hubs;
+        for (const Hub& h : hostStore_.hubs()) {
+            hubs.push_back(h.id);
+            for (const ServerRow& r : hostStore_.servers(h.id))
+                if (r.state == QLatin1String("host") && r.fp != ownFp_) oldOwn.insert(r.fp);
+        }
+        for (const QString& old : oldOwn) hostStore_.renameServer(old, ownFp_);
+        if (!oldOwn.isEmpty())
+            for (const QString& hub : hubs) reissueHosted(hub);
+    }
+    checkCardKeys();
+
+    // What is up now; a link down at start counts as down since then.
+    const qint64 now = wallNowMs();
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const Route& r : routes()) {
+        wasUp_[r.linkId] = r.up;
+        if (!r.up) downSince_[r.linkId] = now;
+    }
+}
+
+void PlexusHubs::stop() {
+    stopped_.store(true);
+}
+
+// --- Routes ---------------------------------------------------------------------------------------------
+
+std::vector<PlexusHubs::Route> PlexusHubs::routes() const {
+    std::vector<Route> out;
+    for (const PlexusLinks::Peer& p : links_.peers()) {
+        Route r;
+        r.linkId = p.linkId;
+        r.fp = QString::fromLatin1(p.fingerprint.toHex());
+        r.alias = p.alias;
+        // The key its hellos proved, and only while it is the one the fingerprint pins.
+        if (p.peerKey.size() == crypto_sign_PUBLICKEYBYTES && fpOf(p.peerKey) == r.fp) r.key = p.peerKey;
+        r.name = p.peerName;
+        r.iconHash = p.peerIconHash;
+        r.blocked = p.blocked;
+        r.hub = p.features.contains(plexus::kFeatureHub);
+        r.up = p.up && !r.key.isEmpty();
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+std::optional<PlexusHubs::Route> PlexusHubs::routeByFp(const QString& fp) const {
+    if (!isFp(fp)) return std::nullopt;
+    for (Route& r : routes())
+        if (r.fp == fp && !r.blocked) return r;
+    return std::nullopt;
+}
+
+std::optional<PlexusHubs::Route> PlexusHubs::routeById(quint64 linkId) const {
+    for (Route& r : routes())
+        if (r.linkId == linkId && !r.blocked) return r;
+    return std::nullopt;
+}
+
+std::optional<PlexusHubs::Route> PlexusHubs::routeByAlias(const QString& alias) const {
+    const QString wanted = plexus::normalizedAlias(alias);
+    for (Route& r : routes())
+        if (r.alias == wanted && !r.blocked) return r;
+    return std::nullopt;
+}
+
+QString PlexusHubs::ownName() const {
+    const auto profile = serverProfile_ ? serverProfile_->current() : nullptr;
+    return profile && !profile->name.isEmpty() ? profile->name : QStringLiteral("this server");
+}
+
+QString PlexusHubs::enqueue(const Route& route, const QString& kind, const QByteArray& body, uint64_t owner, qint64 ttlMs) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    const qint64 life = ttlMs > 0 ? ttlMs : links_.queueTtlMs();
+    const auto result = links_.enqueueWithTtl(QByteArray::fromHex(route.fp.toLatin1()), kind, body, life, owner);
+    return enqueueError(result.status);
+}
+
+bool PlexusHubs::spend(RateLimiter& limiter, const QString& key) {
+    if (!limiter.isAllowed(key)) return false;
+    limiter.recordFailure(key);
+    return true;
+}
+
+void PlexusHubs::audit(uint64_t actor, const QString& action, const QJsonObject& details) {
+    if (host_.audit) host_.audit(actor, action, details);
+}
+
+void PlexusHubs::hubsChanged() {
+    if (host_.hubsChanged) host_.hubsChanged();
+}
+
+void PlexusHubs::adminChanged() {
+    if (host_.adminChanged) host_.adminChanged();
+}
+
+// --- Members ----------------------------------------------------------------------------------------------
+
+QJsonArray PlexusHubs::listFor(uint64_t userId) {
+    QJsonArray out;
+
+    // Hosted here: every member sees them.
+    for (const Hub& hub : hostStore_.hubs()) {
+        int servers = 0;
+        bool mayJoin = true;
+        for (const ServerRow& r : hostStore_.servers(hub.id)) {
+            if (r.state != QLatin1String("invited")) ++servers;
+            if (r.state == QLatin1String("host")) mayJoin = r.mayJoin;
+        }
+        const auto member = hostStore_.member(hub.id, ownFp_, userId);
+        const bool joined = member && !member->left;
+        const std::vector<Channel> channels = hostStore_.channels(hub.id);
+        QJsonObject entry{ {"hub", hub.id}, {"hostFp", QString()}, {"hostAlias", ownName()}, {"name", hub.name},
+                           {"description", hub.description}, {"servers", servers}, {"members", std::max(0, hostStore_.memberCount(hub.id))},
+                           {"channelCount", static_cast<int>(channels.size())}, {"joined", joined}, {"joining", false},
+                           {"mayJoin", mayJoin}, {"up", true}, {"since", 0} };
+        if (joined) {
+            QJsonArray shown;
+            for (const Channel& c : channels) shown.append(c.json());
+            entry.insert(QStringLiteral("channels"), shown);
+        }
+        out.append(entry);
+    }
+
+    // Hosted elsewhere and taken part in.
+    std::map<quint64, Route> byId;
+    for (Route& r : routes())
+        if (!r.blocked) byId[r.linkId] = r;
+    std::map<quint64, qint64> down;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        down = downSince_;
+    }
+    for (const Taken& t : localStore_.taken()) {
+        if (t.state != QLatin1String("member")) continue;
+        const auto it = byId.find(t.linkId);
+        if (it == byId.end()) continue;
+        const Route& r = it->second;
+        const auto lm = localStore_.member(t.linkId, t.hub, userId);
+        const bool joined = lm && lm->state == QLatin1String("joined");
+        const bool up = r.up && r.hub;
+        const auto since = down.find(t.linkId);
+        QJsonObject entry{ {"hub", t.hub}, {"hostFp", r.fp}, {"hostAlias", r.alias}, {"name", t.name}, {"description", t.description},
+                           {"servers", t.servers}, {"members", t.members}, {"channelCount", static_cast<int>(t.channels.size())},
+                           {"joined", joined},
+                           {"joining", lm && lm->state == QLatin1String("joining")}, {"mayJoin", t.mayJoin}, {"up", up},
+                           {"since", !up && since != down.end() ? static_cast<double>(since->second) : 0.0} };
+        if (joined) entry.insert(QStringLiteral("channels"), t.channels);
+        out.append(entry);
+    }
+    return out;
+}
+
+std::optional<Card> PlexusHubs::cardFor(uint64_t userId, const QString& hub, const QByteArray& hostKey, QString* avatar) {
+    const model::User user = db_.getUser(userId);
+    if (user.userId() == 0 || !user.isActive()) return std::nullopt;
+
+    // The account's identity signing key, the one its devices sign their list with: no keys, no card.
+    const auto keys = db_.getDmIdentityKeys(userId);
+    const QByteArray signPub = QByteArray::fromBase64(keys.signPublicKey.toLatin1());
+    if (!keys.found || signPub.size() != crypto_sign_PUBLICKEYBYTES) return std::nullopt;
+
+    // The picture rebuilt as the host will rebuild it, so the hash the card is signed over is the one the host serves.
+    QString picture = user.profilePicture();
+    if (!picture.isEmpty()) {
+        bool animated = false;
+        if (picture.size() > plexusdm::kMaxPictureBase64
+            || controller::picture::normalize(picture, controller::picture::avatar(), &animated) != controller::picture::Result::Ok)
+            picture.clear();
+    }
+    *avatar = picture;
+
+    Card card;
+    card.fp = ownFp_;
+    card.userId = userId;
+    card.username = user.username();
+    card.displayName = plexusdm::cleanRemoteDisplayName(user.displayName());
+    card.avatarHash = model::User::avatarHashOf(picture);
+    card.signPub = signPub;
+    card.issuedAt = wallNowMs();
+    card.cardSig = identity_.sign(card.message(hostKey, hub, ownKey_));
+    if (card.cardSig.size() != crypto_sign_BYTES) return std::nullopt;
+    return card;
+}
+
+QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& hub, QString* status) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    if (!isId(hub)) return QStringLiteral("INVALID_FORMAT");
+
+    // A hub hosted here: the member joins at once.
+    if (hostFp.isEmpty()) {
+        std::lock_guard<std::mutex> lock(opMutex_);
+        if (!hostStore_.hub(hub)) return QStringLiteral("NOT_FOUND");
+        const auto hostRow = hostStore_.server(hub, ownFp_);
+        if (hostRow && !hostRow->mayJoin) return QStringLiteral("JOINS_STOPPED");
+
+        const auto existing = hostStore_.member(hub, ownFp_, userId);
+        if (existing && !existing->left) {
+            // Joined already; a card naming an older signing key is replaced, so the member's acts verify again.
+            const auto keys = db_.getDmIdentityKeys(userId);
+            if (keys.found && QByteArray::fromBase64(keys.signPublicKey.toLatin1()) != existing->card.signPub) reissueHosted(hub, userId);
+            *status = QStringLiteral("joined");
+            return QString();
+        }
+        const int members = hostStore_.memberCount(hub);
+        if (members < 0) return QStringLiteral("SERVER_ERROR");
+        if (members >= config_.maxMembers) return QStringLiteral("HUB_FULL");
+
+        QString avatar;
+        const auto card = cardFor(userId, hub, ownKey_, &avatar);
+        if (!card) return QStringLiteral("NOT_ALLOWED");
+        Member m{ hub, *card, wallNowMs(), false };
+        if (!hostStore_.putMember(m, avatar.toLatin1())) return QStringLiteral("SERVER_ERROR");
+
+        infoChanged(hub);
+        *status = QStringLiteral("joined");
+        if (host_.toAccounts) host_.toAccounts({ userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+        return QString();
+    }
+
+    // Hosted elsewhere: queued to the host, which answers with hub/joined.
+    const auto route = routeByFp(hostFp);
+    if (!route) return QStringLiteral("NOT_LINKED");
+    if (!route->hub) return QStringLiteral("NOT_SUPPORTED");
+    const auto taken = localStore_.taken(route->linkId, hub);
+    if (!taken || taken->state != QLatin1String("member")) return QStringLiteral("NOT_FOUND");
+    if (!taken->mayJoin) return QStringLiteral("JOINS_STOPPED");
+
+    if (route->key.isEmpty()) return QStringLiteral("HOST_OFFLINE");
+
+    if (const auto lm = localStore_.member(route->linkId, hub, userId)) {
+        // Joined (or joining) already: the card is sent again when it names another key than the member's own now.
+        const auto keys = db_.getDmIdentityKeys(userId);
+        if (keys.found && QByteArray::fromBase64(keys.signPublicKey.toLatin1()) != lm->signPub) {
+            const QString error = reissue(*route, *lm);
+            if (!error.isEmpty()) return error;
+            *status = QStringLiteral("queued");
+            return QString();
+        }
+        *status = lm->state == QLatin1String("joined") ? QStringLiteral("joined") : QStringLiteral("queued");
+        return QString();
+    }
+
+    QString avatar;
+    const auto card = cardFor(userId, hub, route->key, &avatar);
+    if (!card) return QStringLiteral("NOT_ALLOWED");
+    const QString error = enqueue(*route, kind::Join, JoinItem{ hub, *card, avatar }.body(), userId);
+    if (!error.isEmpty()) return error;
+    LocalMember m{ route->linkId, hub, userId, QStringLiteral("joining"), wallNowMs(), card->signPub };
+    if (!localStore_.putMember(m)) return QStringLiteral("SERVER_ERROR");
+
+    // The card keys of the hub, for a later change of either server's key.
+    if (taken->cardKeys != cardKeysFor(*route)) {
+        Taken t = *taken;
+        t.cardKeys = cardKeysFor(*route);
+        localStore_.putTaken(t);
+    }
+
+    *status = QStringLiteral("queued");
+    return QString();
+}
+
+QString PlexusHubs::leave(uint64_t userId, const QString& hostFp, const QString& hub) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    if (!isId(hub)) return QStringLiteral("INVALID_FORMAT");
+
+    if (hostFp.isEmpty()) {
+        if (!joinedHere(hub, ownFp_, userId)) return QStringLiteral("NOT_MEMBER");
+        memberGone(hub, ownFp_, userId, false, false, false);
+        if (host_.toAccounts) host_.toAccounts({ userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+        return QString();
+    }
+
+    const auto route = routeByFp(hostFp);
+    if (!route) return QStringLiteral("NOT_LINKED");
+    if (!localStore_.member(route->linkId, hub, userId)) return QStringLiteral("NOT_MEMBER");
+
+    // The host is told first: a leave that cannot be queued leaves the member where they are.
+    const QString error = enqueue(*route, kind::Leave, LeaveItem{ hub, userId }.body());
+    if (!error.isEmpty()) return error;
+    if (!localStore_.dropMember(route->linkId, hub, userId)) return QStringLiteral("SERVER_ERROR");
+
+    // What the member still had waiting for this hub goes with them; other hubs' items stay.
+    dropWaiting(route->linkId, userId, hub);
+    if (host_.toAccounts) host_.toAccounts({ userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+    return QString();
+}
+
+bool PlexusHubs::joinedHere(const QString& hub, const QString& fp, uint64_t userId) {
+    const auto m = hostStore_.member(hub, fp, userId);
+    return m && !m->left;
+}
+
+void PlexusHubs::history(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit,
+                         Reply reply) {
+    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"channel", channel} };
+    const auto fail = [&](const QString& error) {
+        naming.insert(QStringLiteral("error"), error);
+        reply(1, naming);
+    };
+    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
+
+    if (hostFp.isEmpty()) {
+        if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
+        QString error;
+        QJsonObject page = historyAnswer(hub, ownFp_, userId, channel, before, limit, &error);
+        if (!error.isEmpty()) return fail(error);
+        for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
+        page.insert(QStringLiteral("status"), QStringLiteral("success"));
+        reply(0, page);
+        return;
+    }
+
+    const auto route = routeByFp(hostFp);
+    if (!route) return fail(QStringLiteral("NOT_LINKED"));
+    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
+    const auto lm = localStore_.member(route->linkId, hub, userId);
+    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
+    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
+
+    Pending p;
+    p.linkId = route->linkId;
+    p.userId = userId;
+    p.op = QStringLiteral("history");
+    p.hub = hub;
+    p.channel = channel;
+    p.reply = std::move(reply);
+    QJsonObject frame{ {"hub", hub}, {"op", "history"}, {"userId", QString::number(userId)}, {"channel", channel}, {"limit", limit} };
+    if (before > 0) frame.insert(QStringLiteral("before"), static_cast<double>(before));
+    ask(*route, std::move(p), frame);
+}
+
+void PlexusHubs::members(uint64_t userId, const QString& hostFp, const QString& hub, int offset, int limit, Reply reply) {
+    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub} };
+    const auto fail = [&](const QString& error) {
+        naming.insert(QStringLiteral("error"), error);
+        reply(1, naming);
+    };
+    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
+
+    if (hostFp.isEmpty()) {
+        if (!joinedHere(hub, ownFp_, userId)) return fail(hostStore_.hub(hub) ? QStringLiteral("NOT_MEMBER") : QStringLiteral("NOT_FOUND"));
+        QString error;
+        QJsonObject page = membersAnswer(hub, offset, limit, &error);
+        if (!error.isEmpty()) return fail(error);
+        for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
+        page.insert(QStringLiteral("status"), QStringLiteral("success"));
+        reply(0, page);
+        return;
+    }
+
+    const auto route = routeByFp(hostFp);
+    if (!route) return fail(QStringLiteral("NOT_LINKED"));
+    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
+    const auto lm = localStore_.member(route->linkId, hub, userId);
+    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
+    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
+
+    Pending p;
+    p.linkId = route->linkId;
+    p.userId = userId;
+    p.op = QStringLiteral("members");
+    p.hub = hub;
+    p.reply = std::move(reply);
+    ask(*route, std::move(p),
+        QJsonObject{ {"hub", hub}, {"op", "members"}, {"userId", QString::number(userId)}, {"offset", offset}, {"limit", limit} });
+}
+
+void PlexusHubs::avatar(uint64_t userId, const QString& hostFp, const QString& hub, const QString& fp, uint64_t memberId,
+                        const QString& hash, Reply reply) {
+    QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub}, {"fp", fp}, {"userId", QString::number(memberId)}, {"hash", hash} };
+    const auto fail = [&](const QString& error) {
+        naming.insert(QStringLiteral("error"), error);
+        reply(1, naming);
+    };
+    if (stopped_.load()) return fail(QStringLiteral("SERVER_ERROR"));
+
+    if (hostFp.isEmpty()) {
+        if (!joinedHere(hub, ownFp_, userId)) return fail(QStringLiteral("NOT_MEMBER"));
+        const auto data = hostStore_.avatar(hub, fp, memberId, hash);
+        if (!data) return fail(QStringLiteral("NOT_FOUND"));
+        naming.insert(QStringLiteral("data"), QString::fromLatin1(*data));
+        naming.insert(QStringLiteral("status"), QStringLiteral("success"));
+        reply(0, naming);
+        return;
+    }
+
+    const auto route = routeByFp(hostFp);
+    if (!route) return fail(QStringLiteral("NOT_LINKED"));
+    if (!route->hub) return fail(QStringLiteral("NOT_SUPPORTED"));
+    const auto lm = localStore_.member(route->linkId, hub, userId);
+    if (!lm || lm->state != QLatin1String("joined")) return fail(QStringLiteral("NOT_MEMBER"));
+    if (!route->up) return fail(QStringLiteral("HOST_OFFLINE"));
+
+    Pending p;
+    p.linkId = route->linkId;
+    p.userId = userId;
+    p.op = QStringLiteral("avatar");
+    p.hub = hub;
+    p.fp = fp;
+    p.memberId = memberId;
+    p.hash = hash;
+    p.reply = std::move(reply);
+    ask(*route, std::move(p),
+        QJsonObject{ {"hub", hub}, {"op", "avatar"}, {"userId", QString::number(userId)}, {"fp", fp},
+                     {"memberId", QString::number(memberId)}, {"hash", hash} });
+}
+
+PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, const QString& hub, const Act& act) {
+    OpOutcome out;
+    if (stopped_.load()) {
+        out.error = QStringLiteral("SERVER_ERROR");
+        return out;
+    }
+    if (!isId(hub)) {
+        out.error = QStringLiteral("INVALID_FORMAT");
+        return out;
+    }
+    if (!actTimeOk(act.time, wallNowMs())) {
+        out.error = QStringLiteral("INVALID_FORMAT");
+        return out;
+    }
+
+    // Hosted here: applied at once, and told to everyone in the hub.
+    if (hostFp.isEmpty()) {
+        if (!hostStore_.hub(hub)) {
+            out.error = QStringLiteral("NOT_FOUND");
+            return out;
+        }
+        const Applied a = apply(hub, ownFp_, userId, ownKey_, act);
+        if (!a.error.isEmpty()) {
+            out.error = a.error;
+            return out;
+        }
+        if (!a.kind.isEmpty()) publish(hub, a, ownFp_, userId);
+        out.status = QStringLiteral("stored");
+        out.seq = a.seq;
+        return out;
+    }
+
+    // Hosted elsewhere: checked here as far as this server can, then queued for the host.
+    const auto route = routeByFp(hostFp);
+    if (!route) {
+        out.error = QStringLiteral("NOT_LINKED");
+        return out;
+    }
+    if (!route->hub) {
+        out.error = QStringLiteral("NOT_SUPPORTED");
+        return out;
+    }
+    const auto lm = localStore_.member(route->linkId, hub, userId);
+    if (!lm || lm->state != QLatin1String("joined")) {
+        out.error = QStringLiteral("NOT_MEMBER");
+        return out;
+    }
+    if (route->key.isEmpty()) {
+        out.error = QStringLiteral("HOST_OFFLINE");
+        return out;
+    }
+
+    // The member's own signature, under the key their card names, before anything is queued: a forged act never
+    // leaves this server, and one under a key the host has no card for is never struck there.
+    const auto keys = db_.getDmIdentityKeys(userId);
+    const QByteArray signPub = QByteArray::fromBase64(keys.signPublicKey.toLatin1());
+    if (!keys.found || signPub != lm->signPub || !act.signedBy(signPub, route->key, hub, ownKey_, userId)) {
+        out.error = QStringLiteral("BAD_SIGNATURE");
+        return out;
+    }
+
+    const QString error = enqueue(*route, kind::Op, OpItem{ hub, userId, act, signPub }.body(), userId, testTtlMs_.load());
+    if (!error.isEmpty()) {
+        out.error = error;
+        return out;
+    }
+    out.status = QStringLiteral("queued");
+    return out;
+}
+
+QString PlexusHubs::unsend(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId) {
+    if (!isId(hub) || !isId(opId)) return QStringLiteral("INVALID_FORMAT");
+    if (hostFp.isEmpty()) return QStringLiteral("NOT_FOUND");   // Acts on hubs hosted here never wait.
+    const auto route = routeByFp(hostFp);
+    if (!route) return QStringLiteral("NOT_LINKED");
+
+    const int n = links_.deleteOwnedItem(route->linkId, userId, kind::Op, [&](const QByteArray& body) {
+        QString itemHub, itemOp;
+        uint64_t itemUser = 0;
+        return OpItem::header(body, &itemHub, &itemUser, &itemOp) && itemHub == hub && itemOp == opId && itemUser == userId;
+    });
+    if (n < 0) return QStringLiteral("SERVER_ERROR");
+    return n == 0 ? QStringLiteral("NOT_FOUND") : QString();
+}
+
+void PlexusHubs::ask(const Route& route, Pending pending, QJsonObject frame) {
+    Reply reply = pending.reply;
+    QJsonObject naming{ {"hostFp", route.fp}, {"hub", pending.hub} };
+    if (pending.op == QLatin1String("history")) naming.insert(QStringLiteral("channel"), pending.channel);
+    if (pending.op == QLatin1String("avatar")) {
+        naming.insert(QStringLiteral("fp"), pending.fp);
+        naming.insert(QStringLiteral("userId"), QString::number(pending.memberId));
+        naming.insert(QStringLiteral("hash"), pending.hash);
+    }
+
+    // Within the member's and the server's share of requests waiting at once.
+    const QString req = newId();
+    bool full = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        full = pendingPerUser_.value(pending.userId) >= kMaxPendingPerMember || static_cast<int>(pending_.size()) >= kMaxPendingTotal;
+
+        // Pictures are the large answers: two at a time per member, eight per link.
+        if (!full && pending.op == QLatin1String("avatar")) {
+            int mine = 0, onLink = 0;
+            for (const auto& [id, p] : pending_) {
+                if (p.op != QLatin1String("avatar")) continue;
+                if (p.userId == pending.userId) ++mine;
+                if (p.linkId == pending.linkId) ++onLink;
+            }
+            full = mine >= kMaxAvatarFetchesPerMember || onLink >= kMaxAvatarFetchesPerLink;
+        }
+        if (!full) {
+            pending.deadlineMs = steadyNowMs() + kLiveTimeoutMs;
+            pendingPerUser_[pending.userId] += 1;
+            pending_[req] = std::move(pending);
+        }
+    }
+    if (full) {
+        naming.insert(QStringLiteral("error"), QStringLiteral("RATE_LIMITED"));
+        reply(1, naming);
+        return;
+    }
+
+    frame.insert(QStringLiteral("req"), req);
+    if (links_.sendHubLive(route.linkId, frame)) return;
+
+    // Not sent (the link went, or the lane's budget is spent): the host is as good as offline.
+    bool mine = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = pending_.find(req);
+        if (it != pending_.end()) {
+            if (--pendingPerUser_[it->second.userId] <= 0) pendingPerUser_.remove(it->second.userId);
+            pending_.erase(it);
+            mine = true;
+        }
+    }
+    if (mine) {
+        naming.insert(QStringLiteral("error"), QStringLiteral("HOST_OFFLINE"));
+        reply(1, naming);
+    }
+}
+
+// --- The operator -------------------------------------------------------------------------------------------
+
+QJsonObject PlexusHubs::adminPage() {
+    QJsonObject page{ {"maxHosted", config_.maxHosted}, {"maxMembers", config_.maxMembers}, {"maxServers", config_.maxServers} };
+
+    std::map<quint64, Route> byId;
+    std::map<QString, Route> byFp;
+    for (Route& r : routes()) {
+        byId[r.linkId] = r;
+        byFp[r.fp] = r;
+    }
+
+    // Hosted elsewhere: invites and the hubs taken part in.
+    QJsonArray invites, taking;
+    for (const Taken& t : localStore_.taken()) {
+        const auto it = byId.find(t.linkId);
+        if (it == byId.end()) continue;
+        const Route& r = it->second;
+        if (t.state == QLatin1String("invited")) {
+            invites.append(QJsonObject{ {"hostFp", r.fp}, {"hostAlias", r.alias}, {"hub", t.hub}, {"name", t.name}, {"servers", t.servers},
+                                        {"invitedAt", static_cast<double>(t.invitedAt)} });
+            continue;
+        }
+        int local = 0;
+        for (const LocalMember& m : localStore_.members(t.linkId, t.hub))
+            if (m.state == QLatin1String("joined")) ++local;
+        taking.append(QJsonObject{ {"hostFp", r.fp}, {"hostAlias", r.alias}, {"hub", t.hub}, {"name", t.name}, {"servers", t.servers},
+                                   {"localMembers", local}, {"mayJoin", t.mayJoin}, {"up", r.up && r.hub} });
+    }
+
+    // Hosted here, with their servers.
+    QJsonArray hosted;
+    for (const Hub& hub : hostStore_.hubs()) {
+        const QHash<QString, int> perServer = hostStore_.membersPerServer(hub.id);
+        QJsonArray servers;
+        int members = 0;
+        for (const ServerRow& r : hostStore_.servers(hub.id)) {
+            const auto route = byFp.find(r.fp);
+            const QString alias = r.fp == ownFp_ ? ownName() : (route != byFp.end() ? route->second.alias : r.fp.left(16));
+            servers.append(QJsonObject{ {"fp", r.fp}, {"alias", alias}, {"state", r.state}, {"members", perServer.value(r.fp)},
+                                        {"since", static_cast<double>(r.since)} });
+            members += perServer.value(r.fp);
+        }
+        QJsonArray channels;
+        for (const Channel& c : hostStore_.channels(hub.id)) channels.append(c.json());
+        hosted.append(QJsonObject{ {"hub", hub.id}, {"name", hub.name}, {"description", hub.description}, {"members", members},
+                                   {"channels", channels}, {"servers", servers} });
+    }
+
+    page.insert(QStringLiteral("invites"), invites);
+    page.insert(QStringLiteral("taking"), taking);
+    page.insert(QStringLiteral("hosted"), hosted);
+    return page;
+}
+
+QString PlexusHubs::create(uint64_t actor, uint64_t creator, const QString& nameText, const QString& descriptionText, QString* hubId) {
+    if (stopped_.load() || !hostStore_.ready()) return QStringLiteral("SERVER_ERROR");
+    const QString name = cleanText(nameText, kMaxNameChars);
+    const QString description = cleanText(descriptionText, kMaxDescriptionChars, true);
+    if (nameText.size() > kMaxNameChars * 4 || descriptionText.size() > kMaxDescriptionChars * 4) return QStringLiteral("TOO_LONG");
+    if (name.isEmpty() || (description.isEmpty() && !descriptionText.trimmed().isEmpty())) return QStringLiteral("INVALID_FORMAT");
+
+    std::lock_guard<std::mutex> lock(opMutex_);
+    if (static_cast<int>(hostStore_.hubs().size()) >= config_.maxHosted) return QStringLiteral("HUBS_FULL");
+
+    const qint64 now = wallNowMs();
+    Hub hub{ newId(), name, description, creator, now };
+    Channel lobby;
+    lobby.id = newId();
+    lobby.name = kLobby;
+    if (!hostStore_.createHub(hub, ServerRow{ hub.id, ownFp_, QStringLiteral("host"), now, true }, lobby)) {
+        hostStore_.deleteHub(hub.id);
+        return QStringLiteral("SERVER_ERROR");
+    }
+
+    *hubId = hub.id;
+    audit(actor, model::audit::PlexusHubNew, { {"hub", hub.id}, {"name", name} });
+    adminChanged();
+    hubsChanged();
+    return QString();
+}
+
+QString PlexusHubs::invite(uint64_t actor, const QString& hubId, const QString& alias) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    const auto hub = hostStore_.hub(hubId);
+    if (!hub) return QStringLiteral("NOT_FOUND");
+    const auto route = routeByAlias(alias);
+    if (!route) return QStringLiteral("NOT_LINKED");
+    if (!route->hub) return QStringLiteral("NOT_SUPPORTED");
+
+    std::lock_guard<std::mutex> lock(opMutex_);
+    const auto rows = hostStore_.servers(hubId);
+    int counted = 0;
+    for (const ServerRow& r : rows) {
+        if (r.fp == route->fp) return QStringLiteral("NOT_ALLOWED");
+        if (r.state != QLatin1String("invited")) ++counted;
+    }
+    // Invited ones count too: each may accept.
+    if (static_cast<int>(rows.size()) >= config_.maxServers) return QStringLiteral("SERVERS_FULL");
+
+    if (!hostStore_.putServer(ServerRow{ hubId, route->fp, QStringLiteral("invited"), wallNowMs(), true })) return QStringLiteral("SERVER_ERROR");
+    const QString error = enqueue(*route, kind::Invite, InviteItem{ hubId, hub->name, hub->description, counted }.body());
+    if (!error.isEmpty()) {
+        hostStore_.removeServer(hubId, route->fp);
+        return error;
+    }
+
+    audit(actor, model::audit::PlexusHubInvite, { {"hub", hubId}, {"name", hub->name}, {"alias", route->alias} });
+    adminChanged();
+    return QString();
+}
+
+QString PlexusHubs::answer(uint64_t actor, const QString& hostFp, const QString& hub, bool accept) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    const auto route = routeByFp(hostFp);
+    if (!route) return QStringLiteral("NOT_LINKED");
+    auto taken = localStore_.taken(route->linkId, hub);
+    if (!taken || taken->state != QLatin1String("invited")) return QStringLiteral("NOT_FOUND");
+
+    const QString error = enqueue(*route, kind::Answer, AnswerItem{ hub, accept }.body());
+    if (!error.isEmpty()) return error;
+    if (accept) {
+        taken->state = QStringLiteral("member");
+        if (!localStore_.putTaken(*taken)) return QStringLiteral("SERVER_ERROR");
+    } else if (!localStore_.dropTaken(route->linkId, hub)) {
+        return QStringLiteral("SERVER_ERROR");
+    }
+
+    audit(actor, model::audit::PlexusHubAnswer, { {"hub", hub}, {"name", taken->name}, {"host", route->alias}, {"accept", accept} });
+    adminChanged();
+    if (accept) hubsChanged();
+    return QString();
+}
+
+QString PlexusHubs::withdraw(uint64_t actor, const QString& hostFp, const QString& hub) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    const auto route = routeByFp(hostFp);
+    if (!route) return QStringLiteral("NOT_LINKED");
+    const auto taken = localStore_.taken(route->linkId, hub);
+    if (!taken || taken->state != QLatin1String("member")) return QStringLiteral("NOT_FOUND");
+
+    const QString error = enqueue(*route, kind::Withdraw, WithdrawItem{ hub }.body());
+    if (!error.isEmpty()) return error;
+    takenGone(route->linkId, hub);
+    audit(actor, model::audit::PlexusHubWithdraw, { {"hub", hub}, {"name", taken->name}, {"host", route->alias} });
+    return QString();
+}
+
+QString PlexusHubs::removeServer(uint64_t actor, const QString& hubId, const QString& fp) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    const auto hub = hostStore_.hub(hubId);
+    if (!hub) return QStringLiteral("NOT_FOUND");
+    const auto row = hostStore_.server(hubId, fp);
+    if (!row || row->state == QLatin1String("host")) return QStringLiteral("NOT_FOUND");
+
+    serverGone(hubId, fp, true);
+    const auto route = routeByFp(fp);
+    audit(actor, model::audit::PlexusHubRemoveServer,
+          { {"hub", hubId}, {"name", hub->name}, {"fingerprint", fp}, {"alias", route ? route->alias : QString()} });
+    return QString();
+}
+
+QString PlexusHubs::close(uint64_t actor, const QString& hubId) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    const auto hub = hostStore_.hub(hubId);
+    if (!hub) return QStringLiteral("NOT_FOUND");
+
+    std::lock_guard<std::mutex> lock(opMutex_);
+    // Every server is told first; then nothing of the hub is left here.
+    for (const ServerRow& r : hostStore_.servers(hubId)) {
+        if (r.state == QLatin1String("host")) continue;
+        if (const auto route = routeByFp(r.fp)) enqueue(*route, kind::Removed, RemovedItem{ hubId, QStringLiteral("closed") }.body());
+    }
+    if (!hostStore_.deleteHub(hubId)) return QStringLiteral("SERVER_ERROR");
+    {
+        std::lock_guard<std::mutex> memory(mutex_);
+        infoDue_.erase(hubId);
+        infoSentAt_.erase(hubId);
+    }
+
+    audit(actor, model::audit::PlexusHubClose, { {"hub", hubId}, {"name", hub->name} });
+    adminChanged();
+    hubsChanged();
+    return QString();
+}
+
+QString PlexusHubs::setMayJoin(uint64_t actor, const QString& hostFp, const QString& hub, bool on) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    QString name;
+    if (hostFp.isEmpty()) {
+        const auto h = hostStore_.hub(hub);
+        auto row = hostStore_.server(hub, ownFp_);
+        if (!h || !row) return QStringLiteral("NOT_FOUND");
+        row->mayJoin = on;
+        if (!hostStore_.putServer(*row)) return QStringLiteral("SERVER_ERROR");
+        name = h->name;
+    } else {
+        const auto route = routeByFp(hostFp);
+        if (!route) return QStringLiteral("NOT_LINKED");
+        auto taken = localStore_.taken(route->linkId, hub);
+        if (!taken || taken->state != QLatin1String("member")) return QStringLiteral("NOT_FOUND");
+        taken->mayJoin = on;
+        if (!localStore_.putTaken(*taken)) return QStringLiteral("SERVER_ERROR");
+        name = taken->name;
+    }
+
+    audit(actor, model::audit::PlexusHubMayJoin, { {"hub", hub}, {"name", name}, {"on", on} });
+    adminChanged();
+    hubsChanged();
+    return QString();
+}
+
+QString PlexusHubs::channelOp(uint64_t actor, const QString& hubId, const QString& op, const QString& channelId, const QString& nameText,
+                              const QString& typeText, int position, QString* channelOut) {
+    if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
+    const auto hub = hostStore_.hub(hubId);
+    if (!hub) return QStringLiteral("NOT_FOUND");
+
+    std::lock_guard<std::mutex> lock(opMutex_);
+    std::vector<Channel> channels = hostStore_.channels(hubId);
+    const auto find = [&](const QString& id) -> std::optional<Channel> {
+        for (const Channel& c : channels)
+            if (c.id == id) return c;
+        return std::nullopt;
+    };
+    const QString name = cleanText(nameText, kMaxChannelNameChars);
+    if (nameText.size() > kMaxChannelNameChars && (op == QLatin1String("add") || op == QLatin1String("rename"))) return QStringLiteral("TOO_LONG");
+
+    Channel touched;
+    if (op == QLatin1String("add")) {
+        const QString type = typeText.isEmpty() ? QStringLiteral("text") : typeText;
+        if (name.isEmpty() || !validChannelType(type)) return QStringLiteral("INVALID_FORMAT");
+        if (static_cast<int>(channels.size()) >= kMaxChannels) return QStringLiteral("NOT_ALLOWED");
+        int last = -1;
+        for (const Channel& c : channels) last = std::max(last, c.position);
+        touched.id = newId();
+        touched.name = name;
+        touched.type = type;
+        touched.position = position >= 0 ? std::min(position, 10000) : last + 1;
+        if (!hostStore_.putChannel(hubId, touched)) return QStringLiteral("SERVER_ERROR");
+    } else if (op == QLatin1String("rename") || op == QLatin1String("move")) {
+        const auto c = find(channelId);
+        if (!c) return QStringLiteral("NOT_FOUND");
+        touched = *c;
+        if (op == QLatin1String("rename")) {
+            if (name.isEmpty()) return QStringLiteral("INVALID_FORMAT");
+            touched.name = name;
+            if (!typeText.isEmpty()) {
+                if (!validChannelType(typeText)) return QStringLiteral("INVALID_FORMAT");
+                touched.type = typeText;
+            }
+        } else {
+            if (position < 0 || position > 10000) return QStringLiteral("INVALID_FORMAT");
+            touched.position = position;
+        }
+        if (!hostStore_.putChannel(hubId, touched)) return QStringLiteral("SERVER_ERROR");
+    } else if (op == QLatin1String("remove")) {
+        const auto c = find(channelId);
+        if (!c) return QStringLiteral("NOT_FOUND");
+        if (channels.size() <= 1) return QStringLiteral("NOT_ALLOWED");   // A hub keeps at least one channel.
+        touched = *c;
+        if (!hostStore_.removeChannel(hubId, channelId)) return QStringLiteral("SERVER_ERROR");
+    } else {
+        return QStringLiteral("INVALID_FORMAT");
+    }
+
+    *channelOut = touched.id;
+    audit(actor, model::audit::PlexusHubChannel, { {"hub", hubId}, {"name", hub->name}, {"op", op}, {"channel", touched.id},
+                                                   {"channelName", touched.name} });
+    infoChanged(hubId);
+    adminChanged();
+    return QString();
+}
+
+std::optional<std::pair<QString, QString>> PlexusHubs::resolve(const QString& text) {
+    const QString wanted = text.trimmed();
+    std::vector<std::pair<QString, QString>> found;
+    for (const Hub& h : hostStore_.hubs())
+        if (h.id == wanted || h.name.compare(wanted, Qt::CaseInsensitive) == 0) found.emplace_back(QString(), h.id);
+
+    std::map<quint64, Route> byId;
+    for (Route& r : routes()) byId[r.linkId] = r;
+    for (const Taken& t : localStore_.taken()) {
+        const auto it = byId.find(t.linkId);
+        if (it == byId.end()) continue;
+        if (t.hub == wanted || t.name.compare(wanted, Qt::CaseInsensitive) == 0) found.emplace_back(it->second.fp, t.hub);
+    }
+    if (found.size() != 1) return std::nullopt;
+    return found.front();
+}
+
+QString PlexusHubs::serverFp(const QString& text) const {
+    if (const auto r = routeByAlias(text)) return r->fp;
+    QString hex;
+    for (const QChar c : text)
+        if (c != QLatin1Char(':') && !c.isSpace()) hex.append(c.toLower());
+    return isFp(hex) ? hex : QString();
+}
+
+QStringList PlexusHubs::statusLines(const QString& only) {
+    QStringList out;
+    std::map<QString, Route> byFp;
+    std::map<quint64, Route> byId;
+    for (Route& r : routes()) {
+        byFp[r.fp] = r;
+        byId[r.linkId] = r;
+    }
+
+    for (const Hub& h : hostStore_.hubs()) {
+        if (!only.isEmpty() && h.id != only) continue;
+        const auto rows = hostStore_.servers(h.id);
+        const QHash<QString, int> perServer = hostStore_.membersPerServer(h.id);
+        out << QStringLiteral("hub %1 \"%2\" (hosted here): %3 server(s), %4 member(s), %5 channel(s)")
+                   .arg(h.id, h.name).arg(rows.size()).arg(std::max(0, hostStore_.memberCount(h.id))).arg(hostStore_.channels(h.id).size());
+        for (const ServerRow& r : rows) {
+            const auto route = byFp.find(r.fp);
+            const QString alias = r.fp == ownFp_ ? QStringLiteral("this server") : (route != byFp.end() ? route->second.alias : r.fp.left(16));
+            out << QStringLiteral("  %1: %2, %3 member(s)").arg(alias, r.state).arg(perServer.value(r.fp));
+        }
+    }
+    for (const Taken& t : localStore_.taken()) {
+        if (!only.isEmpty() && t.hub != only) continue;
+        const auto route = byId.find(t.linkId);
+        const QString alias = route != byId.end() ? route->second.alias : QStringLiteral("?");
+        int local = 0;
+        for (const LocalMember& m : localStore_.members(t.linkId, t.hub))
+            if (m.state == QLatin1String("joined")) ++local;
+        out << QStringLiteral("hub %1 \"%2\" on %3: %4, %5 server(s), %6 member(s), %7 of this server's, members %8")
+                   .arg(t.hub, t.name, alias, t.state).arg(t.servers).arg(t.members).arg(local)
+                   .arg(t.mayJoin ? QStringLiteral("may join") : QStringLiteral("may not join"));
+    }
+    if (out.isEmpty()) out << (only.isEmpty() ? QStringLiteral("No hubs.") : QStringLiteral("No such hub."));
+    return out;
+}
+
+// --- Accounts -----------------------------------------------------------------------------------------------
+
+PlexusHubs::LeavePlan PlexusHubs::leavePlan(uint64_t userId) {
+    LeavePlan plan;
+    plan.userId = userId;
+    for (const LocalMember& m : localStore_.membershipsOf(userId)) plan.remote.emplace_back(m.linkId, m.hub);
+    for (const Taken& t : localStore_.taken())
+        if (t.state == QLatin1String("member")) plan.taken.emplace_back(t.linkId, t.hub);
+
+    // Hubs it left too: their posts are its still.
+    for (const QString& hub : hostStore_.hubsOfMember(ownFp_, userId))
+        if (std::find(plan.hosted.begin(), plan.hosted.end(), hub) == plan.hosted.end()) plan.hosted.push_back(hub);
+    return plan;
+}
+
+void PlexusHubs::leaveAll(const LeavePlan& plan, const QString& reason, bool removePosts, bool removeReactions) {
+    if (plan.userId == 0 || stopped_.load()) return;
+
+    // Hosted elsewhere: what waited for the host goes, and the host is told why; a deletion goes to every hub taken part
+    // in, so one the member left before has its posts dealt with too.
+    const bool deleted = reason == QLatin1String("deleted");
+    std::vector<std::pair<quint64, QString>> told = plan.remote;
+    if (deleted)
+        for (const auto& t : plan.taken)
+            if (std::find(told.begin(), told.end(), t) == told.end()) told.push_back(t);
+
+    QSet<quint64> links;
+    for (const auto& [linkId, hub] : told) {
+        localStore_.dropMember(linkId, hub, plan.userId);
+        const auto route = routeById(linkId);
+        if (!route) continue;
+        if (!links.contains(linkId)) {
+            links_.deleteOwned(linkId, plan.userId, { QStringLiteral("hub/") });
+            links.insert(linkId);
+        }
+        LeaveItem item;
+        item.hub = hub;
+        item.userId = plan.userId;
+        item.reason = reason;
+        item.removePosts = removePosts;
+        item.removeReactions = removeReactions;
+        const QString error = enqueue(*route, kind::Leave, item.body());
+        if (!error.isEmpty()) qWarning() << "plexus hub: a leave could not be queued:" << error;
+    }
+
+    // Hosted here: as the host does with any member whose server says so.
+    for (const QString& hub : plan.hosted) memberGone(hub, ownFp_, plan.userId, removePosts, removeReactions, deleted);
+}
+
+
+// --- Cards and keys -----------------------------------------------------------------------------------------
+
+QString PlexusHubs::cardKeysFor(const Route& route) const {
+    return QString::fromLatin1(payloadHash(ownKey_ + route.key).toHex());
+}
+
+QString PlexusHubs::reissue(const Route& route, const LocalMember& member) {
+    if (route.key.isEmpty()) return QStringLiteral("HOST_OFFLINE");
+    QString avatar;
+    const auto card = cardFor(member.userId, member.hub, route.key, &avatar);
+    if (!card) return QStringLiteral("NOT_ALLOWED");
+    const QString error = enqueue(route, kind::Join, JoinItem{ member.hub, *card, avatar }.body(), member.userId);
+    if (!error.isEmpty()) return error;
+    LocalMember updated = member;
+    updated.signPub = card->signPub;
+    return localStore_.putMember(updated) ? QString() : QStringLiteral("SERVER_ERROR");
+}
+
+void PlexusHubs::reissueHosted(const QString& hub, uint64_t onlyUserId) {
+    std::vector<uint64_t> who;
+    if (onlyUserId != 0) who.push_back(onlyUserId);
+    else who = hostStore_.memberIdsOf(hub, ownFp_);
+    for (const uint64_t userId : who) {
+        auto m = hostStore_.member(hub, ownFp_, userId);
+        if (!m || m->left) continue;
+        QString avatar;
+        const auto card = cardFor(userId, hub, ownKey_, &avatar);
+        if (!card) continue;
+        m->card = *card;
+        if (!hostStore_.putMember(*m, avatar.toLatin1())) qWarning() << "plexus hub: a member's card could not be replaced";
+    }
+}
+
+void PlexusHubs::keyChanged(uint64_t userId) {
+    if (stopped_.load() || userId == 0) return;
+
+    // Hosted here: the card is replaced at once.
+    {
+        std::lock_guard<std::mutex> lock(opMutex_);
+        for (const QString& hub : hostStore_.hubsOfMember(ownFp_, userId))
+            if (joinedHere(hub, ownFp_, userId)) reissueHosted(hub, userId);
+    }
+
+    // Hosted elsewhere: a fresh card to each host, ahead of any act signed with the new key.
+    for (const LocalMember& m : localStore_.membershipsOf(userId)) {
+        const auto route = routeById(m.linkId);
+        if (!route || !route->hub) continue;
+        const QString error = reissue(*route, m);
+        if (!error.isEmpty()) qWarning() << "plexus hub: a member's new card could not be queued:" << error;
+    }
+}
+
+void PlexusHubs::checkCardKeys() {
+    std::map<quint64, Route> byId;
+    for (Route& r : routes())
+        if (!r.blocked && r.hub && !r.key.isEmpty()) byId[r.linkId] = r;
+
+    for (Taken t : localStore_.taken()) {
+        if (t.state != QLatin1String("member")) continue;
+        const auto it = byId.find(t.linkId);
+        if (it == byId.end()) continue;
+        const QString want = cardKeysFor(it->second);
+        if (t.cardKeys == want) continue;
+
+        // Issued under another key of this server or of the host: every member's card goes again.
+        if (!t.cardKeys.isEmpty())
+            for (const LocalMember& m : localStore_.members(t.linkId, t.hub)) {
+                const QString error = reissue(it->second, m);
+                if (!error.isEmpty()) qWarning() << "plexus hub: a card could not be issued again:" << error;
+            }
+        t.cardKeys = want;
+        localStore_.putTaken(t);
+    }
+}
+
+void PlexusHubs::enqueueInfo(const Route& route, const QString& hub, const QByteArray& body) {
+    // One waiting hub/info per hub and server: the newest replaces what an offline server has not taken yet.
+    links_.deleteOwnedItem(route.linkId, 0, kind::Info, [&](const QByteArray& waiting) {
+        const auto o = objectIn(waiting);
+        return o && o->value(QLatin1String("hub")).toString() == hub;
+    });
+    enqueue(route, kind::Info, body);
+}
+
+void PlexusHubs::dropWaiting(quint64 linkId, uint64_t userId, const QString& hub) {
+    for (const QString& k : { kind::Op, kind::Join })
+        links_.deleteOwnedItem(linkId, userId, k, [&](const QByteArray& waiting) {
+            const auto o = objectIn(waiting);
+            return o && o->value(QLatin1String("hub")).toString() == hub;
+        });
+}
+
+}

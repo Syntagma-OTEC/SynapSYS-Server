@@ -138,6 +138,14 @@ namespace synapsys::services {
              */
             bool deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes, int* deleted);
 
+            /**
+             * @brief Deletes every item of @p kind queued on @p linkId for @p ownerUserId (0: owned by nobody) whose body
+             *        @p match takes (17g-5).
+             * @param deleted Set to how many went.
+             */
+            bool deleteOwnedMatching(quint64 linkId, quint64 ownerUserId, const QString& kind,
+                                     const std::function<bool(const QByteArray&)>& match, int* deleted);
+
             /** @brief Body bytes of items of @p kind queued on @p linkId, and of those, for @p ownerUserId (0: not counted). */
             bool kindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes);
 

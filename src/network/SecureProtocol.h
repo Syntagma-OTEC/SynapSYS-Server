@@ -746,6 +746,105 @@
                                                       //   every 5 s and is dead after 15 s. Queued kind call/media/v1 {host, relay, ips:[public
                                                       //   unicast, ≤4 v4 + ≤4 v6]}: sent at link up and on change; the relay allows exactly these.
 
+// --- Plexus Hub (0x1D), protocol 64 (17g-5, link feature "hub/v1") -----------------------------------------------
+// One shared space of channels that members of linked servers use together, each from their home server. The server that
+// creates a hub (the host) holds its only copy: it orders posts, checks rights and keeps history, sealed like any channel.
+// Taking-part servers keep no content on disk: only which hubs they take part in and which of their own members joined.
+// A client only ever talks to its home server; for a hub hosted elsewhere the home server forwards over the link.
+// Names: hub and channel ids are 32 lower-case hex digits, chosen by the host; postId and opId are 32 hex digits chosen by
+// the author's client. A hub is named by (hostFp, hub): hostFp is the host's identity key fingerprint (64 hex), the empty
+// string for "this server" (only in hostFp). A member is (fp, userId): fp = their home server's fingerprint, always 64 hex
+// (the host's own fingerprint for its own members).
+// Member cards: the home server signs hubMemberMessage() with its identity key when a member joins, so other clients can
+// check the author key of every post against the author's server key (own server: known; linked servers: PEERS serverKey;
+// any other server in the hub: the key the host reports for it, servers[].viaHost = true).
+// Posts: the author's client signs hubPostMessage() with the account's identity signing key for post, edit, delete, react
+// and unreact. The host checks every signature and stores it; every viewer's client checks posts, edits and deletes again
+// and shows a failing one as one quiet row. Reaction counts are the host's (checked there, not shown signed).
+// Post object: {seq, postId, author:{fp, userId}, time, stored, text, sig, edit?:{time, text, sig}, del?:{time, sig},
+//   reactions:[{emoji, count, mine}]} (mine: for the member who asked, also in history pages fetched over a link); a deleted
+//   post keeps seq, postId, author and del, nothing else.
+// Card object: {fp, userId, username, displayName, avatarHash, signPub (base64), issuedAt, cardSig (base64)}; cardSig covers
+// username, displayName and avatarHash, so a client shows only what the card signs.
+// Channel object: {id, name, type: text|announcement, position, last (newest seq, 0 for none)}; announcement channels take
+// posts only from hub admins (17g-5: the hub's creator; hub roles come in 17g-6).
+// Errors: INVALID_FORMAT, NOT_FOUND (no such hub, or not visible to this member), NOT_MEMBER, NOT_ALLOWED, CLOSED,
+// HUB_FULL (MAX_HUB_MEMBERS), HUBS_FULL (MAX_HUBS_PER_SERVER), SERVERS_FULL (MAX_HUB_SERVERS), NOT_LINKED, NOT_SUPPORTED
+// (no hub/v1 on that link), HOST_OFFLINE (a live fetch while the link is down, or no answer in 10 s), BAD_SIGNATURE,
+// TOO_LONG, RATE_LIMITED, JOINS_STOPPED (the member's own server stopped its members joining that hub), PEER_UNREACHABLE
+// (the link's queue to the host is full).
+#define MAGIC_HUB_LIST                    0x001D0001  // client -> server, {}: hubs this server takes part in or hosts, as this member sees them
+#define MAGIC_HUB_LIST_RESPONSE           0x101D0001  // server -> client, {status, hubs:[{hub, hostFp, hostAlias, name, description, servers,
+                                                      //   members, channelCount, joined, joining, mayJoin, up, since, channels:[channel]
+                                                      //   (joined only)}]}
+#define MAGIC_HUB_CHANGED                 0x201D0001  // server -> members online, {}: the list, a joined hub's channels or a host's state changed
+#define MAGIC_HUB_JOIN                    0x001D0002  // client -> server, {hostFp, hub}: queued to the host; HUB_CHANGED when it answers
+#define MAGIC_HUB_JOIN_RESPONSE           0x101D0002  // server -> client, {status: joined|queued, hostFp, hub} or {hostFp, hub, error}; also
+                                                      //   pushed later with {hostFp, hub, error} when the host refuses a queued join
+#define MAGIC_HUB_LEAVE                   0x001D0003  // client -> server, {hostFp, hub}
+#define MAGIC_HUB_LEAVE_RESPONSE          0x101D0003  // server -> client, {status, hostFp, hub} or {hostFp, hub, error}
+#define MAGIC_HUB_HISTORY                 0x001D0004  // client -> server, {hostFp, hub, channel, before?: seq, limit ≤50}: newest first
+#define MAGIC_HUB_HISTORY_RESPONSE        0x101D0004  // server -> client, {status, hostFp, hub, channel, posts:[post], cards:[card] (one per signing
+                                                      //   key of a post, edit or delete on the page: a member may appear more than once), more} or {.., error}; a page may hold fewer than limit with more
+                                                      //   true (link frames are capped at 96 KiB)
+#define MAGIC_HUB_MEMBERS                 0x001D0005  // client -> server, {hostFp, hub, offset, limit ≤200}; a page may come back shorter:
+                                                      //   continue from offset + members.size() until total
+#define MAGIC_HUB_MEMBERS_RESPONSE        0x101D0005  // server -> client, {status, hostFp, hub, total, admins:[{fp, userId}],
+                                                      //   servers:[{fp, alias, serverKey, name, iconHash, members, host, viaHost}], members:[card]}
+#define MAGIC_HUB_OP                      0x001D0006  // client -> server, {hostFp, hub, opId, op: post|edit|delete|react|unreact, channel, postId,
+                                                      //   time, text? (post, edit; ≤4000 chars), emoji? (react, unreact), sig}
+#define MAGIC_HUB_OP_RESPONSE             0x101D0006  // server -> client, {status: stored|queued, hostFp, hub, opId, seq?} or {hostFp, hub, opId, error}
+#define MAGIC_HUB_OP_STATE                0x201D0006  // server -> the author's devices, {hostFp, hub, opId, state: stored|refused|expired, seq?, error?}
+#define MAGIC_HUB_UNSEND                  0x001D0007  // client -> server, {hostFp, hub, opId}: drops an op still waiting in the link queue
+#define MAGIC_HUB_UNSEND_RESPONSE         0x101D0007  // server -> client, {status, hostFp, hub, opId} or {.., error: NOT_FOUND (already sent)}
+#define MAGIC_HUB_EVENT                   0x201D0007  // server -> joined members online, {hostFp, hub, channel, kind: post|edit|delete|react, post,
+                                                      //   cards:[card] (the post's signing keys), card (this act's key), react: actor:{fp, userId}, emoji, on}; reactions[].mine is exact only for
+                                                      //   the host's own members (remote: false, set it from actor)
+#define MAGIC_HUB_AVATAR                  0x001D0008  // client -> server, {hostFp, hub, fp, userId, hash}: a member's picture, from the host
+#define MAGIC_HUB_AVATAR_RESPONSE         0x101D0008  // server -> client, {status, hostFp, hub, fp, userId, hash, data (base64)} or {.., error}
+// Server Settings › Plexus › Hubs (Administrator or owner of this server). A taking-part operator answers invites, leaves,
+// stops its members joining; the host operator creates, invites, removes servers, closes, and keeps the channels.
+#define MAGIC_HUB_ADMIN_FETCH             0x001D0020  // client -> server, {}
+#define MAGIC_HUB_ADMIN_FETCH_RESPONSE    0x101D0020  // server -> client, {status, maxHosted, maxMembers, maxServers,
+                                                      //   invites:[{hostFp, hostAlias, hub, name, servers, invitedAt}],
+                                                      //   taking:[{hostFp, hostAlias, hub, name, servers, localMembers, mayJoin, up}],
+                                                      //   hosted:[{hub, name, description, members, channels:[channel],
+                                                      //            servers:[{fp, alias, state: host|invited|member, members, since}]}]}
+#define MAGIC_HUB_ADMIN_CHANGED           0x201D0020  // server -> those allowed to see the page, {}: fetch again
+#define MAGIC_HUB_NEW                     0x001D0021  // client -> server, {name ≤64, description ≤300}: hosted here, with one text channel "lobby"
+#define MAGIC_HUB_NEW_RESPONSE            0x101D0021  // server -> client, {status, hub} or {error}
+#define MAGIC_HUB_INVITE                  0x001D0022  // client -> server, {hub, alias}: invite a linked server announcing hub/v1
+#define MAGIC_HUB_INVITE_RESPONSE         0x101D0022  // server -> client, {status, hub, alias} or {hub, alias, error}
+#define MAGIC_HUB_ANSWER                  0x001D0023  // client -> server, {hostFp, hub, accept}
+#define MAGIC_HUB_ANSWER_RESPONSE         0x101D0023  // server -> client, {status, hostFp, hub, accept} or {.., error}
+#define MAGIC_HUB_WITHDRAW                0x001D0024  // client -> server, {hostFp, hub}: this server leaves the hub; all its members leave
+#define MAGIC_HUB_WITHDRAW_RESPONSE       0x101D0024  // server -> client, {status, hostFp, hub} or {.., error}
+#define MAGIC_HUB_REMOVE_SERVER           0x001D0025  // client -> server (host), {hub, fp}: removes a taking-part server or withdraws an invite
+#define MAGIC_HUB_REMOVE_SERVER_RESPONSE  0x101D0025  // server -> client, {status, hub, fp} or {.., error}
+#define MAGIC_HUB_CLOSE                   0x001D0026  // client -> server (host), {hub}: deletes the hub and everything in it, everywhere
+#define MAGIC_HUB_CLOSE_RESPONSE          0x101D0026  // server -> client, {status, hub} or {hub, error}
+#define MAGIC_HUB_MAY_JOIN                0x001D0027  // client -> server, {hostFp, hub, on}: whether this server's members may join
+#define MAGIC_HUB_MAY_JOIN_RESPONSE       0x101D0027  // server -> client, {status, hostFp, hub, on} or {.., error}
+#define MAGIC_HUB_CHANNEL                 0x001D0028  // client -> server (host), {hub, op: add|rename|remove|move, channel?, name? (≤32), type?, position?}
+#define MAGIC_HUB_CHANNEL_RESPONSE        0x101D0028  // server -> client, {status, hub, channel} or {hub, error}
+// Between servers, only on a link whose peer announces hub/v1. Queued kinds (persistent, in order, 7 days):
+//   hub/invite {hub, name, description, servers}           host -> server
+//   hub/answer {hub, accept}                               server -> host
+//   hub/withdraw {hub}                                     server -> host (the server leaves; also on unlink, by both ends)
+//   hub/removed {hub, reason: removed|closed}              host -> server
+//   hub/info {hub, name, description, servers, members, channels:[channel]}   host -> server, on any change (channelCount
+//   = channels.size() for members who have not joined)
+//   hub/join {hub, card, avatar? (base64, rebuilt by the host)}               home -> host
+//   hub/joined {hub, userId, ok, error?}                   host -> home
+//   hub/leave {hub, userId, reason?, removePosts?, removeReactions?}  home -> host (also on account deletion or a ban at home)
+//   hub/op {hub, opId, userId, op, channel, postId, time, text?, emoji?, sig, signPub? (base64: the key home checked)}  home -> host
+//   hub/opstate {hub, opId, userId, state, seq?, error?}   host -> home
+// Live (PLEXUS_LINK_LIVE with "hub" instead of "callId", own budget, never queued):
+//   {hub, op: history, req, userId, channel, before?, limit} -> {hub, op: historyAnswer, req, posts, cards, more} or {.., error}
+//   {hub, op: members, req, userId, offset, limit}           -> {hub, op: membersAnswer, req, total, admins, servers, members}
+//   {hub, op: avatar, req, userId, fp, memberId, hash}       -> {hub, op: avatarAnswer, req, data, part, parts} (in pieces) or {.., error}
+//   {hub, op: event, channel, kind, post}                    host -> every member server, for its members online
+
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
 // through LiveKit beside this server, never through it: the server only says
@@ -1003,7 +1102,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 63;
+    constexpr quint8 kProtocolVersion = 64;
 
     /**
      * @brief Largest body a frame may declare.
@@ -1213,6 +1312,71 @@ namespace synapsys::network {
         appendFramed(out, peerKey);
         appendFramed(out, peerNonce);
         appendFramed(out, sessionBinding);
+        return out;
+    }
+
+    /**
+     * @brief The bytes a member's home server signs for their card in a Plexus Hub (protocol 64).
+     *
+     * Says that this account on this server joined this hub with this identity signing key, so a client
+     * that knows the server's key can check every post of the member without asking anyone else.
+     * @param hostKey The hub host's identity key.
+     * @param hubId The hub, 32 lower-case hex digits.
+     * @param serverKey The member's home server's identity key (the signer).
+     * @param userId The member's account on that server, as its decimal id.
+     * @param username The member's username, UTF-8.
+     * @param displayName The member's display name, UTF-8 (empty for none): signed, so the host cannot dress one
+     *        member's posts in another's name.
+     * @param avatarHash The hash of the member's picture as the card carries it (empty for none), for the same reason.
+     * @param signPublicKey The member's identity signing key (Ed25519).
+     * @param issuedAtMs When the home server signed it.
+     */
+    inline QByteArray hubMemberMessage(const QByteArray& hostKey, const QByteArray& hubId, const QByteArray& serverKey,
+                                       quint64 userId, const QByteArray& username, const QByteArray& displayName,
+                                       const QByteArray& avatarHash, const QByteArray& signPublicKey,
+                                       qint64 issuedAtMs) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/plexus/hub/member/v1");
+        appendFramed(out, hostKey);
+        appendFramed(out, hubId);
+        appendFramed(out, serverKey);
+        appendFramed(out, QByteArray::number(userId));
+        appendFramed(out, username);
+        appendFramed(out, displayName);
+        appendFramed(out, avatarHash);
+        appendFramed(out, signPublicKey);
+        appendFramed(out, QByteArray::number(issuedAtMs));
+        return out;
+    }
+
+    /**
+     * @brief The bytes an author's identity signing key signs for one act in a Plexus Hub (protocol 64).
+     *
+     * One message for post, edit, delete, react and unreact, bound to the hub, the channel, the author and the
+     * post, so the host can drop or delay an act but never make one up or move it elsewhere.
+     * @param hostKey The hub host's identity key.
+     * @param hubId The hub, 32 lower-case hex digits.
+     * @param channelId The channel, 32 lower-case hex digits.
+     * @param authorServerKey The author's home server's identity key.
+     * @param authorUserId The author's account on that server.
+     * @param op post, edit, delete, react or unreact.
+     * @param postId The post, 32 lower-case hex digits (for post: the new post's own id).
+     * @param timeMs The author's clock when acting.
+     * @param payloadHash BLAKE2b-256 (32 bytes, no key) of the UTF-8 text (post, edit), of the emoji (react, unreact),
+     *        or of nothing (delete).
+     */
+    inline QByteArray hubPostMessage(const QByteArray& hostKey, const QByteArray& hubId, const QByteArray& channelId,
+                                     const QByteArray& authorServerKey, quint64 authorUserId, const QByteArray& op,
+                                     const QByteArray& postId, qint64 timeMs, const QByteArray& payloadHash) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/plexus/hub/post/v1");
+        appendFramed(out, hostKey);
+        appendFramed(out, hubId);
+        appendFramed(out, channelId);
+        appendFramed(out, authorServerKey);
+        appendFramed(out, QByteArray::number(authorUserId));
+        appendFramed(out, op);
+        appendFramed(out, postId);
+        appendFramed(out, QByteArray::number(timeMs));
+        appendFramed(out, payloadHash);
         return out;
     }
 

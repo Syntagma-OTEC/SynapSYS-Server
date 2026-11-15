@@ -105,6 +105,9 @@ namespace {
             { QStringLiteral("plexus_blocked_users"),   { {"fingerprint", "remote_user_id"}, {} } },
             { QStringLiteral("plexus_remote_profiles"), { {"link_id", "remote_user_id"}, {"avatar"} } },
             { QStringLiteral("plexus_profile_sent"),    { {"link_id", "user_id"}, {} } },
+            // Plexus Hubs taken part in (17g-5): the hubs, and which of this server's members joined them.
+            { QStringLiteral("plexus_hubs"),            { {"link_id", "hub_id"}, {} } },
+            { QStringLiteral("plexus_hub_members"),     { {"link_id", "hub_id", "user_id"}, {} } },
         };
         return all;
     }

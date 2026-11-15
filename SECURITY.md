@@ -1040,6 +1040,8 @@ is what the software does, not a promise about any particular server.
 | The profile of a person on a linked server you talk with: their username, display name as this server cleaned it, the avatar as it rebuilt it | Until nobody here talks with them, they are forgotten or blocked by the operator, or the link goes | Showing their name and picture to those who talk with them, and only to them |
 | Your blocks of people on linked servers; the operator's blocks of people on other servers (that server's fingerprint, their id, the name and alias then) | Until lifted (yours also with your account) | Dropping what they send without a word; refusing them |
 | Which profile of yours went to which linked server (a hash) | Until the link goes or the account is deleted or erased | Not sending an unchanged one again |
+| A hub this server hosts (Plexus Hubs): its name, description, channels, the servers in it, and for each member the card their server signed (server fingerprint, account id, username, display name, identity signing key), their picture as this server rebuilt it, when they joined; every post with its author, times, signature and words (encrypted, as channel messages are), its edit and deletion, and each reaction with who and their signature | Until the hub is closed; a member who leaves stays as the author of their posts; an account deleted at home takes its posts and reactions as that server took its messages | Keeping the hub's only copy, checking every act |
+| A hub hosted elsewhere this server takes part in or is invited to: its id there, name, description, counts and channels as the host last told them, whether its members may join; which of its own members joined | Until the server withdraws or is removed, the hub is closed, the link goes, or the member leaves (an account deleted takes its rows) | Showing members the hub, forwarding their acts and reads. Nothing of its posts is kept |
 | A linked server's largest file, its own name and its icon as this server rebuilt it | Until the link goes or takes a new key | Telling members what they may send there; its badge |
 | A file pushed to you from a linked server: the sealed blob, its size, who sent it over which link | 30 days, or until every one of your devices has it | Your devices fetching it |
 | Each linked server's key log head as this server verified it, and two that contradicted each other, as evidence | Until the link is removed or given a new key | Checking that its log only grows; showing a contradiction to members |
@@ -1128,6 +1130,7 @@ up stays reserved for its old holder for 30 days, look-alikes included.
 | A direct message sent while one of your devices was offline: the ciphertext, sender and sending device, recipient device, time sent, and that device's sealed key and ratchet header; a copy of a message you sent from another of your devices likewise | Until that device has handled it and says so, then deleted; one it has not acknowledged when a connection drops comes again at its next sign-in. It does not otherwise expire | Delivering it when the device is back. At most 1,000 wait per device, 200 of them from any one person |
 | Conversation requests, acceptances, declines, edits, deletions and endings sent while one of your devices was offline | Until delivered to that device. A new request from the same device replaces the old one | The same. At most 2,000 or 32 MB wait per device, and at most 200 edits from any one person |
 | A direct message, request or receipt queued for a linked server (Plexus): ciphertext, the user ids, the sender's username, ephemeral public keys and device ids (a lookup: the typed name), never a private key or plaintext; a file's sealed chunks; a profile (username, display name, avatar) | Until that server acknowledges it, or it expires (`PLEXUS_QUEUE_TTL_HOURS`, a week; a key question a minute); a deleted, erased or banned account's at once | Carrying it there; what became of it is told to the sender |
+| A hub act or membership change queued for a hub's host (Plexus Hubs): a post's or edit's words, an emoji, the member's card and picture at a join, the author's signature; like every queued item, encrypted at rest under the content key (bound to its link and number) | Until the host acknowledges it, or it expires (a week; a deletion's leave is queued again until it goes); unsent by its author, left with its hub, or a deleted, erased or banned account's, at once | Carrying it to the host; what became of it is told to the author |
 | A file you uploaded for a person on a linked server | An hour until its message is sent; then until your other devices have it and a send that carried it is delivered, at most 30 days | Pushing it with the message; your other devices; a Retry |
 | What became of a send to someone on a linked server (delivered, expired, refused) | Until a device of the sender acknowledges it | Telling the sender |
 | A direct-message attachment: the encrypted file, who sent it and from which device, which devices may fetch it (the recipient's and the sender's others), which of them have, its size, and which accounts' sync logs keep it | Until every one of those devices has released it after fetching it, or 30 days; while a sync log keeps it, until that log lets go of it | The same. The server has no key for it. At most 200 wait per account, 40 of them from any one person |
@@ -1866,6 +1869,89 @@ minute), and while a call is live the link checks its connection every five
 seconds and gives it up after fifteen silent ones.
 
 ---
+
+### Plexus Hubs
+
+A hub is one shared space of channels for members of linked servers (link
+feature `hub/v1` on both sides). The server that creates it, the host, keeps
+its only copy; members of the servers taking part use it through their own
+server, which forwards over the link. **A hub is not end-to-end encrypted:**
+the host stores every post and can read it, exactly as any server reads its
+own channels, and seals the words in its database as it seals channel
+messages. Each taking-part server sees its own members' acts as they pass, and
+keeps them only while they wait in the link's queue, where every item's body
+(of any kind) is encrypted under the server's content key, bound to its link and
+number, so the database alone does not show it.
+
+**What the host learns** of every server in a hub: its fingerprint and key
+(as the link proved it), and of each member who joins: the card their server
+signed (account id, username, display name, the account's identity signing
+key) and their picture; every post, edit, deletion and reaction with its time;
+and, as live requests, who reads which channel's history, the members list or
+a picture, and when. **What a taking-part server learns:** which hubs it takes
+part in (name, description, channels, counts) and which of its own members
+joined; its members' own acts and reads as they pass; the posts it hands to
+its members as live events and history pages (never stored); of other
+servers in the hub, their fingerprint, key, alias and name as the host
+reports them. Members of other servers see a member's card, picture, posts
+and reactions.
+
+**Author keys (D5).** At a join the member's home server signs a card
+(`hubMemberMessage()`) with its identity key; the author's client signs every
+post, edit, deletion and reaction (`hubPostMessage()`) with the account's
+identity signing key, which the card names. The host checks every card and
+every act before it stores it; a home server checks its own members' acts
+before it queues them; every viewer's client checks posts, edits and
+deletions again and shows one that fails as one quiet row. A viewer checks a
+card against its own server's key, a linked server's key from its own
+links, or, for a server its own server does not link with, the key **the host
+reports** (`viaHost`): for those servers the host is trusted to report the
+right key, so a host could make up members of a server only its members do
+not link with. A host can drop or delay an act, never forge or move one: the
+signature binds the host, hub, channel, author and post. An act or card from
+a link that fails its signature, or does not read, is refused and strikes
+the link; the fifth strike in ten minutes pauses it, as for any breach.
+
+A card names the account's identity signing key, and is signed over the
+member's username, display name and picture hash too, so a host cannot show
+one member's posts under another's name or picture (the host serves the
+picture only when its own rebuild hashes as the card says; a changed profile
+reaches a hub at the member's next join). Every card a member had is kept by
+its signing key, and each post, edit and deletion keeps the key that signed
+it, so history and live events carry the card each one verifies under, even
+after the member started over with new keys. Cards issued under an old
+**server** key do not verify after that server's key changes: its members'
+earlier posts then show as failing their signature check. When the member starts over
+with new keys, their server sends each host a new card ahead of any act signed
+with the new key, and refuses acts under a key the member's card does not name;
+a server whose key changes (approved by the other operator) keeps its hubs
+under its new fingerprint, and cards are issued again. Edits and reactions
+carry the author's time: one not newer than what it would replace is refused,
+so a host cannot replay an older one.
+
+**Reaction counts (D6)** are the host's: it checks each reaction's signature
+and keeps it with its reactor, but clients are shown counts and whether they
+reacted themselves, not the signatures, so they trust the host for the counts.
+
+**Limits.** `MAX_HUBS_PER_SERVER` (8) hubs hosted, `MAX_HUB_MEMBERS` (5000)
+members and `MAX_HUB_SERVERS` (32, the host among them) servers per hub; 32
+hubs taken part in, 50 channels, names of 64 and channel names of 32
+characters, descriptions of 300, posts of 4000, emoji of 32 bytes and 20
+distinct emoji on a post. On the host, 10 acts per member and 200 per server
+in ten seconds, and 30 joins per server a minute; on a home server its
+members' acts and joins are held to the chat limiter as messages are.
+
+**Leaving.** A server that withdraws, is removed, unlinked or blocked takes
+its members out of the hub at both ends; their posts stay, with their server.
+Closing a hub deletes everything in it on the host and tells every server.
+An account deleted at home leaves every hub; when the deletion took its
+messages (or asked for no trace) the host deletes its posts too, and on no
+trace its reactions: a signed post cannot be made nobody's, so asking for no
+trace takes the posts rather than leaving them named. An account erased by
+an Apoptosis code is told alike. A ban at home takes the member out; its
+posts stay. Operator changes are audited (`plexus.hub_new`, `hub_invite`,
+`hub_answer`, `hub_withdraw`, `hub_remove_server`, `hub_close`,
+`hub_may_join`, `hub_channel`).
 
 ## Known limitations
 

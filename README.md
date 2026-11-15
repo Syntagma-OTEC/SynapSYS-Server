@@ -134,6 +134,9 @@ folder. What it needs from the system besides MariaDB and MongoDB:
 | `PLEXUS_QUEUE_TTL_HOURS` | `168` | How long a queued item waits for its link before it is dropped. |
 | `PLEXUS_LINK_RATE` / `PLEXUS_LINK_MB_PER_MIN` | `50` / `64` | What one linked server may send: frames a second (burst of four seconds' worth) and MB a minute (at least `8`). Five breaches in ten minutes pause the link until resumed by hand. |
 | `PLEXUS_FILES_MAX_MB` | `2048` | Most MB of files pushed from one linked server that may be parked here at once. |
+| `MAX_HUBS_PER_SERVER` | `8` | Plexus Hubs this server may host, `1` to `64`. |
+| `MAX_HUB_MEMBERS` | `5000` | Members one hosted hub may have, `1` to `50000`. |
+| `MAX_HUB_SERVERS` | `32` | Servers one hosted hub may have, the host among them, `2` to `128`. |
 | `PLEXUS_TEST_HOOKS` | `0` | Test suite only: a test item kind, its request and short timers. Never on a real server. |
 | `MAX_EMOJI` / `MAX_ANIMATED_EMOJI` / `MAX_STICKERS` | `50` / `50` / `30` | How many still emoji, animated emoji and stickers the server may keep, `0` to `500` each. Defaults only, like the pin limit: changed in the app under Server Settings → Limits. Emoji are up to 128 × 128 and 256 KB, stickers up to 320 × 320 and 512 KB. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |

@@ -1509,6 +1509,11 @@ namespace synapsys::services {
          */
         User readUser(qint64 userId, const std::string& username, bool withAvatar);
 
+        /** @brief One try of storeDeviceList(), which tries again when a try fails (a lost deadlock rolls back whole). */
+        ListWrite storeDeviceListOnce(uint64_t userId, quint32 expectedVersion, quint32 version, const QStringList& devices,
+                                      const QString& signatureB64, const QStringList& removed, const QByteArray* admitHash,
+                                      bool* codesCleared);
+
         /**
          * @brief Takes an account out of every audit entry, as actor and as target.
          *

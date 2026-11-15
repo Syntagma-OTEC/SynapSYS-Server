@@ -138,6 +138,7 @@ ClientController::ClientController(
     reflexes_(context),
     plexusAdmin_(context),
     plexusDm_(context),
+    hubs_(context),
     user(),
     client(clientSocket, user),
     peerIp(QString::fromStdString(peerAddress))
@@ -504,7 +505,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
         case MAGIC_PLEXUS_REQUESTS_SET:     return MAGIC_PLEXUS_REQUESTS_SET_RESPONSE;
         case MAGIC_PLEXUS_USER_BLOCK:       return MAGIC_PLEXUS_USER_BLOCK_RESPONSE;
         case MAGIC_PLEXUS_PROFILES_FETCH:   return MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE;
-        default:                            return 0;
+        default:                            return HubHandler::responseFor(requestMagic);
     }
 }
 
@@ -1276,6 +1277,16 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     }
     if (magic == kPlexusTestDmTtl && context.plexus && context.plexus->testHooks()) {
         plexusDm_.handleTestTtl(messageStr, socket, client, secureLayer.get());
+        return true;
+    }
+    if (magic == kPlexusTestHubTtl && context.plexus && context.plexus->testHooks()) {
+        hubs_.handleTestTtl(messageStr, socket, client, secureLayer.get());
+        return true;
+    }
+
+    // Plexus Hubs (17g-5): every 0x1D frame is the hub handler's.
+    if (HubHandler::handles(magic)) {
+        hubs_.handle(magic, messageStr, socket, client, secureLayer.get());
         return true;
     }
 

@@ -70,6 +70,8 @@ synapsys_add_test(tst_plexusdm)         # header-only
 # DM calls across links (17g-4a): the TURN credential vector, the request head the host lets through, media addresses.
 synapsys_add_test(tst_plexuscall)       # header-only
 target_link_libraries(tst_plexuscall PRIVATE Qt6::Network)
+# Plexus Hubs (17g-5): the signed messages against workbench/17G5-VECTORS.md, cards, acts, the item kinds read strictly.
+synapsys_add_test(tst_plexushub)        # header-only
 synapsys_add_test(tst_plexus ${CMAKE_SOURCE_DIR}/src/services/PlexusAddress.cpp ${CMAKE_SOURCE_DIR}/src/services/PlexusDialer.cpp)
 target_link_libraries(tst_plexus PRIVATE Qt6::Network resolv)
 synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/IntegrityAnchor.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp

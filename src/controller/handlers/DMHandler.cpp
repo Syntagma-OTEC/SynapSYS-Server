@@ -1,4 +1,5 @@
 #include "DMHandler.h"
+#include "../../services/PlexusHubs.h"
 
 #include "DeviceHandler.h"
 #include "DeviceRules.h"
@@ -420,6 +421,9 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
 
     announceDeviceList(ctx, userId, 0);
     recordAudit(ctx, userId, model::audit::DeviceReset, model::AuditTarget::User, userId);
+
+    // Its hub cards name the old signing key: new ones go out (17g-5).
+    if (ctx.plexusHubs) ctx.plexusHubs->keyChanged(userId);
 }
 
 bool DMHandler::signedPrekeyIsValid(uint64_t userId, const QString& deviceId, qint64 keyId, const QString& publicKey,

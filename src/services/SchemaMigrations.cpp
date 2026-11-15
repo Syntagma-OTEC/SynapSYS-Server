@@ -1438,6 +1438,65 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                50,
+                "plexus hubs taken part in",
+                {
+                    // Hubs hosted on a linked server that this server takes part in, or is
+                    // invited to (services/PlexusHubs.h): the hub's id there, its name,
+                    // description, counts and channels as the host last told them, and
+                    // whether this server's members may join. Nothing of its posts. A link
+                    // removed takes its rows with it. card_keys: under which own and host
+                    // keys the members' cards were issued, so a key change re-issues them. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_hubs (
+                            link_id     BIGINT UNSIGNED  NOT NULL,
+                            hub_id      CHAR(32)         CHARACTER SET ascii NOT NULL,
+                            state       VARCHAR(16)      CHARACTER SET ascii NOT NULL,
+                            name        VARCHAR(255)     NOT NULL,
+                            description TEXT             NOT NULL,
+                            servers     INT UNSIGNED     NOT NULL DEFAULT 0,
+                            members     INT UNSIGNED     NOT NULL DEFAULT 0,
+                            channels    MEDIUMTEXT       NOT NULL,
+                            may_join    TINYINT UNSIGNED NOT NULL DEFAULT 1,
+                            invited_at  BIGINT UNSIGNED  NOT NULL,
+                            updated_at  BIGINT UNSIGNED  NOT NULL,
+                            card_keys   CHAR(64)         CHARACTER SET ascii NOT NULL DEFAULT '',
+                            row_mac     VARBINARY(32)    NULL,
+                            PRIMARY KEY (link_id, hub_id),
+                            CONSTRAINT fk_plexus_hubs_link FOREIGN KEY (link_id)
+                                REFERENCES plexus_links(link_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+
+                    // Which of this server's members joined (or are joining) each of those
+                    // hubs, with the signing key their card names (so an act signed with
+                    // another key is refused here, never struck at the host). A hub dropped,
+                    // or an account deleted, takes its rows. Sealed.
+                    R"SQL(
+                        CREATE TABLE IF NOT EXISTS plexus_hub_members (
+                            link_id  BIGINT UNSIGNED NOT NULL,
+                            hub_id   CHAR(32)        CHARACTER SET ascii NOT NULL,
+                            user_id  BIGINT UNSIGNED NOT NULL,
+                            state    VARCHAR(16)     CHARACTER SET ascii NOT NULL,
+                            at       BIGINT UNSIGNED NOT NULL,
+                            sign_pub VARBINARY(32)   NULL,
+                            row_mac  VARBINARY(32)   NULL,
+                            PRIMARY KEY (link_id, hub_id, user_id),
+                            KEY idx_plexus_hub_members_user (user_id),
+                            CONSTRAINT fk_plexus_hub_members_hub FOREIGN KEY (link_id, hub_id)
+                                REFERENCES plexus_hubs(link_id, hub_id) ON DELETE CASCADE,
+                            CONSTRAINT fk_plexus_hub_members_user FOREIGN KEY (user_id)
+                                REFERENCES users(user_id) ON DELETE CASCADE
+                        ) ENGINE=InnoDB
+                          DEFAULT CHARSET=utf8mb4
+                          COLLATE=utf8mb4_general_ci
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

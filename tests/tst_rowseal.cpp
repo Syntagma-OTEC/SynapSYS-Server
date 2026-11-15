@@ -144,7 +144,10 @@ private slots:
         QVERIFY(rowseal::isSealed("plexus_blocked_users"));
         QVERIFY(rowseal::isSealed("plexus_remote_profiles"));
         QVERIFY(rowseal::isSealed("plexus_profile_sent"));
-        QCOMPARE(rowseal::sealedTables().size(), 51);
+        // Plexus Hubs taken part in, and which members joined them, since protocol 64.
+        QVERIFY(rowseal::isSealed("plexus_hubs"));
+        QVERIFY(rowseal::isSealed("plexus_hub_members"));
+        QCOMPARE(rowseal::sealedTables().size(), 53);
     }
 };
 

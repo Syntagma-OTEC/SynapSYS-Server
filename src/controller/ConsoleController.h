@@ -468,6 +468,9 @@ namespace synapsys::controller {
         /** @brief /plexus: add, remove, pause, resume, approve, status, block-server, unblock-server. */
         void plexus(const QStringList& args);
 
+        /** @brief /plexus hub ...: Plexus Hubs hosted here and taken part in (17g-5). */
+        void plexusHub(const QStringList& args);
+
         /** @brief Prints every key currently locked out, per limiter. Backs /lockouts. */
         void listLockouts();
 

@@ -105,6 +105,11 @@ struct PlexusLinks::Link {
     TokenBucket liveOutFrames{ plexuscall::kLiveFramesPerSecond * kBurstSeconds * kLivePaceShare,
                                plexuscall::kLiveFramesPerSecond * kLivePaceShare, 1000 };
     TokenBucket liveOutBytes{ plexuscall::kLiveBytesPerMinute * kLivePaceShare, plexuscall::kLiveBytesPerMinute * kLivePaceShare, 60000 };
+    // The hub lane (17g-5): a budget of its own each way, apart from the calls'.
+    TokenBucket hubInFrames{ kHubLiveFramesPerSecond * kBurstSeconds, kHubLiveFramesPerSecond, 1000 };
+    TokenBucket hubInBytes{ static_cast<double>(kHubLiveBytesPerMinute), static_cast<double>(kHubLiveBytesPerMinute), 60000 };
+    TokenBucket hubOutFrames{ kHubLiveFramesPerSecond * kBurstSeconds * kLivePaceShare, kHubLiveFramesPerSecond * kLivePaceShare, 1000 };
+    TokenBucket hubOutBytes{ kHubLiveBytesPerMinute * kLivePaceShare, kHubLiveBytesPerMinute * kLivePaceShare, 60000 };
     bool callsLive = false;
     qint64 lastPingMs = 0;                           ///< Steady clock: the last PING while a call is live.
     quint64 activeGen = 0;                           ///< Moves on whenever another connection becomes the active one.
@@ -217,22 +222,24 @@ void PlexusLinks::setAuditSink(AuditSink sink) { audit_ = std::move(sink); }
 
 void PlexusLinks::setChangeListener(std::function<void()> listener) { changeListener_ = std::move(listener); }
 
-void PlexusLinks::setPeersListener(std::function<void()> listener) { peersListener_ = std::move(listener); }
+void PlexusLinks::setPeersListener(std::function<void()> listener) { peersListeners_.push_back(std::move(listener)); }
 
-void PlexusLinks::setTickHook(std::function<void()> hook) { tickHook_ = std::move(hook); }
+void PlexusLinks::setTickHook(std::function<void()> hook) { tickHooks_.push_back(std::move(hook)); }
 
-void PlexusLinks::setLinkDropHook(std::function<void(quint64, bool)> hook) { linkDropHook_ = std::move(hook); }
+void PlexusLinks::setLinkDropHook(std::function<void(quint64, bool)> hook) { linkDropHooks_.push_back(std::move(hook)); }
 
-void PlexusLinks::setLinkDroppingHook(std::function<void(quint64)> hook) { linkDroppingHook_ = std::move(hook); }
+void PlexusLinks::setLinkDroppingHook(std::function<void(quint64)> hook) { linkDroppingHooks_.push_back(std::move(hook)); }
 
-void PlexusLinks::setLinkCutHook(std::function<void(quint64)> hook) { linkCutHook_ = std::move(hook); }
+void PlexusLinks::setLinkCutHook(std::function<void(quint64)> hook) { linkCutHooks_.push_back(std::move(hook)); }
 
 void PlexusLinks::linkCut(quint64 linkId) {
-    if (!linkCutHook_ || linkId == 0) return;
-    try {
-        linkCutHook_(linkId);
-    } catch (const std::exception& e) {
-        qWarning() << "plexus: the link cut hook failed:" << e.what();
+    if (linkId == 0) return;
+    for (const auto& hook : linkCutHooks_) {
+        try {
+            hook(linkId);
+        } catch (const std::exception& e) {
+            qWarning() << "plexus: a link cut hook failed:" << e.what();
+        }
     }
 }
 
@@ -352,11 +359,13 @@ QString PlexusLinks::add(const QString& aliasText, const QString& addressText, c
 QString PlexusLinks::remove(const QString& aliasText, uint64_t actor) {
     // What is kept for the server behind it is looked at before it goes, outside every lock (17g-2a).
     const auto named = byAlias(normalizedAlias(aliasText));
-    if (named && linkDroppingHook_) linkDroppingHook_(named->row.id);
+    if (named)
+        for (const auto& hook : linkDroppingHooks_) hook(named->row.id);
 
     quint64 droppedId = 0;
     const QString error = removeLocked(aliasText, actor, &droppedId);
-    if (droppedId != 0 && linkDropHook_) linkDropHook_(droppedId, true);
+    if (droppedId != 0)
+        for (const auto& hook : linkDropHooks_) hook(droppedId, true);
     linkCut(droppedId);
     return error;
 }
@@ -448,11 +457,13 @@ QString PlexusLinks::approve(const QString& aliasText, const QString& fingerprin
         takesNewKey = !named->row.pendingFingerprint.isEmpty() && sameFingerprint(named->row.pendingFingerprint, *parsed)
                    && !sameFingerprint(named->row.fingerprint, *parsed);
     }
-    if (takesNewKey && linkDroppingHook_) linkDroppingHook_(named->row.id);
+    if (takesNewKey)
+        for (const auto& hook : linkDroppingHooks_) hook(named->row.id);
 
     quint64 droppedId = 0;
     const QString error = approveLocked(aliasText, fingerprintText, actor, &droppedId);
-    if (droppedId != 0 && linkDropHook_) linkDropHook_(droppedId, false);
+    if (droppedId != 0)
+        for (const auto& hook : linkDropHooks_) hook(droppedId, false);
     linkCut(droppedId);
     return error;
 }
@@ -844,8 +855,36 @@ int PlexusLinks::deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringL
     }
     if (deleted == 0) return 0;
 
+    afterOwnedDeleted(link);
+    return deleted;
+}
+
+int PlexusLinks::deleteOwnedItem(quint64 linkId, quint64 ownerUserId, const QString& kind,
+                                 const std::function<bool(const QByteArray&)>& match) {
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(linkId);
+        if (it == links_.end()) return 0;
+        link = it->second;
+        ++link->generation;
+    }
+
+    int deleted = 0;
+    {
+        std::lock_guard<std::mutex> row(link->rowMutex);
+        if (!store_.deleteOwnedMatching(linkId, ownerUserId, kind, match, &deleted)) return -1;
+    }
+    if (deleted == 0) return 0;
+
+    afterOwnedDeleted(link);
+    return deleted;
+}
+
+void PlexusLinks::afterOwnedDeleted(const std::shared_ptr<Link>& link) {
     // Some of them may have been out on the wire: sent again from the oldest left, which goes as a jump, and the rest
     // after it as the gaps say; the other side drops what it took already.
+    const quint64 linkId = link->row.id;
     QueueStats stats;
     const bool counted = store_.stats(linkId, &stats);
     {
@@ -861,7 +900,6 @@ int PlexusLinks::deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringL
         changed_ = true;
     }
     wake();
-    return deleted;
 }
 
 bool PlexusLinks::queuedKindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes) {
@@ -1050,6 +1088,10 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
         return confirm(session, body);
     }
 
+    // Which lane a live frame is on, told cheaply before it is admitted (17g-5): a frame with a "hub" key is the hub
+    // lane's. It is read only once admitted, and one whose keys say otherwise is malformed.
+    const bool hubLive = magic == MAGIC_PLEXUS_LINK_LIVE && body.contains("\"hub\":");
+
     // The link's connection, or the newer one standing by while the older is asked whether it still answers.
     std::shared_ptr<Link> link;
     bool admitted = false;
@@ -1067,10 +1109,12 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
         if (magic == MAGIC_PLEXUS_LINK_FRAME) {
             admitted = link->limiter.admitItem(wireBytes, now);
         } else if (magic == MAGIC_PLEXUS_LINK_LIVE) {
-            admitted = link->liveInFrames.has(1, now) && link->liveInBytes.has(static_cast<double>(wireBytes), now);
+            TokenBucket& frames = hubLive ? link->hubInFrames : link->liveInFrames;
+            TokenBucket& bytes = hubLive ? link->hubInBytes : link->liveInBytes;
+            admitted = frames.has(1, now) && bytes.has(static_cast<double>(wireBytes), now);
             if (admitted) {
-                link->liveInFrames.take(1, now);
-                link->liveInBytes.take(static_cast<double>(wireBytes), now);
+                frames.take(1, now);
+                bytes.take(static_cast<double>(wireBytes), now);
             }
         } else {
             admitted = link->limiter.admitControl(now);
@@ -1098,9 +1142,16 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
         case MAGIC_PLEXUS_LINK_PONG:
             return FrameResult::Keep;
         case MAGIC_PLEXUS_LINK_LIVE:
-            // Only on a link that agreed on call/v1, as an unknown frame otherwise; a standby carries none yet.
-            if (!session->features.contains(kFeatureCall)) return FrameResult::Close;
-            return standby ? FrameResult::Keep : receiveLive(link, body);
+            // Only on a link that agreed on call/v1 (or hub/v1, for the hub lane), as an unknown frame otherwise; a standby
+            // carries none yet.
+            if (!session->features.contains(hubLive ? kFeatureHub : kFeatureCall)) return FrameResult::Close;
+            if (standby) return FrameResult::Keep;
+            {
+                const QJsonDocument doc = QJsonDocument::fromJson(body);
+                const QJsonObject frame = doc.isObject() ? doc.object() : QJsonObject();
+                if (frame.contains(QLatin1String("hub")) != hubLive) return FrameResult::Close;
+                return receiveLive(link, frame, hubLive);
+            }
         default:
             // A client's request, or a hello again, on a link: as a malformed frame.
             return FrameResult::Close;
@@ -1429,10 +1480,10 @@ PlexusLinks::FrameResult PlexusLinks::receiveAck(const std::shared_ptr<Link>& li
     return FrameResult::Keep;
 }
 
-PlexusLinks::FrameResult PlexusLinks::receiveLive(const std::shared_ptr<Link>& link, const QByteArray& body) {
-    // Read as an object; anything else, or an op or a call nobody here knows, is the handler's to drop.
-    const QJsonDocument doc = QJsonDocument::fromJson(body);
-    if (!doc.isObject() || !liveHandler_) return FrameResult::Keep;
+PlexusLinks::FrameResult PlexusLinks::receiveLive(const std::shared_ptr<Link>& link, const QJsonObject& frame, bool hub) {
+    // An object; anything else (read as empty), or an op, a call or a hub nobody here knows, is the handler's to drop.
+    const LiveHandler& handler = hub ? hubLiveHandler_ : liveHandler_;
+    if (frame.isEmpty() || !handler) return FrameResult::Keep;
 
     quint64 id = 0;
     {
@@ -1442,11 +1493,48 @@ PlexusLinks::FrameResult PlexusLinks::receiveLive(const std::shared_ptr<Link>& l
     }
 
     try {
-        liveHandler_(id, doc.object());
+        handler(id, frame);
     } catch (const std::exception& e) {
         qWarning() << "plexus: the live frame handler failed:" << e.what();
     }
     return FrameResult::Keep;
+}
+
+bool PlexusLinks::sendHubLive(quint64 linkId, const QJsonObject& frame) {
+    if (gone_.load() || stopping_.load()) return false;
+    const QByteArray json = QJsonDocument(frame).toJson(QJsonDocument::Compact);
+
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(linkId);
+        if (it == links_.end()) return false;
+        Link& link = *it->second;
+        if (link.removed || link.row.paused || blocked_.count(link.row.fingerprint)) return false;
+        if (!link.active || link.active->phase() != Session::Phase::Up || !link.active->attached()
+            || !link.active->features.contains(kFeatureHub))
+            return false;
+
+        // Within this side's share of the hub lane's budget, so the other never strikes it.
+        const qint64 now = steadyMs();
+        const double cost = static_cast<double>(json.size()) + 64;
+        if (!link.hubOutFrames.has(1, now) || !link.hubOutBytes.has(cost, now)) return false;
+        link.hubOutFrames.take(1, now);
+        link.hubOutBytes.take(cost, now);
+        session = link.active;
+    }
+    return session->sendJson(MAGIC_PLEXUS_LINK_LIVE, json);
+}
+
+void PlexusLinks::strikeLink(quint64 linkId, const char* why) {
+    std::shared_ptr<Link> link;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = links_.find(linkId);
+        if (it == links_.end() || it->second->removed) return;
+        link = it->second;
+    }
+    strike(link, why);
 }
 
 bool PlexusLinks::sendLive(quint64 linkId, const QJsonObject& frame) {
@@ -1899,7 +1987,8 @@ void PlexusLinks::tickOnce() {
         peersChanged_ = false;
     }
     if (tell && changeListener_) changeListener_();
-    if (tellPeers && peersListener_) peersListener_();
+    if (tellPeers)
+        for (const auto& listener : peersListeners_) listener();
 
     // The relay's allowlist, once at the first tick and whenever it changed (17g-4).
     if (mediaListener_ && !gone_.load()) {
@@ -1915,11 +2004,12 @@ void PlexusLinks::tickOnce() {
     }
 
     // 17g-2's own timers (heads, answers waited for), outside every lock, as the listeners are.
-    if (tickHook_ && !gone_.load()) {
+    for (const auto& hook : tickHooks_) {
+        if (gone_.load()) break;
         try {
-            tickHook_();
+            hook();
         } catch (const std::exception& e) {
-            qWarning() << "plexus: the tick hook failed:" << e.what();
+            qWarning() << "plexus: a tick hook failed:" << e.what();
         }
     }
 }

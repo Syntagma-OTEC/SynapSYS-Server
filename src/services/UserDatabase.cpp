@@ -20,6 +20,7 @@
 #include <QRegularExpression>
 #include <QUuid>
 #include <QVariant>
+#include <QThread>
 #include <sodium.h>
 
 #include <cstring>
@@ -2748,6 +2749,8 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         && drop("plexus_dm_sent", "from_user_id = :user_id", byUser)
         && drop("plexus_member_blocks", "local_user_id = :user_id", byUser)
         && drop("plexus_profile_sent", "user_id = :user_id", byUser)
+        // The hubs on linked servers it joined (17g-5).
+        && drop("plexus_hub_members", "user_id = :user_id", byUser)
         && drop("resume_chains", "user_id = :user_id AND chain_id <> :keep",
                 { { QStringLiteral(":user_id"), id }, { QStringLiteral(":keep"), profile.keepChain } });
     if (!cleared || !forgetInAuditLog(db, userId)) {
@@ -3355,6 +3358,21 @@ UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 e
                                                       const QStringList &devices, const QString &signatureB64,
                                                       const QStringList &removed, const QByteArray *admitHash,
                                                       bool *codesCleared) {
+    // Tried three times: first lists of several accounts at once can lose a deadlock on the gap their
+    // locking reads take, and every failure rolls back whole, so trying again is safe.
+    ListWrite result = ListWrite::Failed;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (attempt > 0) QThread::msleep(static_cast<unsigned long>(10 + randombytes_uniform(40)));
+        result = storeDeviceListOnce(userId, expectedVersion, version, devices, signatureB64, removed, admitHash, codesCleared);
+        if (result != ListWrite::Failed) break;
+    }
+    return result;
+}
+
+UserDatabase::ListWrite UserDatabase::storeDeviceListOnce(uint64_t userId, quint32 expectedVersion, quint32 version,
+                                                          const QStringList &devices, const QString &signatureB64,
+                                                          const QStringList &removed, const QByteArray *admitHash,
+                                                          bool *codesCleared) {
     if (codesCleared) *codesCleared = false;
     auto guard = acquire();
     QSqlDatabase &db = guard.db();

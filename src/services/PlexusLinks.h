@@ -60,6 +60,13 @@
  * (the queued kind call/media/v1) when the link comes up and when it changes;
  * what the other side announced is kept in memory per link, its addresses cut
  * to public unicast, and makes the relay's allowlist (mediaAllowlist()).
+ *
+ * 17g-5 (feature "hub/v1"): live frames that carry "hub" instead of "callId"
+ * are the hub lane's: requests and answers for hubs and their live events,
+ * with a budget of their own each way (plexus::kHubLiveFramesPerSecond,
+ * kHubLiveBytesPerMinute), on a link that agreed on hub/v1 only. The hooks a
+ * service sets (peers, tick, link drop, link cut) take several listeners: each
+ * set...() adds one, told in the order they were added.
  */
 
 #pragma once
@@ -193,7 +200,7 @@ namespace synapsys::services {
         void setChangeListener(std::function<void()> listener);
 
         /**
-         * @brief Called on the tick thread, at most once a tick, after what members see of the links changed (17g-2).
+         * @brief Adds a listener called on the tick thread, at most once a tick, after what members see of the links changed (17g-2).
          *
          * A link added, removed or given a new key, or one whose state
          * changed (up or down): what peers() says, not the queue counts.
@@ -201,11 +208,11 @@ namespace synapsys::services {
          */
         void setPeersListener(std::function<void()> listener);
 
-        /** @brief Called on the tick thread at every tick, after sending (17g-2: heads, waits). At start, before start(). */
+        /** @brief Adds a hook called on the tick thread at every tick, after sending (17g-2: heads, waits). At start, before start(). */
         void setTickHook(std::function<void()> hook);
 
         /**
-         * @brief Told when a link goes or its key is replaced: what was kept for the server behind it is no longer its.
+         * @brief Adds a hook told when a link goes or its key is replaced: what was kept for the server behind it is no longer its.
          *
          * Called after the change is written, outside every lock, on the
          * thread of the operator's action. At start, before start().
@@ -213,7 +220,7 @@ namespace synapsys::services {
         void setLinkDropHook(std::function<void(quint64 linkId, bool removed)> hook);
 
         /**
-         * @brief Told just before a link is removed or takes a new key, while what is kept for it is still there (17g-2a).
+         * @brief Adds a hook told just before a link is removed or takes a new key, while what is kept for it is still there (17g-2a).
          *
          * Outside every lock, on the operator's thread; the change may still
          * be refused after it. At start, before start().
@@ -221,7 +228,7 @@ namespace synapsys::services {
         void setLinkDroppingHook(std::function<void(quint64 linkId)> hook);
 
         /**
-         * @brief Told when a link is removed, blocked, paused or takes another key (17g-4: its calls end, its relay sessions are cut).
+         * @brief Adds a hook told when a link is removed, blocked, paused or takes another key (17g-4: its calls end, its relay sessions are cut).
          *
          * Called after the change, outside every lock, on the thread of the
          * operator's action (or the receiving worker, for a link paused by
@@ -245,6 +252,18 @@ namespace synapsys::services {
 
         /** @brief Told on the tick thread when the connection a link's live frames went on is gone or replaced. At start. */
         void setLiveResetHook(std::function<void(quint64 linkId)> hook) { liveResetHook_ = std::move(hook); }
+
+        /** @brief Sets the handler of the hub lane's frames (17g-5): those that carry "hub"; at start. */
+        void setHubLiveHandler(LiveHandler handler) { hubLiveHandler_ = std::move(handler); }
+
+        /**
+         * @brief Sends one frame of the hub lane on the link's connection (17g-5). Any thread.
+         * @return false when the link is not up with hub/v1, or the lane's budget towards it is spent: the frame is gone.
+         */
+        bool sendHubLive(quint64 linkId, const QJsonObject& frame);
+
+        /** @brief A strike on @p linkId for an item or frame that was malformed or forged (17g-5); the fifth in ten minutes pauses it. */
+        void strikeLink(quint64 linkId, const char* why);
 
         /**
          * @brief Sends one live frame on the link's connection. Any thread.
@@ -335,6 +354,13 @@ namespace synapsys::services {
          * @return How many went; -1 on failure.
          */
         int deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes);
+
+        /**
+         * @brief Deletes the items of @p kind queued on @p linkId for @p ownerUserId (0: owned by nobody) whose body @p match
+         *        takes (17g-5: an unsent hub op, a member's waiting items for one hub, a hub/info superseded).
+         * @return How many went (0: none, sent and acknowledged already), -1 on failure.
+         */
+        int deleteOwnedItem(quint64 linkId, quint64 ownerUserId, const QString& kind, const std::function<bool(const QByteArray&)>& match);
 
         /** @brief Body bytes of items of @p kind queued on @p linkId, and of those, for @p ownerUserId. */
         bool queuedKindBytes(quint64 linkId, const QString& kind, quint64 ownerUserId, qint64* linkBytes, qint64* ownerBytes);
@@ -468,7 +494,10 @@ namespace synapsys::services {
         void setPace(Link& link, int peerItemsPerSecond, int peerMbPerMinute) const;
 
         FrameResult receiveItem(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
-        FrameResult receiveLive(const std::shared_ptr<Link>& link, const QByteArray& body);
+        FrameResult receiveLive(const std::shared_ptr<Link>& link, const QJsonObject& frame, bool hub);
+
+        /** @brief After items of @p link were deleted from its store: what was on the wire goes again. */
+        void afterOwnedDeleted(const std::shared_ptr<Link>& link);
 
         /** @brief A call/media/v1 item: what the other server says of its calls. */
         Handled receiveMedia(const Item& item);
@@ -524,12 +553,13 @@ namespace synapsys::services {
 
         AuditSink audit_;
         std::function<void()> changeListener_;
-        std::function<void()> peersListener_;
-        std::function<void()> tickHook_;
-        std::function<void(quint64, bool)> linkDropHook_;
-        std::function<void(quint64)> linkDroppingHook_;
-        std::function<void(quint64)> linkCutHook_;
+        std::vector<std::function<void()>> peersListeners_;
+        std::vector<std::function<void()>> tickHooks_;
+        std::vector<std::function<void(quint64, bool)>> linkDropHooks_;
+        std::vector<std::function<void(quint64)>> linkDroppingHooks_;
+        std::vector<std::function<void(quint64)>> linkCutHooks_;
         LiveHandler liveHandler_;
+        LiveHandler hubLiveHandler_;
         std::function<void(quint64)> liveResetHook_;
         std::function<void(const QStringList&)> mediaListener_;
         std::atomic<bool> callsFeature_{false};
