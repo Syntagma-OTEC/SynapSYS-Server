@@ -1,9 +1,11 @@
 /**
  * @file tst_plexushub.cpp
- * @brief Plexus Hubs (17g-5): the signed messages against the shared vectors, cards, acts, and every item kind read strictly.
+ * @brief Plexus Hubs (17g-5, 17g-6a): the signed messages against the shared vectors, cards, acts, ranks, and every item kind
+ *        read strictly.
  *
  * Everything here is services/PlexusHubRules.h, which needs no database. The
- * vectors are workbench/17G5-VECTORS.md's (the client checks the same ones):
+ * vectors are workbench/17G5-VECTORS.md's and, for protocol 65's acts,
+ * workbench/17G6A-VECTORS.md's (the client checks the same ones):
  * fixed seeds, the bytes hubMemberMessage() and hubPostMessage() frame, and
  * the Ed25519 signatures over them. Then the card and the act as a host
  * checks them, the limits on names, texts and emoji, and each item kind:
@@ -201,6 +203,310 @@ private slots:
         QVERIFY(!edit.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
     }
 
+    // --- Protocol 65: the shared vectors of workbench/17G6A-VECTORS.md ---------------------------------------
+
+    /** @return The vectors' act @p name, its fields filled in as the vectors say (unsigned). */
+    static Act vectorAct(const QString& name) {
+        const QString target = fpOf(keysOf(seedFrom(0x00)).pub);   // The host's fp, userId 7.
+        const QString opId = QStringLiteral("0f1e2d3c4b5a69788796a5b4c3d2e1f0");
+        Act a;
+        a.opId = opId;
+        a.time = 1767225601000LL;
+        a.channel = kChannel;
+        a.postId = kPost;
+        a.op = name;
+        if (name == QLatin1String("reply")) {
+            a.postId = QStringLiteral("aabbccddeeff00112233445566778899");
+            a.thread = kPost;
+            a.text = QString::fromUtf8("a reply \xc3\xbc");
+        } else if (name == QLatin1String("role") || name == QLatin1String("kick") || name == QLatin1String("ban") || name == QLatin1String("unban")
+                   || name.startsWith(QLatin1String("channel"))) {
+            a.channel = kHub;
+            a.postId = opId;
+            a.targetFp = target;
+            a.targetUserId = 7;
+            if (name == QLatin1String("role")) a.role = QStringLiteral("moderator");
+            if (name == QLatin1String("ban")) a.removePosts = true;
+            if (name == QLatin1String("channel add")) {
+                a.op = QStringLiteral("channel");
+                a.targetFp.clear();
+                a.targetUserId = 0;
+                a.sub = QStringLiteral("add");
+                a.type = QStringLiteral("announcement");
+                a.name = QStringLiteral("news");
+            }
+            if (name == QLatin1String("channel rename")) {
+                a.op = QStringLiteral("channel");
+                a.targetFp.clear();
+                a.targetUserId = 0;
+                a.sub = QStringLiteral("rename");
+                a.targetChannel = kChannel;
+                a.name = QStringLiteral("lobby-2");
+            }
+        }
+        return a;
+    }
+
+    void protocol65ActsMatchTheVectors_data() {
+        QTest::addColumn<QByteArray>("hash");
+        QTest::addColumn<QByteArray>("message");
+        QTest::addColumn<QByteArray>("sig");
+        QTest::newRow("reply") << QByteArray("1b1a5e3b712f858138e3649602e519ca96a12abb74717f212ece1d40719c08f4")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030313233343536373839616263646566303132333435363738396162636465660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7000000023432000000057265706c79000000206161"
+                    "6262636364646565666630303131323233333434353536363737383839390000000d3137363732323536303130303000"
+                    "0000201b1a5e3b712f858138e3649602e519ca96a12abb74717f212ece1d40719c08f4")
+                << QByteArray("7d2bf78792fb5418dfa7051bbaae8c9f06f375aa4883b49e6f5a1e46558a07ad8a5bfdd72feb426a5d2999719a2a0630128a1aadd8f6df55775084619c2dc401");
+        QTest::newRow("remove") << QByteArray("0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030313233343536373839616263646566303132333435363738396162636465660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd70000000234320000000672656d6f76650000002066"
+                    "656463626139383736353433323130666564636261393837363534333231300000000d31373637323235363031303030"
+                    "000000200e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8")
+                << QByteArray("5fa55e7e6294be27ce73f6735036a036a3f3e6f0bae9eaafd41c30e090c94c9c99aeaf6d1c29579ca42f56358eef306a36e4f5c82036a9c2a4f03dace909b400");
+        QTest::newRow("pin") << QByteArray("0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030313233343536373839616263646566303132333435363738396162636465660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd70000000234320000000370696e0000002066656463"
+                    "626139383736353433323130666564636261393837363534333231300000000d31373637323235363031303030000000"
+                    "200e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8")
+                << QByteArray("3761543b8c651a78afdc7dfa7d47e58ff0db3c5fb5ceae4f32325f65782b2f5b3a422f0ba761663123531f1b3cfe48e57d66bc3e6de2f2e1fbde7f51edab380f");
+        QTest::newRow("unpin") << QByteArray("0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030313233343536373839616263646566303132333435363738396162636465660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd700000002343200000005756e70696e000000206665"
+                    "6463626139383736353433323130666564636261393837363534333231300000000d3137363732323536303130303000"
+                    "0000200e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8")
+                << QByteArray("5138fd61dcbc7b95dc667d0267dd4c152ac50dc9bf8a6e30aae8a6f238371bd0aa056807ca973831e46c75e9d2f78637fae7d31300e695634601481abd6ed302");
+        QTest::newRow("role") << QByteArray("833aec21eb1a962177938e0898625a26e6b458a09027ebd803f40e15dd2c64fb")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030303131323233333434353536363737383839396161626263636464656566660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd700000002343200000004726f6c6500000020306631"
+                    "65326433633462356136393738383739366135623463336432653166300000000d313736373232353630313030300000"
+                    "0020833aec21eb1a962177938e0898625a26e6b458a09027ebd803f40e15dd2c64fb")
+                << QByteArray("134542c8dc7835cbabc75e109c52b1b12b01ea8ae9a880c30f40531204f8fa0cc5aa83b87aeeccf500cf27b6aeb2059763faabc3453802dba686a7594565780f");
+        QTest::newRow("kick") << QByteArray("a8d773504842ee608c81988330488cfdd71ddcd7b75f055aac24fef204d3120a")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030303131323233333434353536363737383839396161626263636464656566660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7000000023432000000046b69636b00000020306631"
+                    "65326433633462356136393738383739366135623463336432653166300000000d313736373232353630313030300000"
+                    "0020a8d773504842ee608c81988330488cfdd71ddcd7b75f055aac24fef204d3120a")
+                << QByteArray("f195b7e19b1c12797794c39aa6f83b837f192e13f3047d7b9763140f6f736156aafdb9d6b611ca48ccaf6fd208272db69a72711fadefcbbd5b04d2af9b2de503");
+        QTest::newRow("ban") << QByteArray("de55e31df9d105e4a22336e4df046f850741a8da7176d9bc644302df969fd153")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030303131323233333434353536363737383839396161626263636464656566660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd70000000234320000000362616e0000002030663165"
+                    "326433633462356136393738383739366135623463336432653166300000000d31373637323235363031303030000000"
+                    "20de55e31df9d105e4a22336e4df046f850741a8da7176d9bc644302df969fd153")
+                << QByteArray("029d4f6ba592a54c244e16804094ef0d1eaab3e2cdffbea1de5a419ae566e74bd1481e3afd3ac4ecc372fd0c1d0e17502c2c5aa2f824d87eaed2b9c90c3be100");
+        QTest::newRow("unban") << QByteArray("a8d773504842ee608c81988330488cfdd71ddcd7b75f055aac24fef204d3120a")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030303131323233333434353536363737383839396161626263636464656566660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd700000002343200000005756e62616e000000203066"
+                    "3165326433633462356136393738383739366135623463336432653166300000000d3137363732323536303130303000"
+                    "000020a8d773504842ee608c81988330488cfdd71ddcd7b75f055aac24fef204d3120a")
+                << QByteArray("3e514d50d4da4d90ce738ec853784b57dcd3ca632033a5b23630efabc75f5d136d1b50f68d9b0bf8e41c30b6a16b2352ac45cbc6748aa45e34e3032c1dd02009");
+        QTest::newRow("channel add") << QByteArray("f74cf88b842e5bf7377926f8a0ac4b14b7196aafb3bdf74a04f2e20649cacd8c")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030303131323233333434353536363737383839396161626263636464656566660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7000000023432000000076368616e6e656c00000020"
+                    "30663165326433633462356136393738383739366135623463336432653166300000000d313736373232353630313030"
+                    "3000000020f74cf88b842e5bf7377926f8a0ac4b14b7196aafb3bdf74a04f2e20649cacd8c")
+                << QByteArray("4015d138975bcf4d2b7b351468171211a18dca1cf808b2e2eaff440d67b4614298d9695aa31094add4bffc8e3b40821cfeffd4413d64832eea9020795c903a09");
+        QTest::newRow("channel rename") << QByteArray("bd7129f8d64491d1c6d1e299253f271aecd01acd9fef89440bf7a90abc9a0919")
+                << QByteArray(
+                    "53796e61705359532f706c657875732f6875622f706f73742f76310000002003a107bff3ce10be1d70dd18e74bc09967"
+                    "e4d6309ba50d5f1ddc8664125531b8000000203030313132323333343435353636373738383939616162626363646465"
+                    "6566660000002030303131323233333434353536363737383839396161626263636464656566660000002029acbae141"
+                    "bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7000000023432000000076368616e6e656c00000020"
+                    "30663165326433633462356136393738383739366135623463336432653166300000000d313736373232353630313030"
+                    "3000000020bd7129f8d64491d1c6d1e299253f271aecd01acd9fef89440bf7a90abc9a0919")
+                << QByteArray("afa8f413437fdd9f055ced878af65d0185eb6d0469b4af4c771b3cf77fa4c921397cdaadae67a1261afda28a7bf611831112e29f8603de5f8457bf72cec51109");
+    }
+
+    void protocol65ActsMatchTheVectors() {
+        QFETCH(QByteArray, hash);
+        QFETCH(QByteArray, message);
+        QFETCH(QByteArray, sig);
+
+        Act a = vectorAct(QString::fromLatin1(QTest::currentDataTag()));
+        QCOMPARE(payloadHash(a.payload()).toHex(), hash);
+        const QByteArray bytes = a.message(host_.pub, kHub, home_.pub, 42);
+        QCOMPARE(bytes.toHex(), message);
+        a.sig = sign(author_, bytes);
+        QCOMPARE(a.sig.toHex(), sig);
+        QVERIFY(a.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+
+        // What a client sends reads back as the same act, signature and all.
+        QString why;
+        const auto back = Act::parse(a.json(), &why);
+        QVERIFY2(back, qPrintable(why));
+        QCOMPARE(back->payload(), a.payload());
+        QVERIFY(back->signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+    }
+
+    void protocol65FailingCases() {
+        const auto signedAct = [&](const QString& name) {
+            Act a = vectorAct(name);
+            a.sig = sign(author_, a.message(host_.pub, kHub, home_.pub, 42));
+            return a;
+        };
+
+        // The payload is bound: another role, another removePosts, another root.
+        Act role = signedAct(QStringLiteral("role"));
+        role.role = QStringLiteral("admin");
+        QVERIFY(!role.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+        Act ban = signedAct(QStringLiteral("ban"));
+        ban.removePosts = false;
+        QVERIFY(!ban.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+        Act reply = signedAct(QStringLiteral("reply"));
+        reply.thread = reply.postId;
+        QVERIFY(!reply.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+
+        // The op is bound: a pin is no unpin, a remove no delete.
+        Act pin = signedAct(QStringLiteral("pin"));
+        pin.op = QStringLiteral("unpin");
+        QVERIFY(!pin.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+        Act remove = signedAct(QStringLiteral("remove"));
+        remove.op = QStringLiteral("delete");
+        QVERIFY(!remove.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+
+        // An act on the hub names the hub as its channel.
+        Act moved = signedAct(QStringLiteral("role"));
+        moved.channel = kChannel;
+        QVERIFY(!moved.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+    }
+
+    void protocol65ActsReadStrictly() {
+        QString why;
+        const auto refused = [&](const QJsonObject& o, const char* expect) {
+            const bool gone = !Act::parse(o, &why);
+            return gone && why == QLatin1String(expect);
+        };
+        const auto json = [&](const QString& name) {
+            Act a = vectorAct(name);
+            a.sig = QByteArray(64, '\x01');
+            return a.json();
+        };
+
+        // Acts on the hub: postId is the opId; the target is a member; roles are three.
+        QJsonObject o = json(QStringLiteral("role"));
+        o.insert("postId", kPost);
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("role"));
+        o.insert("role", "owner");
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("kick"));
+        o.insert("target", QJsonObject{ {"fp", QString(64, QLatin1Char('A'))}, {"userId", "7"} });
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("kick"));
+        o.insert("target", QJsonObject{ {"fp", fpOf(host_.pub)}, {"userId", 7} });
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("ban"));
+        o.remove("removePosts");
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+
+        // Replies: a root that is an id, and not the reply itself; text as a post's.
+        o = json(QStringLiteral("reply"));
+        o.insert("thread", o.value("postId"));
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("reply"));
+        o.insert("text", QString(kMaxTextChars + 1, QLatin1Char('x')));
+        QVERIFY(refused(o, "TOO_LONG"));
+
+        // Channel acts: a known sub, a target channel where one is acted on, a name in bounds, a position where moved.
+        o = json(QStringLiteral("channel rename"));
+        o.insert("sub", "archive");
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("channel rename"));
+        o.remove("target");
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("channel add"));
+        o.insert("name", QString(kMaxChannelNameChars + 1, QLatin1Char('n')));
+        QVERIFY(refused(o, "TOO_LONG"));
+        o = json(QStringLiteral("channel add"));
+        o.insert("type", "voice");
+        QVERIFY(refused(o, "INVALID_FORMAT"));
+        o = json(QStringLiteral("channel add"));
+        o.insert("sub", "move");
+        o.insert("target", kChannel);
+        QVERIFY(refused(o, "INVALID_FORMAT"));   // move needs a position
+        o.insert("position", 3);
+        const auto moved = Act::parse(o, &why);
+        QVERIFY(moved && moved->position == 3 && moved->name.isEmpty());
+        QCOMPARE(moved->payload(), QByteArray("move\n") + kChannel.toLatin1() + "\n\n3\n");
+
+        // Fields an op does not use never reach its payload.
+        o = json(QStringLiteral("pin"));
+        o.insert("text", "ignored");
+        o.insert("target", QJsonObject{ {"fp", fpOf(host_.pub)}, {"userId", "7"} });
+        QVERIFY(Act::parse(o, &why)->payload().isEmpty());
+    }
+
+    void ranksDecideWhoMayAct() {
+        using R = Rank;
+        // Moderators remove, pin and kick below them; admins also ban and make moderators; the owner makes admins.
+        QVERIFY(rights("remove", R::Moderator, R::Member).isEmpty());
+        QVERIFY(!rights("remove", R::Moderator, R::Moderator).isEmpty());
+        QVERIFY(!rights("remove", R::Moderator, R::Admin).isEmpty());
+        QVERIFY(!rights("remove", R::Member, R::Member).isEmpty());
+        QVERIFY(rights("pin", R::Moderator, R::Owner).isEmpty());
+        QVERIFY(!rights("unpin", R::Member, R::Member).isEmpty());
+        QVERIFY(rights("kick", R::Moderator, R::Member).isEmpty());
+        QVERIFY(!rights("ban", R::Moderator, R::Member).isEmpty());
+        QVERIFY(rights("ban", R::Admin, R::Moderator).isEmpty());
+        QVERIFY(!rights("ban", R::Admin, R::Admin).isEmpty());
+        QVERIFY(rights("unban", R::Owner, R::Admin).isEmpty());
+        QVERIFY(rights("role", R::Admin, R::Member, "moderator").isEmpty());
+        QVERIFY(rights("role", R::Admin, R::Moderator, "member").isEmpty());
+        QVERIFY(!rights("role", R::Admin, R::Member, "admin").isEmpty());
+        QVERIFY(!rights("role", R::Admin, R::Admin, "member").isEmpty());
+        QVERIFY(rights("role", R::Owner, R::Admin, "moderator").isEmpty());
+        QVERIFY(rights("role", R::Owner, R::Member, "admin").isEmpty());
+        QVERIFY(!rights("role", R::Owner, R::Member, "owner").isEmpty());
+        QVERIFY(!rights("role", R::Moderator, R::Member, "member").isEmpty());
+        QVERIFY(rights("channel", R::Admin, R::Member).isEmpty());
+        QVERIFY(!rights("channel", R::Moderator, R::Member).isEmpty());
+        QCOMPARE(rankOf(QStringLiteral("admin")), R::Admin);
+        QCOMPARE(rankOf(QStringLiteral("anything")), R::Member);
+        QCOMPARE(roleName(R::Owner), QStringLiteral("owner"));
+        QCOMPARE(knownError(QStringLiteral("BANNED")), QStringLiteral("BANNED"));
+    }
+
+    void hubOutReadsStrictly() {
+        const auto out = OutItem::parse(OutItem{ kHub, 42, QStringLiteral("banned") }.body());
+        QVERIFY(out && out->userId == 42 && out->reason == QLatin1String("banned"));
+        QVERIFY(!OutItem::parse(bodyOf({ {"hub", kHub}, {"userId", "42"}, {"reason", "bored"} })));
+        QVERIFY(!OutItem::parse(bodyOf({ {"hub", kHub}, {"userId", 42}, {"reason", "removed"} })));
+        QVERIFY(!OutItem::parse(bodyOf({ {"hub", "x"}, {"userId", "42"}, {"reason", "removed"} })));
+        QVERIFY(kind::all().contains(QStringLiteral("hub/out")));
+
+        // A hub/op carrying a protocol 65 act reads back whole.
+        Act ban = vectorAct(QStringLiteral("ban"));
+        ban.sig = QByteArray(64, '\x05');
+        const auto op = OpItem::parse(OpItem{ kHub, 42, ban, QByteArray() }.body());
+        QVERIFY(op && op->act.op == QLatin1String("ban") && op->act.removePosts && op->act.targetUserId == 7);
+    }
+
     // --- Cards and acts as read ----------------------------------------------------------------------------
 
     void cardsReadStrictly() {
@@ -259,7 +565,7 @@ private slots:
             return gone && why == QLatin1String(expect);
         };
         QJsonObject o = actJson("post");
-        o.insert("op", "pin");
+        o.insert("op", "shout");
         QVERIFY(refused(o, "INVALID_FORMAT"));
         o = actJson("post");
         o.insert("postId", QString(32, QLatin1Char('A')));

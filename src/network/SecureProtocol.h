@@ -844,6 +844,61 @@
 //   {hub, op: members, req, userId, offset, limit}           -> {hub, op: membersAnswer, req, total, admins, servers, members}
 //   {hub, op: avatar, req, userId, fp, memberId, hash}       -> {hub, op: avatarAnswer, req, data, part, parts} (in pieces) or {.., error}
 //   {hub, op: event, channel, kind, post}                    host -> every member server, for its members online
+//
+// Protocol 65 (17g-6a): hub roles, moderation, pins, threads.
+// Roles live on the host, held by member (fp, userId): owner (the hub's creator, one), admin, moderator; everyone else is a
+// member. Ranks owner > admin > moderator > member. Admins and the owner post in announcement channels and keep the channels;
+// the owner (and the host's operator through HUB_ADMIN_ROLE) makes and unmakes admins; admins make and unmake moderators and
+// ban; moderators remove posts, pin and remove members from the hub. One acts only on members of a lower rank (own posts too).
+// A removed member may join again; a banned one gets BANNED until unbanned. Roles from home servers never count in a hub.
+// HUB_OP gains ops (all signed with hubPostMessage like the others; payload = the UTF-8 bytes below, hashed as before):
+//   reply   {channel, postId (new), thread (root postId), text}  payload = thread (32 hex) followed by text
+//   remove  {channel, postId (target)}                          payload empty: a moderator takes another's post down
+//   pin | unpin {channel, postId (target)}                      payload empty; main channel posts only, ≤50 pins a channel
+//   role    {channel = hub, postId = opId, target:{fp, userId}, role: admin|moderator|member}  payload "<fp>:<userId>:<role>"
+//   kick    {channel = hub, postId = opId, target}              payload "<fp>:<userId>"
+//   ban     {channel = hub, postId = opId, target, removePosts} payload "<fp>:<userId>:<1|0>"
+//   unban   {channel = hub, postId = opId, target}              payload "<fp>:<userId>"
+//   channel {channel = hub, postId = opId, sub: add|rename|remove|move, target? (channel id string; not for add), name?,
+//           type?, position?}
+//           payload "<sub>\n<channel or empty>\n<type or empty>\n<position or empty>\n<name or empty>"
+// Replies live in their root's thread with their own seq (1, 2, ...), never in the channel's history and never move the
+// channel's last; a reply cannot start a thread; edit, delete, react and remove work on replies as on posts.
+// Post object gains: thread? (root postId, on replies), replies?: {count, last (ms)} (on roots), pinned?: true,
+//   removed?: {time, by:{fp, userId}, sig?} (text gone as with del; sig only when one moderator removed this one post: a
+//   client names the remover only when the sig checks against the remover's card, which the page's cards then carry).
+// HUB_HISTORY takes thread? (root postId): that thread's replies, newest first, same paging. HUB_MEMBERS_RESPONSE gains
+// roles:[{fp, userId, role}] (owner, admins, moderators; on every page); admins stays (owner and admins).
+// HUB_MEMBERS_RESPONSE echoes offset (two readers of one hub on one client tell their pages apart).
+// HUB_EVENT kinds gain remove, pin, unpin (post), reply events are kind post with post.thread and root:{postId, replies},
+// role {target, role}, out {target, reason: removed|banned}, channels {} (the hub's channels changed: fetch the list).
+// Member changes: joined {card, server} (server as in HUB_MEMBERS servers[], viaHost for the receiving server), left
+// {target, reason: left|deleted} (a member left on their own or their account went), members {} (many changed at once,
+// e.g. a server left or was removed: fetch the list again). out also takes the member out of the list.
+// The same act sent again (same opId and sig) changes nothing and is answered stored; the same opId with another sig is
+// NOT_ALLOWED. HUB_HISTORY_RESPONSE echoes thread; HUB_EVENT carries actor:{fp, userId} on remove, pin and unpin and
+// root:{postId, replies} on delete or remove of a reply; deleted or removed replies keep thread; a root keeps replies once
+// it had one (count may drop to 0).
+// Errors gain BANNED. NOT_ALLOWED also for a rank too low, a target of equal or higher rank, the 51st pin or role holder.
+#define MAGIC_HUB_PINS                    0x001D0009  // client -> server, {hostFp, hub, channel, offset}: the channel's pinned posts, newest pin first
+#define MAGIC_HUB_PINS_RESPONSE           0x101D0009  // server -> client, {status, hostFp, hub, channel, posts:[post], cards, more} or {.., error};
+                                                      //   continue from offset + posts.size()
+#define MAGIC_HUB_THREADS                 0x001D000A  // client -> server, {hostFp, hub, channel, before?: replies.last ms, limit ≤50}
+#define MAGIC_HUB_THREADS_RESPONSE        0x101D000A  // server -> client, {status, hostFp, hub, channel, roots:[post], cards, more}: newest reply first
+#define MAGIC_HUB_ROLES                   0x001D000B  // client -> server, {hostFp, hub}: moderators and up only
+#define MAGIC_HUB_ROLES_RESPONSE          0x101D000B  // server -> client, {status, hostFp, hub, roles:[{fp, userId, role}], bans:[{fp, userId, by,
+                                                      //   at}] (admins and up; else empty; newest first, at most 400), bansTotal, cards:[card]} or {.., error}
+#define MAGIC_HUB_OUT                     0x201D0008  // server -> the member's devices, {hostFp, hub, reason: removed|banned}: taken out of a hub
+// Host operator (Administrator or owner of the host), unsigned and audited: the final say over any hub hosted here.
+#define MAGIC_HUB_ADMIN_ROLE              0x001D0029  // client -> server (host), {hub, fp, userId, op: role|kick|ban|unban, role?, removePosts?}
+#define MAGIC_HUB_ADMIN_ROLE_RESPONSE     0x101D0029  // server -> client, {status, hub, fp, userId, op} or {.., error}
+// Between servers (protocol 65): hub/op carries the new ops' fields (thread, target, role, removePosts, sub, name, type,
+// position); queued kind hub/out {hub, userId, reason: removed|banned} host -> home (the member's rows go, HUB_OUT to them);
+// live ops {hub, op: pins, req, userId, channel, offset} -> {op: pinsAnswer, posts, cards, more},
+// {hub, op: threads, req, userId, channel, before?, limit} -> {op: threadsAnswer, roots, cards, more},
+// {hub, op: roles, req, userId} -> {op: rolesAnswer, roles, bans, cards}; history takes thread.
+// A server's operator block of a remote user (PLEXUS block-user) bans that person from every hub hosted here and, on a
+// taking-part server, keeps their posts out of what this server passes to its members.
 
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
@@ -1102,7 +1157,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 64;
+    constexpr quint8 kProtocolVersion = 65;
 
     /**
      * @brief Largest body a frame may declare.

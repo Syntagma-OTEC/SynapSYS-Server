@@ -103,6 +103,10 @@ namespace {
             { "hub_reactions",        { {}, {} } },
             { "hub_avatars",          { {}, { "data" } } },
             { "hub_cards",            { {}, {} } },
+            // Protocol 65: roles, bans and the opIds of acts on hubs (kept nine days against replays).
+            { "hub_roles",            { {}, {} } },
+            { "hub_bans",             { {}, {} } },
+            { "hub_modacts",          { {}, {} } },
         };
         return all;
     }

@@ -3,6 +3,7 @@
 #include "HandlerSupport.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubRules.h"
 
 #include <QJsonArray>
@@ -65,6 +66,10 @@ namespace {
             case MAGIC_HUB_OP:            return MAGIC_HUB_OP_RESPONSE;
             case MAGIC_HUB_UNSEND:        return MAGIC_HUB_UNSEND_RESPONSE;
             case MAGIC_HUB_AVATAR:        return MAGIC_HUB_AVATAR_RESPONSE;
+            case MAGIC_HUB_PINS:          return MAGIC_HUB_PINS_RESPONSE;
+            case MAGIC_HUB_THREADS:       return MAGIC_HUB_THREADS_RESPONSE;
+            case MAGIC_HUB_ROLES:         return MAGIC_HUB_ROLES_RESPONSE;
+            case MAGIC_HUB_ADMIN_ROLE:    return MAGIC_HUB_ADMIN_ROLE_RESPONSE;
             case MAGIC_HUB_ADMIN_FETCH:   return MAGIC_HUB_ADMIN_FETCH_RESPONSE;
             case MAGIC_HUB_NEW:           return MAGIC_HUB_NEW_RESPONSE;
             case MAGIC_HUB_INVITE:        return MAGIC_HUB_INVITE_RESPONSE;
@@ -143,6 +148,9 @@ void HubHandler::handle(quint32 magic, const std::string& message, SocketType so
         case MAGIC_HUB_OP:      op(o, socket, userId, layer); break;
         case MAGIC_HUB_UNSEND:  unsend(o, socket, userId, layer); break;
         case MAGIC_HUB_AVATAR:  avatar(o, socket, userId, layer); break;
+        case MAGIC_HUB_PINS:    pins(o, socket, userId, layer); break;
+        case MAGIC_HUB_THREADS: threads(o, socket, userId, layer); break;
+        case MAGIC_HUB_ROLES:   roles(o, socket, userId, layer); break;
         default:                admin(magic, o, socket, userId, layer); break;
     }
 }
@@ -189,10 +197,15 @@ void HubHandler::history(const QJsonObject& o, SocketType socket, uint64_t userI
         beforeOk = b.has_value();
         before = b.value_or(0);
     }
-    if (!hostFp || !isId(hub) || !isId(channel) || !limit || *limit < 1 || !beforeOk)
+    // A thread's replies (protocol 65): its root post.
+    const QJsonValue threadValue = o.value(QLatin1String("thread"));
+    const bool threadGiven = !threadValue.isUndefined() && !threadValue.isNull();
+    const QString thread = threadGiven ? threadValue.toString() : QString();
+    if (threadGiven) naming.insert(QStringLiteral("thread"), thread.left(32));
+    if (!hostFp || !isId(hub) || !isId(channel) || !limit || *limit < 1 || !beforeOk || (threadGiven && !isId(thread)))
         return answer(layer, socket, MAGIC_HUB_HISTORY_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
     if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_HISTORY_RESPONSE, naming)) return;
-    ctx.plexusHubs->history(userId, *hostFp, hub, channel, before, *limit, replyOn(socket, MAGIC_HUB_HISTORY_RESPONSE));
+    ctx.plexusHubs->history(userId, *hostFp, hub, channel, before, *limit, replyOn(socket, MAGIC_HUB_HISTORY_RESPONSE), thread);
 }
 
 void HubHandler::members(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
@@ -201,11 +214,56 @@ void HubHandler::members(const QJsonObject& o, SocketType socket, uint64_t userI
     QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} };
     const auto offset = o.contains(QLatin1String("offset")) ? countIn(o.value(QLatin1String("offset")), kMaxMembersCeiling) : std::optional<int>(0);
     const auto limit = countIn(o.value(QLatin1String("limit")), kMaxMembersPage);
+    if (offset) naming.insert(QStringLiteral("offset"), *offset);
     if (!hostFp || !isId(hub) || !offset || !limit || *limit < 1)
         return answer(layer, socket, MAGIC_HUB_MEMBERS_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
     if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_MEMBERS_RESPONSE, naming)) return;
-    ctx.plexusHubs->members(userId, *hostFp, hub, *offset, *limit, replyOn(socket, MAGIC_HUB_MEMBERS_RESPONSE));
+    ctx.plexusHubs->members(userId, *hostFp, hub, *offset, *limit, replyOn(socket, MAGIC_HUB_MEMBERS_RESPONSE),
+                            hostFp->isEmpty() && isOperator(userId));
 }
+
+void HubHandler::pins(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
+    const auto hostFp = hostFpIn(o);
+    const QString hub = o.value(QLatin1String("hub")).toString();
+    const QString channel = o.value(QLatin1String("channel")).toString();
+    QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)}, {"channel", channel.left(32)} };
+    const auto offset = o.contains(QLatin1String("offset")) ? countIn(o.value(QLatin1String("offset")), kMaxPins) : std::optional<int>(0);
+    if (!hostFp || !isId(hub) || !isId(channel) || !offset)
+        return answer(layer, socket, MAGIC_HUB_PINS_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
+    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_PINS_RESPONSE, naming)) return;
+    ctx.plexusHubs->pins(userId, *hostFp, hub, channel, *offset, replyOn(socket, MAGIC_HUB_PINS_RESPONSE));
+}
+
+void HubHandler::threads(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
+    const auto hostFp = hostFpIn(o);
+    const QString hub = o.value(QLatin1String("hub")).toString();
+    const QString channel = o.value(QLatin1String("channel")).toString();
+    QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)}, {"channel", channel.left(32)} };
+    const auto limit = o.contains(QLatin1String("limit")) ? countIn(o.value(QLatin1String("limit")), kMaxThreadsPage)
+                                                          : std::optional<int>(kMaxThreadsPage);
+    qint64 before = 0;
+    bool beforeOk = true;
+    if (o.contains(QLatin1String("before")) && !o.value(QLatin1String("before")).isNull()) {
+        const auto b = timeIn(o.value(QLatin1String("before")));
+        beforeOk = b.has_value();
+        before = b.value_or(0);
+    }
+    if (!hostFp || !isId(hub) || !isId(channel) || !limit || *limit < 1 || !beforeOk)
+        return answer(layer, socket, MAGIC_HUB_THREADS_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
+    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_THREADS_RESPONSE, naming)) return;
+    ctx.plexusHubs->threads(userId, *hostFp, hub, channel, before, *limit, replyOn(socket, MAGIC_HUB_THREADS_RESPONSE));
+}
+
+void HubHandler::roles(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
+    const auto hostFp = hostFpIn(o);
+    const QString hub = o.value(QLatin1String("hub")).toString();
+    QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} };
+    if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
+    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming)) return;
+    ctx.plexusHubs->roles(userId, *hostFp, hub, replyOn(socket, MAGIC_HUB_ROLES_RESPONSE), hostFp->isEmpty() && isOperator(userId));
+}
+
+bool HubHandler::isOperator(uint64_t userId) { return ctx.roles.isOwner(userId) || hasServerPermission(ctx, userId, Administrator); }
 
 void HubHandler::op(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
     const auto hostFp = hostFpIn(o);
@@ -269,12 +327,14 @@ void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, u
         case MAGIC_HUB_MAY_JOIN:      naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
                                                  {"on", o.value(QLatin1String("on")).toBool()} }; break;
         case MAGIC_HUB_CHANNEL:       naming = { {"hub", hub.left(32)} }; break;
+        case MAGIC_HUB_ADMIN_ROLE:    naming = { {"hub", hub.left(32)}, {"fp", o.value(QLatin1String("fp")).toString().left(64)},
+                                                 {"userId", o.value(QLatin1String("userId")).toString().left(20)},
+                                                 {"op", o.value(QLatin1String("op")).toString().left(16)} }; break;
         default:                      break;
     }
 
     // The Administrator's or the owner's alone, within the query budget.
-    if (!ctx.roles.isOwner(userId) && !hasServerPermission(ctx, userId, Administrator))
-        return answer(layer, socket, response, naming, QStringLiteral("NOT_ALLOWED"));
+    if (!isOperator(userId)) return answer(layer, socket, response, naming, QStringLiteral("NOT_ALLOWED"));
     if (!within(ctx.services.queryLimiter, QString::number(userId), layer, socket, response, naming)) return;
 
     services::PlexusHubs& hubs = *ctx.plexusHubs;
@@ -342,6 +402,22 @@ void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, u
             if (error.isEmpty()) naming.insert(QStringLiteral("channel"), touched);
             break;
         }
+        case MAGIC_HUB_ADMIN_ROLE: {
+            // role | kick | ban | unban of a member of a hub hosted here, the operator's final say (E2).
+            const QString fp = o.value(QLatin1String("fp")).toString().toLower();
+            const auto member = services::plexusdm::userIdIn(o.value(QLatin1String("userId")));
+            const QString op = o.value(QLatin1String("op")).toString();
+            const QJsonValue role = o.value(QLatin1String("role"));
+            const QJsonValue removePosts = o.value(QLatin1String("removePosts"));
+            const bool roleOk = op != QLatin1String("role") || (role.isString() && validRole(role.toString()));
+            const bool removeOk = removePosts.isUndefined() || removePosts.isNull() || removePosts.isBool();
+            if (!isId(hub) || !isFp(fp) || !member || !roleOk || !removeOk) {
+                error = QStringLiteral("INVALID_FORMAT");
+                break;
+            }
+            error = hubs.adminRole(userId, hub, fp, *member, op, role.toString(), removePosts.toBool(false));
+            break;
+        }
         default:
             return;
     }
@@ -376,6 +452,10 @@ services::PlexusHubs::Host plexusHubsHost(ServerContext& ctx) {
     host.adminChanged = [&ctx] { sendToSignedIn(ctx, MAGIC_HUB_ADMIN_CHANGED, true); };
     host.audit = [&ctx](uint64_t actor, const QString& action, const QJsonObject& details) {
         recordAudit(ctx, actor, action, model::AuditTarget::None, 0, details);
+    };
+    // The operator's blocks of people on other servers (17g-3a): a ban in every hub hosted here, hidden from this server's members.
+    host.operatorBlocked = [&ctx](const QByteArray& fingerprint, uint64_t userId) {
+        return ctx.plexusDm && ctx.plexusDm->operatorBlocked(fingerprint, userId);
     };
     return host;
 }

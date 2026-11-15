@@ -10,9 +10,13 @@
  * leaves are held to the chat limiter as messages are; reads to the query
  * budget.
  *
+ * Protocol 65 (17g-6a): HUB_PINS, HUB_THREADS, HUB_ROLES (moderators and up;
+ * the host's operator for a hub hosted here without joining it, as for
+ * HUB_MEMBERS), HUB_HISTORY with a thread, and HUB_OP's new acts.
+ *
  * Server Settings › Plexus › Hubs: HUB_ADMIN_FETCH, HUB_NEW, HUB_INVITE,
  * HUB_ANSWER, HUB_WITHDRAW, HUB_REMOVE_SERVER, HUB_CLOSE, HUB_MAY_JOIN,
- * HUB_CHANNEL, for an Administrator or the owner only (NOT_ALLOWED
+ * HUB_CHANNEL, HUB_ADMIN_ROLE, for an Administrator or the owner only (NOT_ALLOWED
  * otherwise), every change audited under the account that made it and
  * followed by HUB_ADMIN_CHANGED to those allowed.
  *
@@ -68,6 +72,12 @@ namespace synapsys::controller {
         void op(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
         void unsend(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
         void avatar(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void pins(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void threads(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void roles(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+
+        /** @return Whether @p userId runs this server (Administrator or owner): the host's operator for hubs hosted here. */
+        bool isOperator(uint64_t userId);
         void admin(quint32 magic, const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
 
         /** @return A reply that answers on this connection later, if it is still there. */

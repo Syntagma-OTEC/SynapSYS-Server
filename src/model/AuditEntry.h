@@ -261,6 +261,13 @@ namespace synapsys::model {
         inline const QString PlexusHubClose        = QStringLiteral("plexus.hub_close");
         inline const QString PlexusHubMayJoin      = QStringLiteral("plexus.hub_may_join");
         inline const QString PlexusHubChannel      = QStringLiteral("plexus.hub_channel");
+        // Protocol 65 (17g-6a): hub roles and moderation; who acted is the operator, or for a hub staff member's signed act the
+        // server itself with the actor as name@alias in the details ("by").
+        inline const QString PlexusHubRole         = QStringLiteral("plexus.hub_role");
+        inline const QString PlexusHubKick         = QStringLiteral("plexus.hub_kick");
+        inline const QString PlexusHubBan          = QStringLiteral("plexus.hub_ban");
+        inline const QString PlexusHubUnban        = QStringLiteral("plexus.hub_unban");
+        inline const QString PlexusHubRemove       = QStringLiteral("plexus.hub_remove");
     }
 
     /** @return Every action there is. */
@@ -295,7 +302,7 @@ namespace synapsys::model {
             PlexusLinkKeyChanged, PlexusLinkApprove, PlexusLinkKeyKept, PlexusServerBlock, PlexusServerUnblock,
             PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock, PlexusMediaChanged, PlexusCallTicket,
             PlexusHubNew, PlexusHubInvite, PlexusHubAnswer, PlexusHubWithdraw, PlexusHubRemoveServer, PlexusHubClose,
-            PlexusHubMayJoin, PlexusHubChannel,
+            PlexusHubMayJoin, PlexusHubChannel, PlexusHubRole, PlexusHubKick, PlexusHubBan, PlexusHubUnban, PlexusHubRemove,
         };
         return all;
     }

@@ -4,6 +4,7 @@
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/PlexusDm.h"
+#include "../../services/PlexusHubs.h"
 #include "../../services/PlexusLinks.h"
 #include "../../services/PlexusRules.h"
 
@@ -221,8 +222,9 @@ void PlexusHandler::handleUserBlock(const std::string& message, SocketType clien
     naming.insert(QStringLiteral("blocked"), blocked.toBool());
     answer(secureLayer, clientSocket, MAGIC_PLEXUS_USER_BLOCK_RESPONSE, naming, error);
 
-    // Those who see the page fetch it again.
+    // Those who see the page fetch it again; a block takes the person out of every hub hosted here (17g-6a, E5).
     if (error.isEmpty()) plexusLinksChanged(ctx);
+    if (error.isEmpty() && blocked.toBool() && ctx.plexusHubs) hubsBlockUser(ctx, shown);
 }
 
 void PlexusHandler::handleTest(quint32 magic, const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
@@ -255,6 +257,13 @@ void PlexusHandler::handleTest(quint32 magic, const std::string& message, Socket
         return;
     }
     answer(secureLayer, clientSocket, response, QJsonObject{ {"seq", static_cast<double>(result.seq)} }, {});
+}
+
+void hubsBlockUser(ServerContext& ctx, const QJsonObject& shown) {
+    if (!ctx.plexusHubs) return;
+    const auto fingerprint = services::plexus::parseFingerprint(shown.value(QStringLiteral("fingerprint")).toString());
+    const auto userId = services::plexusdm::userIdIn(shown.value(QStringLiteral("userId")));
+    if (fingerprint && userId) ctx.plexusHubs->userBlocked(*fingerprint, *userId);
 }
 
 void plexusLinksChanged(ServerContext& ctx) {

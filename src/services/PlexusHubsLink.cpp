@@ -11,6 +11,7 @@
 
 #include "PlexusHubs.h"
 
+#include "UserDatabase.h"
 #include "../controller/handlers/UploadedPicture.h"
 #include "../model/AuditEntry.h"
 #include "../model/User.h"
@@ -107,7 +108,13 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
         return refuse(QStringLiteral("BAD_SIGNATURE"));
     }
 
-    std::lock_guard<std::mutex> lock(opMutex_);
+    std::unique_lock<std::mutex> lock(opMutex_);
+
+    // Banned from the hub, or blocked by this server's operator (E4, E5).
+    const auto banned = hostStore_.banned(j->hub, route->fp, j->card.userId);
+    if (!banned) return Handled::Retry;
+    if (*banned || hidden(route->fp, j->card.userId)) return refuse(QStringLiteral("BANNED"));
+
     const auto existing = hostStore_.member(j->hub, route->fp, j->card.userId);
     if (!existing || existing->left) {
         const int members = hostStore_.memberCount(j->hub);
@@ -124,8 +131,11 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     if (avatar.isEmpty() || model::User::avatarHashOf(avatar) != m.card.avatarHash) avatar.clear();
     m.joinedAt = existing && !existing->left ? existing->joinedAt : wallNowMs();
     if (!hostStore_.putMember(m, avatar.toLatin1())) return Handled::Retry;
+    lock.unlock();
 
-    // A member who joined already takes the new card in place of the old (a key their server re-issued it under).
+    // A member who joined already takes the new card in place of the old (a key their server re-issued it under); either way the
+    // others' members lists get the card.
+    memberJoined(j->hub, j->card);
     infoChanged(j->hub);
     return enqueue(*route, kind::Joined, JoinedItem{ j->hub, j->card.userId, true, QString() }.body()).isEmpty() ? Handled::Taken
                                                                                                                  : Handled::Retry;
@@ -137,7 +147,14 @@ PlexusHubs::Handled PlexusHubs::onLeave(const Item& item) {
     if (!l || !route) return Handled::Dropped;
     if (!hostStore_.server(l->hub, route->fp)) return Handled::Dropped;
     const auto m = hostStore_.member(l->hub, route->fp, l->userId);
-    if (!m) return Handled::Dropped;
+    if (!m) {
+        // Never in the hub, but maybe banned from it: a deleted account's ban goes with the account.
+        if (l->reason == QLatin1String("deleted")) {
+            std::lock_guard<std::mutex> lock(opMutex_);
+            hostStore_.deleteBan(l->hub, route->fp, l->userId);
+        }
+        return Handled::Dropped;
+    }
 
     // A left member's posts stay as they are; on deleted, as the home server did with the account's own messages.
     memberGone(l->hub, route->fp, l->userId, l->removePosts, l->removeReactions, l->reason == QLatin1String("deleted"));
@@ -186,7 +203,7 @@ PlexusHubs::Handled PlexusHubs::onOp(const Item& item) {
         return refuse(a.error);
     }
 
-    if (!a.kind.isEmpty()) publish(o->hub, a, route->fp, o->userId);
+    publish(o->hub, a, route->fp, o->userId);
     return tell(OpStateItem{ o->hub, o->act.opId, o->userId, QStringLiteral("stored"), a.seq, QString() });
 }
 
@@ -288,6 +305,23 @@ PlexusHubs::Handled PlexusHubs::onOpState(const Item& item) {
     return Handled::Taken;
 }
 
+PlexusHubs::Handled PlexusHubs::onOut(const Item& item) {
+    const auto o = OutItem::parse(item.body);
+    const auto route = routeByFp(hexOf(item.link));
+    if (!o || !route) return Handled::Dropped;
+    if (!localStore_.taken(route->linkId, o->hub)) return Handled::Dropped;
+    if (!localStore_.member(route->linkId, o->hub, o->userId)) return Handled::Taken;
+
+    // The host took the member out: their row goes, what they had waiting for the hub with it, and their devices are told.
+    if (!localStore_.dropMember(route->linkId, o->hub, o->userId)) return Handled::Retry;
+    dropWaiting(route->linkId, o->userId, o->hub);
+    if (host_.toAccounts) {
+        host_.toAccounts({ o->userId }, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", route->fp}, {"hub", o->hub}, {"reason", o->reason} });
+        host_.toAccounts({ o->userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+    }
+    return Handled::Taken;
+}
+
 void PlexusHubs::opState(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId, const QString& state, qint64 seq,
                          const QString& error) {
     if (!host_.toAccounts) return;
@@ -303,9 +337,10 @@ void PlexusHubs::onLive(quint64 linkId, const QJsonObject& frame) {
     const auto route = routeById(linkId);
     if (!route || !route->hub) return;
     const QString op = frame.value(QLatin1String("op")).toString();
-    if (op == QLatin1String("history") || op == QLatin1String("members") || op == QLatin1String("avatar")) answerLive(*route, frame);
-    else if (op == QLatin1String("historyAnswer") || op == QLatin1String("membersAnswer") || op == QLatin1String("avatarAnswer"))
-        takeAnswer(*route, frame);
+    static const QStringList asks{ QStringLiteral("history"), QStringLiteral("members"), QStringLiteral("avatar"), QStringLiteral("pins"),
+                                   QStringLiteral("threads"), QStringLiteral("roles") };
+    if (asks.contains(op)) answerLive(*route, frame);
+    else if (op.endsWith(QLatin1String("Answer")) && asks.contains(op.chopped(6))) takeAnswer(*route, frame);
     else if (op == QLatin1String("event")) forwardEvent(*route, frame);
 }
 
@@ -341,8 +376,38 @@ void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
             if (!b) return send(QStringLiteral("INVALID_FORMAT"));
             before = *b;
         }
-        if (!isId(channel) || !limit || *limit < 1) return send(QStringLiteral("INVALID_FORMAT"));
-        const QJsonObject page = historyAnswer(hub, route.fp, *userId, channel, before, *limit, &error);
+        const QJsonValue thread = frame.value(QLatin1String("thread"));
+        if (!isId(channel) || !limit || *limit < 1 || (!thread.isUndefined() && !isId(thread.toString())))
+            return send(QStringLiteral("INVALID_FORMAT"));
+        const QJsonObject page = historyAnswer(hub, route.fp, *userId, channel, before, *limit, &error, thread.toString());
+        if (!error.isEmpty()) return send(error);
+        for (auto it = page.begin(); it != page.end(); ++it) answer.insert(it.key(), it.value());
+        return send(QString());
+    }
+
+    if (op == QLatin1String("pins") || op == QLatin1String("threads") || op == QLatin1String("roles")) {
+        QJsonObject page;
+        if (op == QLatin1String("roles")) {
+            page = rolesAnswer(hub, route.fp, *userId, false, &error);
+        } else {
+            const QString channel = frame.value(QLatin1String("channel")).toString();
+            if (!isId(channel)) return send(QStringLiteral("INVALID_FORMAT"));
+            if (op == QLatin1String("pins")) {
+                const auto offset = countIn(frame.value(QLatin1String("offset")), kMaxPins);
+                if (!offset) return send(QStringLiteral("INVALID_FORMAT"));
+                page = pinsAnswer(hub, route.fp, *userId, channel, *offset, &error);
+            } else {
+                const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxThreadsPage);
+                qint64 before = 0;
+                if (frame.contains(QLatin1String("before"))) {
+                    const auto b = timeIn(frame.value(QLatin1String("before")));
+                    if (!b) return send(QStringLiteral("INVALID_FORMAT"));
+                    before = *b;
+                }
+                if (!limit || *limit < 1) return send(QStringLiteral("INVALID_FORMAT"));
+                page = threadsAnswer(hub, route.fp, *userId, channel, before, *limit, &error);
+            }
+        }
         if (!error.isEmpty()) return send(error);
         for (auto it = page.begin(); it != page.end(); ++it) answer.insert(it.key(), it.value());
         return send(QString());
@@ -431,6 +496,43 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
         out.insert(QStringLiteral("posts"), posts);
         out.insert(QStringLiteral("cards"), cards);
         out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
+        if (!p.thread.isEmpty()) out.insert(QStringLiteral("thread"), p.thread);
+        hideBlocked(out, "posts");
+        out.insert(QStringLiteral("status"), QStringLiteral("success"));
+        p.reply(0, out);
+        return;
+    }
+
+    if (p.op == QLatin1String("pins") || p.op == QLatin1String("threads")) {
+        const QString listKey = p.op == QLatin1String("pins") ? QStringLiteral("posts") : QStringLiteral("roots");
+        out.insert(QStringLiteral("channel"), p.channel);
+        const QJsonValue posts = frame.value(listKey);
+        const QJsonValue cards = frame.value(QLatin1String("cards"));
+        const int most = p.op == QLatin1String("pins") ? kMaxPins : kMaxThreadsPage;
+        if (!posts.isArray() || posts.toArray().size() > most || !cards.isArray() || cards.toArray().size() > most * 3)
+            return fail(QStringLiteral("SERVER_ERROR"));
+        for (const QJsonValue& v : posts.toArray())
+            if (!v.isObject()) return fail(QStringLiteral("SERVER_ERROR"));
+        out.insert(listKey, posts);
+        out.insert(QStringLiteral("cards"), cards);
+        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
+        hideBlocked(out, qPrintable(listKey));
+        out.insert(QStringLiteral("status"), QStringLiteral("success"));
+        p.reply(0, out);
+        return;
+    }
+
+    if (p.op == QLatin1String("roles")) {
+        const QJsonValue roles = frame.value(QLatin1String("roles"));
+        const QJsonValue bans = frame.value(QLatin1String("bans"));
+        const QJsonValue cards = frame.value(QLatin1String("cards"));
+        if (!roles.isArray() || roles.toArray().size() > kMaxRoleHolders + 1 || !bans.isArray() || bans.toArray().size() > kMaxBansShown
+            || !cards.isArray() || cards.toArray().size() > kMaxRoleHolders + 1 + kMaxBansShown)
+            return fail(QStringLiteral("SERVER_ERROR"));
+        out.insert(QStringLiteral("roles"), roles);
+        out.insert(QStringLiteral("bans"), bans);
+        out.insert(QStringLiteral("bansTotal"), countIn(frame.value(QLatin1String("bansTotal")), kMaxBans).value_or(bans.toArray().size()));
+        out.insert(QStringLiteral("cards"), cards);
         out.insert(QStringLiteral("status"), QStringLiteral("success"));
         p.reply(0, out);
         return;
@@ -448,32 +550,13 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
         std::map<QString, Route> byFp;
         for (Route& r : routes()) byFp[r.fp] = r;
         QJsonArray shown;
-        for (const QJsonValue& v : servers.toArray()) {
-            QJsonObject s = v.toObject();
-            const QString fp = s.value(QLatin1String("fp")).toString();
-            if (!isFp(fp)) continue;
-            s.insert(QStringLiteral("host"), fp == route.fp);
-            if (fp == ownFp_) {
-                s.insert(QStringLiteral("alias"), ownName());
-                s.insert(QStringLiteral("name"), ownName());
-                s.insert(QStringLiteral("serverKey"), b64(ownKey_));
-                s.insert(QStringLiteral("iconHash"), QString());
-                s.insert(QStringLiteral("viaHost"), false);
-            } else if (const auto it = byFp.find(fp); it != byFp.end() && !it->second.key.isEmpty()) {
-                s.insert(QStringLiteral("alias"), it->second.alias);
-                s.insert(QStringLiteral("serverKey"), b64(it->second.key));
-                s.insert(QStringLiteral("iconHash"), it->second.iconHash);
-                s.insert(QStringLiteral("viaHost"), false);
-            } else {
-                s.insert(QStringLiteral("alias"), plexusdm::cleanServerName(s.value(QLatin1String("alias")).toString()));
-                s.insert(QStringLiteral("iconHash"), QString());
-                s.insert(QStringLiteral("viaHost"), true);
-            }
-            s.insert(QStringLiteral("name"), plexusdm::cleanServerName(s.value(QLatin1String("name")).toString()));
-            shown.append(s);
-        }
+        for (const QJsonValue& v : servers.toArray())
+            if (isFp(v.toObject().value(QLatin1String("fp")).toString())) shown.append(seenHere(route, v.toObject(), byFp));
         out.insert(QStringLiteral("total"), *total);
+        out.insert(QStringLiteral("offset"), p.offset);   // The offset this server asked for, whatever the host echoes.
         out.insert(QStringLiteral("admins"), frame.value(QLatin1String("admins")).toArray());
+        const QJsonArray roles = frame.value(QLatin1String("roles")).toArray();
+        out.insert(QStringLiteral("roles"), roles.size() <= kMaxRoleHolders + 1 ? roles : QJsonArray());
         out.insert(QStringLiteral("servers"), shown);
         out.insert(QStringLiteral("members"), members);
         out.insert(QStringLiteral("status"), QStringLiteral("success"));
@@ -493,13 +576,69 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
 
 void PlexusHubs::forwardEvent(const Route& route, const QJsonObject& frame) {
     const QString hub = frame.value(QLatin1String("hub")).toString();
-    const QString channel = frame.value(QLatin1String("channel")).toString();
     const QString kindName = frame.value(QLatin1String("kind")).toString();
-    const QJsonValue post = frame.value(QLatin1String("post"));
-    if (!isId(hub) || !isId(channel) || !post.isObject() || jsonSize(post.toObject()) > kMaxLiveAnswerBytes) return;
-    if (kindName != QLatin1String("post") && kindName != QLatin1String("edit") && kindName != QLatin1String("delete")
-        && kindName != QLatin1String("react"))
+    if (!isId(hub)) return;
+    static const QStringList onPosts{ QStringLiteral("post"), QStringLiteral("edit"), QStringLiteral("delete"), QStringLiteral("react"),
+                                      QStringLiteral("remove"), QStringLiteral("pin"), QStringLiteral("unpin") };
+    static const QStringList onHub{ QStringLiteral("role"), QStringLiteral("out"), QStringLiteral("channels"), QStringLiteral("joined"),
+                                    QStringLiteral("left"), QStringLiteral("members") };
+
+    QJsonObject event{ {"hostFp", route.fp}, {"hub", hub}, {"kind", kindName} };
+    QJsonObject author, actor;
+    if (onPosts.contains(kindName)) {
+        const QString channel = frame.value(QLatin1String("channel")).toString();
+        const QJsonValue post = frame.value(QLatin1String("post"));
+        if (!isId(channel) || !post.isObject() || jsonSize(post.toObject()) > kMaxLiveAnswerBytes) return;
+        event.insert(QStringLiteral("channel"), channel);
+        event.insert(QStringLiteral("post"), post);
+        author = post.toObject().value(QLatin1String("author")).toObject();
+        actor = frame.value(QLatin1String("actor")).toObject();
+        for (const char* extra : { "card", "cards", "actor", "emoji", "on" })
+            if (frame.contains(QLatin1String(extra))) event.insert(QLatin1String(extra), frame.value(QLatin1String(extra)));
+        const QJsonObject root = frame.value(QLatin1String("root")).toObject();
+        if (isId(root.value(QLatin1String("postId")).toString()) && root.value(QLatin1String("replies")).isObject())
+            event.insert(QStringLiteral("root"), root);
+    } else if (kindName == QLatin1String("joined")) {
+        // A card as strict as a join's, and its server as this server names it.
+        const auto card = Card::parse(frame.value(QLatin1String("card")));
+        const QJsonObject server = frame.value(QLatin1String("server")).toObject();
+        if (!card || server.value(QLatin1String("fp")).toString() != card->fp) return;
+        std::map<QString, Route> byFp;
+        for (Route& r : routes()) byFp[r.fp] = r;
+        event.insert(QStringLiteral("card"), card->json());
+        event.insert(QStringLiteral("server"), seenHere(route, server, byFp));
+        author = QJsonObject{ {"fp", card->fp}, {"userId", QString::number(card->userId)} };
+    } else if (onHub.contains(kindName)) {
+        if (kindName != QLatin1String("channels") && kindName != QLatin1String("members")) {
+            const QJsonObject target = frame.value(QLatin1String("target")).toObject();
+            if (!isFp(target.value(QLatin1String("fp")).toString()) || !plexusdm::userIdIn(target.value(QLatin1String("userId")))) return;
+            event.insert(QStringLiteral("target"), target);
+        }
+        if (kindName == QLatin1String("role")) {
+            const QString role = frame.value(QLatin1String("role")).toString();
+            if (!validRole(role)) return;
+            event.insert(QStringLiteral("role"), role);
+        }
+        if (kindName == QLatin1String("out")) {
+            const QString reason = frame.value(QLatin1String("reason")).toString();
+            if (reason != QLatin1String("removed") && reason != QLatin1String("banned")) return;
+            event.insert(QStringLiteral("reason"), reason);
+        }
+        if (kindName == QLatin1String("left")) {
+            const QString reason = frame.value(QLatin1String("reason")).toString();
+            if (reason != QLatin1String("left") && reason != QLatin1String("deleted")) return;
+            event.insert(QStringLiteral("reason"), reason);
+        }
+    } else {
         return;
+    }
+
+    // Nothing by or about the posts of a person this server's operator blocked reaches its members (E5).
+    const auto blocked = [&](const QJsonObject& who) {
+        const auto userId = plexusdm::userIdIn(who.value(QLatin1String("userId")));
+        return userId && hidden(who.value(QLatin1String("fp")).toString(), *userId);
+    };
+    if (blocked(author) || blocked(actor)) return;
 
     // Only from the host of a hub this server takes part in, only to its members who joined.
     const auto taken = localStore_.taken(route.linkId, hub);
@@ -508,10 +647,6 @@ void PlexusHubs::forwardEvent(const Route& route, const QJsonObject& frame) {
     for (const LocalMember& m : localStore_.members(route.linkId, hub))
         if (m.state == QLatin1String("joined")) joined.insert(m.userId);
     if (joined.isEmpty() || !host_.toAccounts) return;
-
-    QJsonObject event{ {"hostFp", route.fp}, {"hub", hub}, {"channel", channel}, {"kind", kindName}, {"post", post} };
-    for (const char* extra : { "card", "cards", "actor", "emoji", "on" })
-        if (frame.contains(QLatin1String(extra))) event.insert(QLatin1String(extra), frame.value(QLatin1String(extra)));
     host_.toAccounts(joined, MAGIC_HUB_EVENT, event);
 }
 
@@ -527,10 +662,23 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
     std::lock_guard<std::mutex> lock(opMutex_);
     const auto hub = hostStore_.hub(hubId);
     if (!hub) return fail("NOT_FOUND");
+
+    // Banned here, or blocked by this server's operator (E5): refused before anything else.
+    const auto banned = hostStore_.banned(hubId, fp, userId);
+    if (!banned) return fail("SERVER_ERROR");
+    if (*banned || hidden(fp, userId)) return fail("BANNED");
+
     const auto member = hostStore_.member(hubId, fp, userId);
     if (!member || member->left) return fail("NOT_MEMBER");
-    const auto channel = hostStore_.channel(hubId, act.channel);
-    if (!channel) return fail("NOT_FOUND");
+
+    // Acts on the hub name it as their channel; every other act a channel of it.
+    std::optional<Channel> channel;
+    if (act.onHub()) {
+        if (act.channel != hubId) return fail("INVALID_FORMAT");
+    } else {
+        channel = hostStore_.channel(hubId, act.channel);
+        if (!channel) return fail("NOT_FOUND");
+    }
 
     // Within the member's and its server's budgets.
     if (!spend(opsPerMember_, fp + QLatin1Char(':') + QString::number(userId))) return fail("RATE_LIMITED");
@@ -539,12 +687,21 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
     // Signed by the key the member's card names, for this hub, channel, post and payload.
     if (!act.signedBy(member->card.signPub, ownKey_, hubId, authorKey, userId)) return fail("BAD_SIGNATURE");
 
+    const Rank rank = rankIn(*hub, fp, userId);
+    if (act.onHub()) {
+        applyOnHub(*hub, *member, rank, act, &out);
+        return out;
+    }
+
     const bool announcement = channel->type == QLatin1String("announcement");
-    const bool admin = isAdmin(*hub, fp, userId);
+    const bool staff = rank >= Rank::Admin;
     const qint64 now = wallNowMs();
 
-    if (act.op == QLatin1String("post")) {
-        if (announcement && !admin) return fail("NOT_ALLOWED");
+    if (act.op == QLatin1String("post") || act.op == QLatin1String("reply")) {
+        const bool reply = act.op == QLatin1String("reply");
+
+        // Announcement channels take posts from hub admins only; every member may reply in their threads (E6).
+        if (!reply && announcement && !staff) return fail("NOT_ALLOWED");
 
         // A post comes once: the same one again (an acknowledgement lost) is stored already; another with its id is refused.
         if (const auto existing = hostStore_.post(hubId, act.postId)) {
@@ -554,8 +711,21 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
             }
             return fail("NOT_ALLOWED");
         }
-        const auto seq = hostStore_.takeSeq(hubId, act.channel);
+
+        // A reply hangs off a post of the channel that is still there; a reply cannot start a thread.
+        std::optional<qint64> seq;
+        if (reply) {
+            const auto root = hostStore_.post(hubId, act.thread);
+            if (!root || root->channel != act.channel || root->gone()) return fail("NOT_FOUND");
+            if (!root->thread.isEmpty()) return fail("NOT_ALLOWED");
+            Post written;
+            seq = hostStore_.takeReplySeq(hubId, act.thread, now, &written);
+            if (seq) out.root = written;
+        } else {
+            seq = hostStore_.takeSeq(hubId, act.channel);
+        }
         if (!seq) return fail("SERVER_ERROR");
+
         Post p;
         p.hub = hubId;
         p.channel = act.channel;
@@ -568,24 +738,36 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
         p.text = act.text;
         p.sig = act.sig;
         p.signPub = member->card.signPub;
+        p.thread = reply ? act.thread : QString();
         bool duplicate = false;
-        if (!hostStore_.insertPost(p, &duplicate)) return fail(duplicate ? "NOT_ALLOWED" : "SERVER_ERROR");
+        if (!hostStore_.insertPost(p, &duplicate)) {
+            if (reply) hostStore_.recountReplies(hubId, act.thread, nullptr);
+            return fail(duplicate ? "NOT_ALLOWED" : "SERVER_ERROR");
+        }
         out.seq = p.seq;
         out.kind = QStringLiteral("post");
         out.post = p;
         return out;
     }
 
-    // Everything else acts on a post of that channel that is still there.
+    // Everything else acts on a post (or reply) of that channel that is still there.
     auto target = hostStore_.post(hubId, act.postId);
     if (!target || target->channel != act.channel) return fail("NOT_FOUND");
     out.seq = target->seq;
 
+    // A reply that went: its root counts its replies again, and the event carries the new count.
+    const auto recountRoot = [&] {
+        if (target->thread.isEmpty()) return;
+        Post root;
+        if (hostStore_.recountReplies(hubId, target->thread, &root) && !root.postId.isEmpty()) out.root = root;
+    };
+
     if (act.op == QLatin1String("edit") || act.op == QLatin1String("delete")) {
+        if (target->removed) return fail("NOT_FOUND");
         if (target->fp != fp || target->userId != userId) return fail("NOT_ALLOWED");
         if (act.op == QLatin1String("edit")) {
             if (target->deleted) return fail("NOT_FOUND");
-            if (announcement && !admin) return fail("NOT_ALLOWED");
+            if (announcement && target->thread.isEmpty() && !staff) return fail("NOT_ALLOWED");
             if (target->edited && target->editSig == act.sig) return out;
             // An edit older than the post or the edit it would replace is a replay: refused, and so is one of equal time.
             if (act.time <= std::max(target->time, target->edited ? target->editTime : 0)) return fail("NOT_ALLOWED");
@@ -605,15 +787,67 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
             target->delSignPub = member->card.signPub;
         }
         if (!hostStore_.savePost(*target)) return fail("SERVER_ERROR");
-        // A deleted post keeps no reactions.
+        // A deleted post keeps no reactions, and no pin.
         if (target->deleted && !hostStore_.deleteReactionsOn(*target)) qWarning() << "plexus hub: a deleted post's reactions could not be deleted";
+        if (target->deleted) recountRoot();
+        out.kind = act.op;
+        out.post = *target;
+        return out;
+    }
+
+    if (act.op == QLatin1String("remove")) {
+        // A moderator takes down a post of a member of a lower rank, once (E2, E3).
+        if (target->removed) {
+            if (target->removedSig == act.sig) return out;
+            return fail("NOT_ALLOWED");
+        }
+        if (target->deleted) return fail("NOT_FOUND");
+        if (!rights(act.op, rank, rankIn(*hub, target->fp, target->userId)).isEmpty()) return fail("NOT_ALLOWED");
+        target->removed = true;
+        target->removedTime = act.time;
+        target->removedByFp = fp;
+        target->removedByUserId = userId;
+        target->removedSig = act.sig;
+        target->removedSignPub = member->card.signPub;
+        if (!hostStore_.savePost(*target)) return fail("SERVER_ERROR");
+        if (!hostStore_.deleteReactionsOn(*target)) qWarning() << "plexus hub: a removed post's reactions could not be deleted";
+        recountRoot();
+        out.audits.emplace_back(fp == ownFp_ ? userId : model::kAuditConsole, model::audit::PlexusHubRemove,
+                                QJsonObject{ {"hub", hubId}, {"name", hub->name}, {"channel", act.channel}, {"postId", act.postId},
+                                             {"author", nameOf(hubId, target->fp, target->userId)}, {"by", nameOf(hubId, fp, userId)} });
+        target->text.clear();
+        target->editText.clear();
+        out.kind = act.op;
+        out.post = *target;
+        return out;
+    }
+
+    if (act.op == QLatin1String("pin") || act.op == QLatin1String("unpin")) {
+        // Posts of the channel only, by moderators and up; a change older than the last one is a replay (E3, E7).
+        if (!target->thread.isEmpty()) return fail("NOT_ALLOWED");
+        if (target->gone()) return fail("NOT_FOUND");
+        if (!rights(act.op, rank, Rank::Member).isEmpty()) return fail("NOT_ALLOWED");
+        if (target->pinTime > 0 && target->pinSig == act.sig) return out;
+        if (act.time <= target->pinTime) return fail("NOT_ALLOWED");
+        const bool pin = act.op == QLatin1String("pin");
+        if (target->pinned == pin) return out;                       // Pinned (or not) already: nothing changes.
+        if (pin) {
+            const int pinned = hostStore_.pinCount(hubId, act.channel);
+            if (pinned < 0) return fail("SERVER_ERROR");
+            if (pinned >= kMaxPins) return fail("NOT_ALLOWED");
+        }
+        target->pinned = pin;
+        target->pinnedAt = pin ? now : 0;
+        target->pinTime = act.time;
+        target->pinSig = act.sig;
+        if (!hostStore_.savePost(*target)) return fail("SERVER_ERROR");
         out.kind = act.op;
         out.post = *target;
         return out;
     }
 
     // react / unreact: the member's last word on that emoji is kept with its time, so an older one is a replay.
-    if (target->deleted) return fail("NOT_FOUND");
+    if (target->gone()) return fail("NOT_FOUND");
     const bool on = act.op == QLatin1String("react");
     bool failed = false;
     const auto before = hostStore_.reaction(*target, fp, userId, act.emoji, &failed);
@@ -623,9 +857,9 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
 
     const bool wasOn = before && before->on;
     if (on && !wasOn) {
-        const auto present = hostStore_.reactions(hubId, act.channel, { target->seq });
+        const auto present = hostStore_.reactions(hubId, { target->postId });
         bool emojiThere = false;
-        if (const auto it = present.find(target->seq); it != present.end())
+        if (const auto it = present.find(target->postId); it != present.end())
             for (const Reaction& e : it->second)
                 if (e.emoji == act.emoji) emojiThere = true;
         if (!emojiThere) {
@@ -644,52 +878,272 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
     return out;
 }
 
-void PlexusHubs::publish(const QString& hub, const Applied& applied, const QString& actorFp, uint64_t actorUserId) {
-    const Post& p = applied.post;
-    const auto reactions = hostStore_.reactions(hub, p.channel, { p.seq });
-    static const std::vector<Reaction> none;
-    const std::vector<Reaction>& onPost = reactions.count(p.seq) ? reactions.at(p.seq) : none;
+void PlexusHubs::applyOnHub(const Hub& hub, const Member& actor, Rank actorRank, const Act& act, Applied* out) {
+    const auto fail = [&](const QString& error) { out->error = error; };
 
-    // The author's card goes with it, so every client can check the post without another request.
-    QJsonObject base{ {"hub", hub}, {"channel", p.channel}, {"kind", applied.kind} };
-    // The cards that signed what the post shows (its words, its edit, its deletion), and the one of this act.
-    const QJsonArray cards = cardsFor(hub, { p });
-    base.insert(QStringLiteral("cards"), cards);
-    const QByteArray actKey = applied.kind == QLatin1String("edit") ? p.editSignPub
-                            : applied.kind == QLatin1String("delete") ? p.delSignPub : p.signPub;
-    for (const QJsonValue& c : cards)
-        if (c.toObject().value(QLatin1String("signPub")).toString() == b64(actKey)) base.insert(QStringLiteral("card"), c);
-    if (!base.contains(QLatin1String("card")) && !cards.isEmpty()) base.insert(QStringLiteral("card"), cards.first());
-    if (applied.kind == QLatin1String("react")) {
-        base.insert(QStringLiteral("actor"), QJsonObject{ {"fp", actorFp}, {"userId", QString::number(actorUserId)} });
-        base.insert(QStringLiteral("emoji"), applied.emoji);
-        base.insert(QStringLiteral("on"), applied.on);
+    // An act on the hub comes once: the same one again is done already; another under its opId is a replay (E3).
+    const int seen = hostStore_.modAct(hub.id, act.opId, act.sig, wallNowMs(), false);
+    if (seen == -2) return fail(QStringLiteral("SERVER_ERROR"));
+    if (seen == 0) return;
+    if (seen == -1) return fail(QStringLiteral("NOT_ALLOWED"));
+
+    const uint64_t auditActor = actor.card.fp == ownFp_ ? actor.card.userId : model::kAuditConsole;
+    if (act.op == QLatin1String("channel")) {
+        // Admins keep the channels, as the host's operator does in Settings.
+        if (!rights(act.op, actorRank, Rank::Member).isEmpty()) return fail(QStringLiteral("NOT_ALLOWED"));
+        Channel touched;
+        const QString error = channelChange(hub.id, act.sub, act.targetChannel, act.name, act.type, act.position, &touched);
+        if (!error.isEmpty()) return fail(error);
+        out->hubEvents.push_back(QJsonObject{ {"kind", "channels"} });
+        out->info = true;
+        out->admin = true;
+        out->audits.emplace_back(auditActor, model::audit::PlexusHubChannel,
+                                 QJsonObject{ {"hub", hub.id}, {"name", hub.name}, {"op", act.sub}, {"channel", touched.id},
+                                              {"channelName", touched.name}, {"by", nameOf(hub.id, actor.card.fp, actor.card.userId)} });
+    } else {
+        // The target: a member of a server in the hub, of a lower rank than the actor (E2).
+        const auto row = hostStore_.server(hub.id, act.targetFp);
+        if (!row || row->state == QLatin1String("invited")) return fail(QStringLiteral("NOT_FOUND"));
+        if (!rights(act.op, actorRank, rankIn(hub, act.targetFp, act.targetUserId), act.role).isEmpty())
+            return fail(QStringLiteral("NOT_ALLOWED"));
+        memberChange(hub, act.op, act.targetFp, act.targetUserId, act.role, act.removePosts, actor.card.fp, actor.card.userId, auditActor, out);
+        if (!out->error.isEmpty()) return;
     }
 
-    // This server's own members who joined: mine marked for each one who reacted, the rest share one frame.
-    if (host_.toAccounts) {
-        QSet<uint64_t> reactors;
-        for (const Reaction& r : onPost)
-            if (r.fp == ownFp_) reactors.insert(r.userId);
-        QSet<uint64_t> plain;
-        QSet<uint64_t> reacted;
-        for (const uint64_t u : hostStore_.memberIdsOf(hub, ownFp_)) (reactors.contains(u) ? reacted : plain).insert(u);
+    if (hostStore_.modAct(hub.id, act.opId, act.sig, wallNowMs(), true) < 0)
+        qWarning() << "plexus hub: an act's id could not be kept; a replay of it within nine days would be taken again";
+}
 
-        QJsonObject event = base;
-        event.insert(QStringLiteral("hostFp"), QString());
-        event.insert(QStringLiteral("post"), postJson(p, onPost, QString(), 0));
-        if (!plain.isEmpty()) host_.toAccounts(plain, MAGIC_HUB_EVENT, event);
-        for (const uint64_t u : reacted) {
-            QJsonObject own = event;
-            own.insert(QStringLiteral("post"), postJson(p, onPost, ownFp_, u));
-            host_.toAccounts({ u }, MAGIC_HUB_EVENT, own);
+void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& fp, uint64_t userId, const QString& role, bool removePosts,
+                              const QString& byFp, uint64_t byUserId, uint64_t auditActor, Applied* out) {
+    const auto fail = [&](const char* error) { out->error = QString::fromLatin1(error); };
+    const bool joined = joinedHere(hub.id, fp, userId);
+    const QJsonObject target{ {"fp", fp}, {"userId", QString::number(userId)} };
+    QJsonObject details{ {"hub", hub.id}, {"name", hub.name}, {"target", nameOf(hub.id, fp, userId)}, {"fingerprint", fp},
+                         {"userId", QString::number(userId)} };
+    if (!byFp.isEmpty()) details.insert(QStringLiteral("by"), nameOf(hub.id, byFp, byUserId));
+
+    if (op == QLatin1String("role")) {
+        // The owner's rank is not a role; a role goes to a member who is in the hub.
+        if (!joined) return fail("NOT_MEMBER");
+        if (fp == ownFp_ && userId == hub.creator && ownerAlive(hub)) return fail("NOT_ALLOWED");
+        const auto current = hostStore_.role(hub.id, fp, userId);
+        const QString was = current ? current->role : QStringLiteral("member");
+        if (was == role) return;                                     // Nothing changes.
+        if (role == QLatin1String("member")) {
+            if (!hostStore_.deleteRole(hub.id, fp, userId)) return fail("SERVER_ERROR");
+        } else {
+            if (!current && static_cast<int>(hostStore_.roles(hub.id).size()) >= kMaxRoleHolders) return fail("NOT_ALLOWED");
+            if (!hostStore_.putRole(RoleRow{ hub.id, fp, userId, role, byFp, byUserId, wallNowMs() })) return fail("SERVER_ERROR");
+        }
+        out->hubEvents.push_back(QJsonObject{ {"kind", "role"}, {"target", target}, {"role", role} });
+        out->admin = true;
+        details.insert(QStringLiteral("role"), role);
+        details.insert(QStringLiteral("was"), was);
+        out->audits.emplace_back(auditActor, model::audit::PlexusHubRole, details);
+        return;
+    }
+
+    if (op == QLatin1String("kick")) {
+        // Out, as by a leave of their own; posts stay, and they may join again (E4).
+        if (!joined) return fail("NOT_MEMBER");
+        if (!takeOut(hub.id, fp, userId, QStringLiteral("removed"), out)) return fail("SERVER_ERROR");
+        out->audits.emplace_back(auditActor, model::audit::PlexusHubKick, details);
+        return;
+    }
+
+    if (op == QLatin1String("ban")) {
+        // Out, and refused BANNED until unbanned; with removePosts every post of theirs here is removed (E4).
+        const auto already = hostStore_.banned(hub.id, fp, userId);
+        if (!already) return fail("SERVER_ERROR");
+        if (!*already) {
+            const int bans = hostStore_.banCount(hub.id);
+            if (bans < 0) return fail("SERVER_ERROR");
+            if (bans >= kMaxBans) return fail("NOT_ALLOWED");
+            if (!hostStore_.putBan(BanRow{ hub.id, fp, userId, byFp, byUserId, wallNowMs() })) return fail("SERVER_ERROR");
+        }
+        if (joined && !takeOut(hub.id, fp, userId, QStringLiteral("banned"), out)) return fail("SERVER_ERROR");
+        if (removePosts)
+            out->removal = hostStore_.removePostsOf(hub.id, fp, userId, byFp.isEmpty() ? ownFp_ : byFp, byFp.isEmpty() ? 0 : byUserId,
+                                                    wallNowMs());
+        if (*already && !joined && !removePosts) return;             // Banned already: nothing changes.
+        out->admin = true;
+        details.insert(QStringLiteral("removePosts"), removePosts);
+        out->audits.emplace_back(auditActor, model::audit::PlexusHubBan, details);
+        return;
+    }
+
+    if (op == QLatin1String("unban")) {
+        const auto already = hostStore_.banned(hub.id, fp, userId);
+        if (!already) return fail("SERVER_ERROR");
+        if (!*already) return fail("NOT_FOUND");
+        if (!hostStore_.deleteBan(hub.id, fp, userId)) return fail("SERVER_ERROR");
+        out->admin = true;
+        out->audits.emplace_back(auditActor, model::audit::PlexusHubUnban, details);
+        return;
+    }
+    fail("INVALID_FORMAT");
+}
+
+bool PlexusHubs::takeOut(const QString& hub, const QString& fp, uint64_t userId, const QString& reason, Applied* out) {
+    // Nothing is told before the member is out for sure: a failure here is retried as a whole.
+    if (!hostStore_.setLeft(hub, fp, userId) || !hostStore_.deleteRole(hub, fp, userId)) return false;
+    out->outs.push_back(Out{ fp, userId, reason });
+    out->hubEvents.push_back(QJsonObject{ {"kind", "out"}, {"target", QJsonObject{ {"fp", fp}, {"userId", QString::number(userId)} }},
+                                          {"reason", reason} });
+    out->info = true;
+    out->admin = true;
+    return true;
+}
+
+Rank PlexusHubs::rankIn(const Hub& hub, const QString& fp, uint64_t userId) {
+    if (fp == ownFp_ && userId == hub.creator && ownerAlive(hub)) return Rank::Owner;
+    const auto row = hostStore_.role(hub.id, fp, userId);
+    return row ? rankOf(row->role) : Rank::Member;
+}
+
+bool PlexusHubs::ownerAlive(const Hub& hub) {
+    if (hub.creator == 0) return false;
+    const model::User user = db_.getUser(hub.creator);
+    return user.userId() != 0 && user.isActive();
+}
+
+QString PlexusHubs::nameOf(const QString& hub, const QString& fp, uint64_t userId) {
+    QString alias;
+    if (fp == ownFp_) alias = ownName();
+    else if (const auto route = routeByFp(fp)) alias = route->alias;
+    else alias = fp.left(16);
+    const auto m = hostStore_.member(hub, fp, userId);
+    const QString name = m && !m->card.username.isEmpty() ? m->card.username : QStringLiteral("#%1").arg(userId);
+    return name + QLatin1Char('@') + alias;
+}
+
+bool PlexusHubs::hidden(const QString& fp, uint64_t userId) const {
+    if (fp == ownFp_ || !isFp(fp) || !host_.operatorBlocked) return false;
+    return host_.operatorBlocked(QByteArray::fromHex(fp.toLatin1()), userId);
+}
+
+void PlexusHubs::hideBlocked(QJsonObject& page, const char* listKey) const {
+    if (!host_.operatorBlocked) return;
+    const auto blocked = [&](const QJsonObject& who) {
+        const auto userId = plexusdm::userIdIn(who.value(QLatin1String("userId")));
+        return userId && hidden(who.value(QLatin1String("fp")).toString(), *userId);
+    };
+    QJsonArray posts;
+    for (const QJsonValue& v : page.value(QLatin1String(listKey)).toArray())
+        if (!blocked(v.toObject().value(QLatin1String("author")).toObject())) posts.append(v);
+    QJsonArray cards;
+    for (const QJsonValue& v : page.value(QLatin1String("cards")).toArray())
+        if (!blocked(v.toObject())) cards.append(v);
+    page.insert(QLatin1String(listKey), posts);
+    page.insert(QStringLiteral("cards"), cards);
+}
+
+void PlexusHubs::publish(const QString& hub, const Applied& applied, const QString& actorFp, uint64_t actorUserId) {
+    for (const auto& [actor, action, details] : applied.audits) audit(actor, action, details);
+
+    // One post event: the post as everyone sees it, the cards that signed what it shows, and for a reply its root's count.
+    const auto postEvent = [&](const QString& kind, const Post& p, const std::optional<Post>& root, const QString& byFp, uint64_t byUserId) {
+        const std::map<QString, std::vector<Reaction>> reactions = p.gone() ? std::map<QString, std::vector<Reaction>>()
+                                                                             : hostStore_.reactions(hub, { p.postId });
+        static const std::vector<Reaction> none;
+        const std::vector<Reaction>& onPost = reactions.count(p.postId) ? reactions.at(p.postId) : none;
+
+        QJsonObject base{ {"hub", hub}, {"channel", p.channel}, {"kind", kind} };
+        const QJsonArray cards = cardsFor(hub, { p });
+        base.insert(QStringLiteral("cards"), cards);
+        const QByteArray actKey = kind == QLatin1String("edit") ? p.editSignPub
+                                : kind == QLatin1String("delete") ? p.delSignPub
+                                : kind == QLatin1String("remove") ? p.removedSignPub : p.signPub;
+        for (const QJsonValue& c : cards)
+            if (!actKey.isEmpty() && c.toObject().value(QLatin1String("signPub")).toString() == b64(actKey)) base.insert(QStringLiteral("card"), c);
+        if (!base.contains(QLatin1String("card")) && !cards.isEmpty()) base.insert(QStringLiteral("card"), cards.first());
+        if (kind == QLatin1String("react") || kind == QLatin1String("remove") || kind == QLatin1String("pin") || kind == QLatin1String("unpin"))
+            base.insert(QStringLiteral("actor"), QJsonObject{ {"fp", byFp}, {"userId", QString::number(byUserId)} });
+        if (kind == QLatin1String("react")) {
+            base.insert(QStringLiteral("emoji"), applied.emoji);
+            base.insert(QStringLiteral("on"), applied.on);
+        }
+        if (root)
+            base.insert(QStringLiteral("root"), QJsonObject{ {"postId", root->postId},
+                                                             {"replies", QJsonObject{ {"count", root->replyCount},
+                                                                                      {"last", static_cast<double>(root->replyLast)} }} });
+
+        // This server's own members who joined: mine marked for each one who reacted, the rest share one frame. Nothing of a
+        // person this server's operator blocked reaches them (E5).
+        if (host_.toAccounts && !hidden(p.fp, p.userId) && !hidden(byFp, byUserId)) {
+            QSet<uint64_t> reactors;
+            for (const Reaction& r : onPost)
+                if (r.fp == ownFp_) reactors.insert(r.userId);
+            QSet<uint64_t> plain;
+            QSet<uint64_t> reacted;
+            for (const uint64_t u : hostStore_.memberIdsOf(hub, ownFp_)) (reactors.contains(u) ? reacted : plain).insert(u);
+
+            QJsonObject event = base;
+            event.insert(QStringLiteral("hostFp"), QString());
+            event.insert(QStringLiteral("post"), postJson(p, onPost, QString(), 0));
+            if (!plain.isEmpty()) host_.toAccounts(plain, MAGIC_HUB_EVENT, event);
+            for (const uint64_t u : reacted) {
+                QJsonObject own = event;
+                own.insert(QStringLiteral("post"), postJson(p, onPost, ownFp_, u));
+                host_.toAccounts({ u }, MAGIC_HUB_EVENT, own);
+            }
+        }
+
+        // Every other server taking part, for its members online; counts only (mine is each one's own business).
+        QJsonObject live = base;
+        live.insert(QStringLiteral("op"), QStringLiteral("event"));
+        live.insert(QStringLiteral("post"), postJson(p, onPost, QString(), 0));
+        for (const ServerRow& r : hostStore_.servers(hub)) {
+            if (r.state != QLatin1String("member")) continue;
+            const auto route = routeByFp(r.fp);
+            if (route && route->up && route->hub) links_.sendHubLive(route->linkId, live);
+        }
+    };
+
+    if (!applied.kind.isEmpty()) postEvent(applied.kind, applied.post, applied.root, actorFp, actorUserId);
+
+    // A ban's removed posts: one remove event each, up to a bound (the rest are seen on the next fetch); a reply's carries its
+    // root counted again.
+    for (const Post& p : applied.removal.shown) {
+        std::optional<Post> root;
+        for (const Post& r : applied.removal.roots)
+            if (!p.thread.isEmpty() && r.postId == p.thread) root = r;
+        postEvent(QStringLiteral("remove"), p, root, p.removedByFp, p.removedByUserId);
+    }
+
+    for (const QJsonObject& e : applied.hubEvents) publishHubEvent(hub, e);
+
+    // Members taken out: their devices here, or their home server (which tells their devices).
+    for (const Out& o : applied.outs) {
+        if (o.fp == ownFp_) {
+            if (host_.toAccounts) {
+                host_.toAccounts({ o.userId }, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", QString()}, {"hub", hub}, {"reason", o.reason} });
+                host_.toAccounts({ o.userId }, MAGIC_HUB_CHANGED, QJsonObject{});
+            }
+        } else if (const auto route = routeByFp(o.fp)) {
+            const QString error = enqueue(*route, kind::Out, OutItem{ hub, o.userId, o.reason }.body());
+            if (!error.isEmpty()) qWarning() << "plexus hub: a member's home server could not be told they are out:" << error;
         }
     }
+    if (applied.info) infoChanged(hub);
+    if (applied.admin) adminChanged();
+}
 
-    // Every other server taking part, for its members online; counts only (mine is each one's own business).
+void PlexusHubs::publishHubEvent(const QString& hub, const QJsonObject& event) {
+    QJsonObject base = event;
+    base.insert(QStringLiteral("hub"), hub);
+
+    if (host_.toAccounts) {
+        QSet<uint64_t> joined;
+        for (const uint64_t u : hostStore_.memberIdsOf(hub, ownFp_)) joined.insert(u);
+        QJsonObject local = base;
+        local.insert(QStringLiteral("hostFp"), QString());
+        if (!joined.isEmpty()) host_.toAccounts(joined, MAGIC_HUB_EVENT, local);
+    }
+
     QJsonObject live = base;
     live.insert(QStringLiteral("op"), QStringLiteral("event"));
-    live.insert(QStringLiteral("post"), postJson(p, onPost, QString(), 0));
     for (const ServerRow& r : hostStore_.servers(hub)) {
         if (r.state != QLatin1String("member")) continue;
         const auto route = routeByFp(r.fp);
@@ -699,40 +1153,148 @@ void PlexusHubs::publish(const QString& hub, const Applied& applied, const QStri
 
 // --- The host: answers ------------------------------------------------------------------------------------------
 
+QJsonObject PlexusHubs::postsPage(const QString& hub, std::vector<Post> posts, const QString& listKey, const QString& fp, uint64_t userId,
+                                  bool more) {
+    std::vector<QString> ids;
+    for (const Post& p : posts)
+        if (!p.gone()) ids.push_back(p.postId);
+    const auto reactions = hostStore_.reactions(hub, ids);
+    static const std::vector<Reaction> none;
+
+    QJsonArray shown;
+    for (const Post& p : posts) {
+        const auto it = reactions.find(p.postId);
+        shown.append(postJson(p, it != reactions.end() ? it->second : none, fp, userId));
+    }
+
+    // For every post, the card whose key signed it (and its edit, deletion or removal), current or superseded, left or not.
+    QJsonObject page{ {listKey, shown}, {"more", more}, {"cards", cardsFor(hub, posts)} };
+
+    // Within the lane's frame cap: the last posts of the page go to the next one.
+    while (jsonSize(page) > kMaxLiveAnswerBytes && shown.size() > 1) {
+        shown.removeLast();
+        page.insert(listKey, shown);
+        page.insert(QStringLiteral("more"), true);
+    }
+    return page;
+}
+
 QJsonObject PlexusHubs::historyAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,
+                                      QString* error, const QString& thread) {
+    if (!hostStore_.channel(hub, channel)) {
+        *error = QStringLiteral("NOT_FOUND");
+        return {};
+    }
+
+    // A thread: its root is a post of that channel (a reply has no thread of its own).
+    if (!thread.isEmpty()) {
+        const auto root = hostStore_.post(hub, thread);
+        if (!root || root->channel != channel || !root->thread.isEmpty()) {
+            *error = QStringLiteral("NOT_FOUND");
+            return {};
+        }
+    }
+    limit = std::clamp(limit, 1, kMaxHistoryPage);
+    std::vector<Post> posts = hostStore_.history(hub, channel, before, limit + 1, thread);
+    const bool more = static_cast<int>(posts.size()) > limit;
+    if (more) posts.resize(static_cast<std::size_t>(limit));
+    return postsPage(hub, std::move(posts), QStringLiteral("posts"), fp, userId, more);
+}
+
+QJsonObject PlexusHubs::pinsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, int offset, QString* error) {
+    if (!hostStore_.channel(hub, channel)) {
+        *error = QStringLiteral("NOT_FOUND");
+        return {};
+    }
+    std::vector<Post> posts = hostStore_.pins(hub, channel, offset, kMaxPins + 1);
+    const bool more = static_cast<int>(posts.size()) > kMaxPins;
+    if (more) posts.resize(static_cast<std::size_t>(kMaxPins));
+    return postsPage(hub, std::move(posts), QStringLiteral("posts"), fp, userId, more);
+}
+
+QJsonObject PlexusHubs::threadsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,
                                       QString* error) {
     if (!hostStore_.channel(hub, channel)) {
         *error = QStringLiteral("NOT_FOUND");
         return {};
     }
-    limit = std::clamp(limit, 1, kMaxHistoryPage);
-    std::vector<Post> posts = hostStore_.history(hub, channel, before, limit + 1);
-    bool more = static_cast<int>(posts.size()) > limit;
-    if (more) posts.resize(static_cast<std::size_t>(limit));
+    limit = std::clamp(limit, 1, kMaxThreadsPage);
+    std::vector<Post> roots = hostStore_.threads(hub, channel, before, limit + 1);
+    const bool more = static_cast<int>(roots.size()) > limit;
+    if (more) roots.resize(static_cast<std::size_t>(limit));
+    return postsPage(hub, std::move(roots), QStringLiteral("roots"), fp, userId, more);
+}
 
-    std::vector<qint64> seqs;
-    for (const Post& p : posts) seqs.push_back(p.seq);
-    const auto reactions = hostStore_.reactions(hub, channel, seqs);
-    static const std::vector<Reaction> none;
+QJsonArray PlexusHubs::rolesJson(const Hub& hub) {
+    QJsonArray out;
+    if (ownerAlive(hub)) out.append(QJsonObject{ {"fp", ownFp_}, {"userId", QString::number(hub.creator)}, {"role", "owner"} });
+    for (const RoleRow& r : hostStore_.roles(hub.id))
+        out.append(QJsonObject{ {"fp", r.fp}, {"userId", QString::number(r.userId)}, {"role", r.role} });
+    return out;
+}
 
-    QJsonArray shown;
-    for (const Post& p : posts) {
-        const auto it = reactions.find(p.seq);
-        shown.append(postJson(p, it != reactions.end() ? it->second : none, fp, userId));
+QJsonObject PlexusHubs::rolesAnswer(const QString& hubId, const QString& fp, uint64_t userId, bool operatorView, QString* error) {
+    const auto hub = hostStore_.hub(hubId);
+    if (!hub) {
+        *error = QStringLiteral("NOT_FOUND");
+        return {};
     }
 
-    // For every post, the card whose key signed it (and its edit and deletion), current or superseded, left or not.
-    QJsonArray cards = cardsFor(hub, posts);
-
-    QJsonObject page{ {"posts", shown}, {"more", more}, {"cards", cards} };
-
-    // Within the lane's frame cap: the oldest posts of the page go to the next one.
-    while (jsonSize(page) > kMaxLiveAnswerBytes && shown.size() > 1) {
-        shown.removeLast();
-        more = true;
-        page.insert(QStringLiteral("posts"), shown);
-        page.insert(QStringLiteral("more"), more);
+    // Moderators and up see the roles; admins and up the bans too; the host's operator everything (E10).
+    Rank rank = Rank::Owner;
+    if (!operatorView) {
+        if (!joinedHere(hubId, fp, userId)) {
+            *error = QStringLiteral("NOT_MEMBER");
+            return {};
+        }
+        rank = rankIn(*hub, fp, userId);
+        if (rank < Rank::Moderator) {
+            *error = QStringLiteral("NOT_ALLOWED");
+            return {};
+        }
     }
+
+    const QJsonArray roles = rolesJson(*hub);
+    QSet<std::pair<QString, uint64_t>> who;
+    for (const QJsonValue& v : roles) who.insert({ v.toObject().value(QLatin1String("fp")).toString(),
+                                                   v.toObject().value(QLatin1String("userId")).toString().toULongLong() });
+    // Cards of the holders first; then bans newest first, each with its person's card, while the page fits under the frame cap.
+    QJsonArray cards;
+    QSet<QString> carded;
+    const auto cardKey = [](const QString& fp, uint64_t userId) { return fp + QLatin1Char(':') + QString::number(userId); };
+    for (const Member& m : hostStore_.cardsOf(hubId, who)) {
+        cards.append(m.card.json());
+        carded.insert(cardKey(m.card.fp, m.card.userId));
+    }
+    QJsonArray bans;
+    int bansTotal = 0;
+    if (rank >= Rank::Admin) {
+        const std::vector<BanRow> rows = hostStore_.bans(hubId, kMaxBansShown);
+        QSet<std::pair<QString, uint64_t>> banned;
+        for (const BanRow& b : rows) banned.insert({ b.fp, b.userId });
+        QHash<QString, QJsonObject> bannedCards;
+        for (const Member& m : hostStore_.cardsOf(hubId, banned)) bannedCards.insert(cardKey(m.card.fp, m.card.userId), m.card.json());
+
+        int size = jsonSize(QJsonObject{ {"roles", roles}, {"bans", QJsonArray()}, {"bansTotal", kMaxBans}, {"cards", cards} });
+        for (const BanRow& b : rows) {
+            const QJsonObject entry{ {"fp", b.fp}, {"userId", QString::number(b.userId)},
+                                     {"by", QJsonObject{ {"fp", b.byFp.isEmpty() ? ownFp_ : b.byFp}, {"userId", QString::number(b.byUserId)} }},
+                                     {"at", static_cast<double>(b.at)} };
+            const QString key = cardKey(b.fp, b.userId);
+            const bool newCard = bannedCards.contains(key) && !carded.contains(key);
+            const int more = jsonSize(entry) + 1 + (newCard ? jsonSize(bannedCards.value(key)) + 1 : 0);
+            if (size + more > kMaxLiveAnswerBytes) break;
+            size += more;
+            bans.append(entry);
+            if (newCard) {
+                cards.append(bannedCards.value(key));
+                carded.insert(key);
+            }
+        }
+        bansTotal = std::max(0, hostStore_.banCount(hubId));
+    }
+
+    QJsonObject page{ {"roles", roles}, {"bans", bans}, {"bansTotal", bansTotal}, {"cards", cards} };
     return page;
 }
 
@@ -748,29 +1310,21 @@ QJsonObject PlexusHubs::membersAnswer(const QString& hub, int offset, int limit,
     const QHash<QString, int> perServer = hostStore_.membersPerServer(hub);
 
     QJsonArray servers;
-    for (const ServerRow& r : hostStore_.servers(hub)) {
-        if (r.state == QLatin1String("invited")) continue;
-        QJsonObject s{ {"fp", r.fp}, {"members", perServer.value(r.fp)}, {"host", r.state == QLatin1String("host")}, {"viaHost", false} };
-        if (r.fp == ownFp_) {
-            s.insert(QStringLiteral("alias"), ownName());
-            s.insert(QStringLiteral("name"), ownName());
-            s.insert(QStringLiteral("serverKey"), b64(ownKey_));
-            s.insert(QStringLiteral("iconHash"), QString());
-        } else {
-            const auto it = byFp.find(r.fp);
-            s.insert(QStringLiteral("alias"), it != byFp.end() ? it->second.alias : QString());
-            s.insert(QStringLiteral("name"), it != byFp.end() ? it->second.name : QString());
-            s.insert(QStringLiteral("serverKey"), it != byFp.end() ? b64(it->second.key) : QString());
-            s.insert(QStringLiteral("iconHash"), it != byFp.end() ? it->second.iconHash : QString());
-        }
-        servers.append(s);
-    }
+    for (const ServerRow& r : hostStore_.servers(hub))
+        if (r.state != QLatin1String("invited")) servers.append(hostServerJson(r, perServer.value(r.fp), byFp));
 
     QJsonArray cards;
     for (const Member& m : hostStore_.members(hub, offset, std::clamp(limit, 1, kMaxMembersPage))) cards.append(m.card.json());
 
-    QJsonObject page{ {"total", std::max(0, hostStore_.memberCount(hub))},
-                      {"admins", QJsonArray{ QJsonObject{ {"fp", ownFp_}, {"userId", QString::number(h->creator)} } }},
+    // Roles on every page: the owner, admins and moderators; admins names the owner and the admins (as in 17g-5).
+    const QJsonArray roles = rolesJson(*h);
+    QJsonArray admins;
+    for (const QJsonValue& v : roles) {
+        const QString role = v.toObject().value(QLatin1String("role")).toString();
+        if (role == QLatin1String("owner") || role == QLatin1String("admin"))
+            admins.append(QJsonObject{ {"fp", v.toObject().value(QLatin1String("fp"))}, {"userId", v.toObject().value(QLatin1String("userId"))} });
+    }
+    QJsonObject page{ {"total", std::max(0, hostStore_.memberCount(hub))}, {"offset", offset}, {"admins", admins}, {"roles", roles},
                       {"servers", servers}, {"members", cards} };
 
     // Within the lane's frame cap: a shorter page; the client asks on from offset + members.size().
@@ -795,6 +1349,14 @@ QJsonArray PlexusHubs::cardsFor(const QString& hub, const std::vector<Post>& pos
     for (const Post& p : posts) {
         if (p.deleted) {
             want(p, p.delSignPub);
+            continue;
+        }
+        if (p.removed) {
+            // The moderator's card, when one removed this one post with a signature of their own.
+            if (!p.removedSig.isEmpty() && !p.removedSignPub.isEmpty()) {
+                const CardKey k{ p.removedByFp, p.removedByUserId, p.removedSignPub };
+                if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
+            }
             continue;
         }
         want(p, p.signPub);
@@ -854,26 +1416,91 @@ void PlexusHubs::serverGone(const QString& hub, const QString& fp, bool tell) {
     {
         std::lock_guard<std::mutex> lock(opMutex_);
         if (!hostStore_.removeServer(hub, fp)) qWarning() << "plexus hub: a server could not be taken out of a hub";
+        hostStore_.deleteRolesOf(hub, fp);
     }
     if (tell)
         if (const auto route = routeByFp(fp)) enqueue(*route, kind::Removed, RemovedItem{ hub, QStringLiteral("removed") }.body());
+    // Many members went at once: the others fetch the list again.
+    publishHubEvent(hub, QJsonObject{ {"kind", "members"} });
     infoChanged(hub);
     adminChanged();
     hubsChanged();
 }
 
 void PlexusHubs::memberGone(const QString& hub, const QString& fp, uint64_t userId, bool removePosts, bool removeReactions, bool deleted) {
+    bool wasJoined = false;
     {
         std::lock_guard<std::mutex> lock(opMutex_);
+        wasJoined = joinedHere(hub, fp, userId);
         hostStore_.setLeft(hub, fp, userId);
+        // A role goes with the member; a deleted account's ban too (nobody can come back as it).
+        hostStore_.deleteRole(hub, fp, userId);
+        if (deleted) hostStore_.deleteBan(hub, fp, userId);
         if (removeReactions) hostStore_.deleteReactionsOf(hub, fp, userId);
-        if (removePosts) hostStore_.deletePostsOf(hub, fp, userId);
+        if (removePosts) hostStore_.deletePostsOf(hub, fp, userId, ownFp_);
 
         // A deleted account's picture goes; with its posts gone, so does the card nothing needs any more.
         if (removePosts) hostStore_.deleteMember(hub, fp, userId);
         else if (deleted) hostStore_.deleteAvatar(hub, fp, userId);
     }
+
+    // The others' members lists lose them (one who had left already is no news).
+    if (wasJoined)
+        publishHubEvent(hub, QJsonObject{ {"kind", "left"}, {"target", QJsonObject{ {"fp", fp}, {"userId", QString::number(userId)} }},
+                                          {"reason", deleted ? "deleted" : "left"} });
     infoChanged(hub);
+}
+
+void PlexusHubs::memberJoined(const QString& hub, const Card& card) {
+    const auto row = hostStore_.server(hub, card.fp);
+    if (!row) return;
+    std::map<QString, Route> byFp;
+    for (Route& r : routes()) byFp[r.fp] = r;
+    const int members = static_cast<int>(hostStore_.memberIdsOf(hub, card.fp).size());
+    publishHubEvent(hub, QJsonObject{ {"kind", "joined"}, {"card", card.json()}, {"server", hostServerJson(*row, members, byFp)} });
+}
+
+QJsonObject PlexusHubs::hostServerJson(const ServerRow& r, int members, const std::map<QString, Route>& byFp) const {
+    QJsonObject s{ {"fp", r.fp}, {"members", members}, {"host", r.state == QLatin1String("host")}, {"viaHost", false} };
+    if (r.fp == ownFp_) {
+        s.insert(QStringLiteral("alias"), ownName());
+        s.insert(QStringLiteral("name"), ownName());
+        s.insert(QStringLiteral("serverKey"), b64(ownKey_));
+        s.insert(QStringLiteral("iconHash"), QString());
+        return s;
+    }
+    const auto it = byFp.find(r.fp);
+    s.insert(QStringLiteral("alias"), it != byFp.end() ? it->second.alias : QString());
+    s.insert(QStringLiteral("name"), it != byFp.end() ? it->second.name : QString());
+    s.insert(QStringLiteral("serverKey"), it != byFp.end() ? b64(it->second.key) : QString());
+    s.insert(QStringLiteral("iconHash"), it != byFp.end() ? it->second.iconHash : QString());
+    return s;
+}
+
+QJsonObject PlexusHubs::seenHere(const Route& host, QJsonObject s, const std::map<QString, Route>& byFp) const {
+    // Itself and its own links by its own words; any other server only on the host's (viaHost).
+    const QString fp = s.value(QLatin1String("fp")).toString();
+    s.insert(QStringLiteral("host"), fp == host.fp);
+    if (fp == ownFp_) {
+        s.insert(QStringLiteral("alias"), ownName());
+        s.insert(QStringLiteral("name"), ownName());
+        s.insert(QStringLiteral("serverKey"), b64(ownKey_));
+        s.insert(QStringLiteral("iconHash"), QString());
+        s.insert(QStringLiteral("viaHost"), false);
+        return s;
+    }
+    if (const auto it = byFp.find(fp); it != byFp.end() && !it->second.key.isEmpty()) {
+        s.insert(QStringLiteral("alias"), it->second.alias);
+        s.insert(QStringLiteral("serverKey"), b64(it->second.key));
+        s.insert(QStringLiteral("iconHash"), it->second.iconHash);
+        s.insert(QStringLiteral("viaHost"), false);
+    } else {
+        s.insert(QStringLiteral("alias"), plexusdm::cleanServerName(s.value(QLatin1String("alias")).toString()));
+        s.insert(QStringLiteral("iconHash"), QString());
+        s.insert(QStringLiteral("viaHost"), true);
+    }
+    s.insert(QStringLiteral("name"), plexusdm::cleanServerName(s.value(QLatin1String("name")).toString()));
+    return s;
 }
 
 void PlexusHubs::takenGone(quint64 linkId, const QString& hub) {
@@ -948,7 +1575,10 @@ void PlexusHubs::tick() {
     for (Pending& p : late) {
         const auto route = routeById(p.linkId);
         QJsonObject out{ {"hostFp", route ? route->fp : QString()}, {"hub", p.hub}, {"error", "HOST_OFFLINE"} };
-        if (p.op == QLatin1String("history")) out.insert(QStringLiteral("channel"), p.channel);
+        if (p.op == QLatin1String("history") || p.op == QLatin1String("pins") || p.op == QLatin1String("threads"))
+            out.insert(QStringLiteral("channel"), p.channel);
+        if (!p.thread.isEmpty()) out.insert(QStringLiteral("thread"), p.thread);
+        if (p.op == QLatin1String("members")) out.insert(QStringLiteral("offset"), p.offset);
         if (p.op == QLatin1String("avatar")) {
             out.insert(QStringLiteral("fp"), p.fp);
             out.insert(QStringLiteral("userId"), QString::number(p.memberId));
@@ -971,6 +1601,10 @@ void PlexusHubs::tick() {
         }
     }
     if (!sweep) return;
+
+    // Ids of acts on hubs past their nine days: no act that old is taken any more.
+    if (hostStore_.ready()) hostStore_.sweepModActs(wallNowMs() - kModActLifeMs);
+
     const qint64 oldest = wallNowMs() - kInviteLifeMs;
     bool dropped = false;
     for (const Taken& t : localStore_.taken()) {

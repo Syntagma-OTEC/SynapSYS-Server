@@ -2033,6 +2033,7 @@ void ConsoleController::plexus(const QStringList& args) {
             : shown.value(QStringLiteral("name")).toString();
         done(QStringLiteral("%1 on %2 %3").arg(who, args.at(1), block ? QStringLiteral("blocked") : QStringLiteral("unblocked")), code);
         if (code.isEmpty()) controller::plexusLinksChanged(ctx_);
+        if (code.isEmpty() && block) controller::hubsBlockUser(ctx_, shown);
         return;
     }
 
@@ -2062,7 +2063,9 @@ void ConsoleController::plexusHub(const QStringList& args) {
             { QStringLiteral("NOT_FOUND"), QStringLiteral("no such hub, invite, server or channel") },
             { QStringLiteral("NOT_LINKED"), QStringLiteral("no link has that alias") },
             { QStringLiteral("NOT_SUPPORTED"), QStringLiteral("that server does not take part in hubs (no hub/v1)") },
-            { QStringLiteral("NOT_ALLOWED"), QStringLiteral("not possible: already in the hub, the last channel, or 50 channels") },
+            { QStringLiteral("NOT_ALLOWED"), QStringLiteral("not possible: already in the hub, the last channel, 50 channels, the owner, "
+                                                            "or 50 role holders") },
+            { QStringLiteral("NOT_MEMBER"), QStringLiteral("that person is not in the hub") },
             { QStringLiteral("HUBS_FULL"), QStringLiteral("MAX_HUBS_PER_SERVER is reached") },
             { QStringLiteral("SERVERS_FULL"), QStringLiteral("MAX_HUB_SERVERS is reached") },
             { QStringLiteral("HOST_OFFLINE"), QStringLiteral("the link's queue is full") },
@@ -2143,6 +2146,36 @@ void ConsoleController::plexusHub(const QStringList& args) {
              code);
         return;
     }
+    // Roles and moderation (17g-6a): the operator's final say over any member of a hub hosted here.
+    if (sub == QLatin1String("roles") && args.size() == 2) {
+        const auto hub = named(args.at(1));
+        if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
+        if (hub)
+            for (const QString& line : hubs.roleLines(hub->second)) log("[INFO] " + line.toStdString());
+        return;
+    }
+    const bool memberAct = sub == QLatin1String("role") || sub == QLatin1String("kick") || sub == QLatin1String("ban")
+                           || sub == QLatin1String("unban");
+    if (memberAct && args.size() >= 4) {
+        QStringList rest = args.mid(1);
+        const bool removePosts = sub == QLatin1String("ban") && rest.removeAll(QStringLiteral("--remove-posts")) > 0;
+        const QString role = sub == QLatin1String("role") && rest.size() == 4 ? rest.takeLast().toLower() : QString();
+        if (rest.size() != 3 || (sub == QLatin1String("role") && role.isEmpty()))
+            return log("[WARN] Usage: /plexus hub role <hub> <alias|fingerprint|here> <userId|name> admin|moderator|member | "
+                       "kick|unban <hub> <alias|fingerprint|here> <userId|name> | ban <hub> <alias|fingerprint|here> <userId|name> [--remove-posts]");
+        const auto hub = named(rest.at(0));
+        if (!hub) return;
+        if (!hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
+        const auto member = hubs.memberFor(hub->second, rest.at(1), rest.at(2));
+        if (!member) return log("[WARN] No member is named " + rest.at(2).toStdString() + " on " + rest.at(1).toStdString() + "; give their id.");
+        const QString what = sub == QLatin1String("role") ? QStringLiteral("Role %1 given").arg(role)
+                           : sub == QLatin1String("kick") ? QStringLiteral("Removed from the hub")
+                           : sub == QLatin1String("ban") ? (removePosts ? QStringLiteral("Banned, their posts removed") : QStringLiteral("Banned"))
+                                                         : QStringLiteral("Unbanned");
+        done(what, hubs.adminRole(model::kAuditConsole, hub->second, member->first, member->second, sub, role, removePosts));
+        return;
+    }
+
     if (sub == QLatin1String("status") && args.size() <= 2) {
         QString id;
         if (args.size() == 2) {
@@ -2155,7 +2188,9 @@ void ConsoleController::plexusHub(const QStringList& args) {
     }
 
     log("[WARN] Usage: /plexus hub new <name> | invite <hub> <alias> | accept <hub> | decline <hub> | leave <hub> | "
-        "remove-server <hub> <alias|fingerprint> | close <hub> | channel add|rename|remove <hub> ... | status [hub]");
+        "remove-server <hub> <alias|fingerprint> | close <hub> | channel add|rename|remove <hub> ... | roles <hub> | "
+        "role <hub> <alias|fingerprint|here> <userId|name> admin|moderator|member | kick|ban|unban <hub> <alias|fingerprint|here> <userId|name> "
+        "[--remove-posts] | status [hub]");
 }
 
 void ConsoleController::showFingerprint() {

@@ -1040,7 +1040,9 @@ is what the software does, not a promise about any particular server.
 | The profile of a person on a linked server you talk with: their username, display name as this server cleaned it, the avatar as it rebuilt it | Until nobody here talks with them, they are forgotten or blocked by the operator, or the link goes | Showing their name and picture to those who talk with them, and only to them |
 | Your blocks of people on linked servers; the operator's blocks of people on other servers (that server's fingerprint, their id, the name and alias then) | Until lifted (yours also with your account) | Dropping what they send without a word; refusing them |
 | Which profile of yours went to which linked server (a hash) | Until the link goes or the account is deleted or erased | Not sending an unchanged one again |
-| A hub this server hosts (Plexus Hubs): its name, description, channels, the servers in it, and for each member the card their server signed (server fingerprint, account id, username, display name, identity signing key), their picture as this server rebuilt it, when they joined; every post with its author, times, signature and words (encrypted, as channel messages are), its edit and deletion, and each reaction with who and their signature | Until the hub is closed; a member who leaves stays as the author of their posts; an account deleted at home takes its posts and reactions as that server took its messages | Keeping the hub's only copy, checking every act |
+| A hub this server hosts (Plexus Hubs): its name, description, channels, the servers in it, and for each member the card their server signed (server fingerprint, account id, username, display name, identity signing key), their picture as this server rebuilt it, when they joined; every post and reply with its author, times, signature and words (encrypted, as channel messages are), its thread, its edit and deletion, its pin (when, the moderator's signature), and each reaction with who and their signature | Until the hub is closed; a member who leaves stays as the author of their posts; an account deleted at home takes its posts and reactions as that server took its messages; a deleted or removed post keeps no words | Keeping the hub's only copy, checking every act |
+| A hosted hub's ranks and bans (Plexus Hubs): who is an admin or moderator (server fingerprint, account id) and who gave it, when; who is banned, by whom, when; a post a moderator removed: who removed it, when, and their signature | A role until it is changed or its holder leaves (removed, banned, their server out of the hub) or their account is deleted; a ban until lifted, the hub is closed, or the account is deleted at home (a ban outlives its server leaving the hub, so a server that comes back brings no banned person back in) | Deciding who may act on whom; keeping a banned person out |
+| The ids of acts on a hosted hub (roles, removals from the hub, bans, unbans, channel changes): the act's id, a hash of its signature, when | Nine days | Refusing a replayed act (acts older than eight days are refused anyway) |
 | A hub hosted elsewhere this server takes part in or is invited to: its id there, name, description, counts and channels as the host last told them, whether its members may join; which of its own members joined | Until the server withdraws or is removed, the hub is closed, the link goes, or the member leaves (an account deleted takes its rows) | Showing members the hub, forwarding their acts and reads. Nothing of its posts is kept |
 | A linked server's largest file, its own name and its icon as this server rebuilt it | Until the link goes or takes a new key | Telling members what they may send there; its badge |
 | A file pushed to you from a linked server: the sealed blob, its size, who sent it over which link | 30 days, or until every one of your devices has it | Your devices fetching it |
@@ -1933,12 +1935,52 @@ so a host cannot replay an older one.
 and keeps it with its reactor, but clients are shown counts and whether they
 reacted themselves, not the signatures, so they trust the host for the counts.
 
+**Ranks (protocol 65).** A hub has fixed ranks, held on the host by member
+(server fingerprint, account id): the **owner** (the account that created the
+hub on the host; none once that account is gone), **admins** and
+**moderators** (at most 50 together), and everyone else, **members**. Ranks
+given at a member's home server never count in a hub. Moderators remove
+posts and replies of lower ranks, pin and unpin, and remove lower ranks from
+the hub (they may join again). Admins also ban and unban lower ranks, make and
+unmake moderators, post in announcement channels, and keep the channels (add,
+rename, remove, move). The owner also makes and unmakes admins. One acts only
+on a member of a strictly lower rank, own posts included (own posts are
+deleted, not removed). Every such act is signed by the actor's client with the
+same `hubPostMessage()` as posts, over the target and the change, and checked
+by the host against the actor's card and rank, so neither the host nor any
+server can act in a member's name; an act on the hub is taken once (its id is
+kept nine days), a pin change only when newer than the last one. The host's
+**operator** (Administrator or owner of the host) has the final say from
+Settings or the console (`/plexus hub role|kick|ban|unban`): any role but
+owner, removing, banning and unbanning any member; unsigned, audited
+(`plexus.hub_role`, `hub_kick`, `hub_ban`, `hub_unban`; a moderator's removal
+`hub_remove`; a staff member's signed act names them as name@server in the
+entry). The operator also reads a hosted hub's members and ranks without
+joining it. A member removed or banned is told on their devices by their
+home server (`HUB_OUT`). A ban with "remove posts" takes every post of theirs
+in the hub down with no signature of its own (the host's word that the ban
+did it), and their reactions with them; a moderator's single removal carries the moderator's signature,
+which clients check before naming them. Removed posts keep no words, like
+deleted ones. Pins and threads (replies under a post, numbered apart, never in
+the channel's history) are stored as posts are.
+
+**Operator blocks.** A server operator's block of a person on another server
+(`/plexus block-user`, 17g-3a) is, on the host, a ban from every hub hosted
+there: they are taken out at once and their joins and acts refused (`BANNED`)
+while it stands; their earlier posts stay. On a server taking part (and on the
+host, for its own members) nothing of that person reaches the server's members:
+their posts, replies and pins are left out of history, thread and pin pages
+and their cards, and events by or about their posts are dropped. A member's
+own blocks of people on linked servers hide those people's hub posts in that
+member's client, as for local channels.
+
 **Limits.** `MAX_HUBS_PER_SERVER` (8) hubs hosted, `MAX_HUB_MEMBERS` (5000)
 members and `MAX_HUB_SERVERS` (32, the host among them) servers per hub; 32
 hubs taken part in, 50 channels, names of 64 and channel names of 32
 characters, descriptions of 300, posts of 4000, emoji of 32 bytes and 20
-distinct emoji on a post. On the host, 10 acts per member and 200 per server
-in ten seconds, and 30 joins per server a minute; on a home server its
+distinct emoji on a post; 50 pins a channel, 50 admins and moderators and
+10,000 bans a hub. On the host, 10 acts per member (moderation included) and
+200 per server in ten seconds, and 30 joins per server a minute; on a home server its
 members' acts and joins are held to the chat limiter as messages are.
 
 **Leaving.** A server that withdraws, is removed, unlinked or blocked takes
@@ -1947,7 +1989,8 @@ Closing a hub deletes everything in it on the host and tells every server.
 An account deleted at home leaves every hub; when the deletion took its
 messages (or asked for no trace) the host deletes its posts too, and on no
 trace its reactions: a signed post cannot be made nobody's, so asking for no
-trace takes the posts rather than leaving them named. An account erased by
+trace takes the posts rather than leaving them named; a post of theirs others replied under stays as an unsigned stub
+without words, so the replies stay readable. An account erased by
 an Apoptosis code is told alike. A ban at home takes the member out; its
 posts stay. Operator changes are audited (`plexus.hub_new`, `hub_invite`,
 `hub_answer`, `hub_withdraw`, `hub_remove_server`, `hub_close`,

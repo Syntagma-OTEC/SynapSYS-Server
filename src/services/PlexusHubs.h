@@ -31,6 +31,15 @@
  * seconds, and 30 joins per server a minute; on a home server, its members'
  * acts are held to the chat limiter as their messages are.
  *
+ * Protocol 65 (17g-6a): ranks held on the host (owner = the hub's creator,
+ * admins and moderators by role rows), signed acts on posts (remove, pin,
+ * unpin) and on the hub (role, kick, ban, unban, channel) checked against
+ * the actor's card and rank, replies in threads, pins, and hub/out to a
+ * member's home server when the member is taken out. The host's operator
+ * has the final say (adminRole()). An operator block of a remote person
+ * (PlexusDm, block-user) bans them from every hub hosted here and keeps
+ * their posts out of everything this server passes to its own members.
+ *
  * Threads: item handlers and live frames on the link's receiving worker,
  * the tick hook and expiry on the link layer's tick thread, everything else
  * on client workers and the console. Memory state is under one mutex, never
@@ -61,6 +70,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -100,6 +110,9 @@ namespace synapsys::services {
 
             /** @brief Records an audit entry as @p actor (model::kAuditConsole for the console or the server itself). */
             std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)> audit;
+
+            /** @brief Whether this server's operator blocked person @p userId of the server with raw fingerprint @p fingerprint. */
+            std::function<bool(const QByteArray& fingerprint, uint64_t userId)> operatorBlocked;
         };
 
         /** @brief Answers the client that made a live request: called exactly once, on any thread. */
@@ -153,11 +166,24 @@ namespace synapsys::services {
         /** @brief HUB_LEAVE. @return Empty when done; else the error. */
         QString leave(uint64_t userId, const QString& hostFp, const QString& hub);
 
-        /** @brief HUB_HISTORY; @p reply gets the response (now, or when the host answers or does not in 10 s). */
-        void history(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit, Reply reply);
+        /**
+         * @brief HUB_HISTORY; @p reply gets the response (now, or when the host answers or does not in 10 s).
+         * @param thread A root post: its thread's replies instead of the channel's posts.
+         */
+        void history(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit, Reply reply,
+                     const QString& thread = QString());
 
-        /** @brief HUB_MEMBERS, as history(). */
-        void members(uint64_t userId, const QString& hostFp, const QString& hub, int offset, int limit, Reply reply);
+        /** @brief HUB_MEMBERS, as history(). @param operatorView The host's operator, who may read a hub hosted here unjoined (E10). */
+        void members(uint64_t userId, const QString& hostFp, const QString& hub, int offset, int limit, Reply reply, bool operatorView = false);
+
+        /** @brief HUB_PINS, as history(). */
+        void pins(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, int offset, Reply reply);
+
+        /** @brief HUB_THREADS, as history(): roots with replies, newest reply first. */
+        void threads(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit, Reply reply);
+
+        /** @brief HUB_ROLES, as history(): moderators and up, or the host's operator (@p operatorView, E10). */
+        void roles(uint64_t userId, const QString& hostFp, const QString& hub, Reply reply, bool operatorView = false);
 
         /** @brief HUB_AVATAR, as history(). */
         void avatar(uint64_t userId, const QString& hostFp, const QString& hub, const QString& fp, uint64_t memberId, const QString& hash,
@@ -189,6 +215,29 @@ namespace synapsys::services {
          */
         QString channelOp(uint64_t actor, const QString& hub, const QString& op, const QString& channel, const QString& name,
                           const QString& type, int position, QString* channelOut);
+
+        /**
+         * @brief HUB_ADMIN_ROLE: the host's operator gives a role, removes, bans or unbans a member of a hub hosted here (E2).
+         * @param op role, kick, ban or unban.
+         * @param role role: admin, moderator or member.
+         */
+        QString adminRole(uint64_t actor, const QString& hub, const QString& fp, uint64_t userId, const QString& op, const QString& role,
+                          bool removePosts);
+
+        /** @return /plexus hub roles: the owner, admins, moderators and bans of a hub hosted here. */
+        QStringList roleLines(const QString& hub);
+
+        /**
+         * @brief A member of a hosted hub as the console names it: a server (alias, fingerprint, or "here") and an account
+         *        (an id, or a username a joined member's card shows). @return (fp, userId), nothing when it names nobody.
+         */
+        std::optional<std::pair<QString, uint64_t>> memberFor(const QString& hub, const QString& server, const QString& person);
+
+        /**
+         * @brief The operator blocked a person on another server: out of every hub hosted here (reason banned), and from now
+         *        on refused BANNED (E5). Called after the block is stored.
+         */
+        void userBlocked(const QByteArray& fingerprint, uint64_t userId);
 
         /** @brief A hub as the console names it: its id, or its name (hosted here or taken part in). @return (hostFp, hub). */
         std::optional<std::pair<QString, QString>> resolve(const QString& text);
@@ -247,9 +296,11 @@ namespace synapsys::services {
         struct Pending {
             quint64 linkId = 0;
             uint64_t userId = 0;
-            QString op;              ///< history, members or avatar.
+            QString op;              ///< history, members, avatar, pins, threads or roles.
             QString hub;
             QString channel;
+            QString thread;          ///< history: a thread's root, empty for the channel.
+            int offset = 0;          ///< members: the page's offset, echoed in the answer.
             QString fp;              ///< avatar: whose.
             uint64_t memberId = 0;
             QString hash;
@@ -281,6 +332,7 @@ namespace synapsys::services {
         Handled onLeave(const Item& item);
         Handled onOp(const Item& item);
         Handled onOpState(const Item& item);
+        Handled onOut(const Item& item);
 
         /** @brief A frame of the hub lane. */
         void onLive(quint64 linkId, const QJsonObject& frame);
@@ -300,21 +352,86 @@ namespace synapsys::services {
 
         // The host's side.
 
+        /** @brief A member taken out of a hosted hub, to be told: their devices (here) or their home server (hub/out). */
+        struct Out {
+            QString fp;
+            uint64_t userId = 0;
+            QString reason;          ///< removed or banned.
+        };
+
         /** @brief What applying an act did. */
         struct Applied {
             QString error;
             qint64 seq = 0;
-            QString kind;            ///< The event: post, edit, delete, react; empty when nothing changed (a resend).
+            QString kind;            ///< The post event: post, edit, delete, react, remove, pin, unpin; empty for none (a resend).
             plexushub::Post post;
             QString emoji;
             bool on = false;
+            std::optional<plexushub::Post> root;   ///< A reply's root (post, delete, remove of a reply): root {postId, replies}.
+
+            // Acts on the hub (protocol 65).
+            std::vector<QJsonObject> hubEvents;          ///< role, out, channels: as they go (hub and hostFp added).
+            plexushub::HostStore::Removal removal;       ///< A ban's removePosts: one remove event each for those shown.
+            std::vector<Out> outs;
+            std::vector<std::tuple<uint64_t, QString, QJsonObject>> audits;   ///< (actor, action, details), recorded once applied.
+            bool info = false;       ///< Counts or channels changed: hub/info.
+            bool admin = false;      ///< Roles or bans changed: HUB_ADMIN_CHANGED.
         };
 
         /** @brief Checks and applies one act of member (@p fp, @p userId) of a hosted hub; @p authorKey their server's key. */
         Applied apply(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& authorKey, const plexushub::Act& act);
 
+        /** @brief role, kick, ban, unban, channel of an actor of rank @p actorRank (signed and checked already). The caller holds opMutex_. */
+        void applyOnHub(const plexushub::Hub& hub, const plexushub::Member& actor, plexushub::Rank actorRank, const plexushub::Act& act,
+                        Applied* out);
+
+        /**
+         * @brief The change a role, kick, ban or unban makes, by a member or the operator; rights are checked already. The caller holds
+         *        opMutex_.
+         * @param byFp, byUserId Who acts; byFp empty for the host's operator.
+         */
+        void memberChange(const plexushub::Hub& hub, const QString& op, const QString& fp, uint64_t userId, const QString& role, bool removePosts,
+                          const QString& byFp, uint64_t byUserId, uint64_t auditActor, Applied* out);
+
+        /** @brief add, rename, remove or move a channel. The caller holds opMutex_. @return Empty when done; else the error. */
+        QString channelChange(const QString& hub, const QString& sub, const QString& channel, const QString& nameText, const QString& typeText,
+                              int position, plexushub::Channel* touched);
+
+        /**
+         * @brief Takes a member out of a hosted hub (left, role gone) and notes whom to tell. The caller holds opMutex_.
+         * @return false when the store did not take it (nothing is noted then).
+         */
+        bool takeOut(const QString& hub, const QString& fp, uint64_t userId, const QString& reason, Applied* out);
+
         /** @brief Tells the hub's joined members the act: those of this server directly, the others' servers over the lane. */
         void publish(const QString& hub, const Applied& applied, const QString& actorFp, uint64_t actorUserId);
+
+        /** @brief One event about the hub itself (role, out, channels) to its joined members here and every member server up. */
+        void publishHubEvent(const QString& hub, const QJsonObject& event);
+
+        /** @brief A member joined a hosted hub (or rejoined, or took a new card): the joined event with their card and server. */
+        void memberJoined(const QString& hub, const plexushub::Card& card);
+
+        /** @return A server of a hosted hub as HUB_MEMBERS servers[] has it, in this (the host's) words. */
+        QJsonObject hostServerJson(const plexushub::ServerRow& r, int members, const std::map<QString, Route>& byFp) const;
+
+        /** @return A server object from the host as this server names it: itself and its links in its own words, others viaHost. */
+        QJsonObject seenHere(const Route& host, QJsonObject s, const std::map<QString, Route>& byFp) const;
+
+        /** @return A member's rank in a hosted hub: the creator (while the account is there) is the owner, then role rows. */
+        plexushub::Rank rankIn(const plexushub::Hub& hub, const QString& fp, uint64_t userId);
+
+        /** @return Whether the hub's creator is the owner still (the account is there). */
+        bool ownerAlive(const plexushub::Hub& hub);
+
+        /** @return "<username>@<alias>" for a member, as the audit log names them; the fingerprint's start when unknown. */
+        QString nameOf(const QString& hub, const QString& fp, uint64_t userId);
+
+        /** @return Whether this server's operator blocked (@p fp, @p userId) (E5): never true for this server's own members. */
+        bool hidden(const QString& fp, uint64_t userId) const;
+
+        /** @brief Drops from a page this server passes to its members the posts (in @p listKey) and cards of people its operator blocked. */
+        void hideBlocked(QJsonObject& page, const char* listKey) const;
 
         /** @brief A hosted hub's channels, servers and counts changed: hub/info to its servers (at most every kInfoMinGapMs). */
         void infoChanged(const QString& hub);
@@ -325,10 +442,26 @@ namespace synapsys::services {
 
         /** @brief The answers to a history, members or avatar request for a member of a hosted hub. */
         QJsonObject historyAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,
-                                  QString* error);
+                                  QString* error, const QString& thread = QString());
+        /** @return A members page; it echoes @p offset. */
         QJsonObject membersAnswer(const QString& hub, int offset, int limit, QString* error);
+        QJsonObject pinsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, int offset, QString* error);
+        QJsonObject threadsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,
+                                  QString* error);
+        /** @param operatorView The host's operator: everything, bans included. */
+        QJsonObject rolesAnswer(const QString& hub, const QString& fp, uint64_t userId, bool operatorView, QString* error);
 
-        /** @return For each of @p posts, the card whose signing key signed it, its edit and its deletion, current or superseded. */
+        /** @return Posts as clients see them, each with its reactions (mine for the viewer), cut to fit under the frame cap. */
+        QJsonObject postsPage(const QString& hub, std::vector<plexushub::Post> posts, const QString& listKey, const QString& fp, uint64_t userId,
+                              bool more);
+
+        /** @return The roles as clients see them: the owner (while there), then admins and moderators. */
+        QJsonArray rolesJson(const plexushub::Hub& hub);
+
+        /**
+         * @return For each of @p posts, the card whose signing key signed it, its edit and its deletion (or the moderator's
+         *         removal of it), current or superseded.
+         */
         QJsonArray cardsFor(const QString& hub, const std::vector<plexushub::Post>& posts);
 
         /** @return Whether member (@p fp, @p userId) is joined to hosted @p hub. */

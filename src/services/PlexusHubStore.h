@@ -6,7 +6,10 @@
  * MongoDB collections (DocSeal.h): hubs, hub_servers, hub_members,
  * hub_channels, hub_posts, hub_reactions, hub_avatars, hub_cards (every card
  * a member had, by its signing key, so posts signed under a superseded key
- * still verify). Post and edit texts are
+ * still verify), and since protocol 65 hub_roles (admins and moderators),
+ * hub_bans and hub_modacts (the opIds of acts on a hub, kept nine days so a
+ * replay is refused). Replies keep their root in `thread` with a seq of their
+ * own; a root counts them in `replies`. Post and edit texts are
  * sealed as channel message texts are (ContentCipher.h), bound to their post.
  * History is read by (hub, ch, seq) descending. A document that fails its seal
  * is treated as not there.
@@ -108,6 +111,46 @@ namespace synapsys::services {
             qint64 delTime = 0;
             QByteArray delSig;
             QByteArray delSignPub;
+
+            // Protocol 65.
+            QString thread;          ///< A reply's root post; empty for a post of the channel.
+            int replyCount = 0;      ///< A root: its replies still there.
+            qint64 replyLast = 0;    ///< A root: when its newest reply was stored (ms).
+            qint64 replySeq = 0;     ///< A root: the last seq a reply took (never shown).
+            bool pinned = false;
+            qint64 pinnedAt = 0;     ///< When it was pinned (host's clock, ms): the pins' order.
+            qint64 pinTime = 0;      ///< The act time of its last pin change: an older pin or unpin is a replay.
+            QByteArray pinSig;       ///< The signature of that change (the same act again is done already).
+            bool removed = false;    ///< Taken down by a moderator, or with a ban's removePosts: no words kept.
+            qint64 removedTime = 0;
+            QString removedByFp;
+            uint64_t removedByUserId = 0;
+            QByteArray removedSig;   ///< Only when one moderator removed this one post.
+            QByteArray removedSignPub;
+
+            /** @brief Gone for every client: deleted by its author, or removed. */
+            bool gone() const { return deleted || removed; }
+        };
+
+        /** @brief A member's role in a hosted hub (protocol 65): admin or moderator; nobody else has a row. */
+        struct RoleRow {
+            QString hub;
+            QString fp;
+            uint64_t userId = 0;
+            QString role;
+            QString byFp;            ///< Who gave it; empty for the host's operator.
+            uint64_t byUserId = 0;
+            qint64 at = 0;
+        };
+
+        /** @brief A ban in a hosted hub (protocol 65). */
+        struct BanRow {
+            QString hub;
+            QString fp;
+            uint64_t userId = 0;
+            QString byFp;            ///< Who banned; empty for the host's operator.
+            uint64_t byUserId = 0;
+            qint64 at = 0;
         };
 
         /** @brief A card as one key of a member named it: (server, account, signing key). */
@@ -179,6 +222,8 @@ namespace synapsys::services {
             /** @brief Writes a member (a join, or a rejoin over a left one) with the picture @p avatar (empty for none). */
             bool putMember(const Member& member, const QByteArray& avatar);
             bool setLeft(const QString& hub, const QString& fp, uint64_t userId);
+            /** @return The joined member of server @p fp whose card names @p username; nothing for none. */
+            std::optional<Member> memberNamed(const QString& hub, const QString& fp, const QString& username);
             /** @brief Deletes a member's document (an account deleted at home with its posts) and its picture. */
             bool deleteMember(const QString& hub, const QString& fp, uint64_t userId);
             /** @brief Deletes a member's picture. */
@@ -194,16 +239,78 @@ namespace synapsys::services {
             std::optional<Post> post(const QString& hub, const QString& postId);
             /** @return false when a post of that id is there already, or on failure (@p duplicate tells which). */
             bool insertPost(const Post& post, bool* duplicate);
-            /** @brief Writes a post's edit or deletion as @p post has it. */
+            /** @brief Writes a post's edit, deletion, removal and pin as @p post has them. */
             bool savePost(const Post& post);
-            /** @return Up to @p limit posts of a channel below @p before (0: the newest), newest first. */
-            std::vector<Post> history(const QString& hub, const QString& channel, qint64 before, int limit);
-            /** @brief Deletes every post of an author in @p hub (and the reactions on them). @return The channels that lost one. */
-            QSet<QString> deletePostsOf(const QString& hub, const QString& fp, uint64_t userId);
+            /**
+             * @return Up to @p limit posts of a channel below @p before (0: the newest), newest first; with @p thread, that
+             *         thread's replies instead (the channel's own history never holds a reply).
+             */
+            std::vector<Post> history(const QString& hub, const QString& channel, qint64 before, int limit, const QString& thread = QString());
+            /**
+             * @brief Deletes every post of an author in @p hub (and the reactions on them); a root others replied under stays as an
+             *        unsigned removed stub (by @p hostFp, account 0), so its thread stays readable; threads they replied in are
+             *        counted again.
+             * @return The channels that lost one.
+             */
+            QSet<QString> deletePostsOf(const QString& hub, const QString& fp, uint64_t userId, const QString& hostFp);
+
+            // Threads and pins (protocol 65).
+            /**
+             * @brief Takes a root's next reply seq: its replies' seq, count and last move on (a checked compare-and-set).
+             * @param root Set to the root as written.
+             */
+            std::optional<qint64> takeReplySeq(const QString& hub, const QString& rootPostId, qint64 storedMs, Post* root);
+            /** @brief Counts a root's replies that are still there again (after one went). @param root Set to the root as written. */
+            bool recountReplies(const QString& hub, const QString& rootPostId, Post* root);
+            /** @return Roots of a channel with replies, newest reply first, below @p before (replies.last ms; 0: the newest). */
+            std::vector<Post> threads(const QString& hub, const QString& channel, qint64 before, int limit);
+            /** @return Pinned posts of a channel, newest pin first, from @p offset. */
+            std::vector<Post> pins(const QString& hub, const QString& channel, int offset, int limit);
+            /** @return How many posts of a channel are pinned; -1 on failure. */
+            int pinCount(const QString& hub, const QString& channel);
+            /** @brief What a ban's removePosts did. */
+            struct Removal {
+                int count = 0;              ///< Posts removed.
+                std::vector<Post> shown;    ///< The first kMaxRemoveEvents of them as clients now see them (for events).
+                std::vector<Post> roots;    ///< The roots of threads they replied in, counted again.
+            };
+
+            /**
+             * @brief Marks every post of an author in @p hub removed (a ban's removePosts), in batches, without opening their words:
+             *        words, pins, the reactions on them and the author's reactions on others' posts go.
+             */
+            Removal removePostsOf(const QString& hub, const QString& fp, uint64_t userId, const QString& byFp, uint64_t byUserId,
+                                            qint64 time);
+
+            // Roles, bans, acts on hubs (protocol 65).
+            std::vector<RoleRow> roles(const QString& hub);
+            std::optional<RoleRow> role(const QString& hub, const QString& fp, uint64_t userId);
+            bool putRole(const RoleRow& row);
+            bool deleteRole(const QString& hub, const QString& fp, uint64_t userId);
+            /** @brief Drops the roles of every member of server @p fp in @p hub (the server left). */
+            bool deleteRolesOf(const QString& hub, const QString& fp);
+            /** @return The hub's bans, newest first, at most @p limit. */
+            std::vector<BanRow> bans(const QString& hub, int limit);
+            /** @return How many bans the hub holds; -1 on failure. */
+            int banCount(const QString& hub);
+            /** @return Whether (fp, userId) is banned; nothing on failure. */
+            std::optional<bool> banned(const QString& hub, const QString& fp, uint64_t userId);
+            bool putBan(const BanRow& row);
+            bool deleteBan(const QString& hub, const QString& fp, uint64_t userId);
+            /** @brief Drops every ban of (fp, userId) in every hub hosted here (the account is deleted). */
+            bool deleteBansOf(const QString& fp, uint64_t userId);
+            /**
+             * @brief Looks up an act's opId and, with @p keep, keeps it (with the hash of its signature) for kModActLifeMs.
+             * @return 1 when it is new (kept, with @p keep), 0 when the same act was kept already, -1 when the opId was taken by
+             *         another act, -2 on failure.
+             */
+            int modAct(const QString& hub, const QString& opId, const QByteArray& sig, qint64 at, bool keep);
+            /** @brief Drops kept opIds older than @p before (ms). */
+            void sweepModActs(qint64 before);
 
             // Reactions.
-            /** @return The reactions on these posts of one channel that are on, by seq. */
-            std::map<qint64, std::vector<Reaction>> reactions(const QString& hub, const QString& channel, const std::vector<qint64>& seqs);
+            /** @return The reactions on these posts that are on, by postId (a reply's seq is its thread's, so never by seq). */
+            std::map<QString, std::vector<Reaction>> reactions(const QString& hub, const std::vector<QString>& postIds);
             /** @return A member's reaction (on or taken back) with one emoji on a post; nothing when there was none; -1 time on failure. */
             std::optional<Reaction> reaction(const Post& post, const QString& fp, uint64_t userId, const QString& emoji, bool* failed);
             /** @brief Writes a member's reaction with one emoji on a post, on or taken back, over the one before. */

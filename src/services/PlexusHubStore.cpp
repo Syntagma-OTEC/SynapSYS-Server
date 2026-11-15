@@ -52,6 +52,9 @@ namespace {
     const char* const kReactions = "hub_reactions";
     const char* const kAvatars = "hub_avatars";
     const char* const kCards = "hub_cards";
+    const char* const kRoles = "hub_roles";
+    const char* const kBans = "hub_bans";
+    const char* const kModActs = "hub_modacts";
 
 
     std::string s(const QString& q) { return q.toStdString(); }
@@ -190,7 +193,40 @@ namespace {
             p.delSig = bin(*d, "sig");
             p.delSignPub = bin(*d, "signPub");
         }
+        p.thread = str(v, "thread");
+        if (const auto r = sub(v, "replies")) {
+            p.replyCount = static_cast<int>(i64(*r, "count"));
+            p.replyLast = i64(*r, "last");
+            p.replySeq = i64(*r, "seq");
+        }
+        p.pinned = flag(v, "pinned");
+        p.pinnedAt = i64(v, "pinnedAt");
+        p.pinTime = i64(v, "pinTime");
+        p.pinSig = bin(v, "pinSig");
+        if (const auto r = sub(v, "removed")) {
+            p.removed = true;
+            p.removedTime = i64(*r, "time");
+            p.removedByFp = str(*r, "byFp");
+            p.removedByUserId = static_cast<uint64_t>(i64(*r, "byUserId"));
+            p.removedSig = bin(*r, "sig");
+            p.removedSignPub = bin(*r, "signPub");
+        }
         return p;
+    }
+
+    RoleRow roleFrom(const bsoncxx::document::view& v) {
+        return RoleRow{ str(v, "hub"), str(v, "fp"), static_cast<uint64_t>(i64(v, "userId")), str(v, "role"), str(v, "byFp"),
+                        static_cast<uint64_t>(i64(v, "byUserId")), i64(v, "at") };
+    }
+
+    BanRow banFrom(const bsoncxx::document::view& v) {
+        return BanRow{ str(v, "hub"), str(v, "fp"), static_cast<uint64_t>(i64(v, "userId")), str(v, "byFp"),
+                       static_cast<uint64_t>(i64(v, "byUserId")), i64(v, "at") };
+    }
+
+    /** @brief Posts still there: neither deleted by their author nor removed. */
+    void appendStillThere(bsoncxx::builder::basic::document& filter) {
+        filter.append(kvp("del", make_document(kvp("$exists", false))), kvp("removed", make_document(kvp("$exists", false))));
     }
 
     Reaction reactionFrom(const bsoncxx::document::view& v) {
@@ -230,12 +266,24 @@ namespace {
 QJsonObject postJson(const Post& p, const std::vector<Reaction>& reactions, const QString& viewerFp, uint64_t viewerUserId) {
     QJsonObject o{ {"seq", static_cast<double>(p.seq)}, {"postId", p.postId},
                    {"author", QJsonObject{ {"fp", p.fp}, {"userId", QString::number(p.userId)} }} };
+    if (!p.thread.isEmpty()) o.insert(QStringLiteral("thread"), p.thread);
 
-    // A deleted post keeps seq, postId, author and del, nothing else.
+    // A deleted post keeps seq, postId, author and del, nothing else (a reply its thread too).
     if (p.deleted) {
         o.insert(QStringLiteral("del"), QJsonObject{ {"time", static_cast<double>(p.delTime)}, {"sig", b64(p.delSig)} });
         return o;
     }
+
+    // A removed one keeps who removed it and when; the signature only when one moderator removed this one post.
+    if (p.removed) {
+        QJsonObject removed{ {"time", static_cast<double>(p.removedTime)},
+                             {"by", QJsonObject{ {"fp", p.removedByFp}, {"userId", QString::number(p.removedByUserId)} }} };
+        if (!p.removedSig.isEmpty()) removed.insert(QStringLiteral("sig"), b64(p.removedSig));
+        o.insert(QStringLiteral("removed"), removed);
+        return o;
+    }
+    if (p.replySeq > 0) o.insert(QStringLiteral("replies"), QJsonObject{ {"count", p.replyCount}, {"last", static_cast<double>(p.replyLast)} });
+    if (p.pinned) o.insert(QStringLiteral("pinned"), true);
 
     o.insert(QStringLiteral("time"), static_cast<double>(p.time));
     o.insert(QStringLiteral("stored"), static_cast<double>(p.stored));
@@ -289,8 +337,22 @@ void HostStore::ensureIndexes() {
     db[kMembers].create_index(make_document(kvp("hub", 1), kvp("left", 1), kvp("fp", 1), kvp("userId", 1)));
     db[kMembers].create_index(make_document(kvp("fp", 1), kvp("userId", 1)));
     db[kChannels].create_index(make_document(kvp("hub", 1)));
-    // History by (hub, channel, seq desc); one seq per channel.
-    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("seq", -1)), unique);
+    // History by (hub, channel, thread, seq desc): one seq per channel, and one per thread for its replies (protocol 65; the
+    // index of 17g-5 without the thread would refuse a reply's seq, so it goes).
+    // Looked for first: a store made since protocol 65 has none. A drop that fails throws on, and the hub store is not opened
+    // (logged by the constructor), so the old unique index never silently stays.
+    if (db.has_collection(kPosts)) {
+        bool old = false;
+        for (const auto& index : db[kPosts].indexes().list()) {
+            const auto name = index["name"];
+            if (name && name.type() == bsoncxx::type::k_string && name.get_string().value == "hub_1_ch_1_seq_-1") old = true;
+        }
+        if (old) db[kPosts].indexes().drop_one("hub_1_ch_1_seq_-1");
+    }
+    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("thread", 1), kvp("seq", -1)), unique);
+    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("thread", 1), kvp("seq", -1)));
+    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("replies.last", -1)));
+    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("pinnedAt", -1)));
     db[kPosts].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("seq", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("postId", 1)));
@@ -299,6 +361,12 @@ void HostStore::ensureIndexes() {
     db[kAvatars].create_index(make_document(kvp("fp", 1)));
     db[kCards].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
     db[kCards].create_index(make_document(kvp("fp", 1)));
+    db[kRoles].create_index(make_document(kvp("hub", 1)));
+    db[kRoles].create_index(make_document(kvp("fp", 1)));
+    db[kBans].create_index(make_document(kvp("hub", 1), kvp("at", -1)));
+    db[kBans].create_index(make_document(kvp("fp", 1)));
+    db[kModActs].create_index(make_document(kvp("at", 1)));
+    db[kModActs].create_index(make_document(kvp("hub", 1)));
 }
 
 std::vector<Hub> HostStore::hubs() {
@@ -341,7 +409,7 @@ bool HostStore::createHub(const Hub& hub, const ServerRow& host, const Channel& 
 bool HostStore::deleteHub(const QString& id) {
     return withDb(pool_.get(), dbName_, "deleting a hub", [&](mongocxx::database& db) {
         bool ok = true;
-        for (const char* coll : { kReactions, kPosts, kAvatars, kCards, kMembers, kChannels, kServers }) {
+        for (const char* coll : { kReactions, kPosts, kAvatars, kCards, kMembers, kChannels, kServers, kRoles, kBans, kModActs }) {
             auto c = db[coll];
             ok = docseal::deleteMany(c, make_document(kvp("hub", s(id))).view()).ok && ok;
         }
@@ -431,7 +499,7 @@ bool HostStore::renameServer(const QString& oldFp, const QString& newFp) {
     // afresh, and the old one goes. Posts carry it in a field only.
     ok = withDb(pool_.get(), dbName_, "renaming a server's hub documents", [&](mongocxx::database& db) {
         bool all = true;
-        for (const char* name : { kMembers, kReactions, kAvatars, kCards }) {
+        for (const char* name : { kMembers, kReactions, kAvatars, kCards, kRoles, kBans }) {
             auto coll = db[name];
             std::vector<docseal::Doc> moving;
             for (const auto& v : coll.find(make_document(kvp("fp", s(oldFp))).view()))
@@ -670,6 +738,20 @@ bool HostStore::setLeft(const QString& hub, const QString& fp, uint64_t userId) 
     });
 }
 
+std::optional<Member> HostStore::memberNamed(const QString& hub, const QString& fp, const QString& username) {
+    std::optional<Member> out;
+    withDb(pool_.get(), dbName_, "finding a hub member by name", [&](mongocxx::database& db) {
+        for (const auto& v : db[kMembers].find(make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("left", false),
+                                                             kvp("card.username", s(username))).view())) {
+            if (!docseal::verify(kMembers, v)) continue;
+            out = memberFrom(v);
+            break;
+        }
+        return true;
+    });
+    return out;
+}
+
 bool HostStore::deleteMember(const QString& hub, const QString& fp, uint64_t userId) {
     if (!deleteAvatar(hub, fp, userId)) return false;
     return withDb(pool_.get(), dbName_, "deleting a hub member", [&](mongocxx::database& db) {
@@ -739,11 +821,14 @@ bool HostStore::insertPost(const Post& p, bool* duplicate) {
             return false;
         }
         const auto text = sealedText(id, "text", p.text);
-        return docseal::insertOne(db[kPosts], make_document(
-            kvp("_id", id), kvp("hub", s(p.hub)), kvp("ch", s(p.channel)), kvp("seq", static_cast<int64_t>(p.seq)),
-            kvp("postId", s(p.postId)), kvp("fp", s(p.fp)), kvp("userId", static_cast<int64_t>(p.userId)),
-            kvp("time", static_cast<int64_t>(p.time)), kvp("stored", static_cast<int64_t>(p.stored)), kvp("text", text.view()),
-            kvp("sig", binary(p.sig)), kvp("signPub", binary(p.signPub))).view());
+        bsoncxx::builder::basic::document doc;
+        doc.append(kvp("_id", id), kvp("hub", s(p.hub)), kvp("ch", s(p.channel)), kvp("seq", static_cast<int64_t>(p.seq)),
+                   kvp("postId", s(p.postId)), kvp("fp", s(p.fp)), kvp("userId", static_cast<int64_t>(p.userId)),
+                   kvp("time", static_cast<int64_t>(p.time)), kvp("stored", static_cast<int64_t>(p.stored)), kvp("text", text.view()),
+                   kvp("sig", binary(p.sig)), kvp("signPub", binary(p.signPub)));
+        // A reply names its root; a post of the channel has no thread field at all (history reads thread: null).
+        if (!p.thread.isEmpty()) doc.append(kvp("thread", s(p.thread)));
+        return docseal::insertOne(db[kPosts], doc.view());
     });
 }
 
@@ -754,17 +839,37 @@ bool HostStore::savePost(const Post& p) {
         const auto editText = p.edited && !p.deleted ? sealedText(id, "edit.text", p.editText)
                                                      : bsoncxx::types::bson_value::value(std::string());
         const auto outcome = docseal::updateOne(coll, make_document(kvp("_id", id)).view(), [&](docseal::Doc& d) {
-            if (p.deleted) {
-                // Nothing of the words is kept: seq, postId, author and the deletion.
+            // A pin change is kept with its time and signature, so an older one is refused as a replay.
+            if (p.pinTime > 0) {
+                d.set("pinTime", docseal::Value(static_cast<int64_t>(p.pinTime)));
+                d.set("pinSig", docseal::Value(bsoncxx::types::bson_value::view(binary(p.pinSig))));
+            }
+            if (p.pinned && !p.gone()) {
+                d.set("pinned", docseal::Value(true));
+                d.set("pinnedAt", docseal::Value(static_cast<int64_t>(p.pinnedAt)));
+            } else {
+                d.unset("pinned");
+                d.unset("pinnedAt");
+            }
+            if (p.gone()) {
+                // Nothing of the words is kept: seq, postId, author, thread and the deletion or removal.
                 d.unset("text");
                 d.unset("sig");
                 d.unset("signPub");
                 d.unset("edit");
                 d.unset("time");
                 d.unset("stored");
-                d.set("del.time", docseal::Value(static_cast<int64_t>(p.delTime)));
-                d.set("del.sig", docseal::Value(bsoncxx::types::bson_value::view(binary(p.delSig))));
-                d.set("del.signPub", docseal::Value(bsoncxx::types::bson_value::view(binary(p.delSignPub))));
+                if (p.deleted) {
+                    d.set("del.time", docseal::Value(static_cast<int64_t>(p.delTime)));
+                    d.set("del.sig", docseal::Value(bsoncxx::types::bson_value::view(binary(p.delSig))));
+                    d.set("del.signPub", docseal::Value(bsoncxx::types::bson_value::view(binary(p.delSignPub))));
+                } else {
+                    d.set("removed.time", docseal::Value(static_cast<int64_t>(p.removedTime)));
+                    d.set("removed.byFp", docseal::Value(p.removedByFp));
+                    d.set("removed.byUserId", docseal::Value(static_cast<int64_t>(p.removedByUserId)));
+                    d.set("removed.sig", docseal::Value(bsoncxx::types::bson_value::view(binary(p.removedSig))));
+                    d.set("removed.signPub", docseal::Value(bsoncxx::types::bson_value::view(binary(p.removedSignPub))));
+                }
                 return true;
             }
             if (p.edited) {
@@ -779,11 +884,13 @@ bool HostStore::savePost(const Post& p) {
     });
 }
 
-std::vector<Post> HostStore::history(const QString& hub, const QString& channel, qint64 before, int limit) {
+std::vector<Post> HostStore::history(const QString& hub, const QString& channel, qint64 before, int limit, const QString& thread) {
     std::vector<Post> out;
     withDb(pool_.get(), dbName_, "reading a hub channel's history", [&](mongocxx::database& db) {
         bsoncxx::builder::basic::document filter;
         filter.append(kvp("hub", s(hub)), kvp("ch", s(channel)));
+        if (thread.isEmpty()) filter.append(kvp("thread", bsoncxx::types::b_null{}));
+        else filter.append(kvp("thread", s(thread)));
         if (before > 0) filter.append(kvp("seq", make_document(kvp("$lt", static_cast<int64_t>(before)))));
         mongocxx::options::find opts;
 HUB_MONGO_OPTIONS_BEGIN
@@ -797,42 +904,386 @@ HUB_MONGO_OPTIONS_END
     return out;
 }
 
-QSet<QString> HostStore::deletePostsOf(const QString& hub, const QString& fp, uint64_t userId) {
+QSet<QString> HostStore::deletePostsOf(const QString& hub, const QString& fp, uint64_t userId, const QString& hostFp) {
     QSet<QString> channels;
+    std::vector<Post> authored;
+    withDb(pool_.get(), dbName_, "reading a hub member's posts", [&](mongocxx::database& db) {
+        // Read without the words (the hashed fields, projected away and checked as such): only ids, threads and counts matter.
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("text", 0), kvp("edit", 0)));
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kPosts].find(make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId))).view(),
+                                             opts))
+            if (docseal::verify(kPosts, v, { "text", "edit" })) authored.push_back(postFrom(v));
+        return true;
+    });
+    if (authored.empty()) return channels;
+
+    // A root others replied under stays as a stub without words (removed by the host, unsigned, as a ban's removals are),
+    // so its thread stays readable; every other post of theirs goes. The threads they replied in are counted again.
+    QSet<QString> stubs, roots;
+    for (const Post& p : authored) {
+        channels.insert(p.channel);
+        if (!p.thread.isEmpty()) roots.insert(p.thread);
+        if (!p.thread.isEmpty() || p.replySeq == 0) continue;
+        withDb(pool_.get(), dbName_, "counting others' replies", [&](mongocxx::database& db) {
+            bsoncxx::builder::basic::document filter;
+            filter.append(kvp("hub", s(hub)), kvp("thread", s(p.postId)),
+                          kvp("$or", make_array(make_document(kvp("fp", make_document(kvp("$ne", s(fp))))),
+                                                make_document(kvp("userId", make_document(kvp("$ne", static_cast<int64_t>(userId))))))));
+            if (db[kPosts].count_documents(filter.view()) > 0) stubs.insert(p.postId);
+            return true;
+        });
+    }
+
     withDb(pool_.get(), dbName_, "deleting a hub member's posts", [&](mongocxx::database& db) {
-        const auto byAuthor = make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId)));
-        bsoncxx::builder::basic::array postIds;
-        bool any = false;
-        for (const auto& v : db[kPosts].find(byAuthor.view())) {
-            if (!docseal::verify(kPosts, v)) continue;
-            channels.insert(str(v, "ch"));
-            postIds.append(s(str(v, "postId")));
-            any = true;
-        }
-        if (!any) return true;
+        bsoncxx::builder::basic::array all, kept;
+        for (const Post& p : authored) all.append(s(p.postId));
+        for (const QString& id : stubs) kept.append(s(id));
         auto reactions = db[kReactions];
         auto posts = db[kPosts];
-        docseal::deleteMany(reactions, make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", postIds)))).view());
-        return docseal::deleteMany(posts, byAuthor.view()).ok;
+        docseal::deleteMany(reactions, make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", all.view())))).view());
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!stubs.isEmpty())
+            docseal::updateMany(posts, make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", kept.view())))).view(),
+                                [&](docseal::Doc& d) {
+                for (const char* field : { "text", "sig", "signPub", "edit", "time", "stored", "pinned", "pinnedAt", "del" }) d.unset(field);
+                d.set("removed.time", docseal::Value(static_cast<int64_t>(now)));
+                d.set("removed.byFp", docseal::Value(hostFp));
+                d.set("removed.byUserId", docseal::Value(static_cast<int64_t>(0)));
+                return true;
+            });
+        return docseal::deleteMany(posts, make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId)),
+                                                        kvp("postId", make_document(kvp("$nin", kept.view())))).view()).ok;
     });
+    for (const QString& root : roots + stubs) recountReplies(hub, root, nullptr);
     return channels;
 }
 
-std::map<qint64, std::vector<Reaction>> HostStore::reactions(const QString& hub, const QString& channel, const std::vector<qint64>& seqs) {
-    std::map<qint64, std::vector<Reaction>> out;
-    if (seqs.empty()) return out;
+// --- Threads and pins (protocol 65) ---------------------------------------------------------------------
+
+std::optional<qint64> HostStore::takeReplySeq(const QString& hub, const QString& rootPostId, qint64 storedMs, Post* root) {
+    std::optional<qint64> seq;
+    withDb(pool_.get(), dbName_, "numbering a hub reply", [&](mongocxx::database& db) {
+        auto coll = db[kPosts];
+        docseal::Doc after;
+        docseal::WriteOptions options;
+        options.after = &after;
+        const auto outcome = docseal::updateOne(coll, make_document(kvp("_id", postDocId(hub, rootPostId))).view(), [&](docseal::Doc& d) {
+            const docseal::Value* last = d.get("replies.seq");
+            const docseal::Value* count = d.get("replies.count");
+            d.set("replies.seq", docseal::Value(static_cast<int64_t>((last ? last->toInt() : 0) + 1)));
+            d.set("replies.count", docseal::Value(static_cast<int64_t>((count ? count->toInt() : 0) + 1)));
+            d.set("replies.last", docseal::Value(static_cast<int64_t>(storedMs)));
+            return true;
+        }, options);
+        if (outcome != docseal::Outcome::Done) return false;
+        const docseal::Value* taken = after.get("replies.seq");
+        if (taken && taken->toInt() > 0) seq = taken->toInt();
+        return true;
+    });
+    if (seq && root) {
+        const auto now = post(hub, rootPostId);
+        if (now) *root = *now;
+    }
+    return seq;
+}
+
+bool HostStore::recountReplies(const QString& hub, const QString& rootPostId, Post* root) {
+    const bool ok = withDb(pool_.get(), dbName_, "counting a hub thread's replies", [&](mongocxx::database& db) {
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("hub", s(hub)), kvp("thread", s(rootPostId)));
+        appendStillThere(filter);
+        const int64_t n = db[kPosts].count_documents(filter.view());
+        auto coll = db[kPosts];
+        const auto outcome = docseal::updateOne(coll, make_document(kvp("_id", postDocId(hub, rootPostId))).view(), [&](docseal::Doc& d) {
+            if (!d.has("replies.seq")) return false;
+            d.set("replies.count", docseal::Value(n));
+            return true;
+        });
+        return outcome == docseal::Outcome::Done || outcome == docseal::Outcome::Unchanged || outcome == docseal::Outcome::NotFound;
+    });
+    if (ok && root) {
+        const auto now = post(hub, rootPostId);
+        if (now) *root = *now;
+    }
+    return ok;
+}
+
+std::vector<Post> HostStore::threads(const QString& hub, const QString& channel, qint64 before, int limit) {
+    std::vector<Post> out;
+    withDb(pool_.get(), dbName_, "reading a hub channel's threads", [&](mongocxx::database& db) {
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("hub", s(hub)), kvp("ch", s(channel)), kvp("thread", bsoncxx::types::b_null{}));
+        if (before > 0) filter.append(kvp("replies.last", make_document(kvp("$lt", static_cast<int64_t>(before)))));
+        filter.append(kvp("replies.count", make_document(kvp("$gt", static_cast<int64_t>(0)))));
+        appendStillThere(filter);
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("replies.last", -1)));
+        opts.limit(std::clamp(limit, 1, kMaxThreadsPage + 1));
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kPosts].find(filter.view(), opts))
+            if (docseal::verify(kPosts, v)) out.push_back(postFrom(v));
+        return true;
+    });
+    return out;
+}
+
+std::vector<Post> HostStore::pins(const QString& hub, const QString& channel, int offset, int limit) {
+    std::vector<Post> out;
+    withDb(pool_.get(), dbName_, "reading a hub channel's pins", [&](mongocxx::database& db) {
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("pinnedAt", -1)));
+        opts.skip(std::max(0, offset));
+        opts.limit(std::clamp(limit, 1, kMaxPins + 1));
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kPosts].find(make_document(kvp("hub", s(hub)), kvp("ch", s(channel)), kvp("pinned", true)).view(), opts))
+            if (docseal::verify(kPosts, v)) out.push_back(postFrom(v));
+        return true;
+    });
+    return out;
+}
+
+int HostStore::pinCount(const QString& hub, const QString& channel) {
+    int64_t n = -1;
+    withDb(pool_.get(), dbName_, "counting a hub channel's pins", [&](mongocxx::database& db) {
+        n = db[kPosts].count_documents(make_document(kvp("hub", s(hub)), kvp("ch", s(channel)), kvp("pinned", true)).view());
+        return true;
+    });
+    return static_cast<int>(n);
+}
+
+HostStore::Removal HostStore::removePostsOf(const QString& hub, const QString& fp, uint64_t userId, const QString& byFp, uint64_t byUserId,
+                                           qint64 time) {
+    Removal out;
+    std::vector<Post> found;
+    const auto byAuthor = [&] {
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId)));
+        appendStillThere(filter);
+        return filter.extract();
+    };
+    withDb(pool_.get(), dbName_, "reading a hub member's posts", [&](mongocxx::database& db) {
+        // Without the words (projected away, checked as such): nothing is opened.
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.projection(make_document(kvp("text", 0), kvp("edit", 0)));
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kPosts].find(byAuthor().view(), opts))
+            if (docseal::verify(kPosts, v, { "text", "edit" })) found.push_back(postFrom(v));
+        return true;
+    });
+    if (found.empty()) return out;
+
+    // Taken down together, as a moderator's removal is, without a signature of their own; the reactions on them and theirs
+    // on others' posts go (clients count again on their next fetch).
+    withDb(pool_.get(), dbName_, "removing a hub member's posts", [&](mongocxx::database& db) {
+        auto posts = db[kPosts];
+        const auto result = docseal::updateMany(posts, byAuthor().view(), [&](docseal::Doc& d) {
+            for (const char* field : { "text", "sig", "signPub", "edit", "time", "stored", "pinned", "pinnedAt" }) d.unset(field);
+            d.set("removed.time", docseal::Value(static_cast<int64_t>(time)));
+            d.set("removed.byFp", docseal::Value(byFp));
+            d.set("removed.byUserId", docseal::Value(static_cast<int64_t>(byUserId)));
+            return true;
+        });
+        out.count = static_cast<int>(result.changed);
+        bsoncxx::builder::basic::array ids;
+        for (const Post& p : found) ids.append(s(p.postId));
+        auto reactions = db[kReactions];
+        docseal::deleteMany(reactions, make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", ids.view())))).view());
+        docseal::deleteMany(reactions, make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId))).view());
+        return result.ok;
+    });
+
+    // The threads they replied in, counted again; the first posts as clients now see them, for the events.
+    QSet<QString> roots;
+    for (Post p : found) {
+        if (!p.thread.isEmpty()) roots.insert(p.thread);
+        if (static_cast<int>(out.shown.size()) >= kMaxRemoveEvents) continue;
+        p.removed = true;
+        p.removedTime = time;
+        p.removedByFp = byFp;
+        p.removedByUserId = byUserId;
+        p.pinned = false;
+        out.shown.push_back(p);
+    }
+    for (const QString& root : roots) {
+        Post counted;
+        if (recountReplies(hub, root, &counted) && !counted.postId.isEmpty()) out.roots.push_back(counted);
+    }
+    return out;
+}
+
+// --- Roles, bans, acts on hubs (protocol 65) ---------------------------------------------------------------
+
+std::vector<RoleRow> HostStore::roles(const QString& hub) {
+    std::vector<RoleRow> out;
+    withDb(pool_.get(), dbName_, "reading a hub's roles", [&](mongocxx::database& db) {
+        for (const auto& v : db[kRoles].find(make_document(kvp("hub", s(hub))).view()))
+            if (docseal::verify(kRoles, v)) out.push_back(roleFrom(v));
+        return true;
+    });
+    std::sort(out.begin(), out.end(), [](const RoleRow& a, const RoleRow& b) { return a.at < b.at; });
+    return out;
+}
+
+std::optional<RoleRow> HostStore::role(const QString& hub, const QString& fp, uint64_t userId) {
+    std::optional<RoleRow> out;
+    withDb(pool_.get(), dbName_, "reading a hub role", [&](mongocxx::database& db) {
+        const auto v = db[kRoles].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
+        if (v && docseal::verify(kRoles, v->view())) out = roleFrom(v->view());
+        return true;
+    });
+    return out;
+}
+
+bool HostStore::putRole(const RoleRow& row) {
+    return withDb(pool_.get(), dbName_, "writing a hub role", [&](mongocxx::database& db) {
+        auto coll = db[kRoles];
+        docseal::WriteOptions options;
+        options.upsert = true;
+        const auto outcome = docseal::updateOne(coll, make_document(kvp("_id", memberId(row.hub, row.fp, row.userId))).view(),
+                                                [&](docseal::Doc& d) {
+            d.set("hub", docseal::Value(row.hub));
+            d.set("fp", docseal::Value(row.fp));
+            d.set("userId", docseal::Value(static_cast<int64_t>(row.userId)));
+            d.set("role", docseal::Value(row.role));
+            d.set("byFp", docseal::Value(row.byFp));
+            d.set("byUserId", docseal::Value(static_cast<int64_t>(row.byUserId)));
+            d.set("at", docseal::Value(static_cast<int64_t>(row.at)));
+            return true;
+        }, options);
+        return outcome == docseal::Outcome::Done || outcome == docseal::Outcome::Unchanged;
+    });
+}
+
+bool HostStore::deleteRole(const QString& hub, const QString& fp, uint64_t userId) {
+    return withDb(pool_.get(), dbName_, "deleting a hub role", [&](mongocxx::database& db) {
+        auto coll = db[kRoles];
+        return docseal::deleteMany(coll, make_document(kvp("_id", memberId(hub, fp, userId))).view()).ok;
+    });
+}
+
+bool HostStore::deleteRolesOf(const QString& hub, const QString& fp) {
+    return withDb(pool_.get(), dbName_, "deleting a server's hub roles", [&](mongocxx::database& db) {
+        auto coll = db[kRoles];
+        return docseal::deleteMany(coll, make_document(kvp("hub", s(hub)), kvp("fp", s(fp))).view()).ok;
+    });
+}
+
+std::vector<BanRow> HostStore::bans(const QString& hub, int limit) {
+    std::vector<BanRow> out;
+    withDb(pool_.get(), dbName_, "reading a hub's bans", [&](mongocxx::database& db) {
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("at", -1)));
+        opts.limit(std::clamp(limit, 1, kMaxBans));
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kBans].find(make_document(kvp("hub", s(hub))).view(), opts))
+            if (docseal::verify(kBans, v)) out.push_back(banFrom(v));
+        return true;
+    });
+    return out;
+}
+
+int HostStore::banCount(const QString& hub) {
+    int64_t n = -1;
+    withDb(pool_.get(), dbName_, "counting a hub's bans", [&](mongocxx::database& db) {
+        n = db[kBans].count_documents(make_document(kvp("hub", s(hub))).view());
+        return true;
+    });
+    return static_cast<int>(n);
+}
+
+std::optional<bool> HostStore::banned(const QString& hub, const QString& fp, uint64_t userId) {
+    std::optional<bool> out;
+    withDb(pool_.get(), dbName_, "reading a hub ban", [&](mongocxx::database& db) {
+        const auto v = db[kBans].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
+        out = v && docseal::verify(kBans, v->view());
+        return true;
+    });
+    return out;
+}
+
+bool HostStore::putBan(const BanRow& row) {
+    return withDb(pool_.get(), dbName_, "writing a hub ban", [&](mongocxx::database& db) {
+        auto coll = db[kBans];
+        docseal::WriteOptions options;
+        options.upsert = true;
+        const auto outcome = docseal::updateOne(coll, make_document(kvp("_id", memberId(row.hub, row.fp, row.userId))).view(),
+                                                [&](docseal::Doc& d) {
+            d.set("hub", docseal::Value(row.hub));
+            d.set("fp", docseal::Value(row.fp));
+            d.set("userId", docseal::Value(static_cast<int64_t>(row.userId)));
+            d.set("byFp", docseal::Value(row.byFp));
+            d.set("byUserId", docseal::Value(static_cast<int64_t>(row.byUserId)));
+            d.set("at", docseal::Value(static_cast<int64_t>(row.at)));
+            return true;
+        }, options);
+        return outcome == docseal::Outcome::Done || outcome == docseal::Outcome::Unchanged;
+    });
+}
+
+bool HostStore::deleteBansOf(const QString& fp, uint64_t userId) {
+    return withDb(pool_.get(), dbName_, "deleting an account's hub bans", [&](mongocxx::database& db) {
+        auto coll = db[kBans];
+        return docseal::deleteMany(coll, make_document(kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId))).view()).ok;
+    });
+}
+
+bool HostStore::deleteBan(const QString& hub, const QString& fp, uint64_t userId) {
+    return withDb(pool_.get(), dbName_, "deleting a hub ban", [&](mongocxx::database& db) {
+        auto coll = db[kBans];
+        return docseal::deleteMany(coll, make_document(kvp("_id", memberId(hub, fp, userId))).view()).ok;
+    });
+}
+
+int HostStore::modAct(const QString& hub, const QString& opId, const QByteArray& sig, qint64 at, bool keep) {
+    int result = -2;
+    const std::string id = s(hub) + s(opId);
+    const std::string sigHash = payloadHash(sig).left(16).toHex().toStdString();
+    withDb(pool_.get(), dbName_, "keeping a hub act's id", [&](mongocxx::database& db) {
+        if (const auto v = db[kModActs].find_one(make_document(kvp("_id", id)).view())) {
+            result = docseal::verify(kModActs, v->view()) && str(v->view(), "sig") == QString::fromStdString(sigHash) ? 0 : -1;
+            return true;
+        }
+        if (!keep) {
+            result = 1;
+            return true;
+        }
+        if (!docseal::insertOne(db[kModActs], make_document(kvp("_id", id), kvp("hub", s(hub)), kvp("sig", sigHash),
+                                                            kvp("at", static_cast<int64_t>(at))).view()))
+            return false;
+        result = 1;
+        return true;
+    });
+    return result;
+}
+
+void HostStore::sweepModActs(qint64 before) {
+    withDb(pool_.get(), dbName_, "dropping old hub act ids", [&](mongocxx::database& db) {
+        auto coll = db[kModActs];
+        return docseal::deleteMany(coll, make_document(kvp("at", make_document(kvp("$lt", static_cast<int64_t>(before))))).view()).ok;
+    });
+}
+
+std::map<QString, std::vector<Reaction>> HostStore::reactions(const QString& hub, const std::vector<QString>& postIds) {
+    std::map<QString, std::vector<Reaction>> out;
+    if (postIds.empty()) return out;
     withDb(pool_.get(), dbName_, "reading hub reactions", [&](mongocxx::database& db) {
         bsoncxx::builder::basic::array in;
-        for (const qint64 seq : seqs) in.append(static_cast<int64_t>(seq));
+        for (const QString& id : postIds) in.append(s(id));
         mongocxx::options::find opts;
 HUB_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("time", 1)));
 HUB_MONGO_OPTIONS_END
-        for (const auto& v : db[kReactions].find(
-                 make_document(kvp("hub", s(hub)), kvp("ch", s(channel)), kvp("seq", make_document(kvp("$in", in)))).view(), opts)) {
+        for (const auto& v : db[kReactions].find(make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", in)))).view(), opts)) {
             if (!docseal::verify(kReactions, v)) continue;
             const Reaction r = reactionFrom(v);
-            if (r.on) out[i64(v, "seq")].push_back(r);
+            if (r.on) out[str(v, "postId")].push_back(r);
         }
         return true;
     });

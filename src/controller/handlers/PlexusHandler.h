@@ -88,4 +88,10 @@ namespace synapsys::controller {
     /** @brief Tells everyone online who may see the Plexus page that it changed (MAGIC_PLEXUS_LINKS_CHANGED). */
     void plexusLinksChanged(ServerContext& ctx);
 
+    /**
+     * @brief The operator blocked a person on another server (@p shown as PlexusDm::setUserBlock() names them): out of every
+     *        hub hosted here, as a ban (17g-6a, E5).
+     */
+    void hubsBlockUser(ServerContext& ctx, const QJsonObject& shown);
+
 }

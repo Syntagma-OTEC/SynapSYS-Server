@@ -13,7 +13,11 @@
  * and the post as clients see it. Every item from another server is read as
  * if hostile: a field missing, of the wrong type or out of bounds drops it.
  * Kept apart so each is unit tested (tests/tst_plexushub.cpp, with the shared
- * vectors of workbench/17G5-VECTORS.md).
+ * vectors of workbench/17G5-VECTORS.md and workbench/17G6A-VECTORS.md).
+ *
+ * Protocol 65 (17g-6a) adds hub ranks (owner, admin, moderator, member), the
+ * acts that use them (remove, pin, unpin, role, kick, ban, unban, channel),
+ * replies in threads, and hub/out; rights() says who may do what.
  */
 
 #pragma once
@@ -111,6 +115,23 @@ namespace synapsys::services::plexushub {
     /** @brief How often a hosted hub's changed counts go to its servers at most (hub/info). */
     inline constexpr qint64 kInfoMinGapMs = 2000;
 
+    /** @brief Pinned posts one channel may have (E7), and the most admins and moderators one hub may have (E1). */
+    inline constexpr int kMaxPins = 50;
+    inline constexpr int kMaxRoleHolders = 50;
+
+    /** @brief Bans one hub may hold (E8), and the most a roles answer lists (newest first, under the frame cap). */
+    inline constexpr int kMaxBans = 10000;
+    inline constexpr int kMaxBansShown = 400;
+
+    /** @brief The largest threads page a client may ask for. */
+    inline constexpr int kMaxThreadsPage = 50;
+
+    /** @brief How long the host keeps a member act's opId (acts are taken only within kMaxActAgeMs, so a replay is refused). */
+    inline constexpr qint64 kModActLifeMs = 9LL * 24 * 3600 * 1000;
+
+    /** @brief Posts a ban with removePosts tells live, one remove event each; more are seen on the next fetch. */
+    inline constexpr int kMaxRemoveEvents = 100;
+
     /** @brief The name of the channel every new hub starts with. */
     inline const QString kLobby = QStringLiteral("lobby");
 
@@ -128,9 +149,10 @@ namespace synapsys::services::plexushub {
         inline const QString Op       = QStringLiteral("hub/op");
         // The header writes hub/opState; item kinds are lower case (plexus::validKind()), so it is this.
         inline const QString OpState  = QStringLiteral("hub/opstate");
+        inline const QString Out      = QStringLiteral("hub/out");   ///< Protocol 65: a member removed or banned, host -> home.
 
         /** @return Every kind of hub/v1. */
-        inline QStringList all() { return { Invite, Answer, Withdraw, Removed, Info, Join, Joined, Leave, Op, OpState }; }
+        inline QStringList all() { return { Invite, Answer, Withdraw, Removed, Info, Join, Joined, Leave, Op, OpState, Out }; }
     }
 
     // --- Fields ---------------------------------------------------------------------------------------
@@ -218,10 +240,63 @@ namespace synapsys::services::plexushub {
         return type == QLatin1String("text") || type == QLatin1String("announcement");
     }
 
+    /** @brief The acts on the hub itself (protocol 65): channel = the hub, postId = opId. */
+    inline bool memberActOp(const QString& op) {
+        return op == QLatin1String("role") || op == QLatin1String("kick") || op == QLatin1String("ban") || op == QLatin1String("unban")
+            || op == QLatin1String("channel");
+    }
+
     /** @brief The acts a member may take in a hub. */
     inline bool validOp(const QString& op) {
         return op == QLatin1String("post") || op == QLatin1String("edit") || op == QLatin1String("delete")
-            || op == QLatin1String("react") || op == QLatin1String("unreact");
+            || op == QLatin1String("react") || op == QLatin1String("unreact") || op == QLatin1String("reply")
+            || op == QLatin1String("remove") || op == QLatin1String("pin") || op == QLatin1String("unpin") || memberActOp(op);
+    }
+
+    // --- Ranks (protocol 65, E1/E2) ---------------------------------------------------------------------
+
+    /** @brief A member's rank in a hub; one acts only on members of a strictly lower rank. */
+    enum class Rank { Member = 0, Moderator = 1, Admin = 2, Owner = 3 };
+
+    /** @return The rank a role row names: admin, moderator; anything else is a member. */
+    inline Rank rankOf(const QString& role) {
+        if (role == QLatin1String("admin")) return Rank::Admin;
+        if (role == QLatin1String("moderator")) return Rank::Moderator;
+        return Rank::Member;
+    }
+
+    /** @return The role's name as clients see it: owner, admin, moderator, member. */
+    inline QString roleName(Rank r) {
+        switch (r) {
+            case Rank::Owner:     return QStringLiteral("owner");
+            case Rank::Admin:     return QStringLiteral("admin");
+            case Rank::Moderator: return QStringLiteral("moderator");
+            case Rank::Member:    return QStringLiteral("member");
+        }
+        return QStringLiteral("member");
+    }
+
+    /** @brief A role a member act may give: admin, moderator or member (owner is never given). */
+    inline bool validRole(const QString& role) {
+        return role == QLatin1String("admin") || role == QLatin1String("moderator") || role == QLatin1String("member");
+    }
+
+    /**
+     * @brief Whether a member of rank @p actor may take @p op on a target of rank @p target (E2).
+     *
+     * remove: the target is the post's author; kick, ban, unban, role: the member; role also needs @p newRole below the
+     * actor (admins make moderators, the owner admins). pin, unpin: moderators and up; channel: admins and up.
+     * @return Empty when allowed; else NOT_ALLOWED.
+     */
+    inline QString rights(const QString& op, Rank actor, Rank target, const QString& newRole = QString()) {
+        const auto below = [&](Rank r) { return static_cast<int>(r) < static_cast<int>(actor); };
+        bool ok = false;
+        if (op == QLatin1String("pin") || op == QLatin1String("unpin")) ok = actor >= Rank::Moderator;
+        else if (op == QLatin1String("channel")) ok = actor >= Rank::Admin;
+        else if (op == QLatin1String("remove") || op == QLatin1String("kick")) ok = actor >= Rank::Moderator && below(target);
+        else if (op == QLatin1String("ban") || op == QLatin1String("unban")) ok = actor >= Rank::Admin && below(target);
+        else if (op == QLatin1String("role")) ok = actor >= Rank::Admin && below(target) && validRole(newRole) && below(rankOf(newRole));
+        return ok ? QString() : QStringLiteral("NOT_ALLOWED");
     }
 
     /** @brief Whether an act's own time is within what the host takes, against its clock @p nowMs. */
@@ -378,23 +453,50 @@ namespace synapsys::services::plexushub {
         }
     };
 
-    // --- Acts -----------------------------------------------------------------------------------------
+    // --- Acts ---------------------------------------------------------------------------------------------
 
-    /** @brief One act of a member: post, edit, delete, react or unreact. */
+    /**
+     * @brief One act of a member: post, edit, delete, react, unreact; and (protocol 65) reply, remove, pin, unpin, and the
+     *        acts on the hub itself: role, kick, ban, unban, channel (channel = the hub, postId = opId).
+     */
     struct Act {
         QString opId;
         QString op;
         QString channel;
         QString postId;
         qint64 time = 0;
-        QString text;     ///< post, edit.
-        QString emoji;    ///< react, unreact.
-        QByteArray sig;   ///< 64 bytes.
+        QString text;          ///< post, edit, reply.
+        QString emoji;         ///< react, unreact.
+        QByteArray sig;        ///< 64 bytes.
 
-        /** @brief The UTF-8 bytes whose hash the signature binds. */
+        QString thread;        ///< reply: the root post.
+        QString targetFp;      ///< role, kick, ban, unban: the member (fp, targetUserId).
+        uint64_t targetUserId = 0;
+        QString role;          ///< role: admin, moderator or member.
+        bool removePosts = false;   ///< ban.
+        QString sub;           ///< channel: add, rename, remove or move.
+        QString targetChannel; ///< channel: rename, remove, move.
+        QString name;          ///< channel: add, rename (as signed; the host cleans it).
+        QString type;          ///< channel: add (empty = text), rename (empty = unchanged).
+        int position = -1;     ///< channel: move (and add, optional); -1 for none.
+
+        /** @brief Whether this acts on the hub itself rather than on a post. */
+        bool onHub() const { return memberActOp(op); }
+
+        /** @return "<fp>:<userId>", the target as the payloads name it. */
+        QByteArray targetText() const { return (targetFp + QLatin1Char(':') + QString::number(targetUserId)).toUtf8(); }
+
+        /** @brief The UTF-8 bytes whose hash the signature binds (header, protocol 65 block). */
         QByteArray payload() const {
             if (op == QLatin1String("post") || op == QLatin1String("edit")) return text.toUtf8();
+            if (op == QLatin1String("reply")) return thread.toLatin1() + text.toUtf8();
             if (op == QLatin1String("react") || op == QLatin1String("unreact")) return emoji.toUtf8();
+            if (op == QLatin1String("role")) return targetText() + ':' + role.toUtf8();
+            if (op == QLatin1String("kick") || op == QLatin1String("unban")) return targetText();
+            if (op == QLatin1String("ban")) return targetText() + (removePosts ? ":1" : ":0");
+            if (op == QLatin1String("channel"))
+                return (sub + QLatin1Char('\n') + targetChannel + QLatin1Char('\n') + type + QLatin1Char('\n')
+                        + (position >= 0 ? QString::number(position) : QString()) + QLatin1Char('\n') + name).toUtf8();
             return QByteArray();
         }
 
@@ -412,6 +514,8 @@ namespace synapsys::services::plexushub {
 
         /**
          * @brief Reads an act from a client frame or an item: the shape only (ids, op, sizes); rights and signature are the host's.
+         *
+         * Fields an op does not use are not read (so they never reach the payload); a used one of the wrong type refuses it.
          * @param error Set to INVALID_FORMAT or TOO_LONG when it is refused.
          */
         static std::optional<Act> parse(const QJsonObject& o, QString* error) {
@@ -427,15 +531,26 @@ namespace synapsys::services::plexushub {
             a.time = *time;
             a.sig = *sig;
 
-            if (a.op == QLatin1String("post") || a.op == QLatin1String("edit")) {
+            // Acts on the hub name themselves: postId is the opId.
+            if (a.onHub() && a.postId != a.opId) return std::nullopt;
+
+            const auto textIn = [&]() -> bool {
                 const QJsonValue text = o.value(QLatin1String("text"));
-                if (!text.isString()) return std::nullopt;
+                if (!text.isString()) return false;
                 a.text = text.toString();
                 if (a.text.size() > kMaxTextChars) {
                     *error = QStringLiteral("TOO_LONG");
-                    return std::nullopt;
+                    return false;
                 }
-                if (!validText(a.text)) return std::nullopt;
+                return validText(a.text);
+            };
+
+            if (a.op == QLatin1String("post") || a.op == QLatin1String("edit")) {
+                if (!textIn()) return std::nullopt;
+            } else if (a.op == QLatin1String("reply")) {
+                a.thread = o.value(QLatin1String("thread")).toString();
+                if (!isId(a.thread) || a.thread == a.postId) return std::nullopt;
+                if (!textIn()) return std::nullopt;
             } else if (a.op == QLatin1String("react") || a.op == QLatin1String("unreact")) {
                 const QJsonValue emoji = o.value(QLatin1String("emoji"));
                 if (!emoji.isString()) return std::nullopt;
@@ -445,6 +560,56 @@ namespace synapsys::services::plexushub {
                     return std::nullopt;
                 }
                 if (!validEmoji(a.emoji)) return std::nullopt;
+            } else if (a.op == QLatin1String("role") || a.op == QLatin1String("kick") || a.op == QLatin1String("ban")
+                       || a.op == QLatin1String("unban")) {
+                const QJsonValue target = o.value(QLatin1String("target"));
+                if (!target.isObject()) return std::nullopt;
+                a.targetFp = target.toObject().value(QLatin1String("fp")).toString();
+                const auto userId = plexusdm::userIdIn(target.toObject().value(QLatin1String("userId")));
+                if (!isFp(a.targetFp) || !userId) return std::nullopt;
+                a.targetUserId = *userId;
+                if (a.op == QLatin1String("role")) {
+                    a.role = o.value(QLatin1String("role")).toString();
+                    if (!validRole(a.role)) return std::nullopt;
+                }
+                if (a.op == QLatin1String("ban")) {
+                    const QJsonValue removePosts = o.value(QLatin1String("removePosts"));
+                    if (!removePosts.isBool()) return std::nullopt;
+                    a.removePosts = removePosts.toBool();
+                }
+            } else if (a.op == QLatin1String("channel")) {
+                a.sub = o.value(QLatin1String("sub")).toString();
+                const bool add = a.sub == QLatin1String("add");
+                const bool rename = a.sub == QLatin1String("rename");
+                const bool move = a.sub == QLatin1String("move");
+                if (!add && !rename && !move && a.sub != QLatin1String("remove")) return std::nullopt;
+                if (!add) {
+                    a.targetChannel = o.value(QLatin1String("target")).toString();
+                    if (!isId(a.targetChannel)) return std::nullopt;
+                }
+                if (add || rename) {
+                    const QJsonValue name = o.value(QLatin1String("name"));
+                    if (!name.isString()) return std::nullopt;
+                    a.name = name.toString();
+                    if (a.name.size() > kMaxChannelNameChars) {
+                        *error = QStringLiteral("TOO_LONG");
+                        return std::nullopt;
+                    }
+                    if (cleanText(a.name, kMaxChannelNameChars).isEmpty()) return std::nullopt;
+                    const QJsonValue type = o.value(QLatin1String("type"));
+                    if (!type.isUndefined() && !type.isNull()) {
+                        if (!type.isString() || !validChannelType(type.toString())) return std::nullopt;
+                        a.type = type.toString();
+                    }
+                }
+                if (add || move) {
+                    const QJsonValue position = o.value(QLatin1String("position"));
+                    if (move || (!position.isUndefined() && !position.isNull())) {
+                        const auto p = countIn(position, 10000);
+                        if (!p) return std::nullopt;
+                        a.position = *p;
+                    }
+                }
             }
             error->clear();
             return a;
@@ -454,8 +619,20 @@ namespace synapsys::services::plexushub {
         QJsonObject json() const {
             QJsonObject o{ {"opId", opId}, {"op", op}, {"channel", channel}, {"postId", postId}, {"time", static_cast<double>(time)},
                            {"sig", b64(sig)} };
-            if (op == QLatin1String("post") || op == QLatin1String("edit")) o.insert(QStringLiteral("text"), text);
+            if (op == QLatin1String("post") || op == QLatin1String("edit") || op == QLatin1String("reply")) o.insert(QStringLiteral("text"), text);
+            if (op == QLatin1String("reply")) o.insert(QStringLiteral("thread"), thread);
             if (op == QLatin1String("react") || op == QLatin1String("unreact")) o.insert(QStringLiteral("emoji"), emoji);
+            if (op == QLatin1String("role") || op == QLatin1String("kick") || op == QLatin1String("ban") || op == QLatin1String("unban"))
+                o.insert(QStringLiteral("target"), QJsonObject{ {"fp", targetFp}, {"userId", QString::number(targetUserId)} });
+            if (op == QLatin1String("role")) o.insert(QStringLiteral("role"), role);
+            if (op == QLatin1String("ban")) o.insert(QStringLiteral("removePosts"), removePosts);
+            if (op == QLatin1String("channel")) {
+                o.insert(QStringLiteral("sub"), sub);
+                if (!targetChannel.isEmpty()) o.insert(QStringLiteral("target"), targetChannel);
+                if (sub == QLatin1String("add") || sub == QLatin1String("rename")) o.insert(QStringLiteral("name"), name);
+                if (!type.isEmpty()) o.insert(QStringLiteral("type"), type);
+                if (position >= 0) o.insert(QStringLiteral("position"), position);
+            }
             return o;
         }
     };
@@ -748,6 +925,27 @@ namespace synapsys::services::plexushub {
         }
     };
 
+    /** @brief hub/out {hub, userId, reason: removed|banned}: host -> home (protocol 65): a member taken out of a hub. */
+    struct OutItem {
+        QString hub;
+        uint64_t userId = 0;
+        QString reason;
+
+        QByteArray body() const { return bodyOf({ {"hub", hub}, {"userId", QString::number(userId)}, {"reason", reason} }); }
+
+        static std::optional<OutItem> parse(const QByteArray& body) {
+            const auto o = objectIn(body);
+            if (!o) return std::nullopt;
+            OutItem i;
+            i.hub = o->value(QLatin1String("hub")).toString();
+            i.reason = o->value(QLatin1String("reason")).toString();
+            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            if (!isId(i.hub) || !userId || (i.reason != QLatin1String("removed") && i.reason != QLatin1String("banned"))) return std::nullopt;
+            i.userId = *userId;
+            return i;
+        }
+    };
+
     // --- Errors ---------------------------------------------------------------------------------------
 
     /** @brief Whether @p error is one the header names, so one from another server is passed on as it is (else SERVER_ERROR). */
@@ -757,7 +955,7 @@ namespace synapsys::services::plexushub {
                                         QStringLiteral("HUBS_FULL"), QStringLiteral("SERVERS_FULL"), QStringLiteral("NOT_LINKED"),
                                         QStringLiteral("NOT_SUPPORTED"), QStringLiteral("HOST_OFFLINE"), QStringLiteral("BAD_SIGNATURE"),
                                         QStringLiteral("TOO_LONG"), QStringLiteral("RATE_LIMITED"), QStringLiteral("JOINS_STOPPED"),
-                                        QStringLiteral("PEER_UNREACHABLE") };
+                                        QStringLiteral("PEER_UNREACHABLE"), QStringLiteral("BANNED") };
         return known.contains(error) ? error : QStringLiteral("SERVER_ERROR");
     }
 
