@@ -563,6 +563,14 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_PLEXUS_LINK_FRAME:
             return kLargestRequestBody;
 
+        // A live frame (17g-4a): a request head or 48 KiB of a signal connection, in base64, and the call's fields.
+        case MAGIC_PLEXUS_LINK_LIVE:
+            return 96 * KiB;
+
+        // The same from a member's device, for a call hosted on a linked server.
+        case MAGIC_PLEXUS_CALL_TUNNEL:
+            return 96 * KiB;
+
         // A name, a password hash, an invite code, a signature, a set of
         // backup-code verifiers.
         case MAGIC_LOGIN_SALT:
@@ -1157,6 +1165,7 @@ bool ClientController::isLinkMagic(quint32 magic) {
         case MAGIC_PLEXUS_LINK_ACK:
         case MAGIC_PLEXUS_LINK_PING:
         case MAGIC_PLEXUS_LINK_PONG:
+        case MAGIC_PLEXUS_LINK_LIVE:
             return true;
         default:
             return false;
@@ -1419,6 +1428,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         case MAGIC_CALL_VOICE:             calls_.handleVoice(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_CALL_STREAM:            calls_.handleStream(messageStr, socket, client, secureLayer.get());                   break;
         case MAGIC_CALL_DM_TICKET:         calls_.handleDmTicket(messageStr, socket, client, secureLayer.get());                 break;
+        case MAGIC_PLEXUS_CALL_TUNNEL:     calls_.handleCallTunnel(messageStr, socket, client, secureLayer.get());               break;
         case MAGIC_CALL_HAND:              calls_.handleHand(messageStr, socket, client, secureLayer.get());                     break;
         case MAGIC_CALL_WATCH:             calls_.handleWatch(messageStr, socket, client, secureLayer.get());                    break;
         case MAGIC_EVENT_LIST:             events_.handleList(messageStr, socket, client, secureLayer.get());                    break;

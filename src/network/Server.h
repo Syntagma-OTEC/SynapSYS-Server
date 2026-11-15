@@ -13,6 +13,7 @@
 #include "../services/KeyLog.h"
 #include "../services/PlexusLinks.h"
 #include "../services/PlexusDm.h"
+#include "../services/PlexusCalls.h"
 #include "../services/RateLimiter.h"
 #include "../services/RoleService.h"
 #include "../services/MediaAlbums.h"
@@ -184,6 +185,7 @@ private:
     std::unique_ptr<synapsys::services::BlockList> blocks_;
     std::unique_ptr<synapsys::controller::ReflexEngine> reflexes_;
     std::unique_ptr<synapsys::controller::CallService> calls_;
+    std::unique_ptr<synapsys::services::PlexusCalls> plexusCalls_;  ///< DM calls across links (17g-4a), over plexus_ and calls_' LiveKit.
 
     std::unique_ptr<synapsys::services::ServerProfile> serverProfile_;
     std::unique_ptr<RateLimiter> profileLimiter_;

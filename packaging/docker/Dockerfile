@@ -8,7 +8,8 @@
 # except musl itself: Qt (Core, Network, Sql) and its MariaDB and TLS plugins,
 # the MariaDB connector, the MongoDB drivers, libstdc++ and the rest, so a
 # system whose C++ library is another one (Chimera's libc++), or whose Qt has
-# no MariaDB driver (Chimera's), runs it all the same. The second is the
+# no MariaDB driver (Chimera's), runs it all the same. Qt's SQLite driver comes
+# too: the relay's allowlist for calls across links is a SQLite file (TURN_DB). The second is the
 # Docker image: that same tarball on Alpine, built from the same compile.
 # compose.yaml beside this file runs the image; README.md there walks through
 # the first start.
@@ -21,7 +22,7 @@ FROM ${ALPINE_IMAGE} AS build
 
 RUN apk add --no-cache \
         build-base cmake samurai pkgconf curl patchelf tar spdx-licenses-text \
-        qt6-qtbase-dev qt6-qtbase-mysql libpng-dev libsodium-dev ncurses-dev openssl-dev zlib-dev
+        qt6-qtbase-dev qt6-qtbase-mysql qt6-qtbase-sqlite libpng-dev libsodium-dev ncurses-dev openssl-dev zlib-dev
 
 # Before the source, so a change to it does not build the drivers again.
 COPY --chmod=755 packaging/docker/mongo-drivers.sh /usr/local/bin/
@@ -53,6 +54,7 @@ RUN cd /src/build \
  && dir="unpacked/$name" \
  && mkdir -p "$dir/lib" "$dir/plugins/sqldrivers" "$dir/plugins/tls" "$dir/licenses/bundled" \
  && cp /usr/lib/qt6/plugins/sqldrivers/libqsqlmysql.so "$dir/plugins/sqldrivers/" \
+ && cp /usr/lib/qt6/plugins/sqldrivers/libqsqlite.so "$dir/plugins/sqldrivers/" \
  && cp /usr/lib/qt6/plugins/tls/libqopensslbackend.so "$dir/plugins/tls/" \
  && printf '[Paths]\nPlugins = plugins\n' > "$dir/qt.conf" \
  && for object in "$dir/SynapSYS-Server" "$dir"/plugins/*/*.so; do \

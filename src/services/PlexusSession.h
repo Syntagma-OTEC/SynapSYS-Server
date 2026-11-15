@@ -99,6 +99,23 @@ namespace synapsys::services::plexus {
             return layer->sendSecure(fd, magic, 0, body);
         }
 
+        /** @brief As send(), with the payload serialised already (17g-4: the live lane measures it first). */
+        bool sendJson(quint32 magic, const QByteArray& json) {
+            if (!attached() || phase() == Phase::Closed) return false;
+
+            std::shared_ptr<network::SecureLayer> layer;
+            int fd = -1;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                layer = layer_;
+                fd = fd_;
+            }
+            if (!layer) return false;
+
+            lastSentMs.store(steadyMs());
+            return layer->sendSecureJson(fd, magic, 0, json);
+        }
+
         /**
          * @brief Cuts the connection, quietly: what is queued may still leave, then the socket is shut.
          *
@@ -122,6 +139,16 @@ namespace synapsys::services::plexus {
 
         /** @return When the session was made, on the steady clock. */
         qint64 startedMs() const { return startedMs_; }
+
+        /** @return Bytes sealed and waiting to be written to the connection (17g-4: queued items hold back behind live frames). */
+        std::size_t pendingBytes() const {
+            std::shared_ptr<network::OutboundQueue> outbound;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                outbound = outbound_;
+            }
+            return outbound ? outbound->pendingBytes() : 0;
+        }
 
         /** @return This connection's SecureLayer::sessionBinding(); empty before attach(). */
         QByteArray binding() const {

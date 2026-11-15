@@ -581,6 +581,12 @@ bool PlexusDm::blockedEitherWay(const Route& route, uint64_t member, uint64_t re
     return byOperator || byMember;
 }
 
+bool PlexusDm::callAllowed(const Route& route, uint64_t member, uint64_t remoteUserId) {
+    const PairRow row = store_.pair(member, route.linkId, remoteUserId);
+    const bool blocked = blockedEitherWay(route, member, remoteUserId);
+    return row.exists && row.accepted && !blocked;
+}
+
 QString PlexusDm::setMemberBlock(const Route& route, uint64_t member, uint64_t remoteUserId, bool blocked, int localBlocks, qint64* atMs) {
     *atMs = 0;
     if (!blocked) return store_.removeMemberBlock(member, route.linkId, remoteUserId) ? QString() : QStringLiteral("SERVER_ERROR");

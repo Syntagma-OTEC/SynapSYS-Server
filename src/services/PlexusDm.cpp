@@ -190,6 +190,8 @@ std::optional<PlexusDm::Route> PlexusDm::route(const QByteArray& fingerprint) co
         r.dm = p.features.contains(plexus::kFeatureDm);
         r.dm2 = r.dm && p.features.contains(plexus::kFeatureDm2);
         r.peerMaxFileMb = p.peerMaxFileMb;
+        r.calls = p.calls;
+        r.media = p.media;
         std::lock_guard<std::mutex> lock(mutex_);
         r.forked = forked_.contains(p.linkId) || unproven_.contains(p.linkId);
         return r;
@@ -205,14 +207,18 @@ std::optional<PlexusDm::Route> PlexusDm::routeOf(const Item& item) const {
 
 QJsonArray PlexusDm::peersJson() const {
     QJsonArray out;
+    const plexuscall::Media own = links_.ownMedia();
     for (const PlexusLinks::Peer& p : links_.peers()) {
         const auto r = route(p.fingerprint);
         if (!r || r->peerKey.isEmpty()) continue;
 
         // 17g-3: what a member may send there, and the server as it names itself (its icon fetched like an avatar).
+        // 17g-4: how a call with someone there can go: hosted there (host) or here (relay).
+        const plexuscall::Ways ways = plexuscall::waysWith(own, p.media, p.calls);
         out.append(QJsonObject{ {"alias", r->alias}, {"fingerprint", r->server}, {"serverKey", b64(r->peerKey)},
                                 {"up", r->up}, {"dm", r->dm}, {"logForked", r->forked},
-                                {"maxFileMb", r->up ? fileLimitMb(*r) : 0}, {"name", p.peerName}, {"iconHash", p.peerIconHash} });
+                                {"maxFileMb", r->up ? fileLimitMb(*r) : 0}, {"name", p.peerName}, {"iconHash", p.peerIconHash},
+                                {"calls", QJsonObject{ {"host", ways.host}, {"relay", ways.relay} }} });
     }
     return out;
 }

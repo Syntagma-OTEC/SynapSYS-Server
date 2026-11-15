@@ -124,6 +124,8 @@ namespace synapsys::services {
             bool forked = false;      ///< Its key log contradicted itself.
             bool dm2 = false;         ///< The link agreed on dm/v2 (17g-3): files, profiles, blocks, forgetting.
             int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said.
+            bool calls = false;       ///< The link agreed on call/v1 (17g-4).
+            plexuscall::Media media;  ///< What it announced of its calls (17g-4).
         };
 
         /** @brief A key question from a member's device. */
@@ -280,6 +282,15 @@ namespace synapsys::services {
 
         /** @return Whether the operator blocked @p remoteUserId of the server with raw fingerprint @p fingerprint. */
         bool operatorBlocked(const QByteArray& fingerprint, uint64_t remoteUserId) const;
+
+        /**
+         * @brief Whether a call may go between @p member and @p remoteUserId over @p route (17g-4).
+         *
+         * A conversation both accepted, and no block of the person by the
+         * member or the operator. Everything is read every time, so how long
+         * the answer takes says nothing of which it was.
+         */
+        bool callAllowed(const Route& route, uint64_t member, uint64_t remoteUserId);
 
         /** @brief The links a member's account has anything at: read before it goes, told after. */
         struct ForgetPlan {

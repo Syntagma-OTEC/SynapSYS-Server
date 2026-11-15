@@ -1,18 +1,37 @@
 #!/bin/sh
-# First run of the Docker setup: writes .env with fresh passwords and LiveKit
-# keys, makes the certificate the TLS front before LiveKit shows, and the
-# folders the server keeps its files in. Run it once, as the user who will own
-# those files, from this folder:
+# First run of the Docker setup: writes .env with fresh passwords, LiveKit
+# keys and the relay's secrets, makes the certificate the TLS front before
+# LiveKit shows, and the folders the server keeps its files in. Run it once,
+# as the user who will own those files, from this folder:
 #
 #   ./setup.sh                          # asks for the address and the name
-#   ./setup.sh chat.example.org "My server"
+#   ./setup.sh chat.example.org "My server" [relay address]
+#
+# The relay address is the public IP address the call relay (coturn, for
+# calls with people on linked servers) is reached by; by default the address
+# itself when it is one, else what the host name resolves to. coturn listens
+# on all of this machine's addresses unless TURN_RELAY_IP names one.
+#
+# On a server set up already, it only makes sure of the relay's folder
+# data/turn (an install from before the relay may lack it, or Docker may have
+# made it for root): run it as root there, or as the user in SYNAPSYS_UID.
 
 set -eu
 cd "$(dirname "$0")"
 
 if [ -e .env ]; then
-    echo "setup.sh: .env is here already; this server is set up. Edit .env to change a setting." >&2
-    exit 1
+    uid=$(sed -n 's/^[[:space:]]*SYNAPSYS_UID[[:space:]]*=[[:space:]]*//p' .env | tail -n 1)
+    gid=$(sed -n 's/^[[:space:]]*SYNAPSYS_GID[[:space:]]*=[[:space:]]*//p' .env | tail -n 1)
+    mkdir -p data/turn
+    if [ "$(id -u)" = 0 ] && [ -n "$uid" ] && [ -n "$gid" ]; then
+        chown "$uid:$gid" data/turn
+        chmod 700 data/turn
+    elif [ ! -w data/turn ] || [ "$(stat -c %u data/turn)" != "$(id -u)" ]; then
+        echo "setup.sh: data/turn must belong to the server's user (SYNAPSYS_UID); run this again as root, or: chown $uid:$gid data/turn" >&2
+        exit 1
+    fi
+    echo "setup.sh: .env is here already; this server is set up (data/turn checked). Edit .env to change a setting."
+    exit 0
 fi
 
 for tool in openssl docker; do
@@ -38,6 +57,23 @@ if [ -z "$name" ] && [ $# -lt 2 ]; then
 fi
 name=${name:-Server}
 
+# The public address of the relay; coturn binds and relays on all of this machine's addresses.
+relay=${3:-}
+if [ -z "$relay" ] && printf '%s' "$host" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+    relay=$host
+fi
+if [ -z "$relay" ] && command -v getent >/dev/null 2>&1; then
+    relay=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR == 1 { print $1 }')
+fi
+if [ -z "$relay" ] && [ $# -lt 3 ]; then
+    printf 'Public IP address of the call relay (coturn): '
+    read -r relay
+fi
+if [ -z "$relay" ]; then
+    echo "setup.sh: the relay needs the public IP address it is reached by; give it as the third argument." >&2
+    exit 1
+fi
+
 # The server will not run as root; under root, files go to a user of its own.
 uid=$(id -u)
 gid=$(id -g)
@@ -47,7 +83,8 @@ if [ "$uid" = 0 ]; then
 fi
 
 umask 077
-mkdir -p data/server data/livekit-tls
+mkdir -p data/server data/livekit-tls data/turn
+chmod 700 data/turn
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout data/livekit-tls/key.pem -out data/livekit-tls/cert.pem \
@@ -76,8 +113,10 @@ SYNAPSYS_GID=$gid
 # --- Ports
 #
 # Open, and forward on a router: PORT (TCP), LIVEKIT_TLS_PORT (TCP),
-# LIVEKIT_RTC_TCP_PORT (TCP), LIVEKIT_RTC_UDP_PORT (UDP) and
-# LIVEKIT_TURN_UDP_PORT (UDP). The others answer only on 127.0.0.1.
+# LIVEKIT_RTC_TCP_PORT (TCP), LIVEKIT_RTC_UDP_PORT (UDP),
+# LIVEKIT_TURN_UDP_PORT (UDP), TURN_PORT (UDP and TCP) and TURN_MIN_PORT to
+# TURN_MAX_PORT (UDP). Linked servers' relays reach LIVEKIT_RTC_UDP_PORT too.
+# The others answer only on 127.0.0.1.
 
 PORT=1644
 LIVEKIT_TLS_PORT=7443
@@ -87,11 +126,34 @@ LIVEKIT_TURN_UDP_PORT=3478
 LIVEKIT_PORT=7880
 MARIADB_PORT=13306
 MONGO_PORT=27018
+TURN_PORT=3479
+TURN_MIN_PORT=49152
+TURN_MAX_PORT=50175
+TURN_CLI_PORT=5766
 
 # LiveKit finds the public address it gives clients by itself. When that is
 # wrong, e.g. for a test on the local network, set false and the address here.
 LIVEKIT_USE_EXTERNAL_IP=true
 LIVEKIT_NODE_IP=
+
+# --- The relay for calls with people on linked servers (coturn)
+#
+# On with the profile below. TURN_EXTERNAL_IP is the public address the
+# internet reaches the relay by. coturn listens and relays on all of this
+# machine's addresses; TURN_RELAY_IP narrows that to one (then it is mapped to
+# TURN_EXTERNAL_IP, which must be set too). TURN_URLS is what members'
+# devices are told to reach it by. Linked servers' relays may send only to
+# the addresses this server announces: PLEXUS_MEDIA_ADDRESSES (commas
+# between), by default LIVEKIT_NODE_IP or what LiveKit's address resolves to.
+# This server's own addresses are never relayed to.
+COMPOSE_PROFILES=relay
+TURN_RELAY_IP=
+TURN_EXTERNAL_IP=$relay
+TURN_URLS=turn:$host:3479?transport=udp,turn:$host:3479?transport=tcp
+PLEXUS_MEDIA_ADDRESSES=
+# Calls hosted here for one linked server at once, and the longest one, in hours.
+PLEXUS_CALLS_PER_LINK=4
+PLEXUS_CALL_MAX_HOURS=8
 
 # --- Secrets, made by setup.sh
 
@@ -101,6 +163,8 @@ MONGO_PASSWORD=$(openssl rand -hex 24)
 MONGO_ROOT_PASSWORD=$(openssl rand -hex 24)
 LIVEKIT_API_KEY=API$(openssl rand -hex 6)
 LIVEKIT_API_SECRET=$(openssl rand -hex 32)
+TURN_SECRET=$(openssl rand -hex 32)
+TURN_CLI_PASSWORD=$(openssl rand -hex 24)
 
 # The certificate in data/livekit-tls, pinned by clients. A new one: add its
 # fingerprint after a comma first, restart, then swap the files.
@@ -147,7 +211,7 @@ LOG_FILE=server.log
 EOF
 
 if [ "$(id -u)" = 0 ]; then
-    chown -R "$uid:$gid" data/server .env
+    chown -R "$uid:$gid" data/server data/turn .env
 fi
 
 cat <<EOF
@@ -162,5 +226,6 @@ with Enter; Ctrl-P Ctrl-Q then leaves the server running. Calls go to
 wss://$host:7443, pinned to $pin.
 
 Back up data/server (the server's key and identity) and .env. Open the ports
-listed in .env, on the firewall and the router.
+listed in .env, on the firewall and the router. The call relay is reached at
+$relay (TURN_EXTERNAL_IP in .env).
 EOF

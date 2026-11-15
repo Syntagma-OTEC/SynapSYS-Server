@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <optional>
 
 #include <QByteArray>
 #include <QJsonObject>
@@ -140,6 +141,21 @@ namespace synapsys::services {
          * @return true once LiveKit took it, or they are not in the room.
          */
         bool setPermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const;
+
+        /**
+         * @brief Who is in @p room now, by identity (Twirp ListParticipants). Blocks.
+         * @return Their identities (none for a room LiveKit does not have); nothing when LiveKit did not answer.
+         */
+        std::optional<QStringList> participants(const QString& room) const;
+
+        /** @return How this server reaches LiveKit: its server API's address, which also takes signal connections (17g-4). */
+        QUrl apiUrl() const { return apiUrl_; }
+
+        /** @return Whether apiUrl() presents the pinned certificate, which is then the only one trusted there. */
+        bool apiIsPinned() const { return pinApi_; }
+
+        /** @return Whether @p certificate is one LIVEKIT_TLS_PIN names. */
+        bool isPinned(const QSslCertificate& certificate) const { return pinned(certificate); }
 
         /** @return The JWT for @p claims, signed with @p secret: header.payload.signature, base64url. */
         static QString sign(const QJsonObject& claims, const QByteArray& secret);

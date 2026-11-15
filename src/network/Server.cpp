@@ -495,6 +495,18 @@ int Server::run(QCoreApplication& app) {
         std::cout << "[INFO] Calls are off: " << calls_->liveKit().whyOff().toStdString() << ".\n";
     calls_->start();
 
+    // Calls across links (17g-4a): on the links and LiveKit, registered before the links start.
+    {
+        QStringList warnings;
+        auto config = synapsys::services::PlexusCalls::Config::fromEnv(&warnings);
+        for (const QString& warning : warnings) std::cerr << "[WARN] " << warning.toStdString() << "\n";
+        const auto dmHost = synapsys::controller::plexusDmHost(*serverContext_);
+        plexusCalls_ = std::make_unique<synapsys::services::PlexusCalls>(*plexus_, *plexusDm_, calls_->liveKit(), std::move(config),
+                                                                         synapsys::services::PlexusCalls::Host{ dmHost.toDevice, dmHost.audit });
+        plexusCalls_->start();
+        serverContext_->plexusCalls = plexusCalls_.get();
+    }
+
     QThread* statusThread = new QThread();
     presenceController_->moveToWorkerThread(statusThread);
 
@@ -589,6 +601,7 @@ int Server::run(QCoreApplication& app) {
     if (acceptThread.joinable()) acceptThread.join();
 
     // No more dials, and every link cut, before the reactor that carries them stops; nothing more queued for them first.
+    if (plexusCalls_) plexusCalls_->stop();
     if (plexusDm_) plexusDm_->stop();
     if (plexus_) plexus_->stop();
 

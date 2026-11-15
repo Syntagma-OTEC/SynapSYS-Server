@@ -46,6 +46,13 @@ namespace synapsys::controller {
          */
         void handleDmTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
+        /**
+         * @brief One signal connection of a DM call hosted on a linked server, from the member's device (17g-4a).
+         *
+         * Nothing is answered: what goes wrong closes the tunnel connection on the device (services/PlexusCalls.h).
+         */
+        void handleCallTunnel(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /** @brief Raises or lowers one's hand in a stage room, or leaves its stage. */
         void handleHand(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
         void handleWatch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -54,6 +61,9 @@ namespace synapsys::controller {
         static constexpr int kMaxStreamTitle = 64;
 
     private:
+        /** @brief CALL_DM_TICKET for a person on a linked server: {peerId, toServer, callId, host: here|there} (17g-4a). */
+        void handleRemoteDmTicket(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
         /**
          * @brief Brings someone onto a stage, sends them down, or lowers their hand; the caller checked who may.
          * @return Empty when done, UNCHANGED when it already was so, or why not.

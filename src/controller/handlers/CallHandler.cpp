@@ -6,6 +6,7 @@
 #include "../../model/ChannelType.h"
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
+#include "../../services/PlexusCalls.h"
 #include "../../utils/CoreUtils.h"
 
 #include <QDateTime>
@@ -1082,6 +1083,13 @@ void CallHandler::handleDmTicket(const std::string& message, SocketType clientSo
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
+
+    // A person on a linked server (17g-4a): their own form, never read as a local id.
+    if (obj.contains(QLatin1String("toServer"))) {
+        handleRemoteDmTicket(obj, clientSocket, client, secureLayer);
+        return;
+    }
+
     const uint64_t peer = idFrom(obj["peerId"]);
     auto fail = [&](const QString& error) {
         secureLayer->sendSecure(clientSocket, MAGIC_CALL_DM_TICKET_RESPONSE, 1, {{"peerId", QString::number(peer)}, {"error", error}});
@@ -1126,6 +1134,68 @@ void CallHandler::handleDmTicket(const std::string& message, SocketType clientSo
     const QStringList pins = ctx.calls->liveKit().tlsPins();
     if (!pins.isEmpty()) answer["tlsPins"] = QJsonArray::fromStringList(pins);
     secureLayer->sendSecure(clientSocket, MAGIC_CALL_DM_TICKET_RESPONSE, 0, answer);
+}
+
+
+void CallHandler::handleRemoteDmTicket(const QJsonObject& obj, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const auto server = services::plexusdm::serverIn(obj.value(QLatin1String("toServer")));
+    const auto peer = services::plexusdm::userIdIn(obj.value(QLatin1String("peerId")));
+    const auto callId = services::plexuscall::hex32In(obj.value(QLatin1String("callId")));
+    const QString host = obj.value(QLatin1String("host")).toString();
+
+    // Every refusal names the conversation and the call, as sent when they read.
+    const QJsonValue sentServer = obj.value(QLatin1String("toServer"));
+    const QJsonObject naming{ {"toServer", sentServer.isString() ? sentServer.toString().left(64).toLower() : QString()},
+                              {"peerId", peer ? QString::number(*peer) : QString()}, {"callId", callId.value_or(QString())} };
+    const auto fail = [&](const QString& error) {
+        QJsonObject out = naming;
+        out.insert(QStringLiteral("error"), error);
+        secureLayer->sendSecure(clientSocket, MAGIC_CALL_DM_TICKET_RESPONSE, 1, out);
+    };
+
+    // Exactly the four fields, each as it must be.
+    bool onlyKnown = true;
+    for (const QString& key : obj.keys())
+        onlyKnown = onlyKnown && (key == QLatin1String("peerId") || key == QLatin1String("toServer") || key == QLatin1String("callId")
+                                  || key == QLatin1String("host"));
+    if (!server || !peer || !callId || (host != QLatin1String("here") && host != QLatin1String("there")) || !onlyKnown) {
+        fail(QStringLiteral("INVALID_FORMAT"));
+        return;
+    }
+
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if (!requestBudget(ctx.services.chatLimiter, QString::number(userId), clientSocket, secureLayer, MAGIC_CALL_DM_TICKET_RESPONSE)) return;
+
+    // Joined as the device, and the answer of a call hosted there comes later to this very device.
+    if (client.deviceState != model::DeviceState::Linked) {
+        fail(QStringLiteral("DEVICE_NOT_LINKED"));
+        return;
+    }
+    if (!ctx.plexusCalls || !ctx.plexusDm) {
+        fail(QStringLiteral("NOT_SUPPORTED"));
+        return;
+    }
+    const auto route = ctx.plexusDm->route(*server);
+    if (!route) {
+        fail(QStringLiteral("NOT_LINKED"));
+        return;
+    }
+
+    const auto answer = ctx.plexusCalls->ticket(*route, userId, client.deviceId, *peer, *callId, host == QLatin1String("here"));
+    if (!answer.error.isEmpty()) {
+        fail(answer.error);
+        return;
+    }
+    if (!answer.pending) secureLayer->sendSecure(clientSocket, MAGIC_CALL_DM_TICKET_RESPONSE, 0, answer.payload);
+}
+
+void CallHandler::handleCallTunnel(const std::string& message, SocketType, Client& client, SecureLayer*) {
+    // Only a linked device holds a ticket a tunnel could be for; anything else is nobody's.
+    if (!ctx.plexusCalls || client.deviceState != model::DeviceState::Linked || client.user.userId() <= 0) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
+    if (!doc.isObject()) return;
+    ctx.plexusCalls->tunnel(static_cast<uint64_t>(client.user.userId()), client.deviceId, doc.object());
 }
 
 }

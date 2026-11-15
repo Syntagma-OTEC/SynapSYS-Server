@@ -103,8 +103,15 @@ namespace synapsys::services::plexus {
     /** @brief Files, profiles, blocks and forgetting across links (17g-3): the item kinds of services/PlexusPeopleRules.h. */
     inline const QString kFeatureDm2 = QStringLiteral("dm/v2");
 
-    /** @return Every feature this server announces in its hello, in its order. */
-    inline QStringList ownFeatures() { return { kFeatureLink, kFeatureDm, kFeatureDm2 }; }
+    /** @brief DM calls across links (17g-4): the live lane and the item kind of services/PlexusCallRules.h. */
+    inline const QString kFeatureCall = QStringLiteral("call/v1");
+
+    /** @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in calls. */
+    inline QStringList ownFeatures(bool calls = false) {
+        QStringList out{ kFeatureLink, kFeatureDm, kFeatureDm2 };
+        if (calls) out << kFeatureCall;
+        return out;
+    }
 
     /** @brief Most features one side may announce, and the longest name of one. */
     inline constexpr int kMaxFeatures = 16;
@@ -118,6 +125,10 @@ namespace synapsys::services::plexus {
 
     /** @brief A link that heard nothing for this long is down. */
     inline constexpr int kDeadAfterMs = 90000;
+
+    /** @brief The same two while a call is live on the link (17g-4): a dead link is found within seconds. */
+    inline constexpr int kLivePingIdleMs = 5000;
+    inline constexpr int kLiveDeadAfterMs = 15000;
 
     /** @brief The first wait before dialing again, and the longest. */
     inline constexpr qint64 kBackoffBaseMs = 5000;

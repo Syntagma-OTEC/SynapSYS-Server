@@ -67,6 +67,9 @@ synapsys_add_test(tst_dropgrant)          # header-only
 # The seal on a MariaDB row: what it covers, and that only this server's key makes it.
 # Plexus links (17g-1): aliases, fingerprints, addresses, the backoff, versions, the tie-break, the queue's rules, limits, the hello.
 synapsys_add_test(tst_plexusdm)         # header-only
+# DM calls across links (17g-4a): the TURN credential vector, the request head the host lets through, media addresses.
+synapsys_add_test(tst_plexuscall)       # header-only
+target_link_libraries(tst_plexuscall PRIVATE Qt6::Network)
 synapsys_add_test(tst_plexus ${CMAKE_SOURCE_DIR}/src/services/PlexusAddress.cpp ${CMAKE_SOURCE_DIR}/src/services/PlexusDialer.cpp)
 target_link_libraries(tst_plexus PRIVATE Qt6::Network resolv)
 synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/IntegrityAnchor.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp

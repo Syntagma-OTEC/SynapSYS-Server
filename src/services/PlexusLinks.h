@@ -47,10 +47,24 @@
  * Locks, in the order they may be taken: a link's rxMutex, its rowMutex (held
  * across its database writes), then mutex_ (memory only, never across a
  * database call or a send).
+ *
+ * 17g-4 (feature "call/v1"): a live lane beside the queue, PLEXUS_LINK_LIVE,
+ * for the signal connections of calls hosted on one side for a member of the
+ * other. Its frames are never queued or numbered: they go on the connection
+ * that is up and are gone with it (the live reset hook says so, on the tick
+ * thread). They have their own budget each way (plexuscall::kLiveFramesPerSecond,
+ * kLiveBytesPerMinute) and, while a call is live, queued items wait until
+ * what was sealed before is nearly out, so a live frame never waits behind
+ * more than one large item. A link with a live call pings every five seconds
+ * and is down after fifteen silent ones. Each side also announces its media
+ * (the queued kind call/media/v1) when the link comes up and when it changes;
+ * what the other side announced is kept in memory per link, its addresses cut
+ * to public unicast, and makes the relay's allowlist (mediaAllowlist()).
  */
 
 #pragma once
 
+#include "PlexusCallRules.h"
 #include "PlexusDialer.h"
 #include "PlexusRules.h"
 #include "PlexusSession.h"
@@ -71,6 +85,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -205,6 +220,53 @@ namespace synapsys::services {
          */
         void setLinkDroppingHook(std::function<void(quint64 linkId)> hook);
 
+        /**
+         * @brief Told when a link is removed, blocked, paused or takes another key (17g-4: its calls end, its relay sessions are cut).
+         *
+         * Called after the change, outside every lock, on the thread of the
+         * operator's action (or the receiving worker, for a link paused by
+         * its strikes). At start, before start().
+         */
+        void setLinkCutHook(std::function<void(quint64 linkId)> hook);
+
+        /** @brief Announces call/v1 in every hello from now on (17g-4); at start, before start(). */
+        void setCallsFeature(bool on) { callsFeature_.store(on); }
+
+        /** @return The features this server's hellos announce. */
+        QStringList features() const { return plexus::ownFeatures(callsFeature_.load()); }
+
+        // --- The live lane and media (17g-4) --------------------------------------------------------
+
+        /** @brief Takes one live frame from a link: its link and the frame as it came. On the receiving worker, never blocking. */
+        using LiveHandler = std::function<void(quint64 linkId, const QJsonObject& frame)>;
+
+        /** @brief Sets the live frame handler; at start. */
+        void setLiveHandler(LiveHandler handler) { liveHandler_ = std::move(handler); }
+
+        /** @brief Told on the tick thread when the connection a link's live frames went on is gone or replaced. At start. */
+        void setLiveResetHook(std::function<void(quint64 linkId)> hook) { liveResetHook_ = std::move(hook); }
+
+        /**
+         * @brief Sends one live frame on the link's connection. Any thread.
+         * @return false when the link is not up with call/v1, or the lane's budget towards it is spent: the frame is gone.
+         */
+        bool sendLive(quint64 linkId, const QJsonObject& frame);
+
+        /** @brief Says whether a call is live on @p linkId: its liveness checks and the items' pace follow. Any thread. */
+        void setCallsLive(quint64 linkId, bool live);
+
+        /** @brief This server's own media, announced to every link with call/v1 when it changes. Any thread. */
+        void setOwnMedia(const plexuscall::Media& media);
+
+        /** @return This server's own media as last set. */
+        plexuscall::Media ownMedia() const;
+
+        /** @return The addresses the relay may send to: those announced by every link with call/v1 that hosts, is not blocked or paused. */
+        QStringList mediaAllowlist() const;
+
+        /** @brief Told on the tick thread when mediaAllowlist() changed, and once at the first tick. At start. */
+        void setMediaListener(std::function<void(const QStringList& allowlist)> listener) { mediaListener_ = std::move(listener); }
+
         /** @return How long an item lives on a queue (PLEXUS_QUEUE_TTL_HOURS), in ms. */
         qint64 queueTtlMs() const { return config_.ttlMs; }
 
@@ -307,6 +369,8 @@ namespace synapsys::services {
             int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said (17g-3).
             QString peerName;         ///< Its own name for itself, cleaned (17g-3); empty for none.
             QString peerIconHash;     ///< Its icon's hash (17g-3); empty for none.
+            bool calls = false;       ///< The link agreed on call/v1 (17g-4).
+            plexuscall::Media media;  ///< What it announced of its calls since this server started; nothing (all false) before.
         };
 
         /** @return Every link, as members may see it. Any thread. */
@@ -404,6 +468,13 @@ namespace synapsys::services {
         void setPace(Link& link, int peerItemsPerSecond, int peerMbPerMinute) const;
 
         FrameResult receiveItem(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
+        FrameResult receiveLive(const std::shared_ptr<Link>& link, const QByteArray& body);
+
+        /** @brief A call/media/v1 item: what the other server says of its calls. */
+        Handled receiveMedia(const Item& item);
+
+        /** @brief Tells whom it concerns that @p linkId was cut (setLinkCutHook()). Outside every lock. */
+        void linkCut(quint64 linkId);
         FrameResult receiveAck(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
         FrameResult confirm(const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
 
@@ -457,6 +528,13 @@ namespace synapsys::services {
         std::function<void()> tickHook_;
         std::function<void(quint64, bool)> linkDropHook_;
         std::function<void(quint64)> linkDroppingHook_;
+        std::function<void(quint64)> linkCutHook_;
+        LiveHandler liveHandler_;
+        std::function<void(quint64)> liveResetHook_;
+        std::function<void(const QStringList&)> mediaListener_;
+        std::atomic<bool> callsFeature_{false};
+        plexuscall::Media ownMedia_;                     ///< Under mutex_.
+        std::optional<QStringList> lastAllowlist_;       ///< Tick thread: what the media listener was last told.
         bool peersChanged_ = false;   ///< Under mutex_: what peers() says changed since the last tick.
         Adopter adopter_;
 

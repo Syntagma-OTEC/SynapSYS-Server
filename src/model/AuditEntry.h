@@ -248,6 +248,10 @@ namespace synapsys::model {
         inline const QString PlexusPeerLogForked  = QStringLiteral("plexus.peer_log_forked");
         inline const QString PlexusUserBlock      = QStringLiteral("plexus.user_block");
         inline const QString PlexusUserUnblock    = QStringLiteral("plexus.user_unblock");
+        // Calls across links (17g-4): a linked server's media changed (its flags and how many addresses, never one), and a
+        // call this server hosts for a person over a link (counts only: no names, no content).
+        inline const QString PlexusMediaChanged   = QStringLiteral("plexus.media_changed");
+        inline const QString PlexusCallTicket     = QStringLiteral("plexus.call_ticket");
     }
 
     /** @return Every action there is. */
@@ -280,7 +284,7 @@ namespace synapsys::model {
             ReflexPress, ReflexStopRun, ReflexRunAgain, ReflexRunNow,
             PlexusLinkAdd, PlexusLinkRemove, PlexusLinkPause, PlexusLinkResume, PlexusLinkAutoPause,
             PlexusLinkKeyChanged, PlexusLinkApprove, PlexusLinkKeyKept, PlexusServerBlock, PlexusServerUnblock,
-            PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock,
+            PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock, PlexusMediaChanged, PlexusCallTicket,
         };
         return all;
     }

@@ -292,6 +292,20 @@ LiveKit::Presence LiveKit::presence(const QString& room, const QString& identity
     return Presence::Unreachable;
 }
 
+std::optional<QStringList> LiveKit::participants(const QString& room) const {
+    int status = 0;
+    const QByteArray answer = call(QStringLiteral("ListParticipants"), room, { { "room", room } }, &status);
+    if (status == 404) return QStringList();
+    if (status != 200) return std::nullopt;
+
+    QStringList out;
+    for (const QJsonValue& p : QJsonDocument::fromJson(answer).object().value(QStringLiteral("participants")).toArray()) {
+        const QString identity = p.toObject().value(QStringLiteral("identity")).toString();
+        if (!identity.isEmpty() && identity.size() <= 128) out << identity;
+    }
+    return out;
+}
+
 bool LiveKit::remove(const QString& room, const QString& identity) const {
     int status = 0;
     call(QStringLiteral("RemoveParticipant"), room, { { "room", room }, { "identity", identity } }, &status);

@@ -60,6 +60,7 @@ namespace synapsys::services::plexus {
         int maxAttachmentMb = 0;      ///< The largest file this server takes, for the hello.
         int itemsPerSecond = 0;       ///< What this server takes in, for the hello's limits.
         int mbPerMinute = 0;
+        QStringList features;         ///< What the hello announces (ownFeatures()).
     };
 
     /** @brief How a dial ended. */

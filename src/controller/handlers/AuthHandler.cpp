@@ -8,6 +8,7 @@
 #include "../../network/SecureProtocol.h"
 #include "../../services/ApoptosisSwitch.h"
 #include "../../services/CredentialVerifier.h"
+#include "../../services/PlexusCalls.h"
 #include "../../services/PlexusDm.h"
 #include "../../utils/NetworkKeys.h"
 #include "../../utils/AuthUtils.h"
@@ -726,6 +727,8 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["presence"] = model::presenceName(storedUser.presence());
     // Requests from people on linked servers (17g-2a): linked or off.
     payload["plexusRequests"] = ctx.userDatabase.plexusRequestsOn(userId) ? QStringLiteral("linked") : QStringLiteral("off");
+    // How this server takes part in DM calls across links (17g-4a): hosting them, relaying its members into others'.
+    payload["calls"] = ctx.plexusCalls ? ctx.plexusCalls->ownCallsJson() : QJsonObject{ {"host", false}, {"relay", false} };
     // What this account may do, and every role there is; the tree carries
     // what it may do in each channel it is allowed to see.
     payload["permissions"] = QString::number(ctx.roles.serverPermissions(userId));

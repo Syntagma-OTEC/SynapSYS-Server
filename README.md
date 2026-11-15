@@ -344,6 +344,88 @@ certificates), and TCP 7881, UDP 7882 and UDP 3478 as before; 7443 is no longer
 used, and 5349 and 7880 stay closed. Devices on open networks still use UDP;
 TURN over TLS is only the way out for the others, and slower.
 
+### Calls with people on linked servers
+
+Members can call the people on linked servers (Plexus) they have a
+conversation with. A call lives on one server's LiveKit, the host's, which the
+caller picks: their own when it has LiveKit and the other server relays, else
+the other one when it hosts and their own relays. The member whose server does
+not host never reaches the host directly: the call's signalling goes through
+their own server and the link, and its media through their own server's TURN
+relay, [coturn](https://github.com/coturn/coturn), which forwards only to the
+addresses linked servers announce for their LiveKit. To relay its members, a
+server needs coturn and these in its `.env` (Docker: `setup.sh` does all of
+it, and `compose.yaml` runs coturn):
+
+```
+TURN_SECRET=<openssl rand -hex 32>
+TURN_URLS=turn:chat.example.org:3479?transport=udp,turn:chat.example.org:3479?transport=tcp
+TURN_DB=/var/lib/synapsys-turn/turndb
+TURN_CLI=127.0.0.1:5766
+TURN_CLI_PASSWORD=<openssl rand -hex 24>
+```
+
+and coturn (4.6 or later) with a configuration like this, `relay-ip` and
+`external-ip` being this machine's address and the one the internet sees:
+
+```
+listening-port=3479
+listening-ip=<this machine>
+relay-ip=<this machine>
+external-ip=<public>/<this machine>
+min-port=49152
+max-port=50175
+realm=synapsys
+use-auth-secret
+static-auth-secret=<TURN_SECRET>
+fingerprint
+no-tls
+no-dtls
+no-tcp-relay
+no-multicast-peers
+denied-peer-ip=0.0.0.0-255.255.255.255
+denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+userdb=/var/lib/synapsys-turn/turndb
+user-quota=64
+total-quota=1024
+max-bps=1000000
+stale-nonce=600
+no-software-attribute
+no-rfc5780
+no-stun-backward-compatibility
+response-origin-only-with-rfc5780
+cli-ip=127.0.0.1
+cli-port=5766
+cli-password=<TURN_CLI_PASSWORD>
+```
+
+Run it without its own address detection (the image's default command asks
+the internet), as the user this server runs as, so both read and write the
+`userdb` file: this server keeps its `allowed_peer_ip` rows to the linked
+servers' media addresses, which coturn reads again within seconds; every
+other peer is denied. `max-bps` is bytes a second per session (about
+8 Mbit/s). With `TURN_CLI`, the relay sessions of every call that ends are
+cancelled at once; without it, a credential already handed out stays usable
+until it runs out (eight hours), within coturn's quotas.
+
+The relay never forwards to this machine: the server keeps its own addresses
+out of the allowlist, whatever a linked server announces. They are those of
+`LIVEKIT_URL`, `TURN_URLS`, `LIVEKIT_NODE_IP`, `PLEXUS_MEDIA_ADDRESSES`, and,
+when set, `TURN_RELAY_IP`, `TURN_EXTERNAL_IP` and `PUBLIC_HOST` (host names
+are looked up).
+
+What this server announces to linked servers as its media addresses is
+`PLEXUS_MEDIA_ADDRESSES` (public addresses only), by default `LIVEKIT_NODE_IP`
+or what `LIVEKIT_URL`'s host resolves to. `PLEXUS_CALLS_PER_LINK` (4) and
+`PLEXUS_CALL_MAX_HOURS` (8) bound the calls hosted here for one linked server.
+The Plexus page shows what each linked server announced. `SECURITY.md` ("Calls
+across servers") says what each operator learns of such a call.
+
+**Ports:** UDP and TCP 3479 and UDP 49152 to 50175 for coturn; and LiveKit's
+UDP 7882 must be reachable from linked servers' relays. TURN over TLS on 443
+works too (`turns:` in `TURN_URLS`, through Caddy's layer4 module as above,
+with a certificate from an authority); plain `turn:` is the default.
+
 ## Console
 
 | Command | Effect |

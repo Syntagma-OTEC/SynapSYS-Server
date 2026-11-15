@@ -1,15 +1,16 @@
 # SynapSYS-Server with everything it needs on one machine: MariaDB, MongoDB,
-# LiveKit for calls, and a TLS front before LiveKit. Run ./setup.sh once, then
+# LiveKit for calls, a TLS front before LiveKit, and coturn, the relay members'
+# calls with people on linked servers go through. Run ./setup.sh once, then
 #
 #   docker compose up -d --build
 #   docker attach synapsys        # type the passphrase; Ctrl-P Ctrl-Q leaves it running
 #
 # Every setting is in .env beside this file; README.md has the details.
 #
-# The server, LiveKit and the TLS front use the host's network, as a plain
-# install does: clients' real addresses reach the server's limits, and
-# LiveKit's media and relay ports need no mapping. The databases sit on a
-# network of their own and answer only on 127.0.0.1.
+# The server, LiveKit, the TLS front and coturn use the host's network, as a
+# plain install does: clients' real addresses reach the server's limits, and
+# LiveKit's and coturn's media and relay ports need no mapping. The databases
+# sit on a network of their own and answer only on 127.0.0.1.
 
 name: synapsys
 
@@ -32,6 +33,7 @@ services:
       HOME: /data
     volumes:
       - ./data/server:/data
+      - ./data/turn:/turn
       - ./.env:/config/synapsys.env:ro
     read_only: true
     tmpfs:
@@ -110,6 +112,33 @@ services:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?run ./setup.sh first}: ${LIVEKIT_API_SECRET:?run ./setup.sh first}"
       NODE_IP: ${LIVEKIT_NODE_IP:-}
 
+  # The relay for calls with people on linked servers (Plexus): a member's media
+  # reaches a linked server's LiveKit only through it, and it forwards only to
+  # the addresses linked servers announce, which the server keeps in
+  # data/turn/turndb (allowed_peer_ip); everything else is denied. The
+  # credentials it takes are the server's, made per call from TURN_SECRET. On
+  # with the profile "relay", which setup.sh turns on (COMPOSE_PROFILES in .env).
+  coturn:
+    image: coturn/coturn:4.6.3
+    profiles: [relay]
+    restart: unless-stopped
+    network_mode: host
+    user: "${SYNAPSYS_UID:-10001}:${SYNAPSYS_GID:-10001}"
+    # Its own configuration only: the image's default command looks up its public address on the internet.
+    entrypoint: ["turnserver", "-c", "/etc/coturn/turnserver.conf"]
+    command: []
+    configs:
+      - source: turnserver
+        target: /etc/coturn/turnserver.conf
+    volumes:
+      - ./data/turn:/var/lib/synapsys-turn
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
   livekit-tls:
     image: caddy:2.10.2
     restart: unless-stopped
@@ -129,6 +158,46 @@ configs:
         pwd: process.env.MONGO_PASSWORD,
         roles: [{ role: "readWrite", db: "synapsys" }, { role: "dbAdmin", db: "synapsys" }]
       });
+  turnserver:
+    content: |
+      # TURN for members' calls hosted on linked servers: UDP and TCP on TURN_PORT,
+      # relayed over UDP from TURN_MIN_PORT-TURN_MAX_PORT, to allowlisted peers only.
+      # On every address of this machine, or only TURN_RELAY_IP (then mapped to
+      # TURN_EXTERNAL_IP); a line whose setting is empty stays empty.
+      listening-port=${TURN_PORT:-3479}
+      ${TURN_RELAY_IP:+listening-ip=}${TURN_RELAY_IP:-}
+      ${TURN_RELAY_IP:+relay-ip=}${TURN_RELAY_IP:-}
+      ${TURN_EXTERNAL_IP:+external-ip=}${TURN_EXTERNAL_IP:-}${TURN_RELAY_IP:+/}${TURN_RELAY_IP:-}
+      min-port=${TURN_MIN_PORT:-49152}
+      max-port=${TURN_MAX_PORT:-50175}
+      realm=synapsys
+      use-auth-secret
+      static-auth-secret=${TURN_SECRET:-}
+      fingerprint
+      no-tls
+      no-dtls
+      no-tcp-relay
+      no-multicast-peers
+      denied-peer-ip=0.0.0.0-255.255.255.255
+      denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      userdb=/var/lib/synapsys-turn/turndb
+      # A call's device opens a few allocations per address family and interface, more after a resume.
+      user-quota=64
+      total-quota=${TURN_TOTAL_QUOTA:-1024}
+      # Bytes a second per session: about 8 Mbit/s.
+      max-bps=1000000
+      stale-nonce=600
+      no-software-attribute
+      no-rfc5780
+      no-stun-backward-compatibility
+      response-origin-only-with-rfc5780
+      # The console, for the server to cut the relay sessions of a server unlinked or blocked.
+      cli-ip=127.0.0.1
+      cli-port=${TURN_CLI_PORT:-5766}
+      cli-password=${TURN_CLI_PASSWORD:-}
+      pidfile=/tmp/turnserver.pid
+      log-file=stdout
+      simple-log
   caddyfile:
     content: |
       {

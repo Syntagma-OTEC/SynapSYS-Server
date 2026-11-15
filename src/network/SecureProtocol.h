@@ -694,6 +694,36 @@
 // answered MAGIC_ERROR {error:"NO_REQUEST", toUserId}, with toServer for a remote pair; the device drops the request
 // quietly. An accept for a pair already accepted (by another device of the same person) still gets no answer.
 
+// Protocol 63 (17g-4, link feature "call/v1"): DM calls across links. A call lives on ONE server's LiveKit: the caller's
+// when it has voice and the peer's server announces a relay, else the peer's when it hosts and the caller's has a relay;
+// the ring (inside the conversation) carries host: caller|callee. The member whose server does not host never reaches the
+// host: signalling goes client -> home server -> link (PLEXUS_LINK_LIVE) -> host's LiveKit, media only through the home
+// server's TURN relay (coturn), which forwards only to linked servers' media addresses. The call key stays in the ring.
+// CALL_DM_TICKET for a remote peer: {peerId, toServer, callId (32 hex), host: here|there}.
+//   here  (this server hosts): {status, toServer, peerId, callId, url, token, expiresAt, tlsPins?}; room x<linkId>_<member>_<remote>.
+//   there (the peer's hosts):  {status, toServer, peerId, callId, tunnel:true, relay:{urls:[turn:...], username, credential},
+//                               expiresAt}; the client gives LiveKit ws://127.0.0.1 through PLEXUS_CALL_TUNNEL, a placeholder
+//                               token, single_peer_connection off, RELAY only with exactly these ICE servers. The host mints
+//                               the real token per tunnel connection (60 s); the tunnel carries LiveKit's own refreshed
+//                               tokens back unread, so the host removes any r... participant in an x... room that has no
+//                               live call on every sweep (a token taken out of the tunnel buys at most one sweep).
+//   TURN REST credentials: username "<expiry>:<callId>", credential base64(HMAC-SHA1(TURN_SECRET, username)), 8 h.
+//   Test vector: secret "synapsys-17g4-test-secret", username "2524608000:0123456789abcdef0123456789abcdef" ->
+//   "pO89MyA1AN1H4FTILHyMfBsi8Yc=".
+//   A remote participant's identity at the host is r<serverTag hex32>-<userId>.<slot hex32> (the DM store key plus a per-call
+//   slot); the host's member keeps u<id>.<deviceId>.
+//   Errors besides protocol 29's: NOT_LINKED, NOT_SUPPORTED (no call/v1, or the needed host/relay is missing),
+//   PEER_UNREACHABLE (link down), CALL_UNAVAILABLE (no accepted conversation, a block either way, or the host refuses: one
+//   answer for all), RELAY_UNAVAILABLE, CALLS_FULL, RATE_LIMITED.
+// PEERS_FETCH servers gain calls:{host, relay} (what that server offers to this one); the login profile carries this
+// server's own calls:{host, relay}.
+#define MAGIC_PLEXUS_CALL_TUNNEL          0x001C0025  // either way, {callId, conn: 1-4, op: open|data|close, data?: base64 ≤48 KiB}: one LiveKit
+                                                      //   signal connection of a call hosted elsewhere; open carries the request head
+                                                      //   (only GET /rtc and /rtc/validate; /rtc/v1 is refused; os, os_version,
+                                                      //   device_model, sdk details are dropped by the client and again by the host)
+#define MAGIC_PLEXUS_CALL_ENDED           0x201C0025  // server -> client, {server, callId, reason: link|host|blocked|time|relay}: the
+                                                      //   call hosted elsewhere is gone; its tunnel connections are closed
+
 // Server to server, on a link only (never from a client). The dialing server is the SecureLayer client and pins the
 // other's identity key by its fingerprint. The dialer signs first, so an answerer reveals nothing to a server that
 // cannot prove a pinned key: its HELLO signature is plexusLinkMessage(dialerKey, answererKey, dialerNonce, binding).
@@ -709,6 +739,12 @@
 #define MAGIC_PLEXUS_LINK_ACK             0x101C0012  // either way, {upTo}: every seq up to it is taken and may leave the sender's queue
 #define MAGIC_PLEXUS_LINK_PING            0x001C0013  // either way, {nonce}
 #define MAGIC_PLEXUS_LINK_PONG            0x101C0013  // either way, {nonce}
+#define MAGIC_PLEXUS_LINK_LIVE            0x001C0014  // either way, only to a peer announcing call/v1: {callId, op, ...}, never queued, dropped with
+                                                      //   the connection, before queued frames on the wire. ops: ticket {fromUserId, toUserId, slot} ->
+                                                      //   ticketAnswer {ok} or {error: CALL_UNAVAILABLE|CALLS_FULL|RATE_LIMITED}; open {conn, head};
+                                                      //   data {conn, data}; close {conn}; end {reason}. While a call is live the link pings
+                                                      //   every 5 s and is dead after 15 s. Queued kind call/media/v1 {host, relay, ips:[public
+                                                      //   unicast, ≤4 v4 + ≤4 v6]}: sent at link up and on change; the relay allows exactly these.
 
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
@@ -967,7 +1003,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 62;
+    constexpr quint8 kProtocolVersion = 63;
 
     /**
      * @brief Largest body a frame may declare.

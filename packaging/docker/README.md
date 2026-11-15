@@ -1,9 +1,10 @@
 # SynapSYS-Server with Docker
 
 `compose.yaml` here runs the server with everything it needs on one Linux
-machine: MariaDB, MongoDB, LiveKit for voice and streaming calls, and a TLS
-front (Caddy) before LiveKit with a self-signed certificate the clients pin.
-No database, certificate or LiveKit setup by hand.
+machine: MariaDB, MongoDB, LiveKit for voice and streaming calls, a TLS
+front (Caddy) before LiveKit with a self-signed certificate the clients pin,
+and coturn, the relay members' calls with people on linked servers go
+through. No database, certificate, LiveKit or relay setup by hand.
 
 You need Docker with the Compose plugin (`docker compose version`) and
 OpenSSL. The server's image is Alpine Linux with the release's musl tarball
@@ -33,9 +34,13 @@ In that folder, as the user who will own the server's files (not root):
 ```
 
 It asks for the address clients reach this machine by (a public IP or a host
-name) and the server's name, then writes `.env` with fresh database passwords
-and LiveKit keys, the certificate in `data/livekit-tls`, and the folder
-`data/server`. Then:
+name) and the server's name, then writes `.env` with fresh database passwords,
+LiveKit keys and the relay's secrets, the certificate in `data/livekit-tls`,
+and the folders `data/server` and `data/turn`. The relay listens on all of
+this machine's addresses and is announced by its public one,
+`TURN_EXTERNAL_IP` (the address itself, or what the host name resolves to; it
+asks when neither works). To bind it to one address, set `TURN_RELAY_IP` in
+`.env` (with `TURN_EXTERNAL_IP` as the public one it maps to). Then:
 
 ```bash
 docker compose up -d --build     # from a release: docker compose up -d
@@ -53,8 +58,9 @@ Three wrong passphrases stop the server, and Docker starts it again at once,
 asking anew.
 
 Open the ports `.env` lists, on the firewall and on the router: the server's
-`PORT`, and LiveKit's TLS, TCP, UDP and TURN ports. Everything else answers
-only on `127.0.0.1`.
+`PORT`, LiveKit's TLS, TCP, UDP and TURN ports, and the relay's `TURN_PORT`
+(UDP and TCP) and `TURN_MIN_PORT` to `TURN_MAX_PORT` (UDP). Everything else
+answers only on `127.0.0.1`.
 
 ## Settings
 
@@ -94,7 +100,14 @@ docker attach synapsys
 ```
 
 Keep `.env` and `data/` from before; a new archive's own `setup.sh` is only
-for a new server.
+for a new server. A server set up before the relay existed runs without it
+until `.env` has the lines `setup.sh` writes under "The relay for calls with
+people on linked servers" (`COMPOSE_PROFILES=relay`, `TURN_RELAY_IP` (empty),
+`TURN_EXTERNAL_IP`, `TURN_URLS`, and `TURN_SECRET` and `TURN_CLI_PASSWORD`
+from `openssl rand -hex 32`) and the folder `data/turn` belongs to
+`SYNAPSYS_UID`: run `sudo ./setup.sh` once in the server's folder, which on a
+server set up already only makes `data/turn` and gives it to that user (the
+server warns at start while it cannot write there).
 
 ## How it is put together
 
@@ -108,6 +121,13 @@ for a new server.
   system, no capabilities, and no way to gain privileges.
 - LiveKit's signalling port stays on `127.0.0.1`; clients reach it through
   Caddy at `wss://PUBLIC_HOST:LIVEKIT_TLS_PORT`, pinned to `LIVEKIT_TLS_PIN`.
+- coturn runs as the same user as the server, with a read-only root file
+  system and no capabilities; its user database is `data/turn/turndb`, whose
+  list of allowed peers the server keeps to the media addresses linked servers
+  announce, never this server's own addresses. Its console answers only on
+  `127.0.0.1`, for the server to cut the relay sessions of every call that
+  ends. Without the console (`TURN_CLI`), credentials already handed out stay
+  usable until they run out (eight hours), within coturn's quotas.
 - The passwords in `.env` reach the database containers as environment
   variables, which anyone who may use Docker on this machine can read; that
   is the same as root there.

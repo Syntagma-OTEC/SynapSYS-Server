@@ -1780,6 +1780,91 @@ queue recorded one), so a deletion, erase or ban made right after an upgrade doe
 not take them out: they still leave as before, when the other server takes them
 or when they expire (`PLEXUS_QUEUE_TTL_HOURS`).
 
+### Calls across servers
+
+DM calls with people on linked servers need the link feature `call/v1` on both
+sides. The call's sound and pictures are encrypted end to end by the two
+devices, under a key that travels only inside the conversation, as for a local
+DM call: neither server, nor any LiveKit, can hear or see them. What follows is
+what the servers can learn.
+
+**One server hosts.** A call lives on one server's LiveKit, the host's; which
+one is the caller's choice, carried in the ring inside the conversation. Each
+server checks its own member: a conversation both accepted, no block by the
+member or by the operator (one answer for all, so a refusal says nothing of
+which it was), a linked device, and its caps.
+
+**The member whose server does not host never reaches the host.** Their
+device's signalling to LiveKit goes to their own server, which carries it over
+the link to the host as live frames (never stored, gone with the connection).
+The host opens each such connection to its LiveKit itself, lets only the
+signalling request through (`/rtc` and `/rtc/validate`; the variant that would
+carry the device's details inside it is refused), drops the device and
+software details the SDK sends (operating system, its version, the device
+model, the SDK and its version; the device's client drops them first, and the
+host again), writes the connection's own headers itself (never the client's
+Connection, Upgrade, Content-Length, Transfer-Encoding or Expect), and puts in
+a token it mints for that one connection, valid a minute. Nothing more of the
+client's reaches LiveKit until LiveKit has switched the connection to a
+WebSocket; any other answer, and every answer to `/rtc/validate`, closes it,
+so no second request can ride behind the first. The token never leaves the host; the member's device and their own
+server only ever hold a placeholder. The device's media goes only through its
+own server's TURN relay (coturn), with credentials its server makes for that
+call (eight hours, `<expiry>:<callId>` and an HMAC under `TURN_SECRET`), and
+the device is told to use that relay and nothing else, so its address reaches
+neither LiveKit nor the other server.
+
+**What the host's operator learns:** the home server's relay address, the
+person's account id there (with a per-call slot), when the call starts and
+ends, which kinds of tracks are sent (microphone, camera, screen), their sizes
+and timing, and the signalling's contents (track and codec descriptions, as
+for any LiveKit call). Never the person's own IP address, operating system or
+device. **What the home server's operator learns:** the same signalling, as it
+passes, and the relay's byte counts; never the token. Calls hosted for a
+linked server are in the audit log (`plexus.call_ticket`, counts only).
+
+**The relay is not an open relay.** coturn denies every peer
+(`denied-peer-ip` for all of IPv4 and IPv6) but the media addresses linked
+servers announce (queued kind `call/media/v1`, public unicast only, at most
+four of each family), which the server keeps in coturn's `allowed_peer_ip`
+table; a server unlinked, paused or blocked, or one that stops hosting, leaves
+it, and this server's own addresses (`TURN_RELAY_IP`, `TURN_EXTERNAL_IP`,
+`PUBLIC_HOST`, LiveKit's and the relay's addresses and what they resolve to,
+its own announced media) are never in it. Permissions are per address: someone holding a call's credentials could
+send to any UDP port at a linked server's media address for as long as they
+last, within `max-bps` (about 8 Mbit/s) and the allocation quotas. Every end of
+such a call (unlinked, blocked, the host's end, a new call from the same
+device, a block found by the sweep, its time) cancels its relay sessions at
+once with `TURN_CLI`; without it, a credential already handed out stays usable
+until it runs out (eight hours), within coturn's per-user and total quotas.
+A member gets three relay tickets at once and six an hour after that, holds at
+most two such calls at a time, and one per device: a new ticket from a device
+ends the call it held.
+Changes to the announced addresses are audited (`plexus.media_changed`, the
+flags and how many addresses, never one).
+
+**LiveKit's own TURN credentials.** The host's LiveKit puts its own embedded
+TURN server's credentials in the answer to every join, including the remote
+person's. Their device never uses them (it is given its own relay and only
+that), and that TURN server only relays to that LiveKit, so this is left as
+LiveKit sends it rather than rewritten.
+
+**Limits.** At the host: one call per remote person and link, four per link
+(`PLEXUS_CALLS_PER_LINK`), 32 in all, ten tickets per remote person in ten
+minutes and sixty per link an hour, at most four signal connections per call
+at 64 KiB/s each, eight hours at most (`PLEXUS_CALL_MAX_HOURS`). A call whose
+member stays away for two minutes, whose link is down for twenty seconds, or
+whose conversation or a block changes, is ended by a sweep every fifteen
+seconds; the home server's sweep ends its member's side the same way when a
+block comes between them. The host's sweep also takes out every remote
+participant of its call rooms (and of the rooms of calls it ended in the last
+fifteen minutes) that no call holds, so a token LiveKit refreshes through the
+tunnel buys at most one sweep. A device sends at most 100 tunnel frames a
+second (a burst of 200) and opens eight connections in ten seconds; past that
+the frame is dropped and its connection closed. The live frames have their own budget per link (200 a second, 4 MB a
+minute), and while a call is live the link checks its connection every five
+seconds and gives it up after fifteen silent ones.
+
 ---
 
 ## Known limitations
