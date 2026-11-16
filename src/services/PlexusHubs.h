@@ -229,8 +229,11 @@ namespace synapsys::services {
         /** @brief HUB_THREADS, as history(): roots with replies, newest reply first. */
         void threads(uint64_t userId, const QString& hostFp, const QString& hub, const QString& channel, qint64 before, int limit, Reply reply);
 
-        /** @brief HUB_ROLES, as history(): moderators and up, or the host's operator (@p operatorView, E10). */
-        void roles(uint64_t userId, const QString& hostFp, const QString& hub, Reply reply, bool operatorView = false);
+        /**
+         * @brief HUB_ROLES, as history(): moderators and up, or the host's operator (@p operatorView, E10).
+         * @param bansOffset Where the bans page starts (protocol 69), newest first.
+         */
+        void roles(uint64_t userId, const QString& hostFp, const QString& hub, Reply reply, bool operatorView = false, int bansOffset = 0);
 
         /** @brief HUB_AVATAR, as history(). */
         void avatar(uint64_t userId, const QString& hostFp, const QString& hub, const QString& fp, uint64_t memberId, const QString& hash,
@@ -542,8 +545,13 @@ namespace synapsys::services {
         /** @return (hub, role) of every move server @p fp takes part in: as the other end, or as a server of a hub moving from here. */
         std::vector<std::pair<QString, QString>> movesTouching(const QString& fp);
 
-        /** @brief Calls off a move of a hub hosted here (owner, operator, or a server or account going): @p reason to the target. */
-        QString cancelOut(const QString& hub, const QString& reason, bool tellPeer, uint64_t auditActor = 0);
+        /**
+         * @brief Calls off a move of a hub hosted here (owner, operator, or a server or account going): @p reason to the target.
+         * @param cause What called it off, for the audit log (17g-7): owner, operator, answer, withdraw, leave, account, unlink,
+         *        block, target, counts, stall, close; @p byFp / @p byUserId the owner who did (byFp empty: this server).
+         */
+        QString cancelOut(const QString& hub, const QString& reason, bool tellPeer, uint64_t auditActor = 0, const QString& cause = QString(),
+                          const QString& byFp = QString(), uint64_t byUserId = 0);
 
         /** @brief A move here fails: staging deleted, @p reason to the old host when @p tellPeer. */
         void failIn(const QString& hub, const QString& reason, bool tellPeer);
@@ -787,8 +795,11 @@ namespace synapsys::services {
         QJsonObject pinsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, int offset, QString* error);
         QJsonObject threadsAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,
                                   QString* error);
-        /** @param operatorView The host's operator: everything, bans included. */
-        QJsonObject rolesAnswer(const QString& hub, const QString& fp, uint64_t userId, bool operatorView, QString* error);
+        /**
+         * @param operatorView The host's operator: everything, bans included.
+         * @param bansOffset The bans page's start (protocol 69): at most kMaxBansShown from there, under the frame cap.
+         */
+        QJsonObject rolesAnswer(const QString& hub, const QString& fp, uint64_t userId, bool operatorView, int bansOffset, QString* error);
 
         /** @return Posts as clients see them, each with its reactions (mine for the viewer), cut to fit under the frame cap. */
         QJsonObject postsPage(const QString& hub, std::vector<plexushub::Post> posts, const QString& listKey, const QString& fp, uint64_t userId,
@@ -817,6 +828,14 @@ namespace synapsys::services {
 
         /** @brief A taking-part hub is gone here (removed, closed, withdrawn, unlinked): its rows, and its members told. */
         void takenGone(quint64 linkId, const QString& hub);
+        /** @brief Target: keeps a leave or withdraw for a staged hub until it opens (heldAtSwitch_). @return Taken, or Dropped when full. */
+        Handled holdAtSwitch(const QString& hub, const QString& fp, const QString& kind, const QByteArray& body);
+        /** @brief Target: the items held for @p hub, taken now that it opened (or dropped with a failed copy, @p take false). */
+        void takeHeld(const QString& hub, bool take);
+        /** @brief Notes a leave or withdraw queued for a host (sentAway_); bounded in number and age. */
+        void noteSentAway(quint64 linkId, const QString& kind, const QByteArray& body);
+        /** @return The leaves and withdraws queued for @p hub over @p linkId that are remembered, (kind, body); forgotten then. */
+        std::vector<std::pair<QString, QByteArray>> takeSentAway(quint64 linkId, const QString& hub);
 
         /** @brief Tells a member's devices what became of an op (HUB_OP_STATE). */
         void opState(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId, const QString& state, qint64 seq,
@@ -878,6 +897,19 @@ namespace synapsys::services {
         std::map<QString, qint64> infoDue_;             ///< Hosted hub -> steady ms its hub/info may go; 0 for now.
         std::map<QString, qint64> infoSentAt_;
 
+        /** @brief A hub/leave or hub/withdraw this server queued for a host (17g-7, 6d.1). */
+        struct SentAway {
+            quint64 linkId = 0;
+            QString hub;
+            QString kind;
+            QByteArray body;
+            qint64 atMs = 0;     ///< Steady ms it was queued.
+        };
+        std::deque<SentAway> sentAway_;                 ///< Kept as long as a queued item lives: one delivered after the host's
+                                                        ///< switch goes again to the new host when the hub/moved comes.
+        std::map<QString, std::vector<Item>> heldAtSwitch_;   ///< Target: leaves and withdraws that came while the hub was
+                                                        ///< staged (switching), taken once it opens.
+
         RateLimiter opsPerMember_;
         RateLimiter opsPerServer_;
         RateLimiter joinsPerServer_;
@@ -890,6 +922,7 @@ namespace synapsys::services {
         std::map<QString, qint64> reserved_;     ///< Host: hub -> bytes of host-local uploads under way; under mutex_.
         RateLimiter parkBytesPerMember_;    ///< Host: file bytes parked per (server, member) an hour, in pieces of 64 KiB.
         RateLimiter parkBytesPerLink_;      ///< Host: file bytes parked per link an hour.
+        RateLimiter newKeyRefusals_;        ///< Host: acts refused under a key not held yet, per (server, member), before a strike (17g-7).
         std::atomic<int> pushing_{0};       ///< Home: pushes of files being queued now.
         std::map<QString, std::pair<QString, qint64>> refusedFiles_;   ///< Host: parked id -> (why, steady ms); under mutex_.
         std::deque<QString> refusedOrder_;
@@ -906,6 +939,7 @@ namespace synapsys::services {
         std::mutex pullMutex_;                           ///< pulls_: a target's pulls, one page or piece at a time.
         std::map<QString, Pull> pulls_;
         RateLimiter moveStarts_;                         ///< Starts per hub.
+        RateLimiter moveProbes_;                         ///< Target: move questions answered per asking link (17g-7).
         RateLimiter movePages_;                          ///< Old host: export pages per target.
         RateLimiter movePieces_;                         ///< Old host: file pieces in move mode per target.
         std::atomic<qint64> stallMs_{plexushub::move::kStallMs};

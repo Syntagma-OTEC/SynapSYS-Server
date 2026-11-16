@@ -647,6 +647,53 @@ private slots:
         QCOMPARE(cleanServerName(QStringLiteral(" Kestrel\nHall ")), QStringLiteral("Kestrel Hall"));
         QVERIFY(cleanServerName(QStringLiteral("K")).isEmpty());
         QVERIFY(cleanServerName(QString(41, QLatin1Char('k'))).isEmpty());
+
+        // 17g-7: a server's name for itself mixes no look-alike scripts, drops filler characters, and is not kept when it
+        // reads as this server's name, another link's name for itself, or an alias the operator gave a link.
+        QVERIFY(cleanServerName(QStringLiteral("K") + QChar(0x0435) + QStringLiteral("strel")).isEmpty());   // Cyrillic e among Latin
+        QCOMPARE(cleanServerName(QStringLiteral("Kes") + QChar(0x3164) + QStringLiteral("trel")), QStringLiteral("Kestrel"));
+        const QStringList others{ QStringLiteral("Harbor Lights"), QString(), QStringLiteral("osprey") };
+        QVERIFY(imitatesServerName(QStringLiteral("Harbor Lights"), others));
+        QVERIFY(imitatesServerName(QStringLiteral("harbor  lights"), others));
+        QVERIFY(imitatesServerName(QStringLiteral("HARBOR-LIGHTS"), others));
+        QVERIFY(imitatesServerName(QStringLiteral("Osprey"), others));
+        QVERIFY(!imitatesServerName(QStringLiteral("Kestrel"), others));
+        QVERIFY(!imitatesServerName(QStringLiteral("Kestrel"), {}));
+        QVERIFY(!imitatesServerName(QString(), others));
+    }
+
+    void aRequestRoundCountsOnceAndNoMore() {
+        // 17g-7: a round of requests to each of a person's devices spends once; a device asked again, or more devices
+        // than one person may have, spends as a first request and starts a new round.
+        RequestBursts bursts;
+        const qint64 t0 = 1'000'000;
+        QVERIFY(bursts.spends(QStringLiteral("in:1:2:3"), QStringLiteral("d1"), t0));
+        QVERIFY(!bursts.spends(QStringLiteral("in:1:2:3"), QStringLiteral("d2"), t0 + 10));
+        QVERIFY(!bursts.spends(QStringLiteral("in:1:2:3"), QStringLiteral("d3"), t0 + 20));
+        QVERIFY(bursts.spends(QStringLiteral("in:1:2:3"), QStringLiteral("d1"), t0 + 30));     // d1 again: a new round
+        QVERIFY(!bursts.spends(QStringLiteral("in:1:2:3"), QStringLiteral("d2"), t0 + 40));    // ...which d2 joins free
+
+        // The flood the review found: one device asked over and over spends every time.
+        for (int i = 0; i < 20; ++i) QVERIFY(bursts.spends(QStringLiteral("in:1:9:3"), QStringLiteral("d1"), t0 + i));
+
+        // Made-up devices: at most kDeviceCeiling free in one round.
+        int free = 0;
+        for (int i = 0; i < 4 * kDeviceCeiling; ++i)
+            if (!bursts.spends(QStringLiteral("in:1:8:3"), QStringLiteral("x%1").arg(i), t0)) ++free;
+        QCOMPARE(free, 4 * (kDeviceCeiling - 1));
+
+        // Another pair is another round; a round past kRequestBurstMs is over.
+        QVERIFY(bursts.spends(QStringLiteral("in:1:2:4"), QStringLiteral("d2"), t0 + 50));
+        QVERIFY(bursts.spends(QStringLiteral("in:1:2:3"), QStringLiteral("d5"), t0 + 30 + kRequestBurstMs + 1));
+
+        // Bounded: the oldest rounds are forgotten past kMaxRequestBursts.
+        RequestBursts many;
+        for (int i = 0; i < kMaxRequestBursts + 100; ++i) many.spends(QStringLiteral("k%1").arg(i), QStringLiteral("d"), t0);
+        many.spends(QStringLiteral("last"), QStringLiteral("d"), t0);
+        QVERIFY(many.size() <= kMaxRequestBursts + 1);
+
+        // Unanswered requests from other servers are kept within bounds (17g-7).
+        QVERIFY(kMaxPendingRemoteRequests >= 100 && kPendingRemoteRequestMs >= 7LL * 24 * 3600 * 1000);
     }
 
     void filesAndProfilesFollowTheGate() {

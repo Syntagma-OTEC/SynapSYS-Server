@@ -503,6 +503,52 @@ private slots:
         QCOMPARE(knownError(QStringLiteral("BANNED")), QStringLiteral("BANNED"));
     }
 
+    void bansAreLiftedByWhoSetThemOrAbove() {
+        // 17g-7: the operator lifts any ban; a ban the operator set only the operator; the owner's only the owner; an admin's the
+        // owner or that same admin. (rights() is checked as well: an admin at least, above the banned person.)
+        //                           operator owner  setIt  byOperator byOwner
+        QVERIFY(unbanRights(true,  false, false, true,  false).isEmpty());
+        QVERIFY(!unbanRights(false, true,  false, true,  false).isEmpty());
+        QVERIFY(!unbanRights(false, false, false, false, true).isEmpty());
+        QVERIFY(unbanRights(false, true,  true,  false, true).isEmpty());
+        QVERIFY(unbanRights(false, true,  false, false, false).isEmpty());
+        QVERIFY(unbanRights(false, false, true,  false, false).isEmpty());
+        QVERIFY(!unbanRights(false, false, false, false, false).isEmpty());
+    }
+
+    void onlyTheOwnerRemovesAChannelThatHoldsPosts() {
+        using R = Rank;
+        QVERIFY(channelRemoveRights(R::Owner, true).isEmpty());
+        QVERIFY(channelRemoveRights(R::Admin, false).isEmpty());
+        QVERIFY(!channelRemoveRights(R::Admin, true).isEmpty());
+        QVERIFY(!channelRemoveRights(R::Moderator, false).isEmpty());
+    }
+
+    void whatAServerMayKeepOnTheHostIsBounded() {
+        // 17g-7: member documents per server (left ones too), cards per member, reaction documents per member and post.
+        QCOMPARE(memberDocsCap(kDefaultMaxMembers), kDefaultMaxMembers * kMemberDocsPerMaxMembers);
+        QCOMPARE(memberDocsCap(0), kMemberDocsPerMaxMembers);
+        QVERIFY(memberDocsCap(kMaxMembersCeiling) > kMaxMembersCeiling);
+        QVERIFY(kPruneLeftAtOnce > 0 && kMaxCardsPerMember >= 2);
+        QCOMPARE(kMaxReactionDocsPerMember, 2 * kMaxEmojiPerPost);
+        QVERIFY(kNewKeyRefusalsPerMember > 0 && kNewKeyRefusalWindowSeconds > 0);
+
+        // A parked file waits an hour for its act, as an unsent upload; a move's chunks a day.
+        QCOMPARE(kParkedFileLifetimeSecs, kUnsentFileLifetimeSecs);
+        QVERIFY(kMovedChunkLifetimeSecs >= 24 * 60 * 60);
+        QVERIFY(kMaxSentAway > 0 && kMaxHeldAtSwitch > 0);
+    }
+
+    void theBansPageStartsWhereItIsAsked() {
+        // Protocol 69: bansOffset is a whole count up to the bans a hub may hold.
+        QCOMPARE(countIn(QJsonValue(0), kMaxBans).value_or(-1), 0);
+        QCOMPARE(countIn(QJsonValue(kMaxBansShown), kMaxBans).value_or(-1), kMaxBansShown);
+        QVERIFY(!countIn(QJsonValue(-1), kMaxBans));
+        QVERIFY(!countIn(QJsonValue(kMaxBans + 1), kMaxBans));
+        QVERIFY(!countIn(QJsonValue(1.5), kMaxBans));
+        QVERIFY(!countIn(QJsonValue(QStringLiteral("400")), kMaxBans));
+    }
+
     void hubOutReadsStrictly() {
         const auto out = OutItem::parse(OutItem{ kHub, 42, QStringLiteral("banned") }.body());
         QVERIFY(out && out->userId == 42 && out->reason == QLatin1String("banned"));

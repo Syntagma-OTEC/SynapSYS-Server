@@ -410,6 +410,20 @@ namespace synapsys::services::plexus {
             return tokens_;
         }
 
+        /**
+         * @brief Gives the budget another size and rate, keeping what is left of it (never more than the new size).
+         *
+         * A link's pace on a new connection (17g-7): made anew it would start
+         * full, and a sender that reconnects every few seconds would burst
+         * past what the other side's limiter still has room for.
+         */
+        void reshape(double capacity, double perPeriod, qint64 periodMs, qint64 nowMs) {
+            refill(nowMs);
+            capacity_ = std::max(1.0, capacity);
+            perMs_ = std::max(0.0, perPeriod) / std::max<qint64>(1, periodMs);
+            tokens_ = std::min(tokens_, capacity_);
+        }
+
     private:
         void refill(qint64 nowMs) {
             if (lastMs_ != 0 && nowMs > lastMs_) tokens_ = std::min(capacity_, tokens_ + static_cast<double>(nowMs - lastMs_) * perMs_);

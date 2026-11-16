@@ -231,6 +231,8 @@ PlexusCalls::Config PlexusCalls::Config::fromEnv(QStringList* warnings) {
     c.callsPerLink = std::clamp(dotenv::config.get<int>("PLEXUS_CALLS_PER_LINK", kDefaultCallsPerLink), 1, kCallsPerLinkCeiling);
     c.maxHours = std::clamp(dotenv::config.get<int>("PLEXUS_CALL_MAX_HOURS", kDefaultCallMaxHours), 1, kCallMaxHoursCeiling);
     c.testHooks = dotenv::config.get<int>("PLEXUS_TEST_HOOKS", 0) == 1;
+    // Test suite only: a wider relay credential burst for tests that start many calls for one member in a row.
+    if (c.testHooks) c.relayBurst = std::clamp(dotenv::config.get<int>("PLEXUS_TEST_RELAY_BURST", 0), 0, 1000);
     return c;
 }
 
@@ -327,11 +329,7 @@ PlexusCalls::Answer PlexusCalls::ticket(const PlexusDm::Route& route, uint64_t m
 
     // Each relay ticket is a credential for the relay: the member's budget is spent before any work.
     const qint64 now = steadyMs();
-    if (!here) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto budget = relayTickets_.try_emplace(member, kRelayTicketBurst, kRelayTicketsPerHour, qint64(3600) * 1000).first;
-        if (!budget->second.take(1, now)) return fail(QStringLiteral("RATE_LIMITED"));
-    }
+    if (!here && !spendRelayTicket(member)) return fail(QStringLiteral("RATE_LIMITED"));
 
     // One answer for no conversation and a block either way.
     if (!dm_.callAllowed(route, member, remote)) return fail(QStringLiteral("CALL_UNAVAILABLE"));
@@ -583,7 +581,10 @@ void PlexusCalls::onTicket(quint64 linkId, const QString& callId, const QJsonObj
         }
         it->second.slot = *slot;
         it->second.identity = remoteIdentity(tag, *remote, *slot);
-        it->second.ticketMs = now;
+
+        // The member's absence is measured from the call's start and their own tickets: the other side asking again
+        // never keeps a call alive the member stays away from (17g-7).
+        if (created) it->second.ticketMs = now;
     }
 
     // An old participant goes without a word to the other side: this call goes on.
@@ -681,6 +682,8 @@ void PlexusCalls::onOpen(quint64 linkId, const QString& callId, const QJsonObjec
         Hosted* h = hostedByCall(linkId, callId);
         if (!h || h->slot.isEmpty()) {
             // No call by that id here, or its person was never asked for.
+        } else if (!h->opens.take(1, steadyMs())) {
+            // Past the opens the device side allows too (17g-7): each one would mint a token and join LiveKit again.
         } else {
             reopened = h->conns.count(*conn) > 0;
             h->conns[*conn] = Conn{};
@@ -853,9 +856,10 @@ void PlexusCalls::tunnel(uint64_t member, const QString& deviceId, const QJsonOb
                 reopened = h.conns.count(*conn) > 0;
                 h.conns[*conn] = Conn{};
             } else if (op == QLatin1String("data")) {
+                // Within the connection's budget and the call's (17g-7): one call never takes the link's whole lane.
                 const auto c = h.conns.find(*conn);
                 if (c == h.conns.end()) known = false;
-                else if (!c->second.up.take(static_cast<double>(bytes->size()), now)) {
+                else if (!h.up.take(static_cast<double>(bytes->size()), now) || !c->second.up.take(static_cast<double>(bytes->size()), now)) {
                     h.conns.erase(c);
                     over = true;
                 }
@@ -935,6 +939,56 @@ void PlexusCalls::onLiveReset(quint64 linkId) {
     }
     for (const auto& [callId, conn] : upstream) relayClose(linkId, callId, conn);
     for (const auto& [home, conn] : devices) closeOnDevice(home, conn);
+}
+
+bool PlexusCalls::spendRelayTicket(uint64_t member) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const double burst = config_.relayBurst > 0 ? config_.relayBurst : kRelayTicketBurst;
+    auto budget = relayTickets_.try_emplace(member, burst, kRelayTicketsPerHour, qint64(3600) * 1000).first;
+    return budget->second.take(1, steadyMs());
+}
+
+void PlexusCalls::memberGone(uint64_t member) {
+    if (member == 0) return;
+
+    // Taken out under the lock, ended outside it, as a cut link's are.
+    std::vector<Hosted> hosted;
+    std::vector<Home> homes;
+    std::set<quint64> links;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = hosted_.begin(); it != hosted_.end();) {
+            if (it->second.member != member) {
+                ++it;
+                continue;
+            }
+            hosted.push_back(it->second);
+            links.insert(it->second.linkId);
+            it = hosted_.erase(it);
+        }
+        for (auto it = home_.begin(); it != home_.end();) {
+            if (it->second.member != member) {
+                ++it;
+                continue;
+            }
+            homes.push_back(it->second);
+            links.insert(it->second.linkId);
+            it = home_.erase(it);
+        }
+        for (auto it = pending_.begin(); it != pending_.end();) {
+            if (it->second.member != member) {
+                ++it;
+                continue;
+            }
+            links.insert(it->second.linkId);
+            it = pending_.erase(it);
+        }
+    }
+
+    // The other side hears it ended as after a block; the relay sessions go where the console is there (endHome()).
+    for (const Hosted& h : hosted) endHosted(h, QStringLiteral("blocked"), true);
+    for (const Home& h : homes) endHome(h, QStringLiteral("blocked"), true);
+    for (const quint64 linkId : links) updateLive(linkId);
 }
 
 void PlexusCalls::onLinkCut(quint64 linkId) {

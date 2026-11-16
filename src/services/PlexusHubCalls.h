@@ -168,8 +168,11 @@ namespace synapsys::services {
         /** @brief Host: a streaming channel's streams at once were set (streams shown already stay). */
         void channelSettings(const QString& hub, const QString& channel, int maxStreams);
 
-        /** @brief Host: a hub was closed (or, protocol 68, its move accepted: @p reason moved): every call of it ends. */
-        void hubGone(const QString& hub, const QString& reason = QStringLiteral("channel"));
+        /**
+         * @brief Host: a hub was closed (or, protocol 68, its move accepted: @p reason moved): every call of it ends.
+         * @param keepMutes Moderators' mutes stay (a move accepted may still be called off, 17g-7); otherwise they go too.
+         */
+        void hubGone(const QString& hub, const QString& reason = QStringLiteral("channel"), bool keepMutes = false);
 
         /**
          * @brief Host: member (@p fp, @p userId) of @p hub holds a card with another key now: a call they are in gets a new key,

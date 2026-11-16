@@ -42,6 +42,7 @@
 #include <sodium.h>
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -54,8 +55,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <optional>
+#include <utility>
 
 namespace synapsys::services::plexusdm {
 
@@ -111,6 +114,13 @@ namespace synapsys::services::plexusdm {
     /** @brief Requests between one pair within this long count once against the budgets (one per device of the person). */
     inline constexpr qint64 kRequestBurstMs = 10 * 60 * 1000;
 
+    /** @brief Pairs whose request burst is remembered at once; past it the oldest is forgotten. */
+    inline constexpr int kMaxRequestBursts = 8192;
+
+    /** @brief Unanswered requests from other servers kept per member, and how long one is kept (17g-7). */
+    inline constexpr int kMaxPendingRemoteRequests = 500;
+    inline constexpr qint64 kPendingRemoteRequestMs = 30LL * 24 * 3600 * 1000;
+
     /** @brief Most questions waiting for an answer from any link, and per asking account. */
     inline constexpr int kMaxPending = 4096;
     inline constexpr int kMaxPendingPerUser = 32;
@@ -127,6 +137,58 @@ namespace synapsys::services::plexusdm {
 
     /** @brief Most devices a message may name, whatever MAX_DEVICES says (DeviceRules.h kDeviceCeiling). */
     inline constexpr int kDeviceCeiling = 5;
+
+    /**
+     * @class RequestBursts
+     * @brief Which requests between one pair spend the request budgets: the first of a round, one per device of the person.
+     *
+     * A person's client asks each device of the other person once, within
+     * moments; that round counts once. Within kRequestBurstMs a request to a
+     * device the round has not named yet (at most kDeviceCeiling) is free;
+     * any other, a device asked again or a round already full, spends as a
+     * first one and starts a new round with its device (17g-7: before, every
+     * request after the first was free for ten minutes, so one remote person
+     * could flood a member with requests from made-up devices).
+     */
+    class RequestBursts {
+    public:
+        /** @return Whether the request between the pair @p key to @p deviceId spends the budgets. */
+        bool spends(const QString& key, const QString& deviceId, qint64 nowMs) {
+            forgetOld(nowMs);
+
+            const auto it = bursts_.find(key);
+            if (it != bursts_.end() && nowMs - it->startMs <= kRequestBurstMs && !it->devices.contains(deviceId)
+                && it->devices.size() < kDeviceCeiling) {
+                it->devices.insert(deviceId);
+                return false;
+            }
+
+            bursts_.insert(key, Burst{ nowMs, QSet<QString>{ deviceId } });
+            order_.emplace_back(key, nowMs);
+            return true;
+        }
+
+        /** @return How many pairs are remembered. */
+        int size() const { return static_cast<int>(bursts_.size()); }
+
+    private:
+        struct Burst {
+            qint64 startMs = 0;
+            QSet<QString> devices;
+        };
+
+        void forgetOld(qint64 nowMs) {
+            while (!order_.empty() && (static_cast<int>(order_.size()) > kMaxRequestBursts || nowMs - order_.front().second > kRequestBurstMs)) {
+                // Only the round that entry started: a later round of the same pair stays.
+                const auto it = bursts_.find(order_.front().first);
+                if (it != bursts_.end() && it->startMs == order_.front().second) bursts_.erase(it);
+                order_.pop_front();
+            }
+        }
+
+        QHash<QString, Burst> bursts_;
+        std::deque<std::pair<QString, qint64>> order_;
+    };
 
     /** @brief Largest body of a direct message, decoded, and largest sealed key for one device (as DeviceRules.h). */
     inline constexpr int kMaxBodyBytes = 96 * 1024;

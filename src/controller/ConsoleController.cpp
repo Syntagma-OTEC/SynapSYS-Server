@@ -1,4 +1,5 @@
 #include "ConsoleController.h"
+#include "../services/PlexusCalls.h"
 #include "../services/PlexusDm.h"
 #include "../services/PlexusHubs.h"
 #include "../services/PlexusLinks.h"
@@ -1768,6 +1769,13 @@ void ConsoleController::banUser(const QStringList& args) {
         log("[ERR] Could not ban " + u.username().toStdString());
         return;
     }
+
+    // As a ban from a client does (17g-7): what it queued for linked servers does not go, and it is out of every hub, its calls
+    // there ended; its posts stay. Its calls with people on linked servers end too.
+    const auto userId = static_cast<uint64_t>(u.userId());
+    if (ctx_.plexusDm) ctx_.plexusDm->dropQueued(userId);
+    if (ctx_.plexusHubs) ctx_.plexusHubs->leaveAll(ctx_.plexusHubs->leavePlan(userId), QStringLiteral("banned"), false, false);
+    if (ctx_.plexusCalls) ctx_.plexusCalls->memberGone(userId);
 
     const int n = disconnectUserSessions(ctx_, static_cast<uint64_t>(u.userId()), "BANNED_BY_ADMIN");
     recordAudit(ctx_, model::kAuditConsole, model::audit::MemberBan, model::AuditTarget::User, static_cast<uint64_t>(u.userId()));

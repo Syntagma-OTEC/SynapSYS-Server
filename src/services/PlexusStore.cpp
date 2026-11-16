@@ -215,9 +215,14 @@ bool Store::loadLinks(std::vector<LinkRow>* out) {
             return false;
         }
 
-        // A row without the server's seal was not written by it: left out, as not there.
+        // A row without the server's seal was not written by it: left out, as not there (never dialed or answered), with
+        // a warning; its queued items stay until the operator deals with the row (17g-7).
         while (q.next()) {
-            if (!rowseal::verify(kLinks, q.record())) continue;
+            if (!rowseal::verify(kLinks, q.record())) {
+                qWarning().noquote() << "plexus: link" << q.value(QStringLiteral("link_id")).toULongLong()
+                                     << "does not carry this server's seal; it is left out";
+                continue;
+            }
             out->push_back(linkFrom(q));
         }
         return true;
@@ -232,10 +237,18 @@ bool Store::loadBlocked(std::vector<BlockedRow>* out) {
             return false;
         }
 
+        // A block fails closed (17g-7): a row that fails its seal still blocks the fingerprint it names, with a warning,
+        // until the operator blocks it again (sealed anew) or unblocks it. Loosening a block is never a tamper's gain.
         while (q.next()) {
-            if (!rowseal::verify(kBlocked, q.record())) continue;
-            out->push_back({ q.value(QStringLiteral("fingerprint")).toByteArray(), q.value(QStringLiteral("alias_at_block")).toString(),
-                             q.value(QStringLiteral("since")).toLongLong() });
+            BlockedRow row{ q.value(QStringLiteral("fingerprint")).toByteArray(), q.value(QStringLiteral("alias_at_block")).toString(),
+                            q.value(QStringLiteral("since")).toLongLong() };
+            if (!rowseal::verify(kBlocked, q.record())) {
+                if (row.fingerprint.size() != crypto_generichash_BYTES) continue;
+                qWarning().noquote() << "plexus: a blocked server's row does not carry this server's seal; it stays blocked:"
+                                     << plexus::formatFingerprint(row.fingerprint);
+                row.sealed = false;
+            }
+            out->push_back(row);
         }
         return true;
     });
@@ -487,7 +500,7 @@ bool Store::peerIcon(quint64 linkId, const QString& hash, QByteArray* iconBase64
     });
 }
 
-bool Store::readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out) {
+bool Store::readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out, std::vector<quint64>* broken) {
     return reading(db_, "reading a queue", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT %1, body FROM plexus_queue WHERE link_id = :id AND seq > :after ORDER BY seq LIMIT %2")
@@ -503,6 +516,7 @@ bool Store::readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<Q
             const quint64 seq = q.value(QStringLiteral("seq")).toULongLong();
             if (!rowseal::verify(kQueue, q.record())) {
                 reportBroken(linkId, seq, "does not carry this server's seal and is not sent");
+                if (broken) broken->push_back(seq);
                 continue;
             }
 
@@ -511,11 +525,13 @@ bool Store::readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<Q
             // The body is not in the row's seal; its hash is.
             if (hashOf(stored) != q.value(QStringLiteral("body_hash")).toByteArray()) {
                 reportBroken(linkId, seq, "has a body that does not match its sealed hash and is not sent");
+                if (broken) broken->push_back(seq);
                 continue;
             }
             const auto opened = openedBody(linkId, seq, stored);
             if (!opened) {
                 reportBroken(linkId, seq, "has a body that does not open under this server's key and is not sent");
+                if (broken) broken->push_back(seq);
                 continue;
             }
             item.body = *opened;
@@ -527,6 +543,17 @@ bool Store::readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<Q
             item.ownerUserId = q.value(QStringLiteral("owner_user_id")).toULongLong();
             out->push_back(std::move(item));
         }
+        return true;
+    });
+}
+
+bool Store::dropBroken(quint64 linkId, const std::vector<quint64>& seqs) {
+    if (seqs.empty()) return true;
+    return inTransaction(db_, "dropping items that fail their seal", [&](QSqlDatabase& db) {
+        for (const quint64 seq : seqs)
+            if (!rowseal::deleteRows(db, kQueue, QStringLiteral("link_id = :id AND seq = :seq"),
+                                     { { QStringLiteral(":id"), u64(linkId) }, { QStringLiteral(":seq"), u64(seq) } }))
+                return false;
         return true;
     });
 }

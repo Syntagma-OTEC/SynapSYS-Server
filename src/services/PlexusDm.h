@@ -456,8 +456,8 @@ namespace synapsys::services {
         /** @brief Whether the first message's own copies were made already for this send (a request per device carries it). */
         bool firstCopiesMade(uint64_t userId, const QByteArray& sendId);
 
-        /** @brief Whether @p key is new within kRequestBurstMs: a request per device of one person counts once. */
-        bool firstInBurst(const QString& key);
+        /** @brief Whether a request between the pair @p key to @p deviceId spends the budgets (plexusdm::RequestBursts). */
+        bool burstSpends(const QString& key, const QString& deviceId);
 
         /** @brief Marks a link's key log unproven (its proof never came) or proven again, telling members of a change. */
         void setUnproven(const Route& route, bool unproven);
@@ -480,8 +480,7 @@ namespace synapsys::services {
         QSet<quint64> forked_;
         QSet<quint64> unproven_;                ///< Links whose larger head no proof carried after kConsAttempts questions.
         std::map<quint64, std::pair<std::pair<QString, QString>, std::vector<plexusdm::Store::Sent>>> dropping_;  ///< Noted before a link goes.
-        QHash<QString, qint64> burst_;
-        std::deque<QString> burstOrder_;
+        plexusdm::RequestBursts bursts_;
         std::deque<QString> recentFirst_;
         QSet<QString> recentFirstSet_;
         qint64 lastPruneMs_ = 0;

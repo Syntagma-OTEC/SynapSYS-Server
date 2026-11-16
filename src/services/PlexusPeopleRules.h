@@ -271,19 +271,37 @@ namespace synapsys::services::plexusdm {
         return out;
     }
 
-    /** @brief A server's name from another server: one line, nothing invisible, 2..40 characters; empty otherwise. */
+    /**
+     * @brief A server's name from another server: one line, nothing invisible, 2..40 characters, and never one that
+     *        mixes look-alike scripts (17g-7); empty otherwise.
+     */
     inline QString cleanServerName(const QString& raw) {
         QString out;
         for (const char32_t c : raw.left(256).toUcs4()) {
             const auto category = QChar::category(c);
             if (category == QChar::Other_Format) continue;
+            if (c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0 || c == 0x034F || c == 0x180E) continue;
             const bool breaking = category == QChar::Other_Control || category == QChar::Separator_Line
                                   || category == QChar::Separator_Paragraph || category == QChar::Other_Surrogate
                                   || category == QChar::Other_NotAssigned || category == QChar::Other_PrivateUse;
             out += breaking ? QStringLiteral(" ") : QString::fromUcs4(&c, 1);
         }
         out = out.simplified();
-        return out.size() >= 2 && out.size() <= kMaxServerNameChars ? out : QString();
+        if (out.size() < 2 || out.size() > kMaxServerNameChars || utils::mixesLookAlikeScripts(out)) return {};
+        return out;
+    }
+
+    /**
+     * @return Whether a linked server's name for itself, @p name (cleaned), reads as one of @p others: this server's own
+     *         name, another linked server's name for itself, or an alias the operator gave a link (17g-7). Such a name
+     *         is not kept: members would see that server's badges under a name that is not its own.
+     */
+    inline bool imitatesServerName(const QString& name, const QStringList& others) {
+        const QString key = utils::lookAlikeKey(name);
+        if (key.isEmpty()) return false;
+        return std::any_of(others.begin(), others.end(), [&key](const QString& other) {
+            return !other.isEmpty() && utils::lookAlikeKey(other) == key;
+        });
     }
 
     /** @brief dm/profile/v1: a member of the sending server, for the people on this one it talks with. */

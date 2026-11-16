@@ -1565,9 +1565,10 @@ malformed frame, and so learns nothing about which servers are linked. While
 a link waits for a key decision it dials nothing, but still takes an inbound
 connection that proves the pinned key: the operator then sees the link up with
 the other key still shown, and either keeps the pinned key or takes the new
-one. A service record that points a name at a loopback or private address is
-not followed unless the typed name resolves to one itself, so a stranger's DNS
-cannot make the server dial into its own network. Blocking a server (`/plexus block-server`) cuts and refuses
+one. A service record or name that leads to a loopback, private, shared
+(carrier-grade NAT) or otherwise internal address, an IPv4 address inside NAT64
+or 6to4 included, is not dialed unless the operator sets `PLEXUS_ALLOW_PRIVATE=1`,
+so a stranger's DNS cannot make the server dial into its own network. Blocking a server (`/plexus block-server`) cuts and refuses
 it, linked or not, until it is unblocked.
 
 **What a link carries, and for how long.** Each link has a queue on the
@@ -1576,7 +1577,9 @@ it, so a server that is down gets them in order, once each, when it is back.
 The queue is bounded per link (`PLEXUS_QUEUE_MAX_ITEMS`, `PLEXUS_QUEUE_MAX_MB`;
 a full queue refuses new items) and items expire after
 `PLEXUS_QUEUE_TTL_HOURS` (a week by default). The links, the queues and the
-list of blocked servers are sealed rows like the rest of the database (17a),
+list of blocked servers are sealed rows like the rest of the database (17a; a
+blocked-server row that fails its seal still blocks, and a queued row that
+fails its seal is dropped rather than holding up the queue),
 held by the integrity anchor, and go with the databases when Second Apoptosis
 drops them; Second Apoptosis also cuts every link at once, and without the
 identity key no link can come up again.
@@ -1640,7 +1643,10 @@ the names typed in a lookup are never written to a log.
 **Requests from other servers.** Each member chooses, in User Settings ›
 Privacy: from linked servers (the default) or off. Off drops every lookup,
 request and key fetch from another server without a word, except from a person
-the member wrote to first or already accepted.
+the member wrote to first or already accepted. Requests nobody answered wait at
+most 30 days, at most 500 per member; a person sending again within a round
+spends from the same request budget as a new request, and a request from a
+person the member blocked is answered like any other.
 
 **Strangers learn little they did not ask about by name.** A lookup by name
 gets the same "not found" for a name nobody has, a member who takes no
@@ -1835,7 +1841,10 @@ linked server are in the audit log (`plexus.call_ticket`, counts only).
 **The relay is not an open relay.** coturn denies every peer
 (`denied-peer-ip` for all of IPv4 and IPv6) but the media addresses linked
 servers announce (queued kind `call/media/v1`, public unicast only, at most
-four of each family), which the server keeps in coturn's `allowed_peer_ip`
+four of each family, and only on links that agreed calls) and that the link's
+own verified connections came from or went to (`PLEXUS_MEDIA_ANY_ADDRESS=1`
+takes every public one; the others are listed as refused on the Plexus page),
+which the server keeps in coturn's `allowed_peer_ip`
 table; a server unlinked, paused or blocked, or one that stops hosting, leaves
 it, and this server's own addresses (`TURN_RELAY_IP`, `TURN_EXTERNAL_IP`,
 `PUBLIC_HOST`, LiveKit's and the relay's addresses and what they resolve to,
@@ -1846,11 +1855,14 @@ such a call (unlinked, blocked, the host's end, a new call from the same
 device, a block found by the sweep, its time) cancels its relay sessions at
 once with `TURN_CLI`; without it, a credential already handed out stays usable
 until it runs out (eight hours), within coturn's per-user and total quotas.
-A member gets three relay tickets at once and six an hour after that, holds at
-most two such calls at a time, and one per device: a new ticket from a device
-ends the call it held.
-Changes to the announced addresses are audited (`plexus.media_changed`, the
-flags and how many addresses, never one).
+A member gets three relay tickets at once and six an hour after that, for calls
+across servers and hub calls together, holds at most two such calls at a time,
+and one per device: a new ticket from a device ends the call it held. A ban or
+account deletion ends the member's calls across servers at once.
+Changes to the announced addresses are audited (`plexus.media_changed`, with
+the addresses taken and refused); a linked server may change them six times at
+once and twelve times an hour after that (the latest held), and more than ten
+changes a minute counts against the link.
 
 **LiveKit's own TURN credentials.** The host's LiveKit puts its own embedded
 TURN server's credentials in the answer to every join, including the remote
@@ -1945,9 +1957,10 @@ hub on the host; none once that account is gone), **admins** and
 **moderators** (at most 50 together), and everyone else, **members**. Ranks
 given at a member's home server never count in a hub. Moderators remove
 posts and replies of lower ranks, pin and unpin, and remove lower ranks from
-the hub (they may join again). Admins also ban and unban lower ranks, make and
-unmake moderators, post in announcement channels, and keep the channels (add,
-rename, remove, move). The owner also makes and unmakes admins. One acts only
+the hub (they may join again). Admins also ban and unban lower ranks (a ban is
+lifted only by whoever set it or someone above them, the operator above all),
+make and unmake moderators, post in announcement channels, and keep the
+channels (add, rename, move, and remove an empty one). The owner also makes and unmakes admins. One acts only
 on a member of a strictly lower rank, own posts included (own posts are
 deleted, not removed). Every such act is signed by the actor's client with the
 same `hubPostMessage()` as posts, over the target and the change, and checked
@@ -2245,6 +2258,30 @@ whom, when each message is sent and how large it is, who is online, and who
 holds which role. Presence and roles are visible to every other account as
 well. What is kept, for how long and why is listed in full under
 [What the server keeps](#what-the-server-keeps).
+
+**Plexus, as of 1.0.** Linked servers are trusted only as far as their
+signatures go; within that, these remain:
+
+- A link row that fails its seal is left out with a warning; its queued items stay in the database until the operator
+  removes the row by hand.
+- A server that restarts sends its first burst at full pace; if the other side is still drained from a burst just
+  before, that costs one strike.
+- When a member's whole mailbox is full, a message from a person they blocked is still answered delivered, while an
+  unblocked sender gets MAILBOX_FULL.
+- A member's picture is kept in a hub only while they are in it: a left member's posts show no picture.
+- A linked server may keep at most 2 x MAX_HUB_MEMBERS member records per hub, left members included; past that its
+  joins are refused HUB_FULL (left members without posts, reactions or bans are pruned first).
+- Hub admins remove only empty channels; a channel with posts is removed by the hub owner or the host's operator.
+- A file parked on a hub's host from a linked server waits one hour for its act.
+- A hub move fails when the old host's frozen counts go well past the accepted estimate.
+- A leave or withdraw that reaches a hub's old host after its switch reaches the new host when the move notice arrives,
+  unless the member's home server restarted in between (that memory is not kept on disk).
+- Relay credentials for calls hosted elsewhere, calls across servers and hub calls together: three at once, six an
+  hour per member; each lives up to PLEXUS_CALL_MAX_HOURS and cannot be revoked without TURN_CLI.
+- A hub that changed hosts while a device was away is followed there only once the new host's signed chain names the
+  old one; until then, posts waiting for the old host stay Not sent.
+- The Hub roles pop-up lists at most 1000 bans; more are kept and enforced, and lifted from the console.
+- A hub call's client remembers its last 4096 call keys against replay.
 
 ---
 

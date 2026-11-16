@@ -1,4 +1,5 @@
 #include "HandlerSupport.h"
+#include "../../services/PlexusCalls.h"
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubs.h"
 #include "DeviceRules.h"
@@ -394,6 +395,9 @@ namespace synapsys::controller {
         // so asking for no trace takes them too.
         if (ctx.plexusHubs)
             ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), options.removeMessages || options.removeMetadata, options.removeMetadata);
+
+        // Its calls across servers end now, not at the next sweep (17g-7).
+        if (ctx.plexusCalls) ctx.plexusCalls->memberGone(userId);
 
         ctx.roles.forgetUser(userId);
         ctx.services.invites.forgetUser(QString::number(userId));

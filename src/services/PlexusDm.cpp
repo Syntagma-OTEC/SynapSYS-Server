@@ -370,18 +370,10 @@ bool PlexusDm::firstCopiesMade(uint64_t userId, const QByteArray& sendId) {
     return false;
 }
 
-bool PlexusDm::firstInBurst(const QString& key) {
+bool PlexusDm::burstSpends(const QString& key, const QString& deviceId) {
     const qint64 now = steadyNowMs();
     std::lock_guard<std::mutex> lock(mutex_);
-    while (!burstOrder_.empty() && (burstOrder_.size() > 8192 || now - burst_.value(burstOrder_.front()) > kRequestBurstMs)) {
-        if (now - burst_.value(burstOrder_.front()) > kRequestBurstMs || burstOrder_.size() > 8192) burst_.remove(burstOrder_.front());
-        burstOrder_.pop_front();
-    }
-    const auto it = burst_.constFind(key);
-    if (it != burst_.constEnd() && now - *it <= kRequestBurstMs) return false;
-    burst_.insert(key, now);
-    burstOrder_.push_back(key);
-    return true;
+    return bursts_.spends(key, deviceId, now);
 }
 
 PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
@@ -399,9 +391,9 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
     // One more device of a conversation already agreed to; otherwise a person is asked, so many an hour.
     if (item.device) {
         if (!messagesAllowed(row)) return { QStringLiteral("NO_DM_SESSION"), {} };
-    } else if (firstInBurst(QStringLiteral("out:%1:%2:%3").arg(route.linkId).arg(from).arg(item.toUserId))
+    } else if (burstSpends(QStringLiteral("out:%1:%2:%3").arg(route.linkId).arg(from).arg(item.toUserId), item.toDeviceId)
                && !spend(requestsOut_, QString::number(from))) {
-        // One request per device of the person: the budget counts the first contact once.
+        // One request per device of the person: the budget counts a round of them once.
         return { QStringLiteral("RATE_LIMITED"), {} };
     }
 
@@ -462,8 +454,10 @@ QString PlexusDm::accept(const Route& route, uint64_t fromUserId, const QString&
     if (stopped_.load()) return QStringLiteral("SERVER_BUSY");
     if (!route.dm) return QStringLiteral("NOT_SUPPORTED");
 
-    // Not to someone the member blocked (17g-3); and one the operator blocked has no request left to answer.
+    // Not to someone the member blocked (17g-3); and one the operator blocked has no request left to answer, even one
+    // kept from while their server was blocked too (17g-7).
     if (store_.memberBlocked(fromUserId, route.linkId, toUserId)) return QStringLiteral("BLOCKED_BY_YOU");
+    if (operatorBlockedRoute(route, toUserId)) return QStringLiteral("NO_REQUEST");
 
     // Only the person asked accepts, and only once: their other devices learn of it from this one.
     if (!store_.accept(fromUserId, route.linkId, toUserId, false)) {
@@ -524,8 +518,10 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
     if (stopped_.load()) return { QStringLiteral("SERVER_BUSY"), {} };
     if (!route.dm) return { QStringLiteral("NOT_SUPPORTED"), {} };
 
-    // Only between two people who agreed to talk; not to someone the member blocked (17g-3).
-    if (!messagesAllowed(store_.pair(send.fromUserId, route.linkId, send.toUserId))) return { QStringLiteral("NO_DM_SESSION"), {} };
+    // Only between two people who agreed to talk, and never to someone the operator blocked (17g-7: as if their
+    // conversation had ended, which it does when the block is made); not to someone the member blocked (17g-3).
+    if (!messagesAllowed(store_.pair(send.fromUserId, route.linkId, send.toUserId)) || operatorBlockedRoute(route, send.toUserId))
+        return { QStringLiteral("NO_DM_SESSION"), {} };
     if (store_.memberBlocked(send.fromUserId, route.linkId, send.toUserId)) return { QStringLiteral("BLOCKED_BY_YOU"), {} };
     if (!send.files.isEmpty() && !route.dm2) return { QStringLiteral("NOT_SUPPORTED"), {} };
 
@@ -872,16 +868,19 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
     const uint64_t from = req->fromUserId;
 
     // The member's gate: one there to answer, and their setting; else dropped without a word, as if nobody were there.
+    // One the operator blocked is dropped too. One the member blocked is answered as an unblocked member would answer,
+    // and nothing is held or pushed (17g-7: a request was the one way left to tell a block from no block).
     const bool exists = db_.userExists(to);
     const PairRow row = store_.pair(to, r->linkId, from);
-    const bool blocked = blockedEitherWay(*r, to, from);
-    if (blocked || !requestDelivered(req->device, exists, db_.plexusRequestsOn(to), row)) return Handled::Dropped;
+    const bool byOperator = operatorBlockedRoute(*r, from);
+    const bool byMember = store_.memberBlocked(to, r->linkId, from);
+    if (byOperator || !requestDelivered(req->device, exists, db_.plexusRequestsOn(to), row)) return Handled::Dropped;
 
     // Per remote person, per member from that link, and per link; a request per device of the person counts once.
     const QString who = QStringLiteral("%1:%2").arg(r->linkId).arg(from);
     bool allowed = true;
     if (req->device) allowed = spend(devicesPerRemote_, who);
-    else if (firstInBurst(QStringLiteral("in:%1:%2:%3").arg(r->linkId).arg(from).arg(to)))
+    else if (burstSpends(QStringLiteral("in:%1:%2:%3").arg(r->linkId).arg(from).arg(to), req->toDeviceId))
         allowed = spend(requestsPerRemote_, who) && spend(requestsPerMember_, QStringLiteral("%1:%2").arg(r->linkId).arg(to))
                && spend(requestsPerLink_, QString::number(r->linkId));
     if (!allowed) return Handled::Dropped;
@@ -899,6 +898,14 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
     if (!fits) {
         if (!row.exists) return Handled::Dropped;
         if (req->first) refuse(*r, req->first->sendId, from, to, QStringLiteral("DEVICES_CHANGED"), theirs.version);
+        return Handled::Taken;
+    }
+
+    // Blocked by the member: recorded as taken (a resend is a duplicate as it would be), its receipt as for a request held.
+    if (byMember) {
+        const Delivered seen = store_.markSeen(r->linkId, req->id);
+        if (seen == Delivered::Failed) return Handled::Retry;
+        if (req->first) receipt(*r, req->first->sendId, from, to);
         return Handled::Taken;
     }
 
@@ -1560,6 +1567,9 @@ void PlexusDm::tick() {
         const qint64 before = wallNowMs() - links_.queueTtlMs() - kKeepPastQueueMs;
         store_.pruneSeen(before);
         store_.pruneSent(before);
+
+        // Requests from other servers nobody answered in kPendingRemoteRequestMs (17g-7).
+        store_.pruneRemoteRequests(wallNowMs() - kPendingRemoteRequestMs);
     }
 }
 

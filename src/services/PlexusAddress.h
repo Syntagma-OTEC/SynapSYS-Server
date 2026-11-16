@@ -91,12 +91,16 @@ namespace synapsys::services::plexus {
 
     /**
      * @brief Whether @p address is one of this machine or a private network: loopback, RFC 1918, link-local,
-     *        unique-local, unspecified (IPv4-mapped IPv6 judged as its IPv4 address).
+     *        unique-local, unspecified, multicast, this network (0/8), shared (100.64/10), benchmarking (198.18/15),
+     *        reserved (240/4); IPv4-mapped, NAT64 (64:ff9b::/96) and 6to4 (2002::/16) addresses judged as the IPv4
+     *        address they carry, local-use NAT64 (64:ff9b:1::/48) always.
      *
-     * A service record that points a public name at one of these is refused:
-     * it would make this server dial into its own network on a stranger's
-     * word. The operator may still type such an address, or a name of their
-     * own that resolves to one, themselves.
+     * A service record that points a name at one of these is refused: it
+     * would make this server dial into its own network on the word of
+     * whoever runs the domain (17g-7: the domain's owner too, since they set
+     * both records), unless the operator allows it (PLEXUS_ALLOW_PRIVATE=1).
+     * The operator may still type such an address, or a name that resolves to
+     * one, themselves.
      */
     bool isInternalAddress(const QString& address);
 

@@ -134,6 +134,8 @@ folder. What it needs from the system besides MariaDB and MongoDB:
 | `PLEXUS_QUEUE_TTL_HOURS` | `168` | How long a queued item waits for its link before it is dropped. |
 | `PLEXUS_LINK_RATE` / `PLEXUS_LINK_MB_PER_MIN` | `50` / `64` | What one linked server may send: frames a second (burst of four seconds' worth) and MB a minute (at least `8`). Five breaches in ten minutes pause the link until resumed by hand. |
 | `PLEXUS_FILES_MAX_MB` | `2048` | Most MB of files pushed from one linked server that may be parked here at once. |
+| `PLEXUS_ALLOW_PRIVATE` | `0` | `1` lets a link's name lead to a private address (a service record pointing inside your network). Off, such a link is refused; set it only when your linked servers really are on your own network. |
+| `PLEXUS_MEDIA_ANY_ADDRESS` | `0` | `1` lets the relay send to any public address a linked server announces for its calls. Off, only addresses that link's own connections came from or went to are taken; the others show as refused on the Plexus page. |
 | `MAX_HUBS_PER_SERVER` | `8` | Plexus Hubs this server may host, `1` to `64`. |
 | `MAX_HUB_MEMBERS` | `5000` | Members one hosted hub may have, `1` to `50000`. |
 | `MAX_HUB_SERVERS` | `32` | Servers one hosted hub may have, the host among them, `2` to `128`. |
@@ -424,7 +426,10 @@ What this server announces to linked servers as its media addresses is
 `PLEXUS_MEDIA_ADDRESSES` (public addresses only), by default `LIVEKIT_NODE_IP`
 or what `LIVEKIT_URL`'s host resolves to. `PLEXUS_CALLS_PER_LINK` (4) and
 `PLEXUS_CALL_MAX_HOURS` (8) bound the calls hosted here for one linked server.
-The Plexus page shows what each linked server announced.
+The Plexus page shows what each linked server announced. Only announced
+addresses that the link's own connections came from or went to reach the
+relay's allowlist; the rest are refused and listed as such
+(`PLEXUS_MEDIA_ANY_ADDRESS=1` takes every public one).
 
 Voice and streaming channels of Plexus Hubs (17g-6c) use the same machinery:
 a hub's calls live on its host's LiveKit, the host's own members connect

@@ -272,25 +272,6 @@ namespace {
         return { Endpoint{ address.host, Address::kDefaultPort } };
     }
 
-    /** @brief Whether the name the operator typed resolves to a loopback or private address itself. */
-    bool resolvesInternal(const QString& host) {
-        addrinfo hints{};
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* found = nullptr;
-        if (::getaddrinfo(host.toLatin1().constData(), nullptr, &hints, &found) != 0 || !found) return false;
-
-        bool internal = false;
-        for (addrinfo* a = found; a && !internal; a = a->ai_next) {
-            char text[INET6_ADDRSTRLEN] = {};
-            const void* raw = a->ai_family == AF_INET6 ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(a->ai_addr)->sin6_addr)
-                                                       : static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(a->ai_addr)->sin_addr);
-            if (::inet_ntop(a->ai_family, raw, text, sizeof(text))) internal = isInternalAddress(QString::fromLatin1(text));
-        }
-        ::freeaddrinfo(found);
-        return internal;
-    }
-
     /**
      * @brief Reads one frame of at most @p maxBody bytes and opens it.
      * @return false on a timeout, an end, or a frame that is too large or does not open.
@@ -419,8 +400,8 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     Socket socket(stopping);
     const auto connectDeadline = Clock::now() + std::chrono::milliseconds(kConnectBudgetMs);
     bool connected = false;
-    // A record pointing a name at a private address is followed only when the typed name resolves to one itself.
-    const bool refuseInternal = fromRecords && !resolvesInternal(address->host);
+    // A record pointing a name at a private address is followed only when the operator allows it (17g-7).
+    const bool refuseInternal = fromRecords && !target.allowPrivateRecords;
     for (int i = 0; i < endpoints.size() && i < kMaxEndpoints && !connected; ++i) {
         if (stopping.load() || Clock::now() >= connectDeadline) break;
         why = socket.connectTo(endpoints.at(i).host, endpoints.at(i).port, connectDeadline, refuseInternal);

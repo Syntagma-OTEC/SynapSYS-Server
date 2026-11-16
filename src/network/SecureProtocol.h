@@ -1065,6 +1065,23 @@
 // the hub opens again on the old host; pages ≤96 KiB; the target refuses any item beyond the frozen counts; the chain holds
 // at most 16 former hosts.
 
+// Protocol 69 (17g-7): the Plexus security pass.
+// HUB_ROLES gains bansOffset? (0..10000, default 0): bans[] is the page of at most 400 from there, newest first; the answer
+//   adds bansOffset, bansTotal as before. The host's roles answer over the link (op roles) carries the same page (a host
+//   older than 69 answers offset 0).
+// Hub events gain {kind: "reload"}: content of the hub was removed in bulk (a ban's posts beyond the first events, an
+//   account's posts on deletion); a client drops what it holds of that hub and fetches the open channel again.
+// Errors on existing frames: hub/op unban NOT_ALLOWED unless the actor set the ban or outranks its setter (operator >
+//   owner > setter); an admin's channel remove NOT_ALLOWED while the channel holds posts; react NOT_ALLOWED past 40 per
+//   member and post; hub/join HUB_FULL at 2 x MAX_HUB_MEMBERS member records per server; HUB_CALL ticket RATE_LIMITED on
+//   the relay credential budget; moveProbe RATE_LIMITED {retryAfterSeconds: 60}. A move fails limits when the frozen
+//   counts go well past the accepted estimate, and is no longer cancelled once switching.
+// PLEXUS_LINKS_FETCH_RESPONSE links[] gain mediaRefused:[ip]: announced media addresses the relay does not take (only
+//   addresses the link's own connections came from or went to are taken, unless PLEXUS_MEDIA_ANY_ADDRESS=1).
+//   call/media/v1 is taken only on links with call/v1: 6 changes at once, then 12 an hour (the latest held), more than 10
+//   a minute is a strike. Audit plexus.media_changed: {alias, fingerprint, host, relay, ips, refused}.
+// The remaining 17g-7 changes keep their frames; limits and checks are in SECURITY.md.
+
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
 // through LiveKit beside this server, never through it: the server only says
@@ -1322,7 +1339,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 68;
+    constexpr quint8 kProtocolVersion = 69;
 
     /**
      * @brief Largest body a frame may declare.

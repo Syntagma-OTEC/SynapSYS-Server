@@ -1,6 +1,7 @@
 #include "ModerationHandler.h"
 
 #include "HandlerSupport.h"
+#include "../../services/PlexusCalls.h"
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubs.h"
 #include "../reflexes/ReflexEngine.h"
@@ -116,6 +117,8 @@ bool ModerationHandler::handleUserManagementAction(
                 const auto userId = static_cast<uint64_t>(target.userId());
                 ctx.plexusHubs->leaveAll(ctx.plexusHubs->leavePlan(userId), QStringLiteral("banned"), false, false);
             }
+            // Its calls with people on linked servers end now, as a block ends them (17g-7).
+            if (success && ctx.plexusCalls) ctx.plexusCalls->memberGone(static_cast<uint64_t>(target.userId()));
             shouldDisconnectTarget = success;
             reasonCode = "BANNED_BY_ADMIN";
             audited = audit::MemberBan;

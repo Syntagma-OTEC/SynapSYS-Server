@@ -411,6 +411,7 @@ void HostStore::ensureIndexes() {
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("seq", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("postId", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
+    db[kReactions].create_index(make_document(kvp("on", 1), kvp("time", 1)));   // The hourly sweep of reactions taken back (17g-7).
     db[kAvatars].create_index(make_document(kvp("hub", 1)));
     db[kAvatars].create_index(make_document(kvp("fp", 1)));
     db[kCards].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
@@ -467,10 +468,11 @@ bool HostStore::createHub(const Hub& hub, const ServerRow& host, const Channel& 
     });
 }
 
-bool HostStore::deleteHub(const QString& id) {
+bool HostStore::deleteHub(const QString& id, bool keepActs) {
     return withDb(pool_.get(), dbName_, "deleting a hub", [&](mongocxx::database& db) {
         bool ok = true;
         for (const char* coll : { kReactions, kPosts, kAvatars, kCards, kMembers, kChannels, kServers, kRoles, kBans, kModActs }) {
+            if (keepActs && coll == kModActs) continue;
             auto c = db[coll];
             ok = docseal::deleteMany(c, make_document(kvp("hub", s(id))).view()).ok && ok;
         }
@@ -579,6 +581,9 @@ bool HostStore::renameServer(const QString& oldFp, const QString& newFp) {
                 d.set("_id", docseal::Value(newId));
                 d.set("fp", docseal::Value(newFp));
                 if (d.has("card.fp")) d.set("card.fp", docseal::Value(newFp));
+                // The old key no longer hashes to the card's server (17g-7): dropped, so the card is not refused at a move's
+                // import; an export fills in the new one from the link.
+                d.unset("card.serverKey");
                 docseal::deleteMany(coll, make_document(kvp("_id", newId)).view());
                 all = docseal::insertOne(coll, d) && docseal::deleteMany(coll, make_document(kvp("_id", oldId)).view()).ok && all;
             }
@@ -649,6 +654,18 @@ bool HostStore::removeChannel(const QString& hub, const QString& id) {
         ok = docseal::deleteMany(posts, inChannel.view()).ok && ok;
         return docseal::deleteMany(channels, make_document(kvp("_id", s(id)), kvp("hub", s(hub))).view()).ok && ok;
     });
+}
+
+std::optional<bool> HostStore::channelHoldsPosts(const QString& hub, const QString& id) {
+    std::optional<bool> out;
+    withDb(pool_.get(), dbName_, "looking for a channel's posts", [&](mongocxx::database& db) {
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("hub", s(hub)), kvp("ch", s(id)));
+        appendStillThere(filter);
+        out = db[kPosts].find_one(filter.view()).has_value();
+        return true;
+    });
+    return out;
 }
 
 std::optional<qint64> HostStore::takeSeq(const QString& hub, const QString& channel) {
@@ -835,6 +852,89 @@ bool HostStore::deleteAvatar(const QString& hub, const QString& fp, uint64_t use
         auto coll = db[kAvatars];
         return docseal::deleteMany(coll, make_document(kvp("_id", memberId(hub, fp, userId))).view()).ok;
     });
+}
+
+int HostStore::memberDocsOf(const QString& hub, const QString& fp) {
+    int64_t n = -1;
+    withDb(pool_.get(), dbName_, "counting a server's hub member documents", [&](mongocxx::database& db) {
+        n = db[kMembers].count_documents(make_document(kvp("hub", s(hub)), kvp("fp", s(fp))).view());
+        return true;
+    });
+    return static_cast<int>(n);
+}
+
+int HostStore::pruneLeft(const QString& hub, const QString& fp, int max) {
+    // Left members of the server, a few at a time; one who wrote a post, keeps a reaction or is banned stays (their card signs it).
+    std::vector<uint64_t> candidates;
+    const bool read = withDb(pool_.get(), dbName_, "reading a server's left hub members", [&](mongocxx::database& db) {
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.limit(std::clamp(max, 1, 1000) * 4);
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kMembers].find(make_document(kvp("hub", s(hub)), kvp("left", true), kvp("fp", s(fp))).view(), opts))
+            candidates.push_back(static_cast<uint64_t>(i64(v, "userId")));
+        return true;
+    });
+    if (!read) return -1;
+
+    int gone = 0;
+    for (const uint64_t userId : candidates) {
+        if (gone >= max) break;
+        bool referred = true;
+        const bool checked = withDb(pool_.get(), dbName_, "checking a left hub member's traces", [&](mongocxx::database& db) {
+            const auto who = make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId)));
+            const auto removedBy = make_document(kvp("hub", s(hub)), kvp("removed.byFp", s(fp)), kvp("removed.byUserId", static_cast<int64_t>(userId)));
+            referred = db[kPosts].find_one(who.view()) || db[kReactions].find_one(who.view()) || db[kPosts].find_one(removedBy.view())
+                    || db[kBans].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
+            return true;
+        });
+        if (!checked) return -1;
+        if (referred) continue;
+        if (!deleteMember(hub, fp, userId)) return -1;
+        ++gone;
+    }
+    return gone;
+}
+
+bool HostStore::trimCards(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& keep, int max) {
+    // The member's cards, oldest first; beyond @p max, the oldest that signed nothing still kept go (the current one never).
+    std::vector<Card> cards;
+    const bool read = withDb(pool_.get(), dbName_, "reading a hub member's cards", [&](mongocxx::database& db) {
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("card.issuedAt", 1)));
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kCards].find(make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId))).view(), opts))
+            if (const auto c = sub(v, "card"); c && docseal::verify(kCards, v)) cards.push_back(cardFrom(*c));
+        return true;
+    });
+    if (!read) return false;
+
+    int over = static_cast<int>(cards.size()) - std::max(1, max);
+    for (const Card& c : cards) {
+        if (over <= 0) break;
+        if (c.signPub == keep) continue;
+        bool signs = true;
+        const bool checked = withDb(pool_.get(), dbName_, "checking what a hub card signed", [&](mongocxx::database& db) {
+            const auto key = binary(c.signPub);
+            bsoncxx::builder::basic::array either;
+            either.append(make_document(kvp("signPub", key)), make_document(kvp("edit.signPub", key)), make_document(kvp("del.signPub", key)));
+            const auto own = make_document(kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("userId", static_cast<int64_t>(userId)), kvp("$or", either));
+            const auto removal = make_document(kvp("hub", s(hub)), kvp("removed.byFp", s(fp)), kvp("removed.byUserId", static_cast<int64_t>(userId)),
+                                               kvp("removed.signPub", key));
+            signs = db[kPosts].find_one(own.view()) || db[kPosts].find_one(removal.view());
+            return true;
+        });
+        if (!checked) return false;
+        if (signs) continue;
+        const bool dropped = withDb(pool_.get(), dbName_, "dropping a superseded hub card", [&](mongocxx::database& db) {
+            auto coll = db[kCards];
+            return docseal::deleteMany(coll, make_document(kvp("_id", cardDocId(hub, fp, userId, c.signPub))).view()).ok;
+        });
+        if (!dropped) return false;
+        --over;
+    }
+    return true;
 }
 
 std::optional<QByteArray> HostStore::avatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash) {
@@ -1312,12 +1412,14 @@ bool HostStore::deleteRolesOf(const QString& hub, const QString& fp) {
     });
 }
 
-std::vector<BanRow> HostStore::bans(const QString& hub, int limit) {
+std::vector<BanRow> HostStore::bans(const QString& hub, int limit, int offset) {
     std::vector<BanRow> out;
     withDb(pool_.get(), dbName_, "reading a hub's bans", [&](mongocxx::database& db) {
         mongocxx::options::find opts;
 HUB_MONGO_OPTIONS_BEGIN
-        opts.sort(make_document(kvp("at", -1)));
+        // Newest first, ties by id, so pages that follow each other neither repeat nor skip one.
+        opts.sort(make_document(kvp("at", -1), kvp("_id", 1)));
+        opts.skip(std::clamp(offset, 0, kMaxBans));
         opts.limit(std::clamp(limit, 1, kMaxBans));
 HUB_MONGO_OPTIONS_END
         for (const auto& v : db[kBans].find(make_document(kvp("hub", s(hub))).view(), opts))
@@ -1334,6 +1436,17 @@ int HostStore::banCount(const QString& hub) {
         return true;
     });
     return static_cast<int>(n);
+}
+
+std::optional<BanRow> HostStore::ban(const QString& hub, const QString& fp, uint64_t userId, bool* ok) {
+    std::optional<BanRow> out;
+    const bool answered = withDb(pool_.get(), dbName_, "reading a hub ban", [&](mongocxx::database& db) {
+        const auto v = db[kBans].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
+        if (v && docseal::verify(kBans, v->view())) out = banFrom(v->view());
+        return true;
+    });
+    if (ok) *ok = answered;
+    return out;
 }
 
 std::optional<bool> HostStore::banned(const QString& hub, const QString& fp, uint64_t userId) {
@@ -1418,7 +1531,8 @@ std::map<QString, std::vector<Reaction>> HostStore::reactions(const QString& hub
 HUB_MONGO_OPTIONS_BEGIN
         opts.sort(make_document(kvp("time", 1)));
 HUB_MONGO_OPTIONS_END
-        for (const auto& v : db[kReactions].find(make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", in)))).view(), opts)) {
+        // Only those on (a document from before "on" was kept counts as on): a reaction taken back is kept for its time alone.
+        for (const auto& v : db[kReactions].find(make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", in))), kvp("on", make_document(kvp("$ne", false)))).view(), opts)) {
             if (!docseal::verify(kReactions, v)) continue;
             const Reaction r = reactionFrom(v);
             if (r.on) out[str(v, "postId")].push_back(r);
@@ -1472,7 +1586,7 @@ int HostStore::distinctEmoji(const Post& post) {
     int n = -1;
     withDb(pool_.get(), dbName_, "counting a post's emoji", [&](mongocxx::database& db) {
         std::set<std::string> seen;
-        for (const auto& v : db[kReactions].find(make_document(kvp("hub", s(post.hub)), kvp("postId", s(post.postId))).view())) {
+        for (const auto& v : db[kReactions].find(make_document(kvp("hub", s(post.hub)), kvp("postId", s(post.postId)), kvp("on", make_document(kvp("$ne", false)))).view())) {
             if (!docseal::verify(kReactions, v) || !reactionFrom(v).on) continue;
             seen.insert(s(str(v, "emoji")));
             if (seen.size() > static_cast<std::size_t>(kMaxEmojiPerPost)) break;
@@ -1481,6 +1595,23 @@ int HostStore::distinctEmoji(const Post& post) {
         return true;
     });
     return n;
+}
+
+int HostStore::reactionDocsOf(const Post& post, const QString& fp, uint64_t userId) {
+    int64_t n = -1;
+    withDb(pool_.get(), dbName_, "counting a member's reactions on a post", [&](mongocxx::database& db) {
+        n = db[kReactions].count_documents(make_document(kvp("hub", s(post.hub)), kvp("postId", s(post.postId)), kvp("fp", s(fp)),
+                                                         kvp("userId", static_cast<int64_t>(userId))).view());
+        return true;
+    });
+    return static_cast<int>(n);
+}
+
+void HostStore::sweepTakenBack(qint64 before) {
+    withDb(pool_.get(), dbName_, "dropping old taken back hub reactions", [&](mongocxx::database& db) {
+        auto coll = db[kReactions];
+        return docseal::deleteMany(coll, make_document(kvp("on", false), kvp("time", make_document(kvp("$lt", static_cast<int64_t>(before))))).view()).ok;
+    });
 }
 
 bool HostStore::deleteReactionsOf(const QString& hub, const QString& fp, uint64_t userId) {
@@ -2012,7 +2143,7 @@ bool LocalStore::putTaken(const Taken& t) {
         q.bindValue(QStringLiteral(":h"), t.hub);
         q.bindValue(QStringLiteral(":state"), t.state);
         q.bindValue(QStringLiteral(":name"), t.name);
-        q.bindValue(QStringLiteral(":description"), t.description);
+        q.bindValue(QStringLiteral(":description"), t.description.isNull() ? QStringLiteral("") : t.description);
         q.bindValue(QStringLiteral(":servers"), t.servers);
         q.bindValue(QStringLiteral(":members"), t.members);
         q.bindValue(QStringLiteral(":channels"), QString::fromUtf8(QJsonDocument(t.channels).toJson(QJsonDocument::Compact)));

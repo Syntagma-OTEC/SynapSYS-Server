@@ -293,9 +293,11 @@ void HubHandler::roles(const QJsonObject& o, SocketType socket, uint64_t userId,
     const auto hostFp = hostFpIn(o);
     const QString hub = o.value(QLatin1String("hub")).toString();
     QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} };
-    if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
+    // Protocol 69: the bans page from bansOffset (none: the first).
+    const auto bansOffset = o.contains(QLatin1String("bansOffset")) ? countIn(o.value(QLatin1String("bansOffset")), kMaxBans) : std::optional<int>(0);
+    if (!hostFp || !isId(hub) || !bansOffset) return answer(layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
     if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming)) return;
-    ctx.plexusHubs->roles(userId, *hostFp, hub, replyOn(socket, MAGIC_HUB_ROLES_RESPONSE), hostFp->isEmpty() && isOperator(userId));
+    ctx.plexusHubs->roles(userId, *hostFp, hub, replyOn(socket, MAGIC_HUB_ROLES_RESPONSE), hostFp->isEmpty() && isOperator(userId), *bansOffset);
 }
 
 void HubHandler::search(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {

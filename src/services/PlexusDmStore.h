@@ -166,6 +166,9 @@ namespace synapsys::services {
             /** @brief Forgets the sends recorded before @p beforeMs. @return How many went, -1 on failure. */
             int pruneSent(qint64 beforeMs);
 
+            /** @brief Forgets the requests from other servers left unanswered since before @p beforeMs (17g-7). @return How many went, -1 on failure. */
+            int pruneRemoteRequests(qint64 beforeMs);
+
             // --- Statuses held for one's own devices ------------------------------------------------------
 
             /** @brief Deletes the statuses held for @p deviceId about @p sendId (base64): a newer one replaces them. */
@@ -287,7 +290,7 @@ namespace synapsys::services {
             /** @return Whether the item @p itemId of @p linkId was taken before (its id recorded). */
             bool seen(quint64 linkId, const QByteArray& itemId);
 
-            /** @return (link, person there) of every conversation row of @p localUserId; at most a few thousand. */
+            /** @return (link, person there) of every conversation @p localUserId began or accepted; at most a few thousand. */
             std::vector<std::pair<quint64, uint64_t>> pairsOfMember(uint64_t localUserId);
 
             /** @brief Keeps a profile (the avatar as this server rebuilt it, its hash as members ask for it). */

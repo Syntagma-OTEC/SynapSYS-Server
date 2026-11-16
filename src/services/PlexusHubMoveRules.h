@@ -165,6 +165,24 @@ namespace synapsys::services::plexushub::move {
         }
     };
 
+    /**
+     * @brief How far the frozen counts may lie beyond the estimate the target's operator accepted (17g-7): twice each, plus a
+     *        fixed slack, plus what the hub may have gained per hour between the ask and the acceptance (at most two days of it).
+     */
+    inline constexpr qint64 kEstimateSlack = 1000;
+    inline constexpr qint64 kGrowthItemsPerHour = 20000;     ///< Posts, replies, reactions.
+    inline constexpr qint64 kGrowthMembersPerHour = 2000;    ///< Cards, members, pictures.
+    inline constexpr qint64 kGrowthHoursCap = 48;
+
+    /** @return Whether the frozen counts @p frozen hold to the estimate @p estimate, @p elapsedMs after the ask. */
+    inline bool withinEstimate(const Counts& frozen, const Counts& estimate, qint64 elapsedMs) {
+        const qint64 hours = std::min(kGrowthHoursCap, std::max<qint64>(0, elapsedMs) / (3600 * 1000) + 1);
+        const auto holds = [&](qint64 got, qint64 announced, qint64 perHour) { return got <= 2 * announced + kEstimateSlack + perHour * hours; };
+        return holds(frozen.posts, estimate.posts, kGrowthItemsPerHour) && holds(frozen.replies, estimate.replies, kGrowthItemsPerHour)
+            && holds(frozen.reactions, estimate.reactions, kGrowthItemsPerHour) && holds(frozen.cards, estimate.cards, kGrowthMembersPerHour)
+            && holds(frozen.members, estimate.members, kGrowthMembersPerHour) && holds(frozen.avatars, estimate.avatars, kGrowthMembersPerHour);
+    }
+
     // --- The former hosts' chain ----------------------------------------------------------------------------------
 
     /** @return The bytes a host signs when its hub moves on (the header's hubMovedMessage()). */

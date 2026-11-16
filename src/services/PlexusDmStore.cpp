@@ -265,7 +265,22 @@ bool Store::requestIn(QSqlDatabase& db, uint64_t localUserId, quint64 linkId, ui
     if (!exec(q, "recording a request")) return false;
 
     // Every column is the write's own: sealed whole.
-    return rowseal::reseal(db, kSessions, kPairWhere, pairBinds(localUserId, linkId, remoteUserId));
+    if (!rowseal::reseal(db, kSessions, kPairWhere, pairBinds(localUserId, linkId, remoteUserId))) return false;
+    if (byLocal) return true;
+
+    // A member keeps at most kMaxPendingRemoteRequests unanswered requests from other servers (17g-7): past it the
+    // oldest go, so made-up people cannot pile up rows that nothing would ever remove.
+    QSqlQuery c(db);
+    c.prepare(QStringLiteral("SELECT updated_at FROM dm_remote_sessions WHERE local_user_id = :l AND state = 'requested' "
+                             "AND requested_by_local = 0 ORDER BY updated_at DESC LIMIT 1 OFFSET %1").arg(kMaxPendingRemoteRequests));
+    c.bindValue(QStringLiteral(":l"), u64(localUserId));
+    if (!exec(c, "counting unanswered requests")) return false;
+    if (!c.next()) return true;
+    const quint64 cut = c.value(0).toULongLong();
+    c.finish();
+    return rowseal::deleteRows(db, kSessions,
+                               QStringLiteral("local_user_id = :l AND state = 'requested' AND requested_by_local = 0 AND updated_at <= :cut"),
+                               { { QStringLiteral(":l"), u64(localUserId) }, { QStringLiteral(":cut"), u64(cut) } });
 }
 
 Step Store::acceptIn(QSqlDatabase& db, uint64_t localUserId, quint64 linkId, uint64_t remoteUserId, bool requestedByLocal) {
@@ -501,6 +516,15 @@ std::vector<Store::Sent> Store::sentFor(quint64 linkId, int limit) {
     return out;
 }
 
+int Store::pruneRemoteRequests(qint64 beforeMs) {
+    int deleted = 0;
+    const bool ok = inTransaction(db_, "forgetting unanswered requests", [&](QSqlDatabase& db) {
+        return rowseal::deleteRows(db, kSessions, QStringLiteral("state = 'requested' AND requested_by_local = 0 AND updated_at < :before"),
+                                   { { QStringLiteral(":before"), u64(static_cast<quint64>(std::max<qint64>(0, beforeMs))) } }, &deleted);
+    });
+    return ok ? deleted : -1;
+}
+
 int Store::pruneSent(qint64 beforeMs) {
     int deleted = 0;
     const bool ok = inTransaction(db_, "forgetting sends", [&](QSqlDatabase& db) {
@@ -625,7 +649,9 @@ QHash<quint64, QList<uint64_t>> Store::profilePartners(uint64_t localUserId) {
     QHash<quint64, QList<uint64_t>> out;
     reading(db_, "reading conversations", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
-        q.prepare(QStringLiteral("SELECT %1 FROM dm_remote_sessions WHERE local_user_id = :l LIMIT 5000").arg(rowseal::selectList(kSessions)));
+        // Accepted ones only, in the query: requests from other servers never crowd the real ones out of the limit (17g-7).
+        q.prepare(QStringLiteral("SELECT %1 FROM dm_remote_sessions WHERE local_user_id = :l AND state = 'accepted' LIMIT 5000")
+                      .arg(rowseal::selectList(kSessions)));
         q.bindValue(QStringLiteral(":l"), u64(localUserId));
         if (!exec(q, "reading conversations")) return false;
         while (q.next()) {
@@ -1046,7 +1072,10 @@ std::vector<std::pair<quint64, uint64_t>> Store::pairsOfMember(uint64_t localUse
     std::vector<std::pair<quint64, uint64_t>> out;
     reading(db_, "reading a member's conversations", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
-        q.prepare(QStringLiteral("SELECT link_id, remote_user_id FROM dm_remote_sessions WHERE local_user_id = :l LIMIT 5000"));
+        // The people whose profiles may be kept for the member: those it began or accepted a conversation with (17g-7: an
+        // unanswered request from another server keeps no profile, and many of them must not hide those that do).
+        q.prepare(QStringLiteral("SELECT link_id, remote_user_id FROM dm_remote_sessions WHERE local_user_id = :l "
+                                 "AND (state = 'accepted' OR requested_by_local = 1) LIMIT 5000"));
         q.bindValue(QStringLiteral(":l"), u64(localUserId));
         if (!exec(q, "reading a member's conversations")) return false;
         while (q.next()) out.emplace_back(q.value(0).toULongLong(), q.value(1).toULongLong());

@@ -73,7 +73,7 @@ void PlexusHubs::startMoves() {
         state.row = row;
         state.progressMs = steadyNowMs();
         if (row.role == QLatin1String("target") && row.state == QLatin1String("copying")) {
-            if (const auto h = hostStore_.hub(row.hub, nullptr, true); h && h->staged) hostStore_.deleteHub(row.hub);
+            if (const auto h = hostStore_.hub(row.hub, nullptr, true); h && h->staged) hostStore_.deleteHub(row.hub, true);
             if (attachments_) attachments_->removeHubFilesIn(row.hub);
             const auto route = routeByFp(row.peer);
             std::lock_guard<std::mutex> lock(pullMutex_);
@@ -290,6 +290,13 @@ void PlexusHubs::answerProbe(const Route& route, const QJsonObject& frame) {
     };
     if (!servers) return send(QStringLiteral("INVALID_FORMAT"));
 
+    // Within the asking link's budget (17g-7): as many as an owner may start moves, so the answers do not map this server's
+    // links and hub ids for anyone who asks.
+    if (!spend(moveProbes_, route.fp)) {
+        answer.insert(QStringLiteral("retryAfterSeconds"), 60);
+        return send(QStringLiteral("RATE_LIMITED"));
+    }
+
     // One move per link and per hub; a hub of that id here already would collide.
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
@@ -384,9 +391,14 @@ void PlexusHubs::takeProbe(const Route& route, const QJsonObject& frame) {
     ask.by = p.by;
     if (const QString error = enqueue(route, hm::kind::Ask, ask.body()); !error.isEmpty()) return drop(error);
 
-    audit(p.auditActor, model::audit::PlexusHubMoveStart,
-          { {"hub", p.hub}, {"name", hub->name}, {"target", route.alias}, {"fingerprint", p.target}, {"by", p.by},
-            {"unlinked", QJsonArray::fromStringList(unlinked)} });
+    // Who asked, by server and account when the owner is on another server (17g-7).
+    QJsonObject started{ {"hub", p.hub}, {"name", hub->name}, {"target", route.alias}, {"fingerprint", p.target}, {"by", p.by},
+                         {"unlinked", QJsonArray::fromStringList(unlinked)} };
+    if (!p.byFp.isEmpty() && p.byFp != ownFp_) {
+        started.insert(QStringLiteral("byFp"), p.byFp);
+        started.insert(QStringLiteral("byUserId"), QString::number(p.byUserId));
+    }
+    audit(p.auditActor, model::audit::PlexusHubMoveStart, started);
     infoChanged(p.hub);
     adminChanged();
     hubsChanged();
@@ -414,17 +426,18 @@ std::vector<std::pair<QString, QString>> PlexusHubs::movesTouching(const QString
 QString PlexusHubs::adminMoveCancel(uint64_t actor, const QString& hub) {
     if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
     if (!isId(hub)) return QStringLiteral("INVALID_FORMAT");
-    return cancelOut(hub, QStringLiteral("cancelled"), true, actor);
+    return cancelOut(hub, QStringLiteral("cancelled"), true, actor, QStringLiteral("operator"));
 }
 
-QString PlexusHubs::cancelOut(const QString& hub, const QString& reason, bool tellPeer, uint64_t auditActor) {
+QString PlexusHubs::cancelOut(const QString& hub, const QString& reason, bool tellPeer, uint64_t auditActor, const QString& cause,
+                              const QString& byFp, uint64_t byUserId) {
     MoveRow row;
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
         const auto it = moves_.find(hub);
         if (it == moves_.end() || it->second.row.role != QLatin1String("old")) return QStringLiteral("NOT_FOUND");
-        // Switched: the hub is the target's now; nothing is called off any more.
-        if (it->second.row.state == QLatin1String("switched")) return QStringLiteral("NOT_ALLOWED");
+        // Switching or switched: the hub is the target's now; nothing is called off any more.
+        if (it->second.row.state == QLatin1String("switching") || it->second.row.state == QLatin1String("switched")) return QStringLiteral("NOT_ALLOWED");
         row = it->second.row;
         moves_.erase(it);
     }
@@ -432,8 +445,14 @@ QString PlexusHubs::cancelOut(const QString& hub, const QString& reason, bool te
     if (tellPeer)
         if (const auto route = routeByFp(row.peer)) enqueue(*route, hm::kind::Cancel, hm::CancelItem{ hub, reason }.body());
 
-    audit(auditActor ? auditActor : model::kAuditConsole, model::audit::PlexusHubMoveFailed,
-          { {"hub", hub}, {"name", row.name}, {"reason", reason}, {"fingerprint", row.peer}, {"role", "old"} });
+    // Why, and by whom when the owner of another server called it off (17g-7).
+    QJsonObject details{ {"hub", hub}, {"name", row.name}, {"reason", reason}, {"fingerprint", row.peer}, {"role", "old"} };
+    if (!cause.isEmpty()) details.insert(QStringLiteral("cause"), cause);
+    if (!byFp.isEmpty()) {
+        details.insert(QStringLiteral("byFp"), byFp);
+        details.insert(QStringLiteral("byUserId"), QString::number(byUserId));
+    }
+    audit(auditActor ? auditActor : model::kAuditConsole, model::audit::PlexusHubMoveFailed, details);
     infoChanged(hub);
     adminChanged();
     hubsChanged();
@@ -452,12 +471,13 @@ void PlexusHubs::failIn(const QString& hub, const QString& reason, bool tellPeer
         moves_.erase(it);
     }
     hostStore_.deleteMove(hub);
+    takeHeld(hub, false);
 
     // Nothing of what was copied stays: the hub opens again where it was. A move only asked for copied nothing, and a hub of
     // that id hosted here (a collision) is not the move's: neither is touched.
     if (row.state != QLatin1String("asked")) {
         if (const auto h = hostStore_.hub(hub, nullptr, true); h && h->staged) {
-            if (!hostStore_.deleteHub(hub)) qWarning() << "plexus hub: a failed move's copy could not be deleted";
+            if (!hostStore_.deleteHub(hub, true)) qWarning() << "plexus hub: a failed move's copy could not be deleted";
             if (attachments_) attachments_->removeHubFilesIn(hub);
         } else if (attachments_ && !h) {
             attachments_->removeHubFilesIn(hub);
@@ -588,16 +608,26 @@ QString PlexusHubs::answerMove(uint64_t actor, const QString& hostFp, const QStr
     row.state = QStringLiteral("copying");
     row.done = 0;
     if (!hostStore_.putMove(row)) return QStringLiteral("SERVER_ERROR");
+    // Only the move still asked for (17g-7): one the old host called off meanwhile is not made again here.
+    bool gone = false;
     {
         std::lock_guard<std::mutex> pulls(pullMutex_);
-        Pull pull;
-        pull.linkId = route->linkId;
-        pull.hostFp = hostFp;
-        pulls_[hub] = std::move(pull);
         std::lock_guard<std::mutex> lock(moveMutex_);
-        auto& state = moves_[hub];
-        state.row = row;
-        state.progressMs = steadyNowMs();
+        const auto it = moves_.find(hub);
+        gone = it == moves_.end() || it->second.row.role != QLatin1String("target") || it->second.row.peer != hostFp
+            || it->second.row.state != QLatin1String("asked");
+        if (!gone) {
+            Pull pull;
+            pull.linkId = route->linkId;
+            pull.hostFp = hostFp;
+            pulls_[hub] = std::move(pull);
+            it->second.row = row;
+            it->second.progressMs = steadyNowMs();
+        }
+    }
+    if (gone) {
+        hostStore_.deleteMove(hub);
+        return QStringLiteral("NOT_FOUND");
     }
     audit(actor, model::audit::PlexusHubMoveAnswer, { {"hub", hub}, {"name", row.name}, {"host", route->alias}, {"accept", true} });
     adminChanged();
@@ -622,7 +652,7 @@ PlexusHubs::Handled PlexusHubs::onMoveAnswer(const Item& item) {
         row = it->second.row;
     }
     if (!a->accept) {
-        cancelOut(a->hub, QStringLiteral("refused"), false);
+        cancelOut(a->hub, QStringLiteral("refused"), false, 0, QStringLiteral("target"));
         return Handled::Taken;
     }
 
@@ -658,7 +688,8 @@ PlexusHubs::Handled PlexusHubs::onMoveAnswer(const Item& item) {
         std::lock_guard<std::mutex> lock(moveMutex_);
         if (const auto it = moves_.find(a->hub); it != moves_.end()) it->second.row = row;
     }
-    if (PlexusHubCalls* calls = calls_.load()) calls->hubGone(a->hub, QStringLiteral("moved"));
+    // Moderators' mutes stay (17g-7): a move called off opens the hub again as it was; they go at the switch.
+    if (PlexusHubCalls* calls = calls_.load()) calls->hubGone(a->hub, QStringLiteral("moved"), true);
 
     audit(model::kAuditConsole, model::audit::PlexusHubMoveAnswer,
           { {"hub", a->hub}, {"name", row.name}, {"target", route->alias}, {"accept", true} });
@@ -679,7 +710,7 @@ PlexusHubs::Handled PlexusHubs::onMoveCancel(const Item& item) {
         if (it == moves_.end() || it->second.row.peer != route->fp) return Handled::Dropped;
         role = it->second.row.role;
     }
-    if (role == QLatin1String("old")) cancelOut(c->hub, c->reason, false);
+    if (role == QLatin1String("old")) cancelOut(c->hub, c->reason, false, 0, QStringLiteral("target"));
     else failIn(c->hub, c->reason, false);
     return Handled::Taken;
 }
@@ -688,6 +719,8 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
     const auto route = routeByFp(hexOf(item.link));
     const auto r = hm::ReadyItem::parse(item.body);
     if (!route || !r) return Handled::Dropped;
+    // Switching from here on (17g-7): taken under the lock, so no cancel (an operator's, the owner's, a server leaving, an
+    // account going, an unlink) gets in between and finds a hub this switch then hands away; nor a stall.
     MoveRow row;
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
@@ -695,17 +728,31 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
         if (it == moves_.end() || it->second.row.role != QLatin1String("old") || it->second.row.peer != route->fp
             || it->second.row.state != QLatin1String("copying"))
             return Handled::Dropped;
+        it->second.row.state = QStringLiteral("switching");
+        it->second.progressMs = steadyNowMs();
         row = it->second.row;
     }
+    // Not switching after all: copying again, as it was (a cancel may come now).
+    const auto back = [&] {
+        std::lock_guard<std::mutex> lock(moveMutex_);
+        if (const auto it = moves_.find(r->hub); it != moves_.end() && it->second.row.state == QLatin1String("switching")) {
+            it->second.row.state = QStringLiteral("copying");
+            it->second.progressMs = steadyNowMs();
+        }
+    };
 
     // Every count as frozen, or the copy is not this hub (M5).
     const auto frozen = hm::Counts::parse(row.counts);
     if (!frozen || *frozen != r->counts) {
-        cancelOut(r->hub, QStringLiteral("invalid"), true);
+        back();
+        cancelOut(r->hub, QStringLiteral("invalid"), true, 0, QStringLiteral("counts"));
         return Handled::Taken;
     }
     const auto hub = hostStore_.hub(r->hub);
-    if (!hub || route->key.isEmpty()) return Handled::Retry;
+    if (!hub || route->key.isEmpty()) {
+        back();
+        return Handled::Retry;
+    }
 
     // Signed: this host hands the hub to the target's key; the chain gains the link.
     std::vector<hm::HostLink> chain;
@@ -716,7 +763,10 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
     link.next = route->fp;
     link.time = wallNowMs();
     link.sig = identity_.sign(hm::movedMessage(ownKey_, r->hub, route->key, link.time));
-    if (link.sig.size() != crypto_sign_BYTES) return Handled::Retry;
+    if (link.sig.size() != crypto_sign_BYTES) {
+        back();
+        return Handled::Retry;
+    }
     chain.push_back(link);
 
     // The servers that stay: those linked with the target, and this server for its own members.
@@ -731,13 +781,20 @@ PlexusHubs::Handled PlexusHubs::onMoveReady(const Item& item) {
     for (const ServerRow& s : hostStore_.servers(r->hub))
         if (s.state != QLatin1String("host") && !row.unlinked.contains(s.fp) && !moved.servers.contains(s.fp)) moved.servers << s.fp;
 
-    // Kept before anything is sent, so a restart part way sends it again and finishes.
+    // Kept before anything is sent, so a restart part way sends it again and finishes. The tick tries a switch again only
+    // once its own wait is up from now (no second finishSwitch beside this one).
     row.state = QStringLiteral("switched");
     row.moved = moved.body();
-    if (!hostStore_.putMove(row)) return Handled::Retry;
+    if (!hostStore_.putMove(row)) {
+        back();
+        return Handled::Retry;
+    }
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
-        if (const auto it = moves_.find(r->hub); it != moves_.end()) it->second.row = row;
+        if (const auto it = moves_.find(r->hub); it != moves_.end()) {
+            it->second.row = row;
+            it->second.progressMs = steadyNowMs();
+        }
     }
     finishSwitch(row);
     return Handled::Taken;
@@ -814,7 +871,7 @@ void PlexusHubs::finishSwitch(MoveRow row) {
     keepPointer(ownFp_, row.hub, moved->newFp);
     if (hub) {
         std::lock_guard<std::mutex> acts(opMutex_);
-        if (!hostStore_.deleteHub(row.hub)) qWarning() << "plexus hub: a moved hub's content could not be deleted";
+        if (!hostStore_.deleteHub(row.hub, true)) qWarning() << "plexus hub: a moved hub's content could not be deleted";
         if (attachments_) attachments_->removeHubFilesIn(row.hub);
         forgetLoose(row.hub);
         search_.drop(row.hub);
@@ -900,6 +957,8 @@ PlexusHubs::Handled PlexusHubs::openMoved(const Route& oldHost, const hm::MovedI
         if (!hostStore_.server(m.hub, ownFp_)) hostStore_.putServer(ServerRow{ m.hub, ownFp_, QStringLiteral("host"), wallNowMs(), true });
     }
     localStore_.dropTaken(oldHost.linkId, m.hub);
+    // This server's own members' sessions in the hub's calls at the old host end (17g-7): one whose end was lost keeps no relay.
+    if (PlexusHubCalls* calls = calls_.load()) calls->homeGone(oldHost.linkId, m.hub, 0, QStringLiteral("moved"));
     keepPointer(oldHost.fp, m.hub, ownFp_);
     hostStore_.deleteMove(m.hub);
     {
@@ -911,6 +970,8 @@ PlexusHubs::Handled PlexusHubs::openMoved(const Route& oldHost, const hm::MovedI
 
     audit(model::kAuditConsole, model::audit::PlexusHubMoveDone,
           { {"hub", m.hub}, {"name", row.name}, {"from", oldHost.alias}, {"fingerprint", oldHost.fp}, {"role", "target"} });
+    // Leaves and withdraws that came while it was staged (17g-7, 6d.1), now that it is a hub of this server's.
+    takeHeld(m.hub, true);
     sendInfo(m.hub);
     if (host_.toAccounts && !own.isEmpty())
         host_.toAccounts(own, MAGIC_HUB_MOVED, QJsonObject{ {"oldHostFp", oldHost.fp}, {"hub", m.hub}, {"newHostFp", QString()},
@@ -928,13 +989,27 @@ void PlexusHubs::opMoved(uint64_t userId, const QString& hostFp, const QString& 
 
 PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::MovedItem& m) {
     const auto taken = localStore_.taken(oldHost.linkId, m.hub);
-    if (!taken) return Handled::Dropped;
+    // Leaves and withdraws this server queued for the old host: one delivered there after its switch was dropped, so each
+    // goes to the new host too (17g-7, 6d.1); the new host takes one it has seen already as nothing new.
+    const std::vector<std::pair<QString, QByteArray>> sentAway = takeSentAway(oldHost.linkId, m.hub);
+    if (!taken) {
+        // Withdrawn from the hub meanwhile: the new host learns it too, if this server has a link there.
+        const auto next = routeByFp(m.newFp);
+        if (next && next->hub && !sentAway.empty() && m.signedBy(oldHost.key))
+            for (const auto& [k, body] : sentAway)
+                if (k == kind::Withdraw) enqueue(*next, kind::Withdraw, body);
+        return Handled::Dropped;
+    }
     if (!m.signedBy(oldHost.key)) {
         links_.strikeLink(oldHost.linkId, "it sent a hub move that fails its signature");
         return Handled::Dropped;
     }
     const auto next = routeByFp(m.newFp);
-    const bool follows = next && next->hub;
+    // A hub of that id taken part in under the new host already (any state) is the new host's own (17g-7): the moving one is
+    // never merged into it, so this server leaves the moving one as if it had no link there.
+    const bool collides = next && localStore_.taken(next->linkId, m.hub).has_value();
+    if (collides) qWarning() << "plexus hub: a hub moving to a host this server takes part in a hub of the same id at was left";
+    const bool follows = next && next->hub && !collides;
     const std::vector<LocalMember> members = localStore_.members(oldHost.linkId, m.hub);
 
     // What waited for the old host for this hub: acts answered MOVED (their authors sign them again for the new host), joins
@@ -964,6 +1039,11 @@ PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::Move
         if (lm.state == QLatin1String("joined")) joined.insert(lm.userId);
     if (PlexusHubCalls* calls = calls_.load()) calls->homeGone(oldHost.linkId, m.hub, 0, QStringLiteral("moved"));
 
+    // Recorded at this end too (17g-7): which host moved the hub where, and whether this server went along.
+    audit(model::kAuditConsole, model::audit::PlexusHubMoveDone,
+          { {"hub", m.hub}, {"name", taken->name}, {"from", oldHost.alias}, {"fingerprint", oldHost.fp}, {"to", m.newFp},
+            {"role", "member"}, {"outcome", follows ? "followed" : "left"} });
+
     if (!follows) {
         // No link to the new host: this server leaves the hub; its members are told why.
         takenGone(oldHost.linkId, m.hub);
@@ -986,7 +1066,18 @@ PlexusHubs::Handled PlexusHubs::followMoved(const Route& oldHost, const hm::Move
         }
     }
     localStore_.dropTaken(oldHost.linkId, m.hub);
-    for (const QByteArray& leave : leaves) enqueue(*next, kind::Leave, leave);
+    QSet<QByteArray> sent;
+    for (const QByteArray& leave : leaves) {
+        enqueue(*next, kind::Leave, leave);
+        sent.insert(leave);
+    }
+    // Never the leave of one who joined again since (their membership here is the newer word).
+    QSet<uint64_t> here;
+    for (const LocalMember& lm : members) here.insert(lm.userId);
+    for (const auto& [k, body] : sentAway) {
+        const auto l = LeaveItem::parse(body);
+        if (k == kind::Leave && l && !here.contains(l->userId) && !sent.contains(body)) enqueue(*next, kind::Leave, body);
+    }
     keepPointer(oldHost.fp, m.hub, m.newFp);
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
@@ -1166,6 +1257,8 @@ QJsonArray PlexusHubs::exportPage(const QString& hub, const MoveRow& row, const 
         keys[ownFp_] = ownKey_;
     }
     const auto withKey = [&keys](Card c) {
+        // A key its fingerprint does not name (kept from before the server's key change) never goes out (17g-7).
+        if (!c.serverKey.isEmpty() && fpOf(c.serverKey) != c.fp) c.serverKey.clear();
         if (const auto it = keys.find(c.fp); c.serverKey.isEmpty() && it != keys.end()) c.serverKey = it->second;
         return c;
     };
@@ -1340,6 +1433,7 @@ void PlexusHubs::takeExport(const Route& route, const QJsonObject& frame) {
         if (it == pulls_.end() || it->second.linkId != route.linkId || it->second.req != req || it->second.fileActive) return;
         Pull& p = it->second;
         p.req.clear();
+        const bool progressed = !frame.contains(QLatin1String("error"));
 
         if (frame.contains(QLatin1String("error"))) {
             const QString error = frame.value(QLatin1String("error")).toString();
@@ -1373,7 +1467,8 @@ void PlexusHubs::takeExport(const Route& route, const QJsonObject& frame) {
                 }
             }
         }
-        if (failure.isEmpty()) {
+        // Only a page or piece taken is progress (17g-7): an old host that answers RATE_LIMITED for ever stalls the move.
+        if (failure.isEmpty() && progressed) {
             std::lock_guard<std::mutex> memory(moveMutex_);
             if (const auto m = moves_.find(hub); m != moves_.end()) {
                 m->second.progressMs = steadyNowMs();
@@ -1414,6 +1509,15 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
         if (hosted + incoming >= config_.maxHosted || meta->counts.servers > config_.maxServers
             || meta->bytes > static_cast<qint64>(config_.maxHubFilesMb) * 1024 * 1024)
             return QStringLiteral("limits");
+
+        // Not far beyond what this server's operator accepted (17g-7): the hub/moveask estimate, plus what may have come since.
+        MoveRow asked;
+        {
+            std::lock_guard<std::mutex> lock(moveMutex_);
+            if (const auto it = moves_.find(hub); it != moves_.end()) asked = it->second.row;
+        }
+        const auto estimate = hm::Counts::parse(asked.counts);
+        if (!estimate || !hm::withinEstimate(meta->counts, *estimate, wallNowMs() - asked.startedAt)) return QStringLiteral("limits");
         if (hostStore_.hub(hub, nullptr, true)) return QStringLiteral("collision");
 
         Hub h;
@@ -1436,6 +1540,25 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
     }
     if (!p.haveMeta) return QStringLiteral("invalid");
 
+    // A card of this server's own member is this server's own signature (17g-7): it must verify under this server's key for
+    // the host it names (the exporter, or a former host in the staged chain), so an old host cannot hand one of its making in.
+    // One that does not is left out (a card signed for a key the host had before is counted, never kept), never the move.
+    std::optional<std::vector<hm::HostLink>> chain;
+    const auto ownCardHolds = [&](const Card& c) {
+        if (c.fp != ownFp_) return true;
+        QByteArray hostKey;
+        if (c.host == exporter) {
+            if (const auto route = routeByFp(exporter)) hostKey = route->key;
+        } else {
+            if (!chain)
+                if (const auto staged = hostStore_.hub(hub, nullptr, true)) chain = hm::chainIn(staged->hosts);
+            if (chain)
+                for (const hm::HostLink& l : *chain)
+                    if (l.fp == c.host) hostKey = l.key;
+        }
+        return !hostKey.isEmpty() && c.signedBy(hostKey, hub, ownKey_);
+    };
+
     for (const QJsonValue& v : items) {
         if (section == QLatin1String("channels")) {
             const auto c = Channel::parse(v);
@@ -1453,10 +1576,19 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
             if (over(++p.got.servers, p.want.servers) || !hostStore_.putServer(*r)) return QStringLiteral("invalid");
         } else if (section == QLatin1String("cards")) {
             const auto c = hm::cardIn(v, exporter);
-            if (!c || over(++p.got.cards, p.want.cards) || !hostStore_.importCard(hub, *c)) return QStringLiteral("invalid");
+            if (!c || over(++p.got.cards, p.want.cards)) return QStringLiteral("invalid");
+            if (ownCardHolds(*c) && !hostStore_.importCard(hub, *c)) return QStringLiteral("invalid");
         } else if (section == QLatin1String("members")) {
-            const auto m = hm::memberIn(v, hub, exporter);
-            if (!m || over(++p.got.members, p.want.members) || !hostStore_.importMember(*m)) return QStringLiteral("invalid");
+            auto m = hm::memberIn(v, hub, exporter);
+            if (!m || over(++p.got.members, p.want.members)) return QStringLiteral("invalid");
+            // This server's own member is joined only when this server says so: joined at the old host under that card's key,
+            // the card its own. Otherwise the member comes in as left (they may join again here).
+            if (m->card.fp == ownFp_ && !m->left) {
+                const auto lm = localStore_.member(p.linkId, hub, m->card.userId);
+                if (!ownCardHolds(m->card) || !lm || lm->state != QLatin1String("joined") || (!lm->signPub.isEmpty() && lm->signPub != m->card.signPub))
+                    m->left = true;
+            }
+            if (!hostStore_.importMember(*m)) return QStringLiteral("invalid");
         } else if (section == QLatin1String("roles")) {
             const auto r = hm::roleIn(v, hub);
             if (!r || over(++p.got.roles, p.want.roles) || !hostStore_.putRole(*r)) return QStringLiteral("invalid");
@@ -1535,6 +1667,7 @@ bool PlexusHubs::takeMoveFile(const Route& route, const QJsonObject& frame) {
         const auto it = pulls_.find(hub);
         if (it == pulls_.end() || it->second.linkId != route.linkId || it->second.req != req || !it->second.fileActive) return false;
         Pull& p = it->second;
+        bool progressed = false;
 
         if (frame.contains(QLatin1String("error"))) {
             p.req.clear();
@@ -1562,6 +1695,7 @@ bool PlexusHubs::takeMoveFile(const Route& route, const QJsonObject& frame) {
                     failure = QStringLiteral("invalid");
                 } else {
                     p.pieces[static_cast<std::size_t>(*part)] = bytes;
+                    progressed = true;
                     if (++p.gotPieces >= p.parts) {
                         p.req.clear();
                         failure = storeChunk(hub, p);
@@ -1576,7 +1710,8 @@ bool PlexusHubs::takeMoveFile(const Route& route, const QJsonObject& frame) {
                 }
             }
         }
-        if (failure.isEmpty()) {
+        // Only a page or piece taken is progress (17g-7): an old host that answers RATE_LIMITED for ever stalls the move.
+        if (failure.isEmpty() && progressed) {
             std::lock_guard<std::mutex> memory(moveMutex_);
             if (const auto m = moves_.find(hub); m != moves_.end()) {
                 m->second.progressMs = steadyNowMs();
@@ -1600,7 +1735,7 @@ bool PlexusHubs::takeMoveFile(const Route& route, const QJsonObject& frame) {
 QString PlexusHubs::storeChunk(const QString& hub, Pull& p) {
     QByteArray chunk;
     for (const QByteArray& piece : p.pieces) chunk += piece;
-    const QDateTime orphanedAt = QDateTime::currentDateTimeUtc().addSecs(kParkedFileLifetimeSecs);
+    const QDateTime orphanedAt = QDateTime::currentDateTimeUtc().addSecs(kMovedChunkLifetimeSecs);
     if (!attachments_->putHubChunk(p.file.id, p.chunk, chunk, orphanedAt, hub, p.file.size)) return QStringLiteral("invalid");
     ++p.got.chunks;
     if (p.got.chunks > p.want.chunks) return QStringLiteral("invalid");
@@ -1623,7 +1758,7 @@ QString PlexusHubs::storeChunk(const QString& hub, Pull& p) {
     record.hash = p.file.hash;
     record.size = p.file.size;
     record.chunkCount = p.file.chunks;
-    record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(kParkedFileLifetimeSecs);
+    record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(kMovedChunkLifetimeSecs);
     if (!attachments_->finish(record) || !attachments_->bindHubFiles({ p.file.id }, hub, p.file.post, p.file.channel)) return QStringLiteral("invalid");
     if (++p.got.files > p.want.files) return QStringLiteral("invalid");
     return QString();
@@ -1696,7 +1831,7 @@ void PlexusHubs::moveTick() {
     for (Probe& p : late) p.done(QStringLiteral("PEER_UNREACHABLE"), {});
     for (const MoveRow& row : switched) finishSwitch(row);
     for (const auto& [hub, role] : stalled) {
-        if (role == QLatin1String("old")) cancelOut(hub, QStringLiteral("stalled"), true);
+        if (role == QLatin1String("old")) cancelOut(hub, QStringLiteral("stalled"), true, 0, QStringLiteral("stall"));
         else failIn(hub, QStringLiteral("stalled"), true);
     }
     if (progress) adminChanged();

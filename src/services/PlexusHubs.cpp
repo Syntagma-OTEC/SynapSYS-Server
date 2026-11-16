@@ -80,7 +80,9 @@ PlexusHubs::PlexusHubs(UserDatabase& database, PlexusLinks& links, const network
       searchesPerServer_(RateLimiter::refilling(kSearchesPerServer, kOpWindowSeconds)),
       parkBytesPerMember_(RateLimiter::refilling(static_cast<int>(kParkBytesPerMemberPerHour / plexusdm::kFileBudgetUnit), 3600)),
       parkBytesPerLink_(RateLimiter::refilling(static_cast<int>(kParkBytesPerLinkPerHour / plexusdm::kFileBudgetUnit), 3600)),
+      newKeyRefusals_(RateLimiter::refilling(kNewKeyRefusalsPerMember, kNewKeyRefusalWindowSeconds)),
       moveStarts_(RateLimiter::refilling(move::kStartsPerHub, 600)),
+      moveProbes_(RateLimiter::refilling(move::kStartsPerHub, 600)),
       movePages_(RateLimiter::refilling(move::kPagesPerWindow, kOpWindowSeconds)),
       movePieces_(RateLimiter::refilling(move::kPiecesPerWindow, kOpWindowSeconds)) {
     ownKey_ = identity_.publicKeyBytes();
@@ -201,7 +203,34 @@ QString PlexusHubs::enqueue(const Route& route, const QString& kind, const QByte
     if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
     const qint64 life = ttlMs > 0 ? ttlMs : links_.queueTtlMs();
     const auto result = links_.enqueueWithTtl(QByteArray::fromHex(route.fp.toLatin1()), kind, body, life, owner);
-    return enqueueError(result.status);
+    const QString error = enqueueError(result.status);
+    if (error.isEmpty() && (kind == kind::Leave || kind == kind::Withdraw)) noteSentAway(route.linkId, kind, body);
+    return error;
+}
+
+void PlexusHubs::noteSentAway(quint64 linkId, const QString& kind, const QByteArray& body) {
+    const auto o = objectIn(body);
+    if (!o) return;
+    const qint64 now = steadyNowMs();
+    std::lock_guard<std::mutex> lock(mutex_);
+    // As long as a queued item may wait, and a bounded number: older ones go first.
+    const qint64 oldest = now - links_.queueTtlMs() - 3600 * 1000;
+    while (!sentAway_.empty() && (sentAway_.front().atMs < oldest || static_cast<int>(sentAway_.size()) >= kMaxSentAway)) sentAway_.pop_front();
+    sentAway_.push_back(SentAway{ linkId, o->value(QLatin1String("hub")).toString(), kind, body, now });
+}
+
+std::vector<std::pair<QString, QByteArray>> PlexusHubs::takeSentAway(quint64 linkId, const QString& hub) {
+    std::vector<std::pair<QString, QByteArray>> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = sentAway_.begin(); it != sentAway_.end();) {
+        if (it->linkId == linkId && it->hub == hub) {
+            out.emplace_back(it->kind, it->body);
+            it = sentAway_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return out;
 }
 
 bool PlexusHubs::spend(RateLimiter& limiter, const QString& key) {
@@ -650,7 +679,7 @@ void PlexusHubs::threads(uint64_t userId, const QString& hostFp, const QString& 
     ask(*route, std::move(p), frame);
 }
 
-void PlexusHubs::roles(uint64_t userId, const QString& hostFp, const QString& hub, Reply reply, bool operatorView) {
+void PlexusHubs::roles(uint64_t userId, const QString& hostFp, const QString& hub, Reply reply, bool operatorView, int bansOffset) {
     QJsonObject naming{ {"hostFp", hostFp}, {"hub", hub} };
     const auto fail = [&](const QString& error) {
         naming.insert(QStringLiteral("error"), error);
@@ -660,7 +689,7 @@ void PlexusHubs::roles(uint64_t userId, const QString& hostFp, const QString& hu
 
     if (hostFp.isEmpty()) {
         QString error;
-        QJsonObject page = rolesAnswer(hub, ownFp_, userId, operatorView, &error);
+        QJsonObject page = rolesAnswer(hub, ownFp_, userId, operatorView, bansOffset, &error);
         if (!error.isEmpty()) return fail(error);
         for (auto it = naming.begin(); it != naming.end(); ++it) page.insert(it.key(), it.value());
         page.insert(QStringLiteral("status"), QStringLiteral("success"));
@@ -681,7 +710,9 @@ void PlexusHubs::roles(uint64_t userId, const QString& hostFp, const QString& hu
     p.op = QStringLiteral("roles");
     p.hub = hub;
     p.reply = std::move(reply);
-    ask(*route, std::move(p), QJsonObject{ {"hub", hub}, {"op", "roles"}, {"userId", QString::number(userId)} });
+    QJsonObject frame{ {"hub", hub}, {"op", "roles"}, {"userId", QString::number(userId)} };
+    if (bansOffset > 0) frame.insert(QStringLiteral("bansOffset"), bansOffset);   // Protocol 69; a host before it sends the first page.
+    ask(*route, std::move(p), frame);
 }
 
 PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, const QString& hub, const Act& act) {
@@ -717,7 +748,7 @@ PlexusHubs::OpOutcome PlexusHubs::op(uint64_t userId, const QString& hostFp, con
         }
         // The owner calls a move off (protocol 68).
         if (a.moveCancel) {
-            out.error = cancelOut(hub, QStringLiteral("cancelled"), true, userId);
+            out.error = cancelOut(hub, QStringLiteral("cancelled"), true, userId, QStringLiteral("owner"));
             if (out.error.isEmpty()) out.status = QStringLiteral("stored");
             return out;
         }
@@ -1405,7 +1436,7 @@ QString PlexusHubs::close(uint64_t actor, const QString& hubId) {
     if (!hub) return QStringLiteral("NOT_FOUND");
     if (movingOut(hubId)) return QStringLiteral("MOVING");
     // A move only asked for goes with the hub.
-    cancelOut(hubId, QStringLiteral("cancelled"), true, actor);
+    cancelOut(hubId, QStringLiteral("cancelled"), true, actor, QStringLiteral("close"));
 
     {
         std::lock_guard<std::mutex> lock(opMutex_);
@@ -1726,6 +1757,9 @@ void PlexusHubs::leaveAll(const LeavePlan& plan, const QString& reason, bool rem
     QSet<quint64> links;
     for (const auto& [linkId, hub] : told) {
         localStore_.dropMember(linkId, hub, plan.userId);
+        // A call they are in there ends here at once (17g-7: a banned or deleted account keeps no relay session to the host).
+        if (PlexusHubCalls* calls = calls_.load())
+            calls->homeGone(linkId, hub, plan.userId, reason == QLatin1String("banned") ? QStringLiteral("banned") : QStringLiteral("left"));
         const auto route = routeById(linkId);
         if (!route) continue;
         if (!links.contains(linkId)) {
@@ -1745,7 +1779,7 @@ void PlexusHubs::leaveAll(const LeavePlan& plan, const QString& reason, bool rem
     // Hosted here: as the host does with any member whose server says so; a deleted account's bans go everywhere, joined or not.
     // A move under way is called off first (protocol 68, M3): the account's going changes what the copy holds.
     for (const QString& hub : plan.hosted) {
-        if (movingOut(hub)) cancelOut(hub, QStringLiteral("cancelled"), true);
+        if (movingOut(hub)) cancelOut(hub, QStringLiteral("cancelled"), true, 0, QStringLiteral("account"));
         memberGone(hub, ownFp_, plan.userId, removePosts, removeReactions, deleted);
     }
     if (deleted && hostStore_.ready() && !hostStore_.deleteBansOf(ownFp_, plan.userId))

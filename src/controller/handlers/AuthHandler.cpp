@@ -926,6 +926,9 @@ bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedP
     // Out of every hub (17g-5), as a deleted account that left no trace: its posts and reactions there go too.
     if (ctx.plexusHubs) ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), true, true);
 
+    // Its calls across servers end now, not at the next sweep (17g-7).
+    if (ctx.plexusCalls) ctx.plexusCalls->memberGone(userId);
+
     // Memory follows the rows: whom it blocked, the invites it made.
     ctx.services.blocks.forgetBlocksBy(userId);
     ctx.services.invites.forgetUser(QString::number(userId));

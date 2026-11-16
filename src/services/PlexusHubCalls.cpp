@@ -358,6 +358,9 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostTicket(const Who& who, const QString
         }
         if (inCall >= config_.maxMembers) refusal = QStringLiteral("CALL_FULL");
         else if (who.linkId && (onLink >= config_.sessionsPerLink || remote >= kMaxSessionsPerServer)) refusal = QStringLiteral("CALLS_FULL");
+        // Asked again here (17g-7): a move accepted since the check above ends the hub's calls (hubGone, under this lock), and
+        // one let in after that would run for the whole copy.
+        if (refusal.isEmpty() && hubs_.movingOut(hub)) refusal = QStringLiteral("MOVING");
 
         if (refusal.isEmpty()) {
             // One hub call of this host at a time, on one device: a session before this one leaves. The same device back in the
@@ -976,9 +979,9 @@ void PlexusHubCalls::channelSettings(const QString& hub, const QString& channel,
     if (it != hosted_.end()) it->second.maxStreams = std::clamp(maxStreams, 1, plexushub::kMaxStreamsCeiling);
 }
 
-void PlexusHubCalls::hubGone(const QString& hub, const QString& reason) {
+void PlexusHubCalls::hubGone(const QString& hub, const QString& reason, bool keepMutes) {
     if (stopped_.load()) return;
-    {
+    if (!keepMutes) {
         std::lock_guard<std::mutex> lock(mutex_);
         const QString prefix = hub + QLatin1Char(':');
         for (auto it = serverMuted_.lower_bound(prefix); it != serverMuted_.end() && it->startsWith(prefix);) it = serverMuted_.erase(it);
@@ -1032,6 +1035,10 @@ void PlexusHubCalls::homeTicket(uint64_t userId, const QString& deviceId, const 
     if (!hostOffersCalls(route.linkId) || !calls_.relays()) return respond(reply, named, QStringLiteral("NOT_SUPPORTED"));
     if (!route.up) return respond(reply, named, QStringLiteral("HOST_OFFLINE"));
     if (!spend(ticketsPerMember_, whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
+
+    // Each answer mints a relay credential that lives for hours: spent first from the member's one budget of them, the
+    // same as for calls with one person (17g-7, PlexusCalls::spendRelayTicket()).
+    if (!calls_.spendRelayTicket(userId)) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
 
     // Within the caps, counting what waits for the host; the member's own session makes way when the answer comes.
     Pending p;

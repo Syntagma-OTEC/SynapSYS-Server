@@ -13,7 +13,9 @@
  *     to the default port; a name is looked up for its _synapsys._tcp service
  *     records first (res_nquery on this thread), then on the default port
  *     (PlexusAddress.h). A record whose target resolves to a loopback or
- *     private address is refused unless the typed name resolves to one itself.
+ *     private address is refused unless the operator allows it
+ *     (PLEXUS_ALLOW_PRIVATE=1, 17g-7): the typed name resolving to one is no
+ *     proof, since whoever runs the domain sets both.
  *  2. TCP, then the SecureLayer handshake as a client does it, then
  *     MAGIC_SERVER_INFO_REQUEST: the answer's signature over this handshake
  *     proves which identity key is on the other end, and that key's
@@ -61,6 +63,7 @@ namespace synapsys::services::plexus {
         int itemsPerSecond = 0;       ///< What this server takes in, for the hello's limits.
         int mbPerMinute = 0;
         QStringList features;         ///< What the hello announces (ownFeatures()).
+        bool allowPrivateRecords = false; ///< PLEXUS_ALLOW_PRIVATE=1: service records may point at private addresses.
     };
 
     /** @brief How a dial ended. */

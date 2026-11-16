@@ -20,8 +20,11 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QHostAddress>
 #include <QJsonObject>
 #include <QStringList>
+
+#include <sys/socket.h>
 
 #include <atomic>
 #include <chrono>
@@ -35,6 +38,16 @@ namespace synapsys::services::plexus {
     inline qint64 steadyMs() {
         using namespace std::chrono;
         return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    }
+
+    /** @return The address the other end of socket @p fd is at, as text; empty when it cannot be told. */
+    inline QString peerAddressOf(int fd) {
+        if (fd < 0) return {};
+        sockaddr_storage addr{};
+        socklen_t len = sizeof(addr);
+        if (::getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) return {};
+        const QHostAddress a(reinterpret_cast<const sockaddr*>(&addr));
+        return a.isNull() ? QString() : a.toString();
     }
 
     /**
@@ -168,6 +181,7 @@ namespace synapsys::services::plexus {
         int peerItemsPerSecond = 0;      ///< What the other server takes in, as its hello said.
         int peerMbPerMinute = 0;
         QByteArray ownNonce;             ///< Answerer: the nonce it sent, which the confirm signs.
+        QString peerAddress;             ///< Where the other end is, as its socket says (17g-7: the relay's allowlist is tied to it).
 
         // --- Clocks, on the steady clock. ---------------------------------------------------------
 

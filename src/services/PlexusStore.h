@@ -58,6 +58,7 @@ namespace synapsys::services {
             QByteArray fingerprint;  ///< 32 raw bytes.
             QString alias;           ///< Its alias when blocked, empty if it had none.
             qint64 sinceMs = 0;
+            bool sealed = true;      ///< false: it failed its seal and is kept anyway, as a block fails closed (17g-7); sealed again by the next block.
         };
 
         /** @brief One queued item. */
@@ -158,9 +159,15 @@ namespace synapsys::services {
             /**
              * @brief The items of @p linkId after @p afterSeq, in order, at most @p limit.
              *
-             * An item whose row or body fails its seal is left out, as not there.
+             * An item whose row or body fails its seal is left out, as not there;
+             * its number goes to @p broken when given (17g-7: the sender drops it
+             * with dropBroken(), so it cannot stop the queue behind it).
              */
-            bool readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out);
+            bool readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out,
+                           std::vector<quint64>* broken = nullptr);
+
+            /** @brief Deletes the items of @p linkId numbered @p seqs that failed their seal when read (17g-7). */
+            bool dropBroken(quint64 linkId, const std::vector<quint64>& seqs);
 
             /**
              * @brief The numbers and body sizes of the items of @p linkId after @p afterSeq, in order, at most @p limit;

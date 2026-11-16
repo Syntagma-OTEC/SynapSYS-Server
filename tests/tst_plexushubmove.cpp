@@ -293,6 +293,29 @@ private slots:
         QVERIFY(more != c);
     }
 
+    void theFrozenCountsHoldToTheAcceptedEstimate() {
+        // 17g-7: twice the estimate, a fixed slack, and what may have come per hour since the ask (at most two days of it).
+        hm::Counts estimate = someCounts();
+        QVERIFY(hm::withinEstimate(estimate, estimate, 0));
+
+        hm::Counts frozen = estimate;
+        frozen.posts = 2 * estimate.posts + hm::kEstimateSlack + hm::kGrowthItemsPerHour;
+        QVERIFY(hm::withinEstimate(frozen, estimate, 0));
+        ++frozen.posts;
+        QVERIFY(!hm::withinEstimate(frozen, estimate, 0));
+        QVERIFY(hm::withinEstimate(frozen, estimate, 2 * 3600 * 1000));
+
+        // A hostile old host's counts far beyond what was accepted fail at once, however long the operator took.
+        frozen = estimate;
+        frozen.replies = hm::kMaxPosts;
+        QVERIFY(!hm::withinEstimate(frozen, estimate, 1000LL * 3600 * 1000));
+        frozen = estimate;
+        frozen.members = 2 * estimate.members + hm::kEstimateSlack + hm::kGrowthMembersPerHour * hm::kGrowthHoursCap + 1;
+        QVERIFY(!hm::withinEstimate(frozen, estimate, 1000LL * 3600 * 1000));
+        frozen.members -= 1;
+        QVERIFY(hm::withinEstimate(frozen, estimate, 1000LL * 3600 * 1000));
+    }
+
     void theSectionsComeInOrder() {
         QCOMPARE(hm::sections().first(), QStringLiteral("meta"));
         QCOMPARE(hm::sections().last(), QStringLiteral("files"));

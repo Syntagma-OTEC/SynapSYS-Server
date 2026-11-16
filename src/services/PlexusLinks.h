@@ -59,7 +59,12 @@
  * and is down after fifteen silent ones. Each side also announces its media
  * (the queued kind call/media/v1) when the link comes up and when it changes;
  * what the other side announced is kept in memory per link, its addresses cut
- * to public unicast, and makes the relay's allowlist (mediaAllowlist()).
+ * to public unicast, and makes the relay's allowlist (mediaAllowlist()). Since
+ * 17g-7 only the announced addresses the link's own proved connections came
+ * from or went to are allowed (all with PLEXUS_MEDIA_ANY_ADDRESS=1), and
+ * changes are taken within a budget (plexuscall::kMediaChangeBurst, an hour
+ * kMediaChangesPerHour; the latest one past it waits) and audited with their
+ * addresses; churn past kMediaChurnPerMinute is a strike.
  *
  * 17g-5 (feature "hub/v1"): live frames that carry "hub" instead of "callId"
  * are the hub lane's: requests and answers for hubs and their live events,
@@ -123,8 +128,10 @@ namespace synapsys::services {
             qint64 bytesPerMinute = static_cast<qint64>(plexus::kDefaultLinkMbPerMin) * 1024 * 1024;
             int maxAttachmentMb = 0;    ///< The largest file this server takes, announced in the hello.
             bool testHooks = false;     ///< PLEXUS_TEST_HOOKS=1: the test/echo kind, its trigger, and short timers.
+            bool mediaAnyAddress = false; ///< PLEXUS_MEDIA_ANY_ADDRESS=1: the relay sends to any public address a link announces (17g-7).
+            bool allowPrivate = false;  ///< PLEXUS_ALLOW_PRIVATE=1: a service record may point a link's name at a private address (17g-7).
 
-            /** @brief Reads MAX_PLEXUS_LINKS, PLEXUS_QUEUE_*, PLEXUS_LINK_* and PLEXUS_TEST_HOOKS, each clamped. */
+            /** @brief Reads MAX_PLEXUS_LINKS, PLEXUS_QUEUE_*, PLEXUS_LINK_*, PLEXUS_MEDIA_ANY_ADDRESS, PLEXUS_ALLOW_PRIVATE and PLEXUS_TEST_HOOKS, each clamped. */
             static Config fromEnv();
         };
 
@@ -503,8 +510,14 @@ namespace synapsys::services {
         /** @brief After items of @p link were deleted from its store: what was on the wire goes again. */
         void afterOwnedDeleted(const std::shared_ptr<Link>& link);
 
-        /** @brief A call/media/v1 item: what the other server says of its calls. */
+        /** @brief A call/media/v1 item: what the other server says of its calls; on a link with call/v1 only, within a budget of changes. */
         Handled receiveMedia(const Item& item);
+
+        /** @brief Takes the media changes held past their budget whose budget refilled (17g-7). Tick thread. */
+        void takeHeldMedia();
+
+        /** @brief Audits a link's media as taken: its flags, the addresses it announced and those the relay does not take. */
+        void auditMedia(const QString& alias, const QByteArray& fingerprint, const plexuscall::Media& media, const QStringList& refused);
 
         /** @brief Tells whom it concerns that @p linkId was cut (setLinkCutHook()). Outside every lock. */
         void linkCut(quint64 linkId);

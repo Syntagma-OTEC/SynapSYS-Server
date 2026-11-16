@@ -252,8 +252,12 @@ namespace synapsys::services {
             std::vector<Hub> hubs(bool* ok = nullptr, bool withStaged = false);
             std::optional<Hub> hub(const QString& id, bool* ok = nullptr, bool withStaged = false);
             bool createHub(const Hub& hub, const ServerRow& host, const Channel& lobby);
-            /** @brief Deletes the hub and everything in it. */
-            bool deleteHub(const QString& id);
+            /**
+             * @brief Deletes the hub and everything in it.
+             * @param keepActs The opIds of acts on it stay until they age out (17g-7): a hub that moved away, or a copy of one
+             *        that failed here, may come back within their nine days, and an act on it then is still a replay.
+             */
+            bool deleteHub(const QString& id, bool keepActs = false);
 
             // Servers.
             std::vector<ServerRow> servers(const QString& hub, bool* ok = nullptr);
@@ -275,6 +279,8 @@ namespace synapsys::services {
             bool putChannel(const QString& hub, const Channel& channel);
             /** @brief Deletes a channel, its posts and their reactions. */
             bool removeChannel(const QString& hub, const QString& id);
+            /** @return Whether a channel holds a post or reply still there (neither deleted nor removed); nothing on failure. */
+            std::optional<bool> channelHoldsPosts(const QString& hub, const QString& id);
             /** @return The next seq of a channel, taken (its last moves on); nothing on failure. */
             std::optional<qint64> takeSeq(const QString& hub, const QString& channel);
 
@@ -298,6 +304,19 @@ namespace synapsys::services {
             bool deleteMember(const QString& hub, const QString& fp, uint64_t userId);
             /** @brief Deletes a member's picture. */
             bool deleteAvatar(const QString& hub, const QString& fp, uint64_t userId);
+            /** @return How many member documents server @p fp has in @p hub, left ones too; -1 on failure. */
+            int memberDocsOf(const QString& hub, const QString& fp);
+            /**
+             * @brief Deletes up to @p max left members of server @p fp in @p hub that left no trace (no post, reaction, removal or
+             *        ban): document, cards and picture.
+             * @return How many went; -1 on failure.
+             */
+            int pruneLeft(const QString& hub, const QString& fp, int max);
+            /**
+             * @brief Keeps at most @p max cards of a member: beyond that, the oldest that signed no post, edit, deletion or removal
+             *        still kept go; the card with key @p keep always stays. A card that signed one is never dropped.
+             */
+            bool trimCards(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& keep, int max);
             /** @return A member's picture if @p hash is the one kept; nothing otherwise. */
             std::optional<QByteArray> avatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash);
             /** @return The accounts of server @p fp joined to @p hub (not left). */
@@ -367,10 +386,12 @@ namespace synapsys::services {
             bool deleteRole(const QString& hub, const QString& fp, uint64_t userId);
             /** @brief Drops the roles of every member of server @p fp in @p hub (the server left). */
             bool deleteRolesOf(const QString& hub, const QString& fp);
-            /** @return The hub's bans, newest first, at most @p limit. */
-            std::vector<BanRow> bans(const QString& hub, int limit);
+            /** @return The hub's bans, newest first, at most @p limit from @p offset (protocol 69: the roles answer's bansOffset). */
+            std::vector<BanRow> bans(const QString& hub, int limit, int offset = 0);
             /** @return How many bans the hub holds; -1 on failure. */
             int banCount(const QString& hub);
+            /** @return The ban of (fp, userId), with who set it; nothing for none or on failure (@p ok). */
+            std::optional<BanRow> ban(const QString& hub, const QString& fp, uint64_t userId, bool* ok = nullptr);
             /** @return Whether (fp, userId) is banned; nothing on failure. */
             std::optional<bool> banned(const QString& hub, const QString& fp, uint64_t userId);
             bool putBan(const BanRow& row);
@@ -395,6 +416,10 @@ namespace synapsys::services {
             bool putReaction(const Post& post, const Reaction& reaction);
             /** @return How many distinct emoji a post carries (reactions on); -1 on failure. */
             int distinctEmoji(const Post& post);
+            /** @return How many reaction documents (on or taken back) one member keeps on a post; -1 on failure. */
+            int reactionDocsOf(const Post& post, const QString& fp, uint64_t userId);
+            /** @brief Drops reactions taken back with an act time before @p before (ms): a react older than that is refused anyway. */
+            void sweepTakenBack(qint64 before);
             bool deleteReactionsOf(const QString& hub, const QString& fp, uint64_t userId);
             /** @brief Deletes every reaction on a post (a deleted post keeps none). */
             bool deleteReactionsOn(const Post& post);

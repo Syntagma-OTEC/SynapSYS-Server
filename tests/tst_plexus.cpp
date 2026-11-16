@@ -117,6 +117,15 @@ private slots:
             QVERIFY2(isInternalAddress(QString::fromLatin1(a)), a);
         for (const char* a : { "8.8.8.8", "93.184.216.34", "2001:4860:4860::8888", "::ffff:8.8.8.8", "chat.example.org" })
             QVERIFY2(!isInternalAddress(QString::fromLatin1(a)), a);
+
+        // 17g-7: what Qt does not name, and IPv4 addresses carried inside IPv6 (NAT64, 6to4) judged as themselves.
+        for (const char* a : { "0.1.2.3", "100.64.0.1", "100.100.100.200", "100.127.255.254", "198.18.0.1", "198.19.255.1", "224.0.0.1",
+                               "239.1.2.3", "240.0.0.1", "255.255.255.255", "ff02::1", "64:ff9b::10.0.0.9", "64:ff9b::127.0.0.1",
+                               "64:ff9b:1::8.8.8.8", "2002:c0a8:0101::1", "2002:7f00:0001::" })
+            QVERIFY2(isInternalAddress(QString::fromLatin1(a)), a);
+        for (const char* a : { "100.63.255.255", "100.128.0.1", "198.17.255.255", "198.20.0.1", "64:ff9b::8.8.8.8", "2002:0808:0808::1",
+                               "223.255.255.255" })
+            QVERIFY2(!isInternalAddress(QString::fromLatin1(a)), a);
     }
 
     void serviceAnswerParsing() {
@@ -315,6 +324,32 @@ private slots:
         strikes.clear();
         QCOMPARE(strikes.count(), 0);
         QVERIFY(!strikes.strike(t0 + 6000));
+    }
+
+    void aPaceKeepsWhatIsLeftAcrossConnections() {
+        // 17g-7: a link's pace is reshaped on a new connection, not made anew full. What is left stays (at most the
+        // new size), and it refills at the new rate from then on.
+        const qint64 t0 = 1'000'000;
+        TokenBucket pace(100, 100, 60000);
+        QVERIFY(pace.take(90, t0));
+        pace.reshape(100, 100, 60000, t0 + 600);        // a reconnect 0.6 s later: 1 token back, not 90
+        QVERIFY(pace.available(t0 + 600) < 12);
+        QVERIFY(!pace.take(50, t0 + 600));
+
+        // A lower limit announced by the other side: the tokens are clamped to the new size, and refill at its rate.
+        TokenBucket full(100, 100, 60000);
+        full.reshape(40, 40, 60000, t0);
+        QCOMPARE(full.available(t0), 40.0);
+        QVERIFY(full.take(40, t0));
+        QVERIFY(!full.has(1, t0 + 1000));               // 40 a minute: two-thirds of a token after a second
+        QVERIFY(full.has(1, t0 + 1600));
+
+        // A higher one keeps the tokens it had: the size grows, the tokens come at the new rate.
+        TokenBucket low(10, 10, 60000);
+        QVERIFY(low.take(10, t0));
+        low.reshape(100, 600, 60000, t0);
+        QVERIFY(!low.has(11, t0));
+        QVERIFY(low.has(10, t0 + 1000));                // 600 a minute: ten a second
     }
 
     void helloMessageBytes() {

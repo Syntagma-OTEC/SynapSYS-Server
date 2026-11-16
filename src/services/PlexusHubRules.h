@@ -44,6 +44,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -82,11 +83,33 @@ namespace synapsys::services::plexushub {
     inline constexpr int kMaxEmojiBytes = 32;
     inline constexpr int kMaxEmojiPerPost = 20;
 
+    /** @brief Reaction documents one member may keep on one post, taken back ones too (17g-7): twice the emoji a post carries. */
+    inline constexpr int kMaxReactionDocsPerMember = 2 * kMaxEmojiPerPost;
+
     /** @brief Host rate limits: ops per member and per server in kOpWindowSeconds, joins per server a minute. */
     inline constexpr int kOpsPerMember = 10;
     inline constexpr int kOpsPerServer = 200;
     inline constexpr int kOpWindowSeconds = 10;
     inline constexpr int kJoinsPerServerPerMinute = 30;
+
+    /**
+     * @brief Host (17g-7): acts of one member refused BAD_SIGNATURE that verify under a key the host does not hold for them yet
+     *        (their new card on the way) pass without a strike this many times in the window; past that the link is struck.
+     */
+    inline constexpr int kNewKeyRefusalsPerMember = 5;
+    inline constexpr int kNewKeyRefusalWindowSeconds = 600;
+
+    /**
+     * @brief Host (17g-7): cards one member keeps (older ones go once nothing kept is signed by them), and member documents one
+     *        server may have in one hub, left ones too, as a multiple of MAX_HUB_MEMBERS; left members who left no trace are
+     *        pruned (kPruneLeftAtOnce a join) before a join past that is refused HUB_FULL.
+     */
+    inline constexpr int kMaxCardsPerMember = 8;
+    inline constexpr int kMemberDocsPerMaxMembers = 2;
+    inline constexpr int kPruneLeftAtOnce = 16;
+
+    /** @return The member documents one server may keep in a hub of @p maxMembers, left ones too. */
+    inline int memberDocsCap(int maxMembers) { return std::max(1, maxMembers) * kMemberDocsPerMaxMembers; }
 
     /** @brief Host: live reads per (server, member) in kOpWindowSeconds: history and members pages, and pictures. */
     inline constexpr int kReadsPerMember = 20;
@@ -138,6 +161,12 @@ namespace synapsys::services::plexushub {
     /** @brief How long the host keeps a member act's opId (acts are taken only within kMaxActAgeMs, so a replay is refused). */
     inline constexpr qint64 kModActLifeMs = 9LL * 24 * 3600 * 1000;
 
+    /** @brief Leaves and withdraws a home server remembers, to send again to a hub's new host (17g-7, 6d.1). */
+    inline constexpr int kMaxSentAway = 4096;
+
+    /** @brief Leaves a target holds for a hub while it is staged, taken once it opens (17g-7). */
+    inline constexpr int kMaxHeldAtSwitch = 2000;
+
     /** @brief Posts a ban with removePosts tells live, one remove event each; more are seen on the next fetch. */
     inline constexpr int kMaxRemoveEvents = 100;
 
@@ -153,8 +182,14 @@ namespace synapsys::services::plexushub {
     /** @brief How long an upload for a hub waits for the act that names it (as an unsent channel upload). */
     inline constexpr qint64 kUnsentFileLifetimeSecs = 60 * 60;
 
-    /** @brief How long a file parked on the host waits for its act (it comes right after its chunks, so a day is plenty). */
-    inline constexpr qint64 kParkedFileLifetimeSecs = 24 * 60 * 60;
+    /**
+     * @brief How long a file parked on the host waits for its act: it comes right after its chunks, so the hour of an unsent upload
+     *        (17g-7: a server that never sends the act holds at most its hour's park budget of the hub's room).
+     */
+    inline constexpr qint64 kParkedFileLifetimeSecs = kUnsentFileLifetimeSecs;
+
+    /** @brief How long a chunk a move copies in may wait for its file to be whole and bound (a move's copy takes hours). */
+    inline constexpr qint64 kMovedChunkLifetimeSecs = 24 * 60 * 60;
 
     /** @brief Raw bytes of one piece of a file chunk on the live lane: 48 KiB, 64 KiB as base64, under the frame cap. */
     inline constexpr int kFilePieceBytes = 48 * 1024;
@@ -363,6 +398,30 @@ namespace synapsys::services::plexushub {
         else if (op == QLatin1String("remove") || op == QLatin1String("kick")) ok = actor >= Rank::Moderator && below(target);
         else if (op == QLatin1String("ban") || op == QLatin1String("unban")) ok = actor >= Rank::Admin && below(target);
         else if (op == QLatin1String("role")) ok = actor >= Rank::Admin && below(target) && validRole(newRole) && below(rankOf(newRole));
+        return ok ? QString() : QStringLiteral("NOT_ALLOWED");
+    }
+
+    /**
+     * @brief Whether a ban may be lifted (17g-7): the host's operator always; a ban the operator set by the operator alone; one
+     *        the owner set by the owner; any other by the owner or the one who set it. rights() is checked as well.
+     * @return Empty when allowed; else NOT_ALLOWED.
+     */
+    inline QString unbanRights(bool actorIsOperator, bool actorIsOwner, bool actorSetIt, bool setByOperator, bool setByOwner) {
+        bool ok = false;
+        if (actorIsOperator) ok = true;
+        else if (setByOperator) ok = false;
+        else if (setByOwner) ok = actorIsOwner;
+        else ok = actorIsOwner || actorSetIt;
+        return ok ? QString() : QStringLiteral("NOT_ALLOWED");
+    }
+
+    /**
+     * @brief Whether a member act may remove a channel (17g-7): the owner always; an admin only one that holds no post still
+     *        there (removing it would take the owner's and other admins' posts, which no admin may remove one by one).
+     * @return Empty when allowed; else NOT_ALLOWED.
+     */
+    inline QString channelRemoveRights(Rank actor, bool holdsPosts) {
+        const bool ok = actor >= Rank::Owner || (actor >= Rank::Admin && !holdsPosts);
         return ok ? QString() : QStringLiteral("NOT_ALLOWED");
     }
 

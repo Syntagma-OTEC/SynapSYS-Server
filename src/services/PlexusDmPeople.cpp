@@ -539,9 +539,17 @@ PlexusDm::Handled PlexusDm::onServerProfile(const Item& item) {
     if (!s || !r || !r->dm2) return Handled::Dropped;
     if (!spend(serverProfilesPerLink_, QString::number(r->linkId))) return Handled::Dropped;
 
-    // A still icon only, rebuilt here; a name as this server keeps its own.
+    // A still icon only, rebuilt here; a name as this server keeps its own, and none that reads as this server's or
+    // another link's (17g-7).
     const QString icon = rebuiltPicture(s->icon, true);
-    if (!links_.setPeerProfile(r->linkId, cleanServerName(s->name), icon.toLatin1(), model::User::avatarHashOf(icon))) return Handled::Retry;
+    QString name = cleanServerName(s->name);
+    QStringList others;
+    if (serverProfile_)
+        if (const auto own = serverProfile_->current()) others << own->name;
+    for (const PlexusLinks::Peer& p : links_.peers())
+        if (p.linkId != r->linkId) others << p.peerName << p.alias;
+    if (imitatesServerName(name, others)) name.clear();
+    if (!links_.setPeerProfile(r->linkId, name, icon.toLatin1(), model::User::avatarHashOf(icon))) return Handled::Retry;
     return Handled::Taken;
 }
 
@@ -690,8 +698,22 @@ QString PlexusDm::setUserBlock(const QString& server, const QString& person, boo
     }
     if (host_.auditAs) host_.auditAs(actor, model::audit::PlexusUserBlock, details);
 
-    // Every member's conversation with them ends, told as the server's doing; what they left here goes.
-    if (r) forgetPerson(*r, QByteArray(), userId, QStringLiteral("server"));
+    // Every member's conversation with them ends, told as the server's doing; what they left here goes. Their server
+    // blocked too has no route, but its link and what was kept for it are there: forgotten all the same, or the
+    // conversations would outlive the block once the server is unblocked (17g-7).
+    if (r) {
+        forgetPerson(*r, QByteArray(), userId, QStringLiteral("server"));
+    } else {
+        for (const PlexusLinks::Peer& p : links_.peers()) {
+            if (!plexus::sameFingerprint(p.fingerprint, fingerprint)) continue;
+            Route kept;
+            kept.linkId = p.linkId;
+            kept.fingerprint = p.fingerprint;
+            kept.server = serverHex(p.fingerprint);
+            kept.alias = p.alias;
+            forgetPerson(kept, QByteArray(), userId, QStringLiteral("server"));
+        }
+    }
     return QString();
 }
 

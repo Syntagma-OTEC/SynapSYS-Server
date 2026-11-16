@@ -265,6 +265,48 @@ private slots:
         QVERIFY(withoutOwn(announced, announced).isEmpty());
     }
 
+    void theRelayTakesOnlyAddressesTheLinkIsSeenAt() {
+        // 17g-7: where a link's proved connections came from or went to, newest first, public only, four per family.
+        QStringList seen;
+        QVERIFY(noteSeenAddress(seen, QStringLiteral("8.8.8.8")));
+        QVERIFY(!noteSeenAddress(seen, QStringLiteral("8.8.8.8")));
+        QVERIFY(!noteSeenAddress(seen, QStringLiteral("127.0.0.1")));
+        QVERIFY(!noteSeenAddress(seen, QStringLiteral("10.0.0.5")));
+        QVERIFY(!noteSeenAddress(seen, QString()));
+        QVERIFY(noteSeenAddress(seen, QStringLiteral("::ffff:9.9.9.9")));                 // an IPv4-mapped peer, as IPv4
+        QVERIFY(noteSeenAddress(seen, QStringLiteral("2A00:1450:0:0::1")));
+        QCOMPARE(seen, (QStringList{ QStringLiteral("2a00:1450::1"), QStringLiteral("9.9.9.9"), QStringLiteral("8.8.8.8") }));
+        QVERIFY(noteSeenAddress(seen, QStringLiteral("8.8.8.8")));                        // seen again: first again
+        QCOMPARE(seen.front(), QStringLiteral("8.8.8.8"));
+
+        for (int i = 1; i <= 6; ++i) noteSeenAddress(seen, QStringLiteral("1.1.1.%1").arg(i));
+        QCOMPARE(seen.size(), kMaxMediaPerFamily + 1);
+        QCOMPARE(seen.front(), QStringLiteral("1.1.1.6"));
+        QVERIFY(!seen.contains(QStringLiteral("8.8.8.8")));                              // the oldest IPv4 went
+        QVERIFY(seen.contains(QStringLiteral("2a00:1450::1")));                          // the other family stays
+
+        // Only the announced addresses among those seen; the rest shown and audited as refused. With
+        // PLEXUS_MEDIA_ANY_ADDRESS every announced one, none refused.
+        const QStringList announced{ QStringLiteral("1.1.1.6"), QStringLiteral("203.0.114.9"), QStringLiteral("2a00:1450::1") };
+        QCOMPARE(tiedAddresses(announced, seen, false), (QStringList{ QStringLiteral("1.1.1.6"), QStringLiteral("2a00:1450::1") }));
+        QCOMPARE(refusedAddresses(announced, seen, false), QStringList{ QStringLiteral("203.0.114.9") });
+        QCOMPARE(tiedAddresses(announced, {}, false), QStringList());
+        QCOMPARE(tiedAddresses(announced, {}, true), announced);
+        QVERIFY(refusedAddresses(announced, {}, true).isEmpty());
+    }
+
+    void oneCallNeverTakesTheLane() {
+        // 17g-7: what one call's device sends towards the host, all connections together, and PLEXUS_CALLS_PER_LINK's
+        // default of them, stay within the pace a server keeps on the link's live lane (80 % of its budget).
+        QVERIFY(kCallUpBytesPerSecond * 60 * kDefaultCallsPerLink <= kLiveBytesPerMinute * synapsys::services::plexus::kPaceShare);
+        QVERIFY(kCallUpBytesPerSecond < kMaxConns * kConnBytesPerSecond);
+        QVERIFY(kCallUpBurstBytes >= kMaxDataBytes);                                      // one frame always fits
+
+        // Media changes: a burst a restart's two announcements fit in, a few an hour, churn past a minute's few.
+        QVERIFY(kMediaChangeBurst >= 2 && kMediaChangeBurst < kMediaChurnPerMinute);
+        QVERIFY(kMediaChangesPerHour <= 60);
+    }
+
     void whoHosts() {
         const Media both{ true, true, {} };
         const Media hostOnly{ true, false, {} };

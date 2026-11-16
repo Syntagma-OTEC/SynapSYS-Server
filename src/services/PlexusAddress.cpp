@@ -163,8 +163,31 @@ bool isInternalAddress(const QString& address) {
     const quint32 v4 = a.toIPv4Address(&mapped);
     if (mapped && a.protocol() == QAbstractSocket::IPv6Protocol) a = QHostAddress(v4);
 
-    return a.isLoopback() || a.isPrivateUse() || a.isLinkLocal() || a.isUniqueLocalUnicast()
-        || a == QHostAddress::AnyIPv4 || a == QHostAddress::AnyIPv6;
+    // An IPv4 address carried inside IPv6 (NAT64 64:ff9b::/96, 6to4 2002::/16) is judged as that IPv4 address; the
+    // local-use NAT64 prefix 64:ff9b:1::/48 is internal whatever it carries.
+    if (a.protocol() == QAbstractSocket::IPv6Protocol) {
+        const Q_IPV6ADDR ip = a.toIPv6Address();
+        const auto embedded = [&ip](int at) {
+            return QHostAddress((quint32(ip[at]) << 24) | (quint32(ip[at + 1]) << 16) | (quint32(ip[at + 2]) << 8) | quint32(ip[at + 3]));
+        };
+        const bool nat64 = ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b;
+        if (nat64 && ip[4] == 0x00 && ip[5] == 0x01) return true;
+        if (nat64 && std::all_of(ip.c + 4, ip.c + 12, [](quint8 b) { return b == 0; })) a = embedded(12);
+        else if (ip[0] == 0x20 && ip[1] == 0x02) a = embedded(2);
+    }
+
+    if (a.isLoopback() || a.isPrivateUse() || a.isLinkLocal() || a.isUniqueLocalUnicast() || a.isMulticast()
+        || a == QHostAddress::AnyIPv4 || a == QHostAddress::AnyIPv6)
+        return true;
+
+    // What Qt does not name: this network (0/8), shared address space (100.64/10, carrier NAT and some cloud metadata
+    // services), benchmarking (198.18/15), reserved (240/4) and broadcast.
+    if (a.protocol() == QAbstractSocket::IPv4Protocol) {
+        const quint32 ip = a.toIPv4Address();
+        const auto in = [ip](quint32 base, int bits) { return (ip >> (32 - bits)) == (base >> (32 - bits)); };
+        return in(0x00000000, 8) || in(0x64400000, 10) || in(0xC6120000, 15) || in(0xF0000000, 4);
+    }
+    return false;
 }
 
 QString serviceRecordName(const QString& host) {

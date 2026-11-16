@@ -48,13 +48,16 @@ SearchIndex::Entry HubSearch::entryOf(uint64_t number, const Doc& doc, uint64_t 
 HubSearch::~HubSearch() { stop(); }
 
 void HubSearch::stop() {
+    // The builder is taken out under the lock (a search may start one at the same moment) and joined after it.
+    std::thread builder;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
         queue_.clear();
+        if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) builder = std::move(thread_);
     }
     wake_.notify_all();
-    if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
+    if (builder.joinable()) builder.join();
 }
 
 void HubSearch::builder() {
@@ -106,6 +109,7 @@ HubSearch::Found HubSearch::search(const QString& hub, const SearchQuery& query,
         out.building = true;
         out.retryAfterSeconds = 2;
         std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) return out;   // Stopped since it was looked at above: no builder starts after stop().
         bool waiting = false;
         {
             std::lock_guard<std::mutex> one(idx->mutex);

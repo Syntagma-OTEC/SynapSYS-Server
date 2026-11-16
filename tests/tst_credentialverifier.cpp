@@ -92,10 +92,36 @@ private slots:
 
     void aTamperedOrForeignCookieIsRefused() {
         const QString cookie = issueKnownDevice(42, QStringLiteral("k1:x"));
+        QVERIFY(readKnownDevice(cookie));
+
+        // Every bit of what the cookie carries, flipped and written back: refused.
+        const auto b64 = QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals;
+        const QStringList parts = cookie.split(QLatin1Char('.'));
+        QCOMPARE(parts.size(), 3);
+        for (int part = 1; part <= 2; ++part) {
+            const QByteArray bytes = QByteArray::fromBase64(parts[part].toLatin1(), b64);
+            for (int i = 0; i < bytes.size(); ++i) {
+                for (int bit = 0; bit < 8; ++bit) {
+                    QByteArray flipped = bytes;
+                    flipped[i] = static_cast<char>(flipped[i] ^ (1 << bit));
+                    QStringList bad = parts;
+                    bad[part] = QString::fromLatin1(flipped.toBase64(b64));
+                    QVERIFY2(!readKnownDevice(bad.join(QLatin1Char('.'))), qPrintable(QStringLiteral("%1/%2/%3").arg(part).arg(i).arg(bit)));
+                }
+            }
+        }
+
+        // Every character changed: refused, unless it decodes to the same bytes (a last character's unused bits, which
+        // made this test fail about once in thirty runs before 17g-7).
         for (int i = 4; i < cookie.size(); ++i) {
             if (cookie[i] == QLatin1Char('.')) continue;
             QString bad = cookie;
             bad[i] = bad[i] == QLatin1Char('A') ? QLatin1Char('B') : QLatin1Char('A');
+            const QStringList badParts = bad.split(QLatin1Char('.'));
+            const bool same = badParts.size() == 3
+                && QByteArray::fromBase64(badParts[1].toLatin1(), b64) == QByteArray::fromBase64(parts[1].toLatin1(), b64)
+                && QByteArray::fromBase64(badParts[2].toLatin1(), b64) == QByteArray::fromBase64(parts[2].toLatin1(), b64);
+            if (same) continue;
             QVERIFY2(!readKnownDevice(bad), qPrintable(QString::number(i)));
         }
         QVERIFY(!readKnownDevice(QString()));

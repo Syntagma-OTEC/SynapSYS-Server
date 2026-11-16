@@ -101,6 +101,22 @@ namespace synapsys::services::plexuscall {
     /** @brief Media addresses a server announces and takes from another, per family. */
     inline constexpr int kMaxMediaPerFamily = 4;
 
+    /**
+     * @brief Changes of a linked server's media taken at once and an hour (17g-7): past them the latest change waits
+     *        for the budget, then is taken and audited; more than kMediaChurnPerMinute in a minute is a strike.
+     */
+    inline constexpr double kMediaChangeBurst = 6;
+    inline constexpr double kMediaChangesPerHour = 12;
+    inline constexpr int kMediaChurnPerMinute = 10;
+
+    /**
+     * @brief Bytes a second one call's tunnel carries from the member's device towards the host, all its connections
+     *        together, and the burst (17g-7): signalling only, so one call never takes the link's whole live lane, and
+     *        PLEXUS_CALLS_PER_LINK's default of them fit the pace a server keeps on it.
+     */
+    inline constexpr double kCallUpBytesPerSecond = 12 * 1024;
+    inline constexpr double kCallUpBurstBytes = 128 * 1024;
+
     /** @brief The most relay addresses TURN_URLS may list. */
     inline constexpr int kMaxTurnUrls = 4;
 
@@ -506,6 +522,56 @@ namespace synapsys::services::plexuscall {
             (four ? v4 : v6) += 1;
             out << canonical;
         }
+        return out;
+    }
+
+    /**
+     * @brief Notes @p address (where a proved connection of a link came from or went to) in @p seen, newest first,
+     *        at most kMaxMediaPerFamily per family; only a public unicast address counts (an IPv4-mapped one as IPv4).
+     * @return Whether @p seen changed.
+     */
+    inline bool noteSeenAddress(QStringList& seen, const QString& address) {
+        QHostAddress a(address);
+        bool mapped = false;
+        const quint32 v4 = a.toIPv4Address(&mapped);
+        if (mapped && a.protocol() == QAbstractSocket::IPv6Protocol) a = QHostAddress(v4);
+        if (!isPublicUnicast(a)) return false;
+
+        const QString canonical = a.toString();
+        if (!seen.isEmpty() && seen.front() == canonical) return false;
+        seen.removeAll(canonical);
+        seen.prepend(canonical);
+
+        // The oldest of a family past the cap goes.
+        const bool four = a.protocol() == QAbstractSocket::IPv4Protocol;
+        int same = 0;
+        for (auto it = seen.begin(); it != seen.end();) {
+            const bool itFour = QHostAddress(*it).protocol() == QAbstractSocket::IPv4Protocol;
+            if (itFour == four && ++same > kMaxMediaPerFamily) it = seen.erase(it);
+            else ++it;
+        }
+        return true;
+    }
+
+    /**
+     * @return The addresses of @p announced the relay may send to (17g-7): those among @p seen, the addresses the
+     *         link's own proved connections came from or went to; all of them when @p anyAddress (PLEXUS_MEDIA_ANY_ADDRESS).
+     *         The rest (refused()) are shown to the operator and audited, never allowed.
+     */
+    inline QStringList tiedAddresses(const QStringList& announced, const QStringList& seen, bool anyAddress) {
+        if (anyAddress) return announced;
+        QStringList out;
+        for (const QString& ip : announced)
+            if (seen.contains(ip)) out << ip;
+        return out;
+    }
+
+    /** @return The addresses of @p announced that tiedAddresses() leaves out. */
+    inline QStringList refusedAddresses(const QStringList& announced, const QStringList& seen, bool anyAddress) {
+        QStringList out;
+        if (anyAddress) return out;
+        for (const QString& ip : announced)
+            if (!seen.contains(ip)) out << ip;
         return out;
     }
 

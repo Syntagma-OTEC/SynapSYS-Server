@@ -125,13 +125,23 @@ struct PlexusLinks::Link {
     plexuscall::Media media;
     bool mediaDue = false;
 
-    // The sender, on the active connection.
+    // 17g-7: changes of its media within a budget (one past it is held and taken when the budget refills, the latest
+    // only), the churn that strikes it, and the addresses its proved connections came from or went to (the relay
+    // sends only to announced addresses among them).
+    TokenBucket mediaChanges{ plexuscall::kMediaChangeBurst, plexuscall::kMediaChangesPerHour, 3600 * 1000 };
+    std::optional<plexuscall::Media> mediaHeld;
+    qint64 mediaMinuteMs = 0;
+    int mediaMinuteChanges = 0;
+    QStringList seenAddresses;
+
+    // The sender, on the active connection. Its pace is made once and kept across connections (17g-7).
     quint64 lastSentSeq = 0;
     std::deque<Inflight> inflight;
     qint64 inflightBytes = 0;
     bool jumpNext = true;
     TokenBucket paceFrames;
     TokenBucket paceBytes;
+    bool paceShaped = false;
 
     QueueStats queue;
     bool oldestStale = false;
@@ -154,6 +164,8 @@ PlexusLinks::Config PlexusLinks::Config::fromEnv() {
     // Never below what the largest item takes, or it could never be sent.
     c.bytesPerMinute = static_cast<qint64>(clampedEnv("PLEXUS_LINK_MB_PER_MIN", kDefaultLinkMbPerMin, 8, kLinkMbPerMinCeiling)) * 1024 * 1024;
     c.testHooks = dotenv::config.get<int>("PLEXUS_TEST_HOOKS", 0) == 1;
+    c.mediaAnyAddress = dotenv::config.get<int>("PLEXUS_MEDIA_ANY_ADDRESS", 0) == 1;
+    c.allowPrivate = dotenv::config.get<int>("PLEXUS_ALLOW_PRIVATE", 0) == 1;
     return c;
 }
 
@@ -444,10 +456,14 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
     if (cutStandby) cutStandby->close();
 
     if (paused) linkCut(link->row.id);
-    if (!saveRow(link)) return QStringLiteral("SERVER_ERROR");
 
-    audit(actor, paused ? model::audit::PlexusLinkPause : model::audit::PlexusLinkResume,
-          { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} });
+    // In effect from here, so audited whatever the write does (17g-7): a row that could not be saved stays dirty and
+    // is written at the next tick.
+    const bool saved = saveRow(link);
+    QJsonObject details{ {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} };
+    if (!saved) details.insert(QStringLiteral("savePending"), true);
+    audit(actor, paused ? model::audit::PlexusLinkPause : model::audit::PlexusLinkResume, details);
+    if (!saved) qWarning().noquote() << "plexus: link" << alias << "is" << (paused ? "paused" : "resumed") << "but not saved yet; it is tried again";
     wake();
     return {};
 }
@@ -540,6 +556,8 @@ QString PlexusLinks::approveLocked(const QString& aliasText, const QString& fing
             link->row.peerName.clear();
             link->row.peerIconHash.clear();
             link->media = plexuscall::Media{};
+            link->mediaHeld.reset();
+            link->seenAddresses.clear();
             if (link->active) cut.push_back(std::move(link->active));
             if (link->challenger) cut.push_back(std::move(link->challenger));
             resetSender(*link);
@@ -591,13 +609,26 @@ QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t ac
     if (shownFingerprint) *shownFingerprint = formatFingerprint(*fingerprint);
 
     std::shared_ptr<Link> linked = byFingerprint(*fingerprint);
+    bool reseal = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (blocked == (blocked_.count(*fingerprint) != 0)) {
+        const auto present = blocked_.find(*fingerprint);
+        if (blocked == (present != blocked_.end())) {
             if (!blocked) return QStringLiteral("NOT_FOUND");
-            return {};
+
+            // Blocked already on a row that failed its seal at start (17g-7): written and sealed again, nothing else.
+            if (present->second.sealed) return {};
+            reseal = true;
         }
         if (linked) alias = linked->row.alias;
+    }
+
+    if (reseal) {
+        const BlockedRow row{ *fingerprint, alias, wallMs() };
+        if (!store_.insertBlocked(row)) return QStringLiteral("SERVER_ERROR");
+        std::lock_guard<std::mutex> lock(mutex_);
+        blocked_[*fingerprint] = row;
+        return {};
     }
 
     if (blocked) {
@@ -669,6 +700,9 @@ QJsonObject PlexusLinks::describe() const {
             {"autoPaused", r.autoPaused},
             {"pendingFingerprint", r.pendingFingerprint.isEmpty() ? QString() : formatFingerprint(r.pendingFingerprint)},
             {"media", plexuscall::mediaJson(r.features.contains(kFeatureCall) ? link->media : plexuscall::Media{})},
+            {"mediaRefused", QJsonArray::fromStringList(r.features.contains(kFeatureCall)
+                                 ? plexuscall::refusedAddresses(link->media.ips, link->seenAddresses, config_.mediaAnyAddress)
+                                 : QStringList())},
         });
     }
 
@@ -1046,6 +1080,7 @@ std::shared_ptr<Session> PlexusLinks::answerHello(const QByteArray& body, int fd
     session->peerItemsPerSecond = hello->itemsPerSecond;
     session->peerMbPerMinute = hello->mbPerMinute;
     session->ownNonce = nonce;
+    session->peerAddress = peerAddressOf(fd);
     session->attach(fd, std::move(layer), std::move(outbound));
 
     Hello answer;
@@ -1208,6 +1243,10 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
         std::lock_guard<std::mutex> lock(mutex_);
         if (refused(*link)) return Promotion::Refused;
 
+        // The connection proved the pinned key: where it came from or went to is the server's (17g-7, the relay's
+        // allowlist), whichever connection then carries the link.
+        plexuscall::noteSeenAddress(link->seenAddresses, session->peerAddress);
+
         if (loses(*link)) {
             displaced = std::move(link->challenger);
             link->challenger = session;
@@ -1328,8 +1367,20 @@ void PlexusLinks::switchTo(const std::shared_ptr<Link>& link, const std::shared_
 void PlexusLinks::setPace(Link& link, int peerItemsPerSecond, int peerMbPerMinute) const {
     const double items = paceOf(config_.linkRate, peerItemsPerSecond);
     const double bytes = paceOf(static_cast<double>(config_.bytesPerMinute), static_cast<double>(peerMbPerMinute) * 1024 * 1024);
-    link.paceFrames = TokenBucket(items * kBurstSeconds, items, 1000);
-    link.paceBytes = TokenBucket(std::max<double>(bytes, wireCost(kMaxItemBodyBytes)), bytes, 60000);
+    const double burstBytes = std::max<double>(bytes, wireCost(kMaxItemBodyBytes));
+
+    // Made once per link, full; a later connection only changes the rate and keeps what is left (17g-7). The other
+    // side's limiter lives as long as the link too, so what this side sends in bursts never runs past its room, however
+    // often the connection comes back.
+    if (!link.paceShaped) {
+        link.paceFrames = TokenBucket(items * kBurstSeconds, items, 1000);
+        link.paceBytes = TokenBucket(burstBytes, bytes, 60000);
+        link.paceShaped = true;
+        return;
+    }
+    const qint64 now = steadyMs();
+    link.paceFrames.reshape(items * kBurstSeconds, items, 1000, now);
+    link.paceBytes.reshape(burstBytes, bytes, 60000, now);
 }
 
 PlexusLinks::FrameResult PlexusLinks::receiveItem(const std::shared_ptr<Link>& link, const std::shared_ptr<Session>& session,
@@ -1610,7 +1661,9 @@ QStringList PlexusLinks::mediaAllowlist() const {
     for (const auto& [id, link] : links_) {
         if (link->removed || link->row.paused || blocked_.count(link->row.fingerprint)) continue;
         if (!link->row.features.contains(kFeatureCall) || !link->media.host) continue;
-        for (const QString& ip : link->media.ips)
+
+        // Only what the server behind the link is seen at, unless the operator takes any address it announces (17g-7).
+        for (const QString& ip : plexuscall::tiedAddresses(link->media.ips, link->seenAddresses, config_.mediaAnyAddress))
             if (!out.contains(ip)) out << ip;
     }
     out.sort();
@@ -1626,25 +1679,84 @@ PlexusLinks::Handled PlexusLinks::receiveMedia(const Item& item) {
 
     QString alias;
     QByteArray fingerprint;
+    QStringList refused;
+    bool taken = false;
+    bool churn = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (link->removed || link->media == *media) return Handled::Taken;
-        link->media = *media;
-        alias = link->row.alias;
-        fingerprint = link->row.fingerprint;
-        changed_ = true;
-        peersChanged_ = true;
+
+        // Only on a link that agreed on calls (17g-7): elsewhere it is a kind nobody asked for.
+        if (!link->row.features.contains(kFeatureCall)) return Handled::Dropped;
+        if (link->removed) return Handled::Taken;
+
+        // Back to what is taken already: a change held meanwhile is forgotten.
+        if (link->media == *media) {
+            link->mediaHeld.reset();
+            return Handled::Taken;
+        }
+        if (link->mediaHeld && *link->mediaHeld == *media) return Handled::Taken;
+
+        // Churn: more changes in a minute than an honest server makes is a strike, once that minute.
+        const qint64 now = steadyMs();
+        if (now - link->mediaMinuteMs >= 60000) {
+            link->mediaMinuteMs = now;
+            link->mediaMinuteChanges = 0;
+        }
+        churn = ++link->mediaMinuteChanges == plexuscall::kMediaChurnPerMinute + 1;
+
+        // Within the budget it is taken now; past it the latest change waits for the budget (takeHeldMedia()).
+        if (link->mediaChanges.take(1, now)) {
+            link->media = *media;
+            link->mediaHeld.reset();
+            alias = link->row.alias;
+            fingerprint = link->row.fingerprint;
+            refused = plexuscall::refusedAddresses(media->ips, link->seenAddresses, config_.mediaAnyAddress);
+            changed_ = true;
+            peersChanged_ = true;
+            taken = true;
+        } else {
+            link->mediaHeld = *media;
+        }
     }
 
-    // Counts only: an address is never written to the audit log.
-    int v4 = 0;
-    for (const QString& ip : media->ips)
-        if (!ip.contains(QLatin1Char(':'))) ++v4;
-    audit(model::kAuditConsole, model::audit::PlexusMediaChanged,
-          { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)}, {"host", media->host}, {"relay", media->relay},
-            {"ipv4", v4}, {"ipv6", static_cast<int>(media->ips.size()) - v4} });
+    if (churn) strike(link, "its media changed more often than kMediaChurnPerMinute allows");
+    if (!taken) return Handled::Taken;
+
+    auditMedia(alias, fingerprint, *media, refused);
     wake();
     return Handled::Taken;
+}
+
+void PlexusLinks::takeHeldMedia() {
+    struct Taken {
+        QString alias;
+        QByteArray fingerprint;
+        plexuscall::Media media;
+        QStringList refused;
+    };
+    std::vector<Taken> taken;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const qint64 now = steadyMs();
+        for (auto& [id, link] : links_) {
+            if (!link->mediaHeld || link->removed || !link->mediaChanges.take(1, now)) continue;
+            link->media = *link->mediaHeld;
+            link->mediaHeld.reset();
+            taken.push_back(Taken{ link->row.alias, link->row.fingerprint, link->media,
+                                   plexuscall::refusedAddresses(link->media.ips, link->seenAddresses, config_.mediaAnyAddress) });
+            changed_ = true;
+            peersChanged_ = true;
+        }
+    }
+    for (const Taken& t : taken) auditMedia(t.alias, t.fingerprint, t.media, t.refused);
+}
+
+void PlexusLinks::auditMedia(const QString& alias, const QByteArray& fingerprint, const plexuscall::Media& media, const QStringList& refused) {
+    // A server's media addresses are its operator's to see (17g-7), never a person's: written as announced, with those
+    // the relay does not take because no connection of the link came from or went to them.
+    audit(model::kAuditConsole, model::audit::PlexusMediaChanged,
+          { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)}, {"host", media.host}, {"relay", media.relay},
+            {"ips", QJsonArray::fromStringList(media.ips)}, {"refused", QJsonArray::fromStringList(refused)} });
 }
 
 void PlexusLinks::afterFrames(const std::shared_ptr<Session>& session) {
@@ -1767,6 +1879,7 @@ void PlexusLinks::finishDial(quint64 linkId, DialOutcome outcome) {
         session->peerMaxAttachmentMb = outcome.peerMaxAttachmentMb;
         session->peerItemsPerSecond = outcome.peerItemsPerSecond;
         session->peerMbPerMinute = outcome.peerMbPerMinute;
+        session->peerAddress = peerAddressOf(outcome.fd);
 
         // Active or standing by, the reactor takes it; refused, it is closed here.
         const Promotion promotion = promote(link, session);
@@ -1919,7 +2032,8 @@ void PlexusLinks::tickOnce() {
 
             link->dialing = true;
             toDial.push_back(DialTarget{ link->row.id, link->row.address, link->row.fingerprint, link->row.txEpoch, config_.maxAttachmentMb,
-                                         config_.linkRate, static_cast<int>(config_.bytesPerMinute / (1024 * 1024)), features() });
+                                         config_.linkRate, static_cast<int>(config_.bytesPerMinute / (1024 * 1024)), features(),
+                                         config_.allowPrivate });
         }
     }
 
@@ -1945,6 +2059,9 @@ void PlexusLinks::tickOnce() {
     }
 
     for (const auto& link : toPump) pump(link);
+
+    // 17g-7: media changes that waited for their budget.
+    takeHeldMedia();
 
     // 17g-4: this server's media to the links due it, and the links whose live frames' connection is gone.
     std::vector<std::pair<QByteArray, QByteArray>> mediaOut;
@@ -2065,7 +2182,31 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
     if (fits == 0) return;
 
     std::vector<QueueItem> items;
-    if (!store_.readQueue(id, after, fits, &items)) return;
+    std::vector<quint64> broken;
+    if (!store_.readQueue(id, after, fits, &items, &broken)) return;
+
+    // A row that fails its seal can never be sent: dropped (logged once by the store), as the expiry sweep drops one,
+    // so it does not stop every item behind it until it expires (17g-7). The next tick reads past it, the next item
+    // going as a jump.
+    if (!broken.empty()) {
+        bool dropped = false;
+        {
+            std::lock_guard<std::mutex> row(link->rowMutex);
+            dropped = store_.dropBroken(id, broken);
+        }
+        QueueStats stats;
+        const bool counted = dropped && store_.stats(id, &stats);
+        if (dropped) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (counted) link->queue = stats;
+            else link->oldestStale = true;
+            changed_ = true;
+        }
+        if (items.empty()) {
+            if (dropped) wake();
+            return;
+        }
+    }
 
     const qint64 wall = wallMs();
     for (QueueItem& item : items) {

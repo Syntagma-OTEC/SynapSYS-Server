@@ -151,6 +151,8 @@ TURN_RELAY_IP=
 TURN_EXTERNAL_IP=$relay
 TURN_URLS=turn:$host:3479?transport=udp,turn:$host:3479?transport=tcp
 PLEXUS_MEDIA_ADDRESSES=
+# 1: the relay may send to any public address a linked server announces (default: only its own connections' addresses).
+PLEXUS_MEDIA_ANY_ADDRESS=0
 # Calls hosted here for one linked server at once, and the longest one, in hours.
 PLEXUS_CALLS_PER_LINK=4
 PLEXUS_CALL_MAX_HOURS=8
@@ -201,6 +203,8 @@ PLEXUS_QUEUE_TTL_HOURS=168
 PLEXUS_LINK_RATE=50
 PLEXUS_LINK_MB_PER_MIN=64
 PLEXUS_FILES_MAX_MB=2048
+# 1: a link's name may lead to a private address (only for servers on your own network).
+PLEXUS_ALLOW_PRIVATE=0
 # Plexus Hubs: hubs hosted here, members and servers per hosted hub, and MB of files per hosted hub.
 MAX_HUBS_PER_SERVER=8
 MAX_HUB_MEMBERS=5000

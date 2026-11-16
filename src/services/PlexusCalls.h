@@ -101,6 +101,7 @@ namespace synapsys::services {
             int callsPerLink = plexuscall::kDefaultCallsPerLink;
             int maxHours = plexuscall::kDefaultCallMaxHours;
             bool testHooks = false;         ///< PLEXUS_TEST_HOOKS=1: the sweep's timers in seconds.
+            int relayBurst = 0;             ///< PLEXUS_TEST_RELAY_BURST with the test hooks only; 0: kRelayTicketBurst.
 
             /** @return Whether members' devices can be relayed: a secret and at least one address. */
             bool relay() const { return !turnSecret.isEmpty() && !turnUrls.isEmpty(); }
@@ -158,6 +159,20 @@ namespace synapsys::services {
 
         /** @brief One PLEXUS_CALL_TUNNEL frame from a member's device; nothing is answered but what the tunnel itself says. */
         void tunnel(uint64_t member, const QString& deviceId, const QJsonObject& frame);
+
+        /**
+         * @brief Spends one of @p member's relay credentials: kRelayTicketBurst, then kRelayTicketsPerHour (17g-7: DM and hub
+         *        calls hosted elsewhere share it, as SECURITY.md promises). Any thread.
+         * @return false when the budget is spent: the caller answers RATE_LIMITED.
+         */
+        bool spendRelayTicket(uint64_t member);
+
+        /**
+         * @brief A member banned or deleted (17g-7): their DM calls across links end at once, hosted here or elsewhere, as a
+         *        block ends them: the other side told, their relay sessions cut, tickets waiting dropped. Hub calls are
+         *        PlexusHubCalls' (its leave of every hub). Any thread, outside every lock of the caller's.
+         */
+        void memberGone(uint64_t member);
 
         // --- Hub calls (17g-6c, protocol 67) -------------------------------------------------------------
         //
@@ -222,11 +237,13 @@ namespace synapsys::services {
             QString slot;                   ///< Empty until the other server asked for its member.
             QString identity;               ///< The remote participant at LiveKit, once there is a slot.
             qint64 startedMs = 0;           ///< Steady clock.
-            qint64 ticketMs = 0;            ///< The latest ticket either side got.
+            qint64 ticketMs = 0;            ///< When it was made, then the member's own latest ticket (17g-7: never the other side's).
             qint64 memberSeenMs = 0;        ///< When the sweep last found the member in the room.
             qint64 linkDownSinceMs = 0;
             quint8 sources = 0x07;          ///< What each connection's token lets it send: everything in a DM call; a hub call's as granted.
             std::map<int, Conn> conns;
+            /** @brief Tunnel opens the other server may make (17g-7): each mints a token and connects to LiveKit. */
+            plexus::TokenBucket opens{ plexuscall::kTunnelOpens, plexuscall::kTunnelOpens, plexuscall::kTunnelOpensWindowMs };
         };
 
         /** @brief A call of this server's member hosted elsewhere: the device's tunnel. */
@@ -240,6 +257,8 @@ namespace synapsys::services {
             qint64 expiresAtMs = 0;         ///< Wall clock: when its relay credentials run out.
             qint64 linkDownSinceMs = 0;     ///< Steady clock.
             std::map<int, Conn> conns;
+            /** @brief What the device sends towards the host, all its connections together (17g-7): a share of the link's lane. */
+            plexus::TokenBucket up{ plexuscall::kCallUpBurstBytes, plexuscall::kCallUpBytesPerSecond, 1000 };
         };
 
         /** @brief A ticket asked of the host, waiting for its answer. */
