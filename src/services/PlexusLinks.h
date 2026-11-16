@@ -64,7 +64,11 @@
  * 17g-5 (feature "hub/v1"): live frames that carry "hub" instead of "callId"
  * are the hub lane's: requests and answers for hubs and their live events,
  * with a budget of their own each way (plexus::kHubLiveFramesPerSecond,
- * kHubLiveBytesPerMinute), on a link that agreed on hub/v1 only. The hooks a
+ * kHubLiveBytesPerMinute), on a link that agreed on hub/v1 only; hub files
+ * (17g-6b: hub frames whose op is file or fileAnswer, plexus::hubFileFrame())
+ * count against a budget of their own beside it (kHubFileFramesPerSecond,
+ * kHubFileBytesPerMinute), and a frame whose op disagrees with its lane is
+ * malformed. The hooks a
  * service sets (peers, tick, link drop, link cut) take several listeners: each
  * set...() adds one, told in the order they were added.
  */

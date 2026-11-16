@@ -79,7 +79,7 @@ namespace {
     }
 }
 
-SearchIndex::SearchIndex(KeyLookup keys) : keys_(std::move(keys)) {}
+SearchIndex::SearchIndex(KeyLookup keys, size_t maxDictionary) : keys_(std::move(keys)), maxDictionary_(std::max<size_t>(1, maxDictionary)) {}
 
 uint32_t SearchIndex::keyFor(uint64_t channelId) const {
     {
@@ -98,12 +98,17 @@ SearchIndex::Prepared SearchIndex::prepare(const Entry& entry) const {
     Prepared p{ entry, {} };
     p.entry.content.clear();   // the words are what is kept, not the text
     QString plain;
-    try {
-        plain = QString::fromStdString(NCCrypt(keyFor(entry.channelId)).msgDecrypt(entry.content.toStdString()));
-    } catch (const std::exception& e) {
-        // Found by its author and place still, just not by its words.
-        qWarning() << "Search: message" << entry.id << "could not be read:" << e.what();
-        return p;
+    if (!keys_) {
+        // Words in the clear (a hub's posts, opened by its store).
+        plain = entry.content;
+    } else {
+        try {
+            plain = QString::fromStdString(NCCrypt(keyFor(entry.channelId)).msgDecrypt(entry.content.toStdString()));
+        } catch (const std::exception& e) {
+            // Found by its author and place still, just not by its words.
+            qWarning() << "Search: message" << entry.id << "could not be read:" << e.what();
+            return p;
+        }
     }
 
     // A card is found by what it asks and offers, a post by its title and
@@ -357,7 +362,7 @@ void SearchIndex::insertLocked(const Prepared& p) {
     for (const std::string& w : p.words) {
         auto it = postings_.find(w);
         if (it == postings_.end()) {
-            if (postings_.size() >= kMaxDictionary) {
+            if (postings_.size() >= maxDictionary_) {
                 if (!dictionaryFullLogged_) {
                     dictionaryFullLogged_ = true;
                     qWarning() << "Search: the word dictionary is full; new words are not indexed until some are freed";
@@ -416,7 +421,7 @@ void SearchIndex::compactLocked(bool force) {
         it = list.empty() ? postings_.erase(it) : std::next(it);
     }
 
-    if (postings_.size() < kMaxDictionary) dictionaryFullLogged_ = false;
+    if (postings_.size() < maxDictionary_) dictionaryFullLogged_ = false;
 
     docs_.swap(kept);
     numberOf_.clear();

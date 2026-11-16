@@ -128,7 +128,7 @@
 // own that travels only inside the message naming it, so the server stores
 // bytes it cannot read. Uploads and downloads go in numbered chunks, each one
 // answered, so no single frame is large and a transfer can show progress.
-#define MAGIC_ATTACH_BEGIN               0x00090001  // client -> server, {ref, size, scope: "channel"|"dm", toUserId}
+#define MAGIC_ATTACH_BEGIN               0x00090001  // client -> server, {ref, size, scope: "channel"|"dm"|"hub", toUserId} (hub: hostFp, hub; protocol 66)
 #define MAGIC_ATTACH_BEGIN_RESPONSE      0x10090001  // server -> client, {ref, attachmentId, chunkSize, chunkCount} or {ref, error}
 #define MAGIC_ATTACH_CHUNK               0x00090002  // client -> server, {attachmentId, index, data}
 #define MAGIC_ATTACH_CHUNK_RESPONSE      0x10090002  // server -> client, {attachmentId, index}, plus stored: true after the last; or {attachmentId, error}
@@ -899,6 +899,46 @@
 // {hub, op: roles, req, userId} -> {op: rolesAnswer, roles, bans, cards}; history takes thread.
 // A server's operator block of a remote user (PLEXUS block-user) bans that person from every hub hosted here and, on a
 // taking-part server, keeps their posts out of what this server passes to its members.
+//
+// Protocol 66 (17g-6b): files and search in hubs.
+// Files: the author's client encrypts each file under a key of its own, as in channels (the key rides in the post text,
+// so the host, which stores that text, can read hub files; hubs are not end-to-end encrypted), and uploads it to its home
+// server with ATTACH_BEGIN {ref, size, scope: "hub", hostFp, hub}. On the host (hostFp "") the file is stored for the hub at
+// once. Elsewhere the home server keeps the chunks until a HUB_OP names the file, then queues them right before that op
+// (queued hub/file items, all or nothing with the op), and the host parks the file under
+// id = parkedFileId(home server fp, attachmentId), the 17g-3a derivation. The client signs with the id the host will use:
+// the attachmentId on its own host, else the derived id, which it computes itself.
+// HUB_OP post, reply and edit gain files:[{id, hash}] (≤10; hash = BLAKE2b-256, hex, of the encrypted blob as uploaded; an
+// edit may only keep or drop the post's files). Payload = the 17g-5/6a payload, then, only when files is not empty, one 0x00
+// byte and for each file "<id>:<hash>\n" in order. Post object gains files:[{id, hash, size}]. A viewer checks the hash of
+// the blob it fetched before decrypting it and shows a file that fails as not available.
+// ATTACH_FETCH takes {attachmentId, index, hostFp, hub} for hub files: the home server fetches that chunk from the host over
+// the link (live, in pieces) and answers as for channel files. A file goes with its post (delete, drop by edit, remove, ban
+// with removePosts, account deletion with its messages, close). Limits: a file ≤ min(host MAX_ATTACHMENT_MB, home
+// MAX_ATTACHMENT_MB, the link's file cap); a hub's files ≤ MAX_HUB_FILES_MB (host env). Errors gain FILE_TOO_LARGE,
+// HUB_STORAGE_FULL; HOST_OFFLINE for a fetch while the host is away.
+// HUB_LIST_RESPONSE hubs[] gain maxFileMb (the file cap for this member's posts there, 0: no files).
+// Post object: files as posted, edit.files as kept by the newest edit (an edit's files = the files it keeps; none drops
+// them all), so both signatures verify. ATTACH_BEGIN scope hub errors: FILE_TOO_LARGE, HUB_STORAGE_FULL, NOT_MEMBER, BANNED,
+// NOT_LINKED, NOT_SUPPORTED, HOST_OFFLINE. Hub ATTACH_FETCH answers and errors echo hostFp and hub; RATE_LIMITED comes with
+// retryAfterSeconds (retry the chunk). HUB_OP file refusals: NOT_FOUND (not whole, not the author's, on another post),
+// INVALID_FORMAT (hash or size), NOT_ALLOWED (an edit adding a file). A remote post's files leave the home server once
+// queued: a Retry uploads again. HUB_SEARCH: offset + limit ≤ 500, text ≤ 300 characters, before/after exclusive, against
+// stored. HUB_SEARCH and hub ATTACH_FETCH may answer RATE_LIMITED with retryAfterSeconds (an index still building, a
+// spent file lane): wait and ask again. Live file op: fileId is the parked id, pieces are 48 KiB raw, one req for all parts of a chunk; the hub/file
+// item header's fileId is the home attachmentId and userId a decimal string.
+// Search runs on the host over the hub's posts and replies the member can read; newest first.
+#define MAGIC_HUB_SEARCH                  0x001D000C  // client -> server, {hostFp, hub, text?, channel?, author?:{fp, userId}, has?: file|image|link,
+                                                      //   before?: ms, after?: ms, offset, limit ≤25}: at least one of text, author, has
+#define MAGIC_HUB_SEARCH_RESPONSE         0x101D000C  // server -> client, {status, hostFp, hub, offset, total, posts:[post + channel] (each
+                                                      //   carries its channel id; replies carry thread),
+                                                      //   cards, more} or {.., error}
+// Between servers (protocol 66): queued hub/file, binary: "SPH1" | u16 header length | header JSON {hub, fileId, userId,
+// index, count, size} | chunk ≤2 MiB, home -> host, right before the hub/op that names it; hub/op carries files.
+// Live {hub, op: file, req, userId, fileId, index, part} -> {op: fileAnswer, req, data (base64 ≤64 KiB), part, parts,
+// chunkCount, size} (files have their own live budget beside the hub lane's);
+// {hub, op: search, req, userId, text?, channel?, author?, has?, before?, after?, offset, limit} -> {op: searchAnswer, req,
+// total, posts, cards, more}.
 
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
@@ -1157,7 +1197,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 65;
+    constexpr quint8 kProtocolVersion = 66;
 
     /**
      * @brief Largest body a frame may declare.

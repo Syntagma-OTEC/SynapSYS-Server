@@ -39,6 +39,7 @@
 #include <QString>
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -127,6 +128,13 @@ namespace synapsys::services {
             uint64_t removedByUserId = 0;
             QByteArray removedSig;   ///< Only when one moderator removed this one post.
             QByteArray removedSignPub;
+
+            // Protocol 66.
+            std::vector<FileRef> files;       ///< As posted (signed with the post); a dropped one stays named here.
+            std::vector<FileRef> editFiles;   ///< As the latest edit kept them (signed with the edit).
+
+            /** @return The files clients show now: the edit's, or the post's. */
+            const std::vector<FileRef>& shownFiles() const { return edited ? editFiles : files; }
 
             /** @brief Gone for every client: deleted by its author, or removed. */
             bool gone() const { return deleted || removed; }
@@ -246,6 +254,14 @@ namespace synapsys::services {
              *         thread's replies instead (the channel's own history never holds a reply).
              */
             std::vector<Post> history(const QString& hub, const QString& channel, qint64 before, int limit, const QString& thread = QString());
+            /** @return The posts of @p hub with these ids (at most 100), in no order; those not there or failing their seal left out. */
+            std::vector<Post> posts(const QString& hub, const std::vector<QString>& postIds);
+            /**
+             * @brief Calls @p visit for the newest @p limit posts and replies of @p hub still there, oldest of them first, words
+             *        opened (the search index's build, protocol 66).
+             * @return false when the store could not be read.
+             */
+            bool eachPostForIndex(const QString& hub, int limit, const std::function<void(const Post&)>& visit);
             /**
              * @brief Deletes every post of an author in @p hub (and the reactions on them); a root others replied under stays as an
              *        unsigned removed stub (by @p hostFp, account 0), so its thread stays readable; threads they replied in are

@@ -199,12 +199,129 @@ PlexusHubs::Handled PlexusHubs::onOp(const Item& item) {
         if (a.error == QLatin1String("BAD_SIGNATURE")
             && (o->signPub.isEmpty() || !o->act.signedBy(o->signPub, ownKey_, o->hub, route->key, o->userId)))
             links_.strikeLink(route->linkId, "it sent a hub act that fails its signature");
+        // A file whose blob is not the one signed for: its home server checks that before it queues anything.
+        if (a.error == QLatin1String("INVALID_FORMAT") && !o->act.files.empty())
+            links_.strikeLink(route->linkId, "it sent a hub act naming a file that is not the one it signed");
         if (a.error == QLatin1String("SERVER_ERROR")) return Handled::Retry;
+        // Its files, parked a moment ago for it alone, go with it (a Retry uploads them again).
+        if (o->act.op != QLatin1String("edit")) dropParked(o->hub, route->fp, o->userId, o->act.files);
         return refuse(a.error);
     }
 
     publish(o->hub, a, route->fp, o->userId);
     return tell(OpStateItem{ o->hub, o->act.opId, o->userId, QStringLiteral("stored"), a.seq, QString() });
+}
+
+PlexusHubs::Handled PlexusHubs::onFile(const Item& item) {
+    const auto route = routeByFp(hexOf(item.link));
+    if (!route || !attachments_) return Handled::Dropped;
+
+    // Read strictly; one larger than this host takes is noted, so the act naming it is refused FILE_TOO_LARGE.
+    bool tooLarge = false;
+    const auto c = FileChunk::parse(item.body, hostBlobLimit(route->fp), &tooLarge);
+    if (!c) {
+        QString hub, fileId;
+        uint64_t userId = 0;
+        if (tooLarge && FileChunk::header(item.body, &hub, &fileId, &userId)) {
+            refuseFile(plexusdm::parkedFileId(QByteArray::fromHex(route->fp.toLatin1()), plexusdm::fileIdOf(fileId)), QStringLiteral("FILE_TOO_LARGE"));
+            return Handled::Dropped;
+        }
+        links_.strikeLink(route->linkId, "it sent a hub file chunk that does not read");
+        return Handled::Dropped;
+    }
+
+    // Only from a server taking part, for one of its members who joined and may act there; anything else is dropped.
+    const auto row = hostStore_.server(c->hub, route->fp);
+    if (!row || row->state != QLatin1String("member")) return Handled::Dropped;
+    if (!joinedHere(c->hub, route->fp, c->userId) || hidden(route->fp, c->userId)) return Handled::Dropped;
+    const auto banned = hostStore_.banned(c->hub, route->fp, c->userId);
+    if (!banned) return Handled::Retry;
+    if (*banned) return Handled::Dropped;
+
+    // Parked under the id both ends derive; refused once, the rest of it is dropped too. A file whole already is not written
+    // again (pushed again after a lost acknowledgement).
+    const QString id = plexusdm::parkedFileId(QByteArray::fromHex(route->fp.toLatin1()), plexusdm::fileIdOf(c->fileId));
+    if (id.isEmpty()) return Handled::Dropped;
+    if (!refusalOf(id).isEmpty()) return Handled::Dropped;
+    if (attachments_->find(id)) return Handled::Taken;
+
+    // One size for every chunk of a file: the first chunk stored pins it; a chunk that says otherwise refuses the file (its
+    // home server would never send one) and its chunks so far go.
+    const auto discard = [&](const QString& why) {
+        refuseFile(id, why);
+        attachments_->removeHubFiles(c->hub, { id });
+        forgetLoose(c->hub);
+        return Handled::Dropped;
+    };
+    const qint64 pinned = attachments_->hubChunkSize(id);
+    if (pinned < 0) return Handled::Retry;
+    if (pinned > 0 && pinned != c->size) {
+        links_.strikeLink(route->linkId, "it sent chunks of one hub file that disagree on its size");
+        return discard(QStringLiteral("INVALID_FORMAT"));
+    }
+
+    // The pieces of this chunk not stored yet (all of them, but for a chunk delivered again after a failure part way).
+    std::vector<int> missing;
+    qint64 missingBytes = 0;
+    for (int j = 0; j * plexusdm::kLocalChunkBytes < c->data.size(); ++j) {
+        if (attachments_->hasChunk(id, c->index * plexusdm::kLocalPerLinkChunk + j)) continue;
+        missing.push_back(j);
+        missingBytes += std::min<qint64>(plexusdm::kLocalChunkBytes, c->data.size() - static_cast<qint64>(j) * plexusdm::kLocalChunkBytes);
+    }
+
+    if (!missing.empty()) {
+        // What the hub may hold (MAX_HUB_FILES_MB), counted with what is parked and not whole yet and uploads under way here.
+        const qint64 held = hubFileBytes(c->hub);
+        if (held < 0) return Handled::Retry;
+        if (held + missingBytes > static_cast<qint64>(config_.maxHubFilesMb) * 1024 * 1024) return discard(QStringLiteral("HUB_STORAGE_FULL"));
+
+        // Bytes an hour per member there and per link; past them the file is refused whole, its chunks so far let go.
+        const int units = static_cast<int>((missingBytes + plexusdm::kFileBudgetUnit - 1) / plexusdm::kFileBudgetUnit);
+        bool within = true;
+        for (int i = 0; i < units && within; ++i)
+            within = spend(parkBytesPerMember_, route->fp + QLatin1Char(':') + QString::number(c->userId)) && spend(parkBytesPerLink_, route->fp);
+        if (!within) return discard(QStringLiteral("RATE_LIMITED"));
+
+        // In the store's own chunks, a day to live until the act binds the file to its post.
+        const QDateTime orphanedAt = QDateTime::currentDateTimeUtc().addSecs(kParkedFileLifetimeSecs);
+        for (const int j : missing) {
+            const QByteArray piece = c->data.mid(j * plexusdm::kLocalChunkBytes, plexusdm::kLocalChunkBytes);
+            if (!attachments_->putHubChunk(id, c->index * plexusdm::kLocalPerLinkChunk + j, piece, orphanedAt, c->hub, c->size)) {
+                forgetLoose(c->hub);
+                return Handled::Retry;
+            }
+        }
+        looseChanged(c->hub, missingBytes);
+    }
+
+    // Whole: exactly its chunks, exactly its bytes; its hash taken here from what was stored (the act's word for it is checked
+    // against this), and its record written. Run whenever it has no record, so a delivery again finishes what a failure left.
+    const int local = plexusdm::localChunksFor(c->size);
+    const int stored = attachments_->storedChunkCount(id);
+    if (stored < 0) return Handled::Retry;
+    if (stored < local) return Handled::Taken;
+    const qint64 bytes = attachments_->storedBytes(id);
+    if (bytes < 0) return Handled::Retry;
+    if (stored != local || bytes != c->size) return discard(QStringLiteral("INVALID_FORMAT"));
+    const QString hash = attachments_->hashOf(id, local);
+    if (hash.isEmpty()) return Handled::Retry;
+
+    AttachmentRecord record;
+    record.id = id;
+    record.owner = 0;
+    record.hub = c->hub;
+    record.hubFp = route->fp;
+    record.hubUser = c->userId;
+    record.hash = hash;
+    record.size = c->size;
+    record.chunkCount = local;
+    record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(kParkedFileLifetimeSecs);
+    if (!attachments_->finish(record)) {
+        forgetLoose(c->hub);   // finish() deletes the chunks when it fails; a delivery again parks them anew.
+        return Handled::Retry;
+    }
+    looseChanged(c->hub, -c->size);
+    return Handled::Taken;
 }
 
 // --- Items: the taking-part side ----------------------------------------------------------------------------
@@ -338,7 +455,7 @@ void PlexusHubs::onLive(quint64 linkId, const QJsonObject& frame) {
     if (!route || !route->hub) return;
     const QString op = frame.value(QLatin1String("op")).toString();
     static const QStringList asks{ QStringLiteral("history"), QStringLiteral("members"), QStringLiteral("avatar"), QStringLiteral("pins"),
-                                   QStringLiteral("threads"), QStringLiteral("roles") };
+                                   QStringLiteral("threads"), QStringLiteral("roles"), QStringLiteral("file"), QStringLiteral("search") };
     if (asks.contains(op)) answerLive(*route, frame);
     else if (op.endsWith(QLatin1String("Answer")) && asks.contains(op.chopped(6))) takeAnswer(*route, frame);
     else if (op == QLatin1String("event")) forwardEvent(*route, frame);
@@ -362,11 +479,48 @@ void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
     if (!row || row->state != QLatin1String("member")) return send(QStringLiteral("NOT_FOUND"));
     if (!joinedHere(hub, route.fp, *userId)) return send(QStringLiteral("NOT_MEMBER"));
 
-    // Within the member's budget for reads; pictures have their own.
+    // Within the member's budget for reads; pictures, pieces of files and searches have their own.
     const QString who = route.fp + QLatin1Char(':') + QString::number(*userId);
-    if (!spend(op == QLatin1String("avatar") ? avatarsPerMember_ : readsPerMember_, who)) return send(QStringLiteral("RATE_LIMITED"));
+    RateLimiter& budget = op == QLatin1String("avatar") ? avatarsPerMember_
+                        : op == QLatin1String("file")   ? filePiecesPerMember_
+                        : op == QLatin1String("search") ? searchesPerMember_ : readsPerMember_;
+    if (!spend(budget, who) || (op == QLatin1String("search") && !spend(searchesPerServer_, route.fp))) {
+        answer.insert(QStringLiteral("retryAfterSeconds"), 1);
+        return send(QStringLiteral("RATE_LIMITED"));
+    }
 
     QString error;
+
+    // One piece of one chunk of a hub's file (protocol 66).
+    if (op == QLatin1String("file")) {
+        const QString fileId = frame.value(QLatin1String("fileId")).toString();
+        const auto index = countIn(frame.value(QLatin1String("index")), 1 << 20);
+        const auto part = countIn(frame.value(QLatin1String("part")), 64);
+        if (!isId(fileId) || !index || !part) return send(QStringLiteral("INVALID_FORMAT"));
+        const QJsonObject piece = fileAnswer(hub, route.fp, *userId, fileId, *index, *part, &error);
+        if (!error.isEmpty()) return send(error);
+        QJsonObject full = answer;
+        for (auto it = piece.begin(); it != piece.end(); ++it) full.insert(it.key(), it.value());
+        if (links_.sendHubLive(route.linkId, full)) return;
+
+        // The files' budget towards that server is spent for now: said in a few bytes, so the member asks again shortly
+        // rather than waiting out the request.
+        answer.insert(QStringLiteral("retryAfterSeconds"), 1);
+        return send(QStringLiteral("RATE_LIMITED"));
+    }
+
+    // A search (protocol 66).
+    if (op == QLatin1String("search")) {
+        const auto query = SearchQuery::parse(frame, &error);
+        if (!query) return send(error);
+        const QJsonObject page = searchAnswer(hub, route.fp, *userId, *query, &error);
+        if (!error.isEmpty()) {
+            if (page.contains(QLatin1String("retryAfterSeconds"))) answer.insert(QStringLiteral("retryAfterSeconds"), page.value(QLatin1String("retryAfterSeconds")));
+            return send(error);
+        }
+        for (auto it = page.begin(); it != page.end(); ++it) answer.insert(it.key(), it.value());
+        return send(QString());
+    }
     if (op == QLatin1String("history")) {
         const QString channel = frame.value(QLatin1String("channel")).toString();
         const auto limit = countIn(frame.value(QLatin1String("limit")), kMaxHistoryPage);
@@ -448,6 +602,8 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
 
     // Only the answer to a request of this server's, on the link it went over, of the kind it asked.
     Pending p;
+    Pending asking;
+    std::vector<int> toAsk;
     bool done = true;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -472,10 +628,47 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
                 done = waiting.avatarNext >= waiting.avatarParts;
             }
         }
-        if (!done) return;
-        p = std::move(it->second);
-        if (--pendingPerUser_[p.userId] <= 0) pendingPerUser_.remove(p.userId);
-        pending_.erase(it);
+        // A chunk of a file in pieces: the first says how many; the rest are asked for kPiecesInFlight at a time, under the same req.
+        if (op == QLatin1String("fileAnswer") && !frame.contains(QLatin1String("error"))) {
+            bool failed = false;
+            toAsk = takePiece(it->second, frame, &failed, &done);
+            if (failed) {
+                it->second.parts = -1;   // Answered as an error below.
+                done = true;
+            } else if (!done) {
+                it->second.deadlineMs = steadyNowMs() + kLiveTimeoutMs;
+                asking = it->second;
+                asking.reply = nullptr;
+                asking.pieces.clear();
+            }
+        }
+        if (!done && toAsk.empty()) return;
+        if (done) {
+            p = std::move(it->second);
+            if (p.op != QLatin1String("file") && --pendingPerUser_[p.userId] <= 0) pendingPerUser_.remove(p.userId);
+            pending_.erase(it);
+        }
+    }
+
+    // The next pieces of a chunk, a few at a time; a link whose files' budget is spent leaves the member's fetch RATE_LIMITED.
+    if (!done) {
+        for (const int part : toAsk) {
+            if (links_.sendHubLive(route.linkId, QJsonObject{ {"hub", asking.hub}, {"op", "file"}, {"req", req},
+                                                              {"userId", QString::number(asking.userId)}, {"fileId", asking.fileId},
+                                                              {"index", asking.index}, {"part", part} }))
+                continue;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                const auto it = pending_.find(req);
+                if (it == pending_.end()) return;
+                p = std::move(it->second);
+                pending_.erase(it);
+            }
+            p.reply(1, QJsonObject{ {"attachmentId", p.fileId}, {"index", p.index}, {"hostFp", route.fp}, {"hub", p.hub},
+                                    {"error", "RATE_LIMITED"}, {"retryAfterSeconds", 1} });
+            return;
+        }
+        return;
     }
 
     QJsonObject out{ {"hostFp", route.fp}, {"hub", p.hub} };
@@ -483,7 +676,49 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
         out.insert(QStringLiteral("error"), error);
         p.reply(1, out);
     };
-    if (frame.contains(QLatin1String("error"))) return fail(knownError(frame.value(QLatin1String("error")).toString()));
+    if (p.op == QLatin1String("file")) {
+        out.insert(QStringLiteral("attachmentId"), p.fileId);
+        out.insert(QStringLiteral("index"), p.index);
+    }
+    if (frame.contains(QLatin1String("error"))) {
+        const auto retry = countIn(frame.value(QLatin1String("retryAfterSeconds")), 60);
+        if (retry && (p.op == QLatin1String("file") || p.op == QLatin1String("search")))
+            out.insert(QStringLiteral("retryAfterSeconds"), std::max(1, *retry));
+        return fail(knownError(frame.value(QLatin1String("error")).toString()));
+    }
+
+    // A chunk of a hub's file, put together from its pieces (protocol 66).
+    if (p.op == QLatin1String("file")) {
+        if (p.parts <= 0 || p.got != p.parts) return fail(QStringLiteral("SERVER_ERROR"));
+        QByteArray data;
+        for (const QByteArray& piece : p.pieces) data += piece;
+        out.insert(QStringLiteral("chunkCount"), p.chunkCount);
+        out.insert(QStringLiteral("size"), static_cast<double>(p.size));
+        out.insert(QStringLiteral("data"), QString::fromLatin1(data.toBase64()));
+        out.insert(QStringLiteral("status"), QStringLiteral("success"));
+        p.reply(0, out);
+        return;
+    }
+
+    // A search: posts as the host found them, each with its channel; nothing by people this server's operator blocked.
+    if (p.op == QLatin1String("search")) {
+        const QJsonValue posts = frame.value(QLatin1String("posts"));
+        const QJsonValue cards = frame.value(QLatin1String("cards"));
+        const auto total = timeIn(frame.value(QLatin1String("total")));
+        if (!posts.isArray() || posts.toArray().size() > kMaxSearchPage || !cards.isArray() || cards.toArray().size() > kMaxSearchPage * 3 || !total)
+            return fail(QStringLiteral("SERVER_ERROR"));
+        for (const QJsonValue& v : posts.toArray())
+            if (!v.isObject() || !isId(v.toObject().value(QLatin1String("channel")).toString())) return fail(QStringLiteral("SERVER_ERROR"));
+        out.insert(QStringLiteral("offset"), p.offset);
+        out.insert(QStringLiteral("total"), static_cast<double>(*total));
+        out.insert(QStringLiteral("posts"), posts);
+        out.insert(QStringLiteral("cards"), cards);
+        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
+        hideBlocked(out, "posts");
+        out.insert(QStringLiteral("status"), QStringLiteral("success"));
+        p.reply(0, out);
+        return;
+    }
 
     if (p.op == QLatin1String("history")) {
         out.insert(QStringLiteral("channel"), p.channel);
@@ -713,18 +948,50 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
         }
 
         // A reply hangs off a post of the channel that is still there; a reply cannot start a thread.
-        std::optional<qint64> seq;
+        std::optional<Post> root;
         if (reply) {
-            const auto root = hostStore_.post(hubId, act.thread);
+            root = hostStore_.post(hubId, act.thread);
             if (!root || root->channel != act.channel || root->gone()) return fail("NOT_FOUND");
             if (!root->thread.isEmpty()) return fail("NOT_ALLOWED");
+        }
+
+        // Its files (protocol 66): each whole here, the author's, on no other post, as signed; bound to the post before it is
+        // numbered, and let go again if it is not stored.
+        std::vector<FileRef> files;
+        QStringList fileIds;
+        if (!act.files.empty()) {
+            const QString why = checkFiles(hubId, fp, userId, act.files, &files);
+            if (!why.isEmpty()) {
+                out.error = why;
+                return out;
+            }
+            for (const FileRef& f : files) fileIds << f.id;
+
+            // Within MAX_HUB_FILES_MB once more: uploads that began together may have passed it between them.
+            const qint64 held = hubFileBytes(hubId, false);
+            if (held < 0) return fail("SERVER_ERROR");
+            if (held > static_cast<qint64>(config_.maxHubFilesMb) * 1024 * 1024) return fail("HUB_STORAGE_FULL");
+            if (!attachments_->bindHubFiles(fileIds, hubId, act.postId, act.channel)) {
+                attachments_->unbindHubFiles(fileIds, hubId, act.postId);
+                return fail("SERVER_ERROR");
+            }
+        }
+        const auto unbind = [&] {
+            if (!fileIds.isEmpty()) attachments_->unbindHubFiles(fileIds, hubId, act.postId);
+        };
+
+        std::optional<qint64> seq;
+        if (reply) {
             Post written;
             seq = hostStore_.takeReplySeq(hubId, act.thread, now, &written);
             if (seq) out.root = written;
         } else {
             seq = hostStore_.takeSeq(hubId, act.channel);
         }
-        if (!seq) return fail("SERVER_ERROR");
+        if (!seq) {
+            unbind();
+            return fail("SERVER_ERROR");
+        }
 
         Post p;
         p.hub = hubId;
@@ -739,14 +1006,17 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
         p.sig = act.sig;
         p.signPub = member->card.signPub;
         p.thread = reply ? act.thread : QString();
+        p.files = files;
         bool duplicate = false;
         if (!hostStore_.insertPost(p, &duplicate)) {
             if (reply) hostStore_.recountReplies(hubId, act.thread, nullptr);
+            unbind();
             return fail(duplicate ? "NOT_ALLOWED" : "SERVER_ERROR");
         }
         out.seq = p.seq;
         out.kind = QStringLiteral("post");
         out.post = p;
+        search_.added(hubId, searchDoc(p));
         return out;
     }
 
@@ -763,6 +1033,7 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
     };
 
     if (act.op == QLatin1String("edit") || act.op == QLatin1String("delete")) {
+        QStringList dropped;
         if (target->removed) return fail("NOT_FOUND");
         if (target->fp != fp || target->userId != userId) return fail("NOT_ALLOWED");
         if (act.op == QLatin1String("edit")) {
@@ -771,6 +1042,19 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
             if (target->edited && target->editSig == act.sig) return out;
             // An edit older than the post or the edit it would replace is a replay: refused, and so is one of equal time.
             if (act.time <= std::max(target->time, target->edited ? target->editTime : 0)) return fail("NOT_ALLOWED");
+
+            // Files (protocol 66): an edit keeps some of those the post shows now, as they were signed, and never adds one;
+            // those it does not keep go once it is stored.
+            const std::vector<FileRef> current = target->shownFiles();
+            std::vector<FileRef> kept;
+            for (const FileRef& f : act.files) {
+                const auto it = std::find(current.begin(), current.end(), f);
+                if (it == current.end()) return fail("NOT_ALLOWED");
+                kept.push_back(*it);
+            }
+            for (const FileRef& f : current)
+                if (std::find(kept.begin(), kept.end(), f) == kept.end()) dropped << f.id;
+            target->editFiles = kept;
             target->edited = true;
             target->editTime = act.time;
             target->editText = act.text;
@@ -787,9 +1071,13 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
             target->delSignPub = member->card.signPub;
         }
         if (!hostStore_.savePost(*target)) return fail("SERVER_ERROR");
-        // A deleted post keeps no reactions, and no pin.
+        // A deleted post keeps no reactions, no pin and no files; an edit's dropped files go.
         if (target->deleted && !hostStore_.deleteReactionsOn(*target)) qWarning() << "plexus hub: a deleted post's reactions could not be deleted";
         if (target->deleted) recountRoot();
+        if (attachments_ && target->deleted) attachments_->removeHubFilesOfPosts(hubId, { target->postId });
+        if (attachments_ && !dropped.isEmpty()) attachments_->removeHubFiles(hubId, dropped);
+        if (target->deleted) search_.removed(hubId, target->postId);
+        else search_.edited(hubId, searchDoc(*target));
         out.kind = act.op;
         out.post = *target;
         return out;
@@ -812,6 +1100,8 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
         if (!hostStore_.savePost(*target)) return fail("SERVER_ERROR");
         if (!hostStore_.deleteReactionsOn(*target)) qWarning() << "plexus hub: a removed post's reactions could not be deleted";
         recountRoot();
+        if (attachments_) attachments_->removeHubFilesOfPosts(hubId, { target->postId });
+        search_.removed(hubId, target->postId);
         out.audits.emplace_back(fp == ownFp_ ? userId : model::kAuditConsole, model::audit::PlexusHubRemove,
                                 QJsonObject{ {"hub", hubId}, {"name", hub->name}, {"channel", act.channel}, {"postId", act.postId},
                                              {"author", nameOf(hubId, target->fp, target->userId)}, {"by", nameOf(hubId, fp, userId)} });
@@ -963,9 +1253,13 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
             if (!hostStore_.putBan(BanRow{ hub.id, fp, userId, byFp, byUserId, wallNowMs() })) return fail("SERVER_ERROR");
         }
         if (joined && !takeOut(hub.id, fp, userId, QStringLiteral("banned"), out)) return fail("SERVER_ERROR");
-        if (removePosts)
+        if (removePosts) {
             out->removal = hostStore_.removePostsOf(hub.id, fp, userId, byFp.isEmpty() ? ownFp_ : byFp, byFp.isEmpty() ? 0 : byUserId,
                                                     wallNowMs());
+            // Their files go with their posts; the search index is built again when next searched.
+            if (attachments_) attachments_->removeHubFilesBy(hub.id, fp, userId);
+            search_.drop(hub.id);
+        }
         if (*already && !joined && !removePosts) return;             // Banned already: nothing changes.
         out->admin = true;
         details.insert(QStringLiteral("removePosts"), removePosts);
@@ -1437,7 +1731,11 @@ void PlexusHubs::memberGone(const QString& hub, const QString& fp, uint64_t user
         hostStore_.deleteRole(hub, fp, userId);
         if (deleted) hostStore_.deleteBan(hub, fp, userId);
         if (removeReactions) hostStore_.deleteReactionsOf(hub, fp, userId);
-        if (removePosts) hostStore_.deletePostsOf(hub, fp, userId, ownFp_);
+        if (removePosts) {
+            hostStore_.deletePostsOf(hub, fp, userId, ownFp_);
+            if (attachments_) attachments_->removeHubFilesBy(hub, fp, userId);
+            search_.drop(hub);
+        }
 
         // A deleted account's picture goes; with its posts gone, so does the card nothing needs any more.
         if (removePosts) hostStore_.deleteMember(hub, fp, userId);
@@ -1565,7 +1863,7 @@ void PlexusHubs::tick() {
                 ++it;
                 continue;
             }
-            if (--pendingPerUser_[it->second.userId] <= 0) pendingPerUser_.remove(it->second.userId);
+            if (it->second.op != QLatin1String("file") && --pendingPerUser_[it->second.userId] <= 0) pendingPerUser_.remove(it->second.userId);
             late.push_back(std::move(it->second));
             it = pending_.erase(it);
         }
@@ -1578,7 +1876,11 @@ void PlexusHubs::tick() {
         if (p.op == QLatin1String("history") || p.op == QLatin1String("pins") || p.op == QLatin1String("threads"))
             out.insert(QStringLiteral("channel"), p.channel);
         if (!p.thread.isEmpty()) out.insert(QStringLiteral("thread"), p.thread);
-        if (p.op == QLatin1String("members")) out.insert(QStringLiteral("offset"), p.offset);
+        if (p.op == QLatin1String("members") || p.op == QLatin1String("search")) out.insert(QStringLiteral("offset"), p.offset);
+        if (p.op == QLatin1String("file")) {
+            out.insert(QStringLiteral("attachmentId"), p.fileId);
+            out.insert(QStringLiteral("index"), p.index);
+        }
         if (p.op == QLatin1String("avatar")) {
             out.insert(QStringLiteral("fp"), p.fp);
             out.insert(QStringLiteral("userId"), QString::number(p.memberId));
@@ -1601,6 +1903,12 @@ void PlexusHubs::tick() {
         }
     }
     if (!sweep) return;
+
+    // Parked bytes of hubs counted again from the store (chunks never made whole expire on their own).
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        looseBytes_.clear();
+    }
 
     // Ids of acts on hubs past their nine days: no act that old is taken any more.
     if (hostStore_.ready()) hostStore_.sweepModActs(wallNowMs() - kModActLifeMs);
@@ -1672,6 +1980,8 @@ void PlexusHubs::linkDropped(quint64 linkId, bool removed) {
         if (r.linkId == linkId && r.fp != oldFp) {
             std::lock_guard<std::mutex> lock(opMutex_);
             hostStore_.renameServer(oldFp, r.fp);
+            if (attachments_) attachments_->renameHubFp(oldFp, r.fp);
+            search_.dropAll();
         }
     adminChanged();
 }
@@ -1686,6 +1996,222 @@ void PlexusHubs::linkCut(quint64 linkId) {
         for (const Taken& t : localStore_.taken())
             if (t.linkId == linkId) takenGone(linkId, t.hub);
     }
+}
+
+// --- Files and search on the host (protocol 66) ----------------------------------------------------------------
+
+namespace {
+    /** @brief How long a parked file's refusal is kept for the act naming it, and how many are kept. */
+    constexpr qint64 kRefusedFileMs = 30 * 60 * 1000;
+    constexpr std::size_t kRefusedKept = 4096;
+
+    /** @brief Chunks kept in memory for the pieces asked for one after another. */
+    constexpr std::size_t kCachedChunks = 8;
+}
+
+qint64 PlexusHubs::hostBlobLimit(const QString& fp) const {
+    // This server's own cap, and the member's server's when it said one (the link's cap is the home server's to keep).
+    int mb = links_.ownMaxAttachmentMb();
+    if (fp != ownFp_)
+        if (const auto route = routeByFp(fp); route && route->peerMaxFileMb > 0) mb = std::min(mb, route->peerMaxFileMb);
+    return fileBlobLimit(mb);
+}
+
+void PlexusHubs::refuseFile(const QString& id, const QString& why) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (refusedFiles_.count(id)) return;
+    refusedFiles_[id] = { why, steadyNowMs() };
+    refusedOrder_.push_back(id);
+    while (refusedOrder_.size() > kRefusedKept) {
+        refusedFiles_.erase(refusedOrder_.front());
+        refusedOrder_.pop_front();
+    }
+}
+
+QString PlexusHubs::refusalOf(const QString& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = refusedFiles_.find(id);
+    if (it == refusedFiles_.end()) return {};
+    if (steadyNowMs() - it->second.second >= kRefusedFileMs) {
+        refusedFiles_.erase(it);
+        return {};
+    }
+    return it->second.first;
+}
+
+QString PlexusHubs::checkFiles(const QString& hub, const QString& fp, uint64_t userId, const std::vector<FileRef>& files,
+                               std::vector<FileRef>* out) {
+    if (!attachments_) return QStringLiteral("SERVER_ERROR");
+    const qint64 limit = hostBlobLimit(fp);
+    for (const FileRef& f : files) {
+        // Refused while it was parked (too large, the hub full, past the hour's bytes): the act is refused for it.
+        if (const QString why = refusalOf(f.id); !why.isEmpty()) return why;
+
+        // Whole here (a record is written only then), this author's for this hub, on no post yet.
+        const auto record = attachments_->find(f.id);
+        if (!record || record->hub != hub || record->toLinkId != 0 || record->hubFp != fp || record->hubUser != userId
+            || !record->hubPost.isEmpty() || record->chunkCount != plexusdm::localChunksFor(record->size))
+            return QStringLiteral("NOT_FOUND");
+
+        // The blob the author signed for, and no larger than this host takes.
+        if (record->hash != f.hash) return QStringLiteral("INVALID_FORMAT");
+        if (record->size > limit) return QStringLiteral("FILE_TOO_LARGE");
+        out->push_back(FileRef{ f.id, f.hash, record->size });
+    }
+    return QString();
+}
+
+void PlexusHubs::dropParked(const QString& hub, const QString& fp, uint64_t userId, const std::vector<FileRef>& files) {
+    if (!attachments_ || files.empty()) return;
+    QStringList ids;
+    for (const FileRef& f : files) {
+        const auto record = attachments_->find(f.id);
+        if (record && record->hub == hub && record->hubFp == fp && record->hubUser == userId && record->hubPost.isEmpty() && record->owner == 0)
+            ids << f.id;
+    }
+    if (!ids.isEmpty()) attachments_->removeHubFiles(hub, ids);
+}
+
+std::optional<AttachmentRecord> PlexusHubs::readableFile(const QString& hub, const QString& fp, uint64_t userId, const QString& fileId) {
+    if (!attachments_ || !isId(fileId)) return std::nullopt;
+
+    // A member who joined, not banned, not blocked by this server's operator.
+    if (!joinedHere(hub, fp, userId) || hidden(fp, userId)) return std::nullopt;
+    const auto banned = hostStore_.banned(hub, fp, userId);
+    if (!banned || *banned) return std::nullopt;
+
+    // A file of this hub on a post (a post that goes takes its files with it), or the member's own upload no post holds yet.
+    auto record = attachments_->find(fileId);
+    if (!record || record->hub != hub || record->toLinkId != 0) return std::nullopt;
+    if (record->hubPost.isEmpty() && (record->hubFp != fp || record->hubUser != userId)) return std::nullopt;
+    return record;
+}
+
+QByteArray PlexusHubs::fileChunk(const QString& id, int index) {
+    const QString key = id + QLatin1Char(':') + QString::number(index);
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex_);
+        for (const auto& [k, data] : chunkCache_)
+            if (k == key) return data;
+    }
+    const QByteArray data = attachments_ ? attachments_->chunk(id, index) : QByteArray();
+    if (data.isEmpty()) return data;
+    std::lock_guard<std::mutex> lock(cacheMutex_);
+    chunkCache_.emplace_back(key, data);
+    while (chunkCache_.size() > kCachedChunks) chunkCache_.pop_front();
+    return data;
+}
+
+QJsonObject PlexusHubs::fileAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& fileId, int index, int part,
+                                   QString* error) {
+    const auto record = readableFile(hub, fp, userId, fileId);
+    if (!record || index >= record->chunkCount) {
+        *error = QStringLiteral("NOT_FOUND");
+        return {};
+    }
+    const QByteArray chunk = fileChunk(fileId, index);
+    if (chunk.isEmpty()) {
+        *error = QStringLiteral("NOT_FOUND");
+        return {};
+    }
+    const int parts = static_cast<int>((chunk.size() + kFilePieceBytes - 1) / kFilePieceBytes);
+    if (part >= parts) {
+        *error = QStringLiteral("INVALID_FORMAT");
+        return {};
+    }
+    return QJsonObject{ {"data", QString::fromLatin1(chunk.mid(static_cast<qsizetype>(part) * kFilePieceBytes, kFilePieceBytes).toBase64())},
+                        {"part", part}, {"parts", parts}, {"chunkCount", record->chunkCount}, {"size", static_cast<double>(record->size)} };
+}
+
+std::vector<int> PlexusHubs::takePiece(Pending& waiting, const QJsonObject& frame, bool* failed, bool* done) {
+    std::vector<int> next;
+    *failed = true;
+    *done = false;
+    const auto part = countIn(frame.value(QLatin1String("part")), 63);
+    const auto parts = countIn(frame.value(QLatin1String("parts")), 64);
+    const auto chunkCount = countIn(frame.value(QLatin1String("chunkCount")), 1 << 20);
+    const auto size = timeIn(frame.value(QLatin1String("size")));
+    const QJsonValue data = frame.value(QLatin1String("data"));
+    if (!part || !parts || *parts < 1 || !chunkCount || *chunkCount < 1 || !size || *size < 1 || !data.isString()
+        || data.toString().size() > 4 * ((kFilePieceBytes + 2) / 3))
+        return next;
+
+    // The chunk as the first piece says, checked against what a file of that size is: never larger than this server takes.
+    const qint64 chunkBytes = std::min<qint64>(plexusdm::kLocalChunkBytes, *size - static_cast<qint64>(waiting.index) * plexusdm::kLocalChunkBytes);
+    if (waiting.parts == 0) {
+        if (*part != 0 || *size > fileBlobLimit(links_.ownMaxAttachmentMb()) || *chunkCount != plexusdm::localChunksFor(*size)
+            || waiting.index >= *chunkCount || chunkBytes <= 0 || *parts != static_cast<int>((chunkBytes + kFilePieceBytes - 1) / kFilePieceBytes))
+            return next;
+        waiting.parts = *parts;
+        waiting.chunkCount = *chunkCount;
+        waiting.size = *size;
+        waiting.pieces.assign(static_cast<std::size_t>(*parts), QByteArray());
+        waiting.nextPart = 1;
+    } else if (*parts != waiting.parts || *chunkCount != waiting.chunkCount || *size != waiting.size || *part >= waiting.parts
+               || !waiting.pieces[static_cast<std::size_t>(*part)].isEmpty()) {
+        return next;
+    }
+
+    // Each piece exactly its share of the chunk.
+    const QByteArray bytes = QByteArray::fromBase64(data.toString().toLatin1());
+    const qint64 expected = std::min<qint64>(kFilePieceBytes, chunkBytes - static_cast<qint64>(*part) * kFilePieceBytes);
+    if (bytes.size() != expected) return next;
+    waiting.pieces[static_cast<std::size_t>(*part)] = bytes;
+    ++waiting.got;
+    *failed = false;
+    *done = waiting.got >= waiting.parts;
+
+    // Paced: at most kPiecesInFlight asked for and not here yet.
+    while (!*done && waiting.nextPart < waiting.parts && waiting.nextPart - waiting.got < kPiecesInFlight) next.push_back(waiting.nextPart++);
+    return next;
+}
+
+HubSearch::Doc PlexusHubs::searchDoc(const Post& p) {
+    return HubSearch::Doc{ p.postId, p.channel, p.fp, p.userId, p.stored, p.edited ? p.editText : p.text };
+}
+
+QJsonObject PlexusHubs::searchAnswer(const QString& hub, const QString& fp, uint64_t userId, const SearchQuery& query, QString* error) {
+    std::vector<QString> channels;
+    for (const Channel& c : hostStore_.channels(hub)) channels.push_back(c.id);
+    if (!query.channel.isEmpty() && std::find(channels.begin(), channels.end(), query.channel) == channels.end()) {
+        *error = QStringLiteral("NOT_FOUND");
+        return {};
+    }
+
+    // Its index being built (on the index's own worker, never here): asked again shortly.
+    const HubSearch::Found found = search_.search(hub, query, channels);
+    if (found.building) {
+        *error = QStringLiteral("RATE_LIMITED");
+        return QJsonObject{ {"retryAfterSeconds", std::max(1, found.retryAfterSeconds)} };
+    }
+    if (!found.ok) {
+        *error = QStringLiteral("SERVER_ERROR");
+        return {};
+    }
+
+    // The posts in the order found, still there (one gone since is left out).
+    std::vector<Post> read = hostStore_.posts(hub, found.postIds);
+    std::vector<Post> posts;
+    for (const QString& id : found.postIds)
+        for (const Post& p : read)
+            if (p.postId == id && !p.gone()) posts.push_back(p);
+    std::map<QString, QString> channelOf;
+    for (const Post& p : posts) channelOf[p.postId] = p.channel;
+
+    // As any page of posts (under the frame cap), each with its channel: results come from every channel, and the signature
+    // covers it.
+    QJsonObject page = postsPage(hub, std::move(posts), QStringLiteral("posts"), fp, userId, found.more);
+    QJsonArray shown;
+    for (const QJsonValue& v : page.value(QLatin1String("posts")).toArray()) {
+        QJsonObject o = v.toObject();
+        o.insert(QStringLiteral("channel"), channelOf[o.value(QLatin1String("postId")).toString()]);
+        shown.append(o);
+    }
+    page.insert(QStringLiteral("posts"), shown);
+    page.insert(QStringLiteral("total"), static_cast<double>(found.total));
+    if (static_cast<qint64>(query.offset) + shown.size() < found.total && query.offset + shown.size() < kMaxSearchReach)
+        page.insert(QStringLiteral("more"), true);
+    return page;
 }
 
 }

@@ -1041,6 +1041,8 @@ is what the software does, not a promise about any particular server.
 | Your blocks of people on linked servers; the operator's blocks of people on other servers (that server's fingerprint, their id, the name and alias then) | Until lifted (yours also with your account) | Dropping what they send without a word; refusing them |
 | Which profile of yours went to which linked server (a hash) | Until the link goes or the account is deleted or erased | Not sending an unchanged one again |
 | A hub this server hosts (Plexus Hubs): its name, description, channels, the servers in it, and for each member the card their server signed (server fingerprint, account id, username, display name, identity signing key), their picture as this server rebuilt it, when they joined; every post and reply with its author, times, signature and words (encrypted, as channel messages are), its thread, its edit and deletion, its pin (when, the moderator's signature), and each reaction with who and their signature | Until the hub is closed; a member who leaves stays as the author of their posts; an account deleted at home takes its posts and reactions as that server took its messages; a deleted or removed post keeps no words | Keeping the hub's only copy, checking every act |
+| A hosted hub's files (Plexus Hubs, protocol 66): each file's bytes as its author's client encrypted them (the key rides in the post's words, which the host reads, so the host can open them), its size and hash, the hub, the author (server fingerprint, account id) and the post it is on; a file parked from a linked server waits for the post that names it | With its post: a post deleted, an edit dropping the file, a moderator's removal, a ban with "remove posts", an account deleted at home with its messages, the channel removed or the hub closed take it (a server leaving the hub does not; its posts stay); a file no post names goes after an hour (uploaded here) or a day (parked from a link) | Serving the hub's members their files |
+| A member's upload for a hub hosted elsewhere (Plexus Hubs, protocol 66): the encrypted file, its size and hash | Until the post naming it is queued for the host (then only the queued copy, as any queued item, until the host takes it, it expires, or the author unsends the post), or an hour if no post names it | Carrying it to the hub's host |
 | A hosted hub's ranks and bans (Plexus Hubs): who is an admin or moderator (server fingerprint, account id) and who gave it, when; who is banned, by whom, when; a post a moderator removed: who removed it, when, and their signature | A role until it is changed or its holder leaves (removed, banned, their server out of the hub) or their account is deleted; a ban until lifted, the hub is closed, or the account is deleted at home (a ban outlives its server leaving the hub, so a server that comes back brings no banned person back in) | Deciding who may act on whom; keeping a banned person out |
 | The ids of acts on a hosted hub (roles, removals from the hub, bans, unbans, channel changes): the act's id, a hash of its signature, when | Nine days | Refusing a replayed act (acts older than eight days are refused anyway) |
 | A hub hosted elsewhere this server takes part in or is invited to: its id there, name, description, counts and channels as the host last told them, whether its members may join; which of its own members joined | Until the server withdraws or is removed, the hub is closed, the link goes, or the member leaves (an account deleted takes its rows) | Showing members the hub, forwarding their acts and reads. Nothing of its posts is kept |
@@ -1979,9 +1981,55 @@ members and `MAX_HUB_SERVERS` (32, the host among them) servers per hub; 32
 hubs taken part in, 50 channels, names of 64 and channel names of 32
 characters, descriptions of 300, posts of 4000, emoji of 32 bytes and 20
 distinct emoji on a post; 50 pins a channel, 50 admins and moderators and
-10,000 bans a hub. On the host, 10 acts per member (moderation included) and
+10,000 bans a hub; 10 files a post, `MAX_HUB_FILES_MB` (10240) of files a hub. On the host, 10 acts per member (moderation included) and
 200 per server in ten seconds, and 30 joins per server a minute; on a home server its
 members' acts and joins are held to the chat limiter as messages are.
+
+**Files (protocol 66).** A member's client encrypts each file under a key
+of its own, as in channels, and puts the key in the post's words; the host,
+which stores the words, can therefore open the hub's files, as it can read
+its posts. The member uploads to their own server. For a hub hosted there the
+file is the hub's at once; for one hosted elsewhere their server keeps it
+until the post naming it is sent, then queues its chunks right before the
+post (all or nothing) and deletes its own copy, so a taking-part server keeps
+a member's hub file only while it waits in the queue. The host parks the
+chunks under an id both ends derive (17g-3a), and takes the post only when
+each named file is whole, the author's own upload for that hub, on no other
+post, no larger than `MAX_ATTACHMENT_MB` (its own, and the member's server's
+as its hello says), and its BLAKE2b hash is the one the author signed: the
+files and their hashes are part of the signed post, so neither a server in
+between nor the host can swap a file, and every viewer's client checks the
+hash of what it fetched before it decrypts it. An edit may keep or drop a
+post's files, never add one; a dropped file is deleted. A hub's files go
+with their post on every path a post goes (see the retention rows); one of
+a server that left stays with its posts. `MAX_HUB_FILES_MB` (10240) bounds
+what one hub holds, counted with files parked and not whole yet; past it
+uploads and posts with files are refused (`HUB_STORAGE_FULL`). Members of
+other servers fetch through their own server, which asks the host over the
+link in pieces of 48 KB and keeps nothing (pieces only in memory while it
+answers); files have a live budget of their own on each link (64 MB a minute,
+50 frames a second, each way), and a member at most four files, twelve
+chunks at once, a link 32 chunks; the host serves only members who joined
+and are not banned or blocked, at most 200 pieces per member in ten seconds,
+and parks at most 100 MB an hour per member of a linked server and 2 GB an
+hour per link. **What is new for the host:** nothing beyond the files
+themselves (which it can open, like the words). **For a member's own
+server:** its member's files in transit, as with DM files.
+
+**Search (protocol 66).** Members search a hub on its host: by words (the
+same words and matching as channel search), channel, author, what a post
+holds (file, image, link) and time, 25 a page, newest first, replies
+included. The host builds a word index of a hub **in memory** the first time
+it is searched (words in the clear, as for its own channels; never written
+anywhere), keeps it up to date as posts come, change and go, and takes a
+deleted or removed post out at once. At most four hubs' indexes and 100,000
+posts in all are kept (a larger hub is searched over its newest 100,000),
+each with at most 100,000 distinct words; the hub searched least recently is
+dropped first, and built again when searched (bounded at about 125 MB at
+worst, about 30 MB for 100,000 posts of 30 words). A search costs the member
+their server's query budget and at most 10 searches in ten seconds on the
+host. A taking-part server drops results by people its operator blocked; the
+host learns what each member searches for, as it learns what they read.
 
 **Leaving.** A server that withdraws, is removed, unlinked or blocked takes
 its members out of the hub at both ends; their posts stay, with their server.

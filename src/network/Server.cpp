@@ -452,6 +452,7 @@ int Server::run(QCoreApplication& app) {
         plexusHubs_ = std::make_unique<synapsys::services::PlexusHubs>(userDatabase_, *plexus_, *serverIdentity_, hubConfig,
                                                                        synapsys::controller::plexusHubsHost(*ctx));
         plexusHubs_->setServerProfile(&services_->profile);
+        plexusHubs_->setFiles(&messageController_->attachments());
         plexusHubs_->start();
         if (!plexusHubs_->ready()) std::cerr << "[WARN] Plexus Hubs: the hub collections could not be opened; hubs are off.\n";
         serverContext_->plexusHubs = plexusHubs_.get();

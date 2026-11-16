@@ -166,6 +166,28 @@ namespace {
         return m;
     }
 
+    /** @brief A post's files as stored: [{id, hash, size}]; an entry that does not read is left out. */
+    std::vector<FileRef> filesFrom(const bsoncxx::document::view& v, const char* key) {
+        std::vector<FileRef> out;
+        const auto e = v[key];
+        if (!e || e.type() != bsoncxx::type::k_array) return out;
+        for (const auto& item : e.get_array().value) {
+            if (item.type() != bsoncxx::type::k_document) continue;
+            const auto d = item.get_document().value;
+            FileRef f{ str(d, "id"), str(d, "hash"), i64(d, "size") };
+            if (isId(f.id) && isFp(f.hash) && static_cast<int>(out.size()) < kMaxFilesPerPost) out.push_back(f);
+        }
+        return out;
+    }
+
+    /** @brief A post's files as they are stored. */
+    bsoncxx::document::value filesArray(const std::vector<FileRef>& files) {
+        bsoncxx::builder::basic::array list;
+        for (const FileRef& f : files)
+            list.append(make_document(kvp("id", s(f.id)), kvp("hash", s(f.hash)), kvp("size", static_cast<int64_t>(f.size))));
+        return make_document(kvp("files", list.extract()));
+    }
+
     Post postFrom(const bsoncxx::document::view& v) {
         Post p;
         const std::string id = std::string(v["_id"].get_string().value);
@@ -211,6 +233,8 @@ namespace {
             p.removedSig = bin(*r, "sig");
             p.removedSignPub = bin(*r, "signPub");
         }
+        p.files = filesFrom(v, "files");
+        if (const auto e = sub(v, "edit")) p.editFiles = filesFrom(*e, "files");
         return p;
     }
 
@@ -289,8 +313,17 @@ QJsonObject postJson(const Post& p, const std::vector<Reaction>& reactions, cons
     o.insert(QStringLiteral("stored"), static_cast<double>(p.stored));
     o.insert(QStringLiteral("text"), p.text);
     o.insert(QStringLiteral("sig"), b64(p.sig));
-    if (p.edited)
-        o.insert(QStringLiteral("edit"), QJsonObject{ {"time", static_cast<double>(p.editTime)}, {"text", p.editText}, {"sig", b64(p.editSig)} });
+    const auto filesJson = [](const std::vector<FileRef>& files) {
+        QJsonArray out;
+        for (const FileRef& f : files) out.append(f.json());
+        return out;
+    };
+    if (!p.files.empty()) o.insert(QStringLiteral("files"), filesJson(p.files));
+    if (p.edited) {
+        QJsonObject edit{ {"time", static_cast<double>(p.editTime)}, {"text", p.editText}, {"sig", b64(p.editSig)} };
+        if (!p.editFiles.empty()) edit.insert(QStringLiteral("files"), filesJson(p.editFiles));
+        o.insert(QStringLiteral("edit"), edit);
+    }
 
     // Counted per emoji, in the order each was first used; mine for the viewer's own.
     QStringList order;
@@ -354,6 +387,7 @@ void HostStore::ensureIndexes() {
     db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("replies.last", -1)));
     db[kPosts].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("pinnedAt", -1)));
     db[kPosts].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
+    db[kPosts].create_index(make_document(kvp("hub", 1), kvp("stored", -1)));   // The search index's build (protocol 66).
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("seq", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("postId", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
@@ -828,6 +862,8 @@ bool HostStore::insertPost(const Post& p, bool* duplicate) {
                    kvp("sig", binary(p.sig)), kvp("signPub", binary(p.signPub)));
         // A reply names its root; a post of the channel has no thread field at all (history reads thread: null).
         if (!p.thread.isEmpty()) doc.append(kvp("thread", s(p.thread)));
+        // Its files as posted (protocol 66); none, no field.
+        if (!p.files.empty()) doc.append(kvp("files", filesArray(p.files).view()["files"].get_value()));
         return docseal::insertOne(db[kPosts], doc.view());
     });
 }
@@ -859,6 +895,7 @@ bool HostStore::savePost(const Post& p) {
                 d.unset("edit");
                 d.unset("time");
                 d.unset("stored");
+                d.unset("files");
                 if (p.deleted) {
                     d.set("del.time", docseal::Value(static_cast<int64_t>(p.delTime)));
                     d.set("del.sig", docseal::Value(bsoncxx::types::bson_value::view(binary(p.delSig))));
@@ -877,6 +914,9 @@ bool HostStore::savePost(const Post& p) {
                 d.set("edit.text", docseal::Value(editText.view()));
                 d.set("edit.sig", docseal::Value(bsoncxx::types::bson_value::view(binary(p.editSig))));
                 d.set("edit.signPub", docseal::Value(bsoncxx::types::bson_value::view(binary(p.editSignPub))));
+                // The files the edit kept (protocol 66); none, no field.
+                if (p.editFiles.empty()) d.unset("edit.files");
+                else d.set("edit.files", docseal::Value::fromView(filesArray(p.editFiles).view()["files"].get_value()));
             }
             return true;
         });
@@ -902,6 +942,63 @@ HUB_MONGO_OPTIONS_END
         return true;
     });
     return out;
+}
+
+std::vector<Post> HostStore::posts(const QString& hub, const std::vector<QString>& postIds) {
+    std::vector<Post> out;
+    if (postIds.empty()) return out;
+    withDb(pool_.get(), dbName_, "reading hub posts by id", [&](mongocxx::database& db) {
+        bsoncxx::builder::basic::array ids;
+        int n = 0;
+        for (const QString& id : postIds) {
+            if (!isId(id) || ++n > 100) continue;
+            ids.append(postDocId(hub, id));
+        }
+        for (const auto& v : db[kPosts].find(make_document(kvp("_id", make_document(kvp("$in", ids)))).view()))
+            if (docseal::verify(kPosts, v)) out.push_back(postFrom(v));
+        return true;
+    });
+    return out;
+}
+
+bool HostStore::eachPostForIndex(const QString& hub, int limit, const std::function<void(const Post&)>& visit) {
+    return withDb(pool_.get(), dbName_, "reading a hub's posts for its search index", [&](mongocxx::database& db) {
+        const auto stillThere = [&] {
+            bsoncxx::builder::basic::document filter;
+            filter.append(kvp("hub", s(hub)));
+            appendStillThere(filter);
+            return filter;
+        };
+
+        // Where the newest `limit` begin: the stored time of the limit-th newest (its time only, unchecked: it only bounds
+        // what is read; every post read below is checked).
+        qint64 from = 0;
+        {
+            mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+            opts.sort(make_document(kvp("stored", -1)));
+            opts.skip(std::max(0, limit - 1));
+            opts.limit(1);
+            opts.projection(make_document(kvp("stored", 1)));
+HUB_MONGO_OPTIONS_END
+            auto filter = stillThere();
+            for (const auto& v : db[kPosts].find(filter.view(), opts)) from = i64(v, "stored");
+        }
+
+        // Streamed oldest first, one document at a time: nothing of the hub is held but the post being indexed. Whole
+        // documents, as the seal covers them (a projection would leave unhashed fields out of the check).
+        auto filter = stillThere();
+        if (from > 0) filter.append(kvp("stored", make_document(kvp("$gte", static_cast<int64_t>(from)))));
+        mongocxx::options::find opts;
+HUB_MONGO_OPTIONS_BEGIN
+        opts.sort(make_document(kvp("stored", 1)));
+        opts.limit(std::max(1, limit) + 1000);   // Ties at the bound may add a few; never without end.
+        opts.batch_size(500);
+HUB_MONGO_OPTIONS_END
+        for (const auto& v : db[kPosts].find(filter.view(), opts))
+            if (docseal::verify(kPosts, v)) visit(postFrom(v));
+        return true;
+    });
 }
 
 QSet<QString> HostStore::deletePostsOf(const QString& hub, const QString& fp, uint64_t userId, const QString& hostFp) {
@@ -948,7 +1045,7 @@ HUB_MONGO_OPTIONS_END
         if (!stubs.isEmpty())
             docseal::updateMany(posts, make_document(kvp("hub", s(hub)), kvp("postId", make_document(kvp("$in", kept.view())))).view(),
                                 [&](docseal::Doc& d) {
-                for (const char* field : { "text", "sig", "signPub", "edit", "time", "stored", "pinned", "pinnedAt", "del" }) d.unset(field);
+                for (const char* field : { "text", "sig", "signPub", "edit", "time", "stored", "pinned", "pinnedAt", "del", "files" }) d.unset(field);
                 d.set("removed.time", docseal::Value(static_cast<int64_t>(now)));
                 d.set("removed.byFp", docseal::Value(hostFp));
                 d.set("removed.byUserId", docseal::Value(static_cast<int64_t>(0)));
@@ -1083,7 +1180,7 @@ HUB_MONGO_OPTIONS_END
     withDb(pool_.get(), dbName_, "removing a hub member's posts", [&](mongocxx::database& db) {
         auto posts = db[kPosts];
         const auto result = docseal::updateMany(posts, byAuthor().view(), [&](docseal::Doc& d) {
-            for (const char* field : { "text", "sig", "signPub", "edit", "time", "stored", "pinned", "pinnedAt" }) d.unset(field);
+            for (const char* field : { "text", "sig", "signPub", "edit", "time", "stored", "pinned", "pinnedAt", "files" }) d.unset(field);
             d.set("removed.time", docseal::Value(static_cast<int64_t>(time)));
             d.set("removed.byFp", docseal::Value(byFp));
             d.set("removed.byUserId", docseal::Value(static_cast<int64_t>(byUserId)));

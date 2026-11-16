@@ -14,6 +14,10 @@
  * the host's operator for a hub hosted here without joining it, as for
  * HUB_MEMBERS), HUB_HISTORY with a thread, and HUB_OP's new acts.
  *
+ * Protocol 66 (17g-6b): HUB_SEARCH (the query budget here, the host's own per
+ * member); files come through AttachmentHandler (ATTACH_BEGIN scope hub,
+ * ATTACH_FETCH with hostFp and hub).
+ *
  * Server Settings › Plexus › Hubs: HUB_ADMIN_FETCH, HUB_NEW, HUB_INVITE,
  * HUB_ANSWER, HUB_WITHDRAW, HUB_REMOVE_SERVER, HUB_CLOSE, HUB_MAY_JOIN,
  * HUB_CHANNEL, HUB_ADMIN_ROLE, for an Administrator or the owner only (NOT_ALLOWED
@@ -75,6 +79,7 @@ namespace synapsys::controller {
         void pins(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
         void threads(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
         void roles(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+        void search(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
 
         /** @return Whether @p userId runs this server (Administrator or owner): the host's operator for hubs hosted here. */
         bool isOperator(uint64_t userId);

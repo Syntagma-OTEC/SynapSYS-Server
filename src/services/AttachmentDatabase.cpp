@@ -14,6 +14,7 @@
 
 #include <QDebug>
 #include <QTimeZone>
+#include <sodium.h>
 #include <algorithm>
 #include <chrono>
 #include <limits>
@@ -154,6 +155,8 @@ void AttachmentDatabase::ensureIndexes() {
     db[kFiles].create_index(make_document(kvp("toLink", 1), kvp("owner", 1)));
     db[kChunks].create_index(make_document(kvp("fromLink", 1), kvp("fromRemoteUser", 1)));
     db[kChunks].create_index(make_document(kvp("toUser", 1)));
+    db[kFiles].create_index(make_document(kvp("hub", 1), kvp("hubPost", 1)));
+    db[kChunks].create_index(make_document(kvp("hub", 1)));
     db[kUses].create_index(make_document(kvp("a", 1), kvp("m", 1)));
     db[kUses].create_index(make_document(kvp("a", 1), kvp("c", 1)));
     db[kUses].create_index(make_document(kvp("m", 1)));
@@ -206,7 +209,7 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
         bsoncxx::builder::basic::document doc;
         doc.append(kvp("_id", id));
         doc.append(kvp("owner", asB64(record.owner)));
-        doc.append(kvp("scope", std::string(record.dm ? "dm" : "channel")));
+        doc.append(kvp("scope", std::string(record.dm ? "dm" : (record.hub.isEmpty() ? "channel" : "hub"))));
         if (record.dm) {
             doc.append(kvp("recipient", asB64(record.recipient)));
             doc.append(kvp("ownerDevice", record.ownerDevice.toStdString()));
@@ -224,6 +227,14 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
             doc.append(kvp("fromLink", asB64(record.fromLinkId)));
             doc.append(kvp("fromRemoteUser", asB64(record.fromRemoteUser)));
         }
+        if (!record.hub.isEmpty()) {
+            doc.append(kvp("hub", record.hub.toStdString()));
+            doc.append(kvp("hash", record.hash.toStdString()));
+            if (!record.hubFp.isEmpty()) {
+                doc.append(kvp("hubFp", record.hubFp.toStdString()));
+                doc.append(kvp("hubUser", asB64(record.hubUser)));
+            }
+        }
         doc.append(kvp("size", bsoncxx::types::b_int64{record.size}));
         doc.append(kvp("chunkCount", static_cast<int32_t>(record.chunkCount)));
         doc.append(kvp("createdAt", asDate(QDateTime::currentDateTimeUtc())));
@@ -236,8 +247,12 @@ bool AttachmentDatabase::finish(const AttachmentRecord& record) {
             return false;
         }
 
-        // From an orphan's day to the file's own lifetime.
-        if (record.expiresAt.isValid())
+        // From an orphan's day to the file's own lifetime; a hub file's parked chunks no longer count apart (hubBytes()).
+        if (record.expiresAt.isValid() && !record.hub.isEmpty())
+            db[kChunks].update_many(chunks.view(),
+                make_document(kvp("$set", make_document(kvp("expiresAt", asDate(record.expiresAt)))),
+                              kvp("$unset", make_document(kvp("hub", "")))).view());
+        else if (record.expiresAt.isValid())
             db[kChunks].update_many(chunks.view(),
                 make_document(kvp("$set", make_document(kvp("expiresAt", asDate(record.expiresAt))))).view());
         else
@@ -284,6 +299,16 @@ std::optional<AttachmentRecord> AttachmentDatabase::find(const QString& id) {
 
     if (auto e = v["scope"]; e && e.type() == bsoncxx::type::k_string)
         r.dm = std::string(e.get_string().value) == "dm";
+    const auto text = [&v](const char* field) {
+        if (auto e = v[field]; e && e.type() == bsoncxx::type::k_string) return QString::fromStdString(std::string(e.get_string().value));
+        return QString();
+    };
+    r.hub = text("hub");
+    r.hubFp = text("hubFp");
+    r.hubUser = getU64(v, "hubUser");
+    r.hash = text("hash");
+    r.hubPost = text("hubPost");
+    r.hubChannel = text("hubCh");
     if (auto e = v["ownerDevice"]; e && e.type() == bsoncxx::type::k_string)
         r.ownerDevice = QString::fromStdString(std::string(e.get_string().value));
     const auto strings = [&v](const char* field) {
@@ -732,7 +757,9 @@ int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t ano
     auto filter = make_document(kvp("$or", make_array(
         make_document(kvp("scope", "dm"), kvp("owner", asB64(userId))),
         make_document(kvp("scope", "dm"), kvp("recipient", asB64(userId))),
-        make_document(kvp("owner", asB64(userId)), kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false))))
+        make_document(kvp("owner", asB64(userId)), kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false)))),
+        // Hub uploads no post names (17g-6b); those on posts go with the posts, as the hub's host decides.
+        make_document(kvp("owner", asB64(userId)), kvp("scope", "hub"), kvp("hubPost", make_document(kvp("$exists", false))))
     )));
 
     // Its own sync log keeps nothing any more.
@@ -1217,5 +1244,308 @@ void AttachmentDatabase::pushAnswered(uint64_t linkId, uint64_t owner, const QSt
         }
     } catch (const std::exception& e) {
         qWarning() << "Letting go of pushed files failed:" << e.what();
+    }
+}
+
+// --- Files of Plexus Hubs (17g-6b) -------------------------------------------------------------------------
+
+namespace {
+    /** @brief A hub's files on its host: its records, not the uploads a home server keeps for a hub hosted elsewhere. */
+    bsoncxx::document::value hostedHubFiles(const QString& hub) {
+        return make_document(kvp("scope", "hub"), kvp("hub", hub.toStdString()), kvp("toLink", make_document(kvp("$exists", false))));
+    }
+
+    /** @brief The sum of the records' sizes (@p binary false) or of the chunks' bytes (@p binary true) @p match finds. */
+    qint64 sumOf(mongocxx::collection& coll, bsoncxx::document::view_or_value match, bool binary) {
+        mongocxx::pipeline stages;
+        stages.match(std::move(match));
+        if (binary)
+            stages.group(make_document(kvp("_id", bsoncxx::types::b_null{}),
+                                       kvp("total", make_document(kvp("$sum", make_document(kvp("$binarySize", "$data")))))));
+        else
+            stages.group(make_document(kvp("_id", bsoncxx::types::b_null{}), kvp("total", make_document(kvp("$sum", "$size")))));
+        for (const auto& doc : coll.aggregate(stages)) {
+            if (auto e = doc["total"]; e) {
+                if (e.type() == bsoncxx::type::k_int64) return e.get_int64().value;
+                if (e.type() == bsoncxx::type::k_int32) return e.get_int32().value;
+                if (e.type() == bsoncxx::type::k_double) return static_cast<qint64>(e.get_double().value);
+            }
+        }
+        return 0;
+    }
+}
+
+qint64 AttachmentDatabase::hubRecordBytes(const QString& hub) {
+    try {
+        auto entry = pool_->acquire();
+        auto files = (*entry)[dbName_][kFiles];
+        return sumOf(files, hostedHubFiles(hub), false);
+    } catch (const std::exception& e) {
+        qWarning() << "Counting a hub's files failed:" << e.what();
+        return -1;
+    }
+}
+
+qint64 AttachmentDatabase::hubLooseBytes(const QString& hub) {
+    try {
+        auto entry = pool_->acquire();
+        auto chunks = (*entry)[dbName_][kChunks];
+        return sumOf(chunks, make_document(kvp("hub", hub.toStdString())), true);
+    } catch (const std::exception& e) {
+        qWarning() << "Counting a hub's parked chunks failed:" << e.what();
+        return -1;
+    }
+}
+
+qint64 AttachmentDatabase::hubChunkSize(const QString& id) {
+    try {
+        auto entry = pool_->acquire();
+        mongocxx::options::find opts;
+        opts.projection(make_document(kvp("size", 1)));
+        const auto doc = (*entry)[dbName_][kChunks].find_one(make_document(kvp("attachmentId", id.toStdString())).view(), opts);
+        if (!doc) return 0;
+        const auto e = doc->view()["size"];
+        if (!e || e.type() != bsoncxx::type::k_int64) return 0;
+        return e.get_int64().value;
+    } catch (const std::exception& e) {
+        qWarning() << "Reading a parked chunk's size failed:" << e.what();
+        return -1;
+    }
+}
+
+qint64 AttachmentDatabase::storedBytes(const QString& id) {
+    try {
+        auto entry = pool_->acquire();
+        auto chunks = (*entry)[dbName_][kChunks];
+        return sumOf(chunks, make_document(kvp("attachmentId", id.toStdString())), true);
+    } catch (const std::exception& e) {
+        qWarning() << "Summing a file's chunks failed:" << e.what();
+        return -1;
+    }
+}
+
+bool AttachmentDatabase::putHubChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt, const QString& hub,
+                                     qint64 size) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+
+        // Stored already (pushed again after a lost acknowledgement): kept as it is.
+        if (db[kChunks].count_documents(make_document(kvp("_id", chunkId(id, index))).view()) > 0) return true;
+
+        bsoncxx::builder::basic::document doc;
+        doc.append(kvp("_id", chunkId(id, index)));
+        doc.append(kvp("attachmentId", id.toStdString()));
+        doc.append(kvp("n", static_cast<int32_t>(index)));
+        doc.append(kvp("data", bsoncxx::types::b_binary{
+            bsoncxx::binary_sub_type::k_binary,
+            static_cast<uint32_t>(data.size()),
+            reinterpret_cast<const uint8_t*>(data.constData())}));
+        doc.append(kvp("expiresAt", asDate(orphanedAt)));
+        doc.append(kvp("hub", hub.toStdString()));
+        doc.append(kvp("size", bsoncxx::types::b_int64{ size }));
+        db[kChunks].insert_one(doc.view());
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Storing parked hub chunk" << index << "of" << id << "failed:" << e.what();
+        return false;
+    }
+}
+
+bool AttachmentDatabase::bindHubFiles(const QStringList& ids, const QString& hub, const QString& postId, const QString& channel) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        auto files = db[kFiles];
+        for (const QString& id : ids) {
+            // Checked as it is changed: a file of this hub that no other post holds.
+            const auto outcome = docseal::updateOne(files, make_document(kvp("_id", id.toStdString()), kvp("scope", "hub"),
+                                                                         kvp("hub", hub.toStdString())).view(),
+                [&](docseal::Doc& doc) {
+                    const docseal::Value* bound = doc.get("hubPost");
+                    if (bound && bound->toString() != postId.toStdString()) return false;
+                    if (doc.get("toLink")) return false;
+                    doc.set("hubPost", docseal::Value(postId));
+                    doc.set("hubCh", docseal::Value(channel));
+                    doc.unset("expiresAt");
+                    return true;
+                });
+            if (outcome != docseal::Outcome::Done && outcome != docseal::Outcome::Unchanged) return false;
+            db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
+                make_document(kvp("$unset", make_document(kvp("expiresAt", ""), kvp("hub", "")))).view());
+        }
+        return true;
+    } catch (const std::exception& e) {
+        qWarning() << "Binding a hub post's files failed:" << e.what();
+        return false;
+    }
+}
+
+void AttachmentDatabase::unbindHubFiles(const QStringList& ids, const QString& hub, const QString& postId) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        auto files = db[kFiles];
+        const QDateTime until = QDateTime::currentDateTimeUtc().addSecs(60 * 60);
+        for (const QString& id : ids) {
+            const auto outcome = docseal::updateOne(files, make_document(kvp("_id", id.toStdString()), kvp("scope", "hub"),
+                                                                         kvp("hub", hub.toStdString()), kvp("hubPost", postId.toStdString())).view(),
+                [&](docseal::Doc& doc) {
+                    doc.unset("hubPost");
+                    doc.unset("hubCh");
+                    doc.set("expiresAt", docseal::Value::date(until.toMSecsSinceEpoch()));
+                    return true;
+                });
+            if (outcome != docseal::Outcome::Done) continue;
+            db[kChunks].update_many(make_document(kvp("attachmentId", id.toStdString())).view(),
+                make_document(kvp("$set", make_document(kvp("expiresAt", asDate(until))))).view());
+        }
+    } catch (const std::exception& e) {
+        qWarning() << "Letting go of a hub post's files failed:" << e.what();
+    }
+}
+
+namespace {
+    /** @brief Deletes the checked records @p filter matches, then their chunks (records first, as remove()). */
+    int removeChecked(mongocxx::database& db, bsoncxx::document::view filter) {
+        auto files = db[kFiles];
+        const QVector<QString> ids = checkedIds(files, filter);
+        if (ids.isEmpty()) return 0;
+        const auto gone = docseal::deleteMany(files, make_document(kvp("_id", make_document(kvp("$in", idArray(ids))))).view());
+        if (!gone.ok) return 0;
+        db[kChunks].delete_many(make_document(kvp("attachmentId", make_document(kvp("$in", idArray(ids))))).view());
+        return static_cast<int>(ids.size());
+    }
+
+    bsoncxx::builder::basic::array stringArray(const QStringList& ids) {
+        bsoncxx::builder::basic::array arr;
+        for (const QString& id : ids) arr.append(id.toStdString());
+        return arr;
+    }
+}
+
+int AttachmentDatabase::removeHubFiles(const QString& hub, const QStringList& ids) {
+    if (ids.isEmpty()) return 0;
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("scope", "hub"), kvp("hub", hub.toStdString()), kvp("toLink", make_document(kvp("$exists", false))),
+                      kvp("_id", make_document(kvp("$in", stringArray(ids)))));
+        const int n = removeChecked(db, filter.view());
+        // Chunks of parked files that never became whole go too.
+        db[kChunks].delete_many(make_document(kvp("hub", hub.toStdString()), kvp("attachmentId", make_document(kvp("$in", stringArray(ids))))).view());
+        return n;
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting hub files failed:" << e.what();
+        return 0;
+    }
+}
+
+int AttachmentDatabase::removeHubFilesOfPosts(const QString& hub, const QStringList& postIds) {
+    if (postIds.isEmpty()) return 0;
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("scope", "hub"), kvp("hub", hub.toStdString()), kvp("toLink", make_document(kvp("$exists", false))),
+                      kvp("hubPost", make_document(kvp("$in", stringArray(postIds)))));
+        return removeChecked(db, filter.view());
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting a hub post's files failed:" << e.what();
+        return 0;
+    }
+}
+
+int AttachmentDatabase::removeHubFilesOfChannel(const QString& hub, const QString& channel) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("scope", "hub"), kvp("hub", hub.toStdString()), kvp("toLink", make_document(kvp("$exists", false))),
+                      kvp("hubCh", channel.toStdString()));
+        return removeChecked(db, filter.view());
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting a hub channel's files failed:" << e.what();
+        return 0;
+    }
+}
+
+int AttachmentDatabase::removeHubFilesBy(const QString& hub, const QString& fp, uint64_t userId) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        bsoncxx::builder::basic::document filter;
+        filter.append(kvp("scope", "hub"), kvp("hub", hub.toStdString()), kvp("toLink", make_document(kvp("$exists", false))),
+                      kvp("hubFp", fp.toStdString()), kvp("hubUser", asB64(userId)));
+        return removeChecked(db, filter.view());
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting a hub member's files failed:" << e.what();
+        return 0;
+    }
+}
+
+int AttachmentDatabase::removeHubFilesIn(const QString& hub) {
+    try {
+        auto entry = pool_->acquire();
+        auto db = (*entry)[dbName_];
+        const int n = removeChecked(db, hostedHubFiles(hub).view());
+        db[kChunks].delete_many(make_document(kvp("hub", hub.toStdString())).view());
+        return n;
+    } catch (const std::exception& e) {
+        qWarning() << "Deleting a hub's files failed:" << e.what();
+        return 0;
+    }
+}
+
+QVector<AttachmentRecord> AttachmentDatabase::hubUploadsOf(uint64_t owner, const QString& hub, uint64_t linkId) {
+    QVector<AttachmentRecord> out;
+    try {
+        QVector<QString> ids;
+        {
+            auto entry = pool_->acquire();
+            auto files = (*entry)[dbName_][kFiles];
+            const auto filter = make_document(kvp("$and", make_array(
+                make_document(kvp("owner", asB64(owner)), kvp("scope", "hub"), kvp("hub", hub.toStdString()), kvp("toLink", asB64(linkId))),
+                notExpired())));
+            ids = checkedIds(files, filter.view());
+        }
+        for (const QString& id : ids)
+            if (const auto r = find(id)) out.append(*r);
+    } catch (const std::exception& e) {
+        qWarning() << "Reading a member's hub uploads failed:" << e.what();
+    }
+    return out;
+}
+
+QString AttachmentDatabase::hashOf(const QString& id, int chunkCount) {
+    if (chunkCount <= 0) return {};
+    crypto_generichash_state state;
+    crypto_generichash_init(&state, nullptr, 0, 32);
+    for (int i = 0; i < chunkCount; ++i) {
+        QByteArray piece;
+        try {
+            piece = chunk(id, i);
+        } catch (const std::exception& e) {
+            qWarning() << "Reading a chunk to hash failed:" << e.what();
+            return {};
+        }
+        if (piece.isEmpty()) return {};
+        crypto_generichash_update(&state, reinterpret_cast<const unsigned char*>(piece.constData()), static_cast<unsigned long long>(piece.size()));
+    }
+    unsigned char out[32];
+    crypto_generichash_final(&state, out, sizeof(out));
+    return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(out), sizeof(out)).toHex());
+}
+
+bool AttachmentDatabase::renameHubFp(const QString& oldFp, const QString& newFp) {
+    try {
+        auto entry = pool_->acquire();
+        auto files = (*entry)[dbName_][kFiles];
+        return docseal::updateMany(files, make_document(kvp("scope", "hub"), kvp("hubFp", oldFp.toStdString())).view(),
+                                   docseal::applyUpdate(make_document(kvp("$set", make_document(kvp("hubFp", newFp.toStdString())))).view())).ok;
+    } catch (const std::exception& e) {
+        qWarning() << "Renaming a server's hub files failed:" << e.what();
+        return false;
     }
 }

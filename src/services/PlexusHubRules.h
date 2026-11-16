@@ -18,6 +18,11 @@
  * Protocol 65 (17g-6a) adds hub ranks (owner, admin, moderator, member), the
  * acts that use them (remove, pin, unpin, role, kick, ban, unban, channel),
  * replies in threads, and hub/out; rights() says who may do what.
+ *
+ * Protocol 66 (17g-6b) adds files on posts, replies and edits (FileRef, the
+ * files section of the payload, workbench/17G6B-VECTORS.md), the binary
+ * hub/file item a home server queues right before the act that names its
+ * file, and the search query (SearchQuery).
  */
 
 #pragma once
@@ -25,9 +30,12 @@
 #include "PlexusDmRules.h"
 #include "PlexusPeopleRules.h"
 #include "PlexusWire.h"
+#include "../model/SearchText.h"
 #include "../network/SecureProtocol.h"
 
 #include <sodium.h>
+
+#include <QtEndian>
 
 #include <QByteArray>
 #include <QJsonArray>
@@ -38,6 +46,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace synapsys::services::plexushub {
 
@@ -132,6 +141,50 @@ namespace synapsys::services::plexushub {
     /** @brief Posts a ban with removePosts tells live, one remove event each; more are seen on the next fetch. */
     inline constexpr int kMaxRemoveEvents = 100;
 
+    // --- Files and search (protocol 66, F4-F6) ----------------------------------------------------------
+
+    /** @brief Files one post, reply or edit may name. */
+    inline constexpr int kMaxFilesPerPost = 10;
+
+    /** @brief MB of files one hosted hub may hold when MAX_HUB_FILES_MB does not say, and the most it is taken to mean. */
+    inline constexpr int kDefaultMaxHubFilesMb = 10240;
+    inline constexpr int kMaxHubFilesMbCeiling = 1024 * 1024;
+
+    /** @brief How long an upload for a hub waits for the act that names it (as an unsent channel upload). */
+    inline constexpr qint64 kUnsentFileLifetimeSecs = 60 * 60;
+
+    /** @brief How long a file parked on the host waits for its act (it comes right after its chunks, so a day is plenty). */
+    inline constexpr qint64 kParkedFileLifetimeSecs = 24 * 60 * 60;
+
+    /** @brief Raw bytes of one piece of a file chunk on the live lane: 48 KiB, 64 KiB as base64, under the frame cap. */
+    inline constexpr int kFilePieceBytes = 48 * 1024;
+
+    /** @brief Home server: files one member may fetch from a host at once, chunks they may have asked for, and chunks per link. */
+    inline constexpr int kMaxFileFetchesPerMember = 4;
+    inline constexpr int kMaxFileChunksPerMember = 12;
+    inline constexpr int kMaxFileChunksPerLink = 32;
+
+    /** @brief Host: pieces of files one (server, member) may ask for in kOpWindowSeconds (about 9 MiB). */
+    inline constexpr int kFilePiecesPerMember = 200;
+
+    /** @brief File bytes one member of a linked server may park on the host an hour, and one link, counted in kFileBudgetUnit. */
+    inline constexpr qint64 kParkBytesPerMemberPerHour = 100LL * 1024 * 1024;
+    inline constexpr qint64 kParkBytesPerLinkPerHour = 2048LL * 1024 * 1024;
+
+    /** @brief Pushes of files being queued at once on a home server; more are refused SERVER_ERROR (busy). */
+    inline constexpr int kMaxConcurrentFilePushes = 2;
+
+    /** @brief Searches one member, and one server's members together, may run on the host in kOpWindowSeconds. */
+    inline constexpr int kSearchesPerMember = 10;
+    inline constexpr int kSearchesPerServer = 100;
+
+    /** @brief Pieces of one chunk a home server asks the host for at once (the rest as these come). */
+    inline constexpr int kPiecesInFlight = 2;
+
+    /** @brief The largest search page, and how far into the results paging reaches. */
+    inline constexpr int kMaxSearchPage = 25;
+    inline constexpr int kMaxSearchReach = 500;
+
     /** @brief The name of the channel every new hub starts with. */
     inline const QString kLobby = QStringLiteral("lobby");
 
@@ -150,9 +203,10 @@ namespace synapsys::services::plexushub {
         // The header writes hub/opState; item kinds are lower case (plexus::validKind()), so it is this.
         inline const QString OpState  = QStringLiteral("hub/opstate");
         inline const QString Out      = QStringLiteral("hub/out");   ///< Protocol 65: a member removed or banned, host -> home.
+        inline const QString File     = QStringLiteral("hub/file");  ///< Protocol 66: one chunk of a file, home -> host, binary.
 
         /** @return Every kind of hub/v1. */
-        inline QStringList all() { return { Invite, Answer, Withdraw, Removed, Info, Join, Joined, Leave, Op, OpState, Out }; }
+        inline QStringList all() { return { Invite, Answer, Withdraw, Removed, Info, Join, Joined, Leave, Op, OpState, Out, File }; }
     }
 
     // --- Fields ---------------------------------------------------------------------------------------
@@ -453,6 +507,139 @@ namespace synapsys::services::plexushub {
         }
     };
 
+    // --- Files (protocol 66) ------------------------------------------------------------------------------
+
+    /**
+     * @brief One file of a post, reply or edit: the id the host keeps it under and the hash of the blob as uploaded.
+     *
+     * id: the attachmentId on the author's own host, else parkedFileId(home fp, attachmentId) (17g-3a). hash:
+     * BLAKE2b-256 of the encrypted blob, lower hex; signed with the act, checked by the host and by every viewer.
+     */
+    struct FileRef {
+        QString id;            ///< 32 lower-case hex digits.
+        QString hash;          ///< 64 lower-case hex digits.
+        qint64 size = 0;       ///< The blob's bytes, as the host stored it; not part of an act.
+
+        bool operator==(const FileRef& o) const { return id == o.id && hash == o.hash; }
+
+        /** @brief As acts carry it: {id, hash}. */
+        QJsonObject actJson() const { return QJsonObject{ {"id", id}, {"hash", hash} }; }
+
+        /** @brief As posts show it: {id, hash, size}. */
+        QJsonObject json() const { return QJsonObject{ {"id", id}, {"hash", hash}, {"size", static_cast<double>(size)} }; }
+    };
+
+    /** @return The files of @p v as an act names them: at most kMaxFilesPerPost, each {id, hash} valid, no id twice; nothing otherwise. */
+    inline std::optional<std::vector<FileRef>> filesIn(const QJsonValue& v) {
+        std::vector<FileRef> out;
+        if (v.isUndefined() || v.isNull()) return out;
+        if (!v.isArray() || v.toArray().size() > kMaxFilesPerPost) return std::nullopt;
+        for (const QJsonValue& item : v.toArray()) {
+            if (!item.isObject()) return std::nullopt;
+            FileRef f{ item.toObject().value(QLatin1String("id")).toString(), item.toObject().value(QLatin1String("hash")).toString(), 0 };
+            if (!isId(f.id) || !isFp(f.hash)) return std::nullopt;
+            for (const FileRef& seen : out)
+                if (seen.id == f.id) return std::nullopt;
+            out.push_back(f);
+        }
+        return out;
+    }
+
+    /** @return The files section of a payload: empty for none, else 0x00 and "<id>:<hash>\n" for each, in order. */
+    inline QByteArray filesSection(const std::vector<FileRef>& files) {
+        if (files.empty()) return QByteArray();
+        QByteArray out(1, '\0');
+        for (const FileRef& f : files) out += f.id.toLatin1() + ':' + f.hash.toLatin1() + '\n';
+        return out;
+    }
+
+    /** @return BLAKE2b-256 of a blob, as a file's hash names it (64 lower-case hex digits). */
+    inline QString fileHash(const QByteArray& blob) { return QString::fromLatin1(payloadHash(blob).toHex()); }
+
+    /** @return The largest blob of a file of @p mb MB, as maxAttachmentBlobBytes() reckons it; 0 for none. */
+    inline qint64 fileBlobLimit(int mb) { return plexusdm::blobLimitBytes(mb); }
+
+    /**
+     * @brief hub/file: one chunk of a file, home -> host, right before the act that names the file (binary).
+     *
+     * "SPH1" | u16 big-endian header length (1..kMaxFileHeaderBytes) | header JSON with exactly {hub, fileId (32 hex:
+     * the home attachmentId), userId, index, count, size} | data: count = ceil(size / 2 MiB) chunks, each exactly
+     * min(2 MiB, size - index * 2 MiB).
+     */
+    struct FileChunk {
+        QString hub;
+        QString fileId;
+        uint64_t userId = 0;
+        int index = 0;
+        int count = 0;
+        qint64 size = 0;
+        QByteArray data;
+
+        QByteArray body() const {
+            const QByteArray header = bodyOf(QJsonObject{ {"hub", hub}, {"fileId", fileId}, {"userId", QString::number(userId)}, {"index", index},
+                                                          {"count", count}, {"size", static_cast<double>(size)} });
+            QByteArray out;
+            out.reserve(6 + header.size() + data.size());
+            out.append("SPH1", 4);
+            const quint16 length = qToBigEndian(static_cast<quint16>(header.size()));
+            out.append(reinterpret_cast<const char*>(&length), 2);
+            out.append(header);
+            out.append(data);
+            return out;
+        }
+
+        /** @brief The header alone (no data copied), for matching queued items; false for anything else. */
+        static bool header(const QByteArray& body, QString* hub, QString* fileId, uint64_t* userId) {
+            if (body.size() < 6 || !body.startsWith("SPH1")) return false;
+            const quint16 length = qFromBigEndian<quint16>(reinterpret_cast<const uchar*>(body.constData() + 4));
+            if (length == 0 || length > plexusdm::kMaxFileHeaderBytes || body.size() < 6 + length) return false;
+            const auto o = objectIn(body.mid(6, length));
+            if (!o) return false;
+            *hub = o->value(QLatin1String("hub")).toString();
+            *fileId = o->value(QLatin1String("fileId")).toString();
+            const auto u = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            if (!isId(*hub) || !isId(*fileId) || !u) return false;
+            *userId = *u;
+            return true;
+        }
+
+        /**
+         * @brief Reads one, strictly: the magic, a header of exactly its six keys, sizes that agree with each other.
+         * @param maxBlobBytes The largest blob this server takes; larger is no chunk (@p tooLarge set when that is all).
+         */
+        static std::optional<FileChunk> parse(const QByteArray& body, qint64 maxBlobBytes, bool* tooLarge = nullptr) {
+            if (tooLarge) *tooLarge = false;
+            if (body.size() < 6 || !body.startsWith("SPH1")) return std::nullopt;
+            const quint16 length = qFromBigEndian<quint16>(reinterpret_cast<const uchar*>(body.constData() + 4));
+            if (length == 0 || length > plexusdm::kMaxFileHeaderBytes || body.size() < 6 + length) return std::nullopt;
+            const auto o = objectIn(body.mid(6, length));
+            if (!o || o->size() != 6) return std::nullopt;
+
+            FileChunk c;
+            c.hub = o->value(QLatin1String("hub")).toString();
+            c.fileId = o->value(QLatin1String("fileId")).toString();
+            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto size = plexus::wholeNumber(o->value(QLatin1String("size")), 1, plexusdm::kLargestSize);
+            const auto count = plexus::wholeNumber(o->value(QLatin1String("count")), 1, 1 << 20);
+            const auto index = plexus::wholeNumber(o->value(QLatin1String("index")), 0, 1 << 20);
+            if (!isId(c.hub) || !isId(c.fileId) || !userId || !size || !count || !index) return std::nullopt;
+            c.userId = *userId;
+            c.size = *size;
+            c.count = static_cast<int>(*count);
+            c.index = static_cast<int>(*index);
+            if (c.count != plexusdm::linkChunksFor(c.size) || c.index >= c.count) return std::nullopt;
+            if (body.size() - 6 - length != plexusdm::linkChunkSize(c.size, c.index)) return std::nullopt;
+
+            // Well formed, but more than this server takes: told apart, so the act naming it is refused FILE_TOO_LARGE.
+            if (maxBlobBytes <= 0 || c.size > maxBlobBytes) {
+                if (tooLarge) *tooLarge = true;
+                return std::nullopt;
+            }
+            c.data = body.mid(6 + length);
+            return c;
+        }
+    };
+
     // --- Acts ---------------------------------------------------------------------------------------------
 
     /**
@@ -480,6 +667,11 @@ namespace synapsys::services::plexushub {
         QString type;          ///< channel: add (empty = text), rename (empty = unchanged).
         int position = -1;     ///< channel: move (and add, optional); -1 for none.
 
+        std::vector<FileRef> files;   ///< post, reply, edit (protocol 66): the files it names (an edit: those it keeps).
+
+        /** @brief Whether this op may name files: post, reply and edit. */
+        bool takesFiles() const { return op == QLatin1String("post") || op == QLatin1String("reply") || op == QLatin1String("edit"); }
+
         /** @brief Whether this acts on the hub itself rather than on a post. */
         bool onHub() const { return memberActOp(op); }
 
@@ -488,8 +680,8 @@ namespace synapsys::services::plexushub {
 
         /** @brief The UTF-8 bytes whose hash the signature binds (header, protocol 65 block). */
         QByteArray payload() const {
-            if (op == QLatin1String("post") || op == QLatin1String("edit")) return text.toUtf8();
-            if (op == QLatin1String("reply")) return thread.toLatin1() + text.toUtf8();
+            if (op == QLatin1String("post") || op == QLatin1String("edit")) return text.toUtf8() + filesSection(files);
+            if (op == QLatin1String("reply")) return thread.toLatin1() + text.toUtf8() + filesSection(files);
             if (op == QLatin1String("react") || op == QLatin1String("unreact")) return emoji.toUtf8();
             if (op == QLatin1String("role")) return targetText() + ':' + role.toUtf8();
             if (op == QLatin1String("kick") || op == QLatin1String("unban")) return targetText();
@@ -544,6 +736,13 @@ namespace synapsys::services::plexushub {
                 }
                 return validText(a.text);
             };
+
+            // The files a post, reply or edit names (protocol 66): part of what is signed.
+            if (a.takesFiles()) {
+                const auto files = filesIn(o.value(QLatin1String("files")));
+                if (!files) return std::nullopt;
+                a.files = *files;
+            }
 
             if (a.op == QLatin1String("post") || a.op == QLatin1String("edit")) {
                 if (!textIn()) return std::nullopt;
@@ -621,6 +820,11 @@ namespace synapsys::services::plexushub {
                            {"sig", b64(sig)} };
             if (op == QLatin1String("post") || op == QLatin1String("edit") || op == QLatin1String("reply")) o.insert(QStringLiteral("text"), text);
             if (op == QLatin1String("reply")) o.insert(QStringLiteral("thread"), thread);
+            if (takesFiles() && !files.empty()) {
+                QJsonArray list;
+                for (const FileRef& f : files) list.append(f.actJson());
+                o.insert(QStringLiteral("files"), list);
+            }
             if (op == QLatin1String("react") || op == QLatin1String("unreact")) o.insert(QStringLiteral("emoji"), emoji);
             if (op == QLatin1String("role") || op == QLatin1String("kick") || op == QLatin1String("ban") || op == QLatin1String("unban"))
                 o.insert(QStringLiteral("target"), QJsonObject{ {"fp", targetFp}, {"userId", QString::number(targetUserId)} });
@@ -946,6 +1150,110 @@ namespace synapsys::services::plexushub {
         }
     };
 
+    // --- Search (protocol 66, F6) ------------------------------------------------------------------------
+
+    /**
+     * @brief What a member looks for in a hub: HUB_SEARCH's fields, and the live search op's (without hostFp).
+     *
+     * text: words as typed (model/SearchText.h, as local search); channel: one channel of the hub, empty for all;
+     * author: one member; has: file, image or link; before/after: ms against a post's stored time; offset/limit:
+     * the page, newest first, never past kMaxSearchReach.
+     */
+    struct SearchQuery {
+        QString text;
+        QString channel;
+        QString authorFp;
+        uint64_t authorUserId = 0;
+        QString has;
+        qint64 before = 0;   ///< 0: no bound.
+        qint64 after = 0;    ///< 0: no bound.
+        int offset = 0;
+        int limit = kMaxSearchPage;
+
+        bool hasAuthor() const { return !authorFp.isEmpty(); }
+
+        /** @return The has bit model::search::Has names it by; 0 for none. */
+        std::uint8_t hasBit() const {
+            if (has == QLatin1String("file")) return model::search::HasFile;
+            if (has == QLatin1String("image")) return model::search::HasImage;
+            if (has == QLatin1String("link")) return model::search::HasLink;
+            return 0;
+        }
+
+        /** @brief The fields as a frame carries them. */
+        QJsonObject json() const {
+            QJsonObject o{ {"offset", offset}, {"limit", limit} };
+            if (!text.isEmpty()) o.insert(QStringLiteral("text"), text);
+            if (!channel.isEmpty()) o.insert(QStringLiteral("channel"), channel);
+            if (hasAuthor()) o.insert(QStringLiteral("author"), QJsonObject{ {"fp", authorFp}, {"userId", QString::number(authorUserId)} });
+            if (!has.isEmpty()) o.insert(QStringLiteral("has"), has);
+            if (before > 0) o.insert(QStringLiteral("before"), static_cast<double>(before));
+            if (after > 0) o.insert(QStringLiteral("after"), static_cast<double>(after));
+            return o;
+        }
+
+        /**
+         * @brief Reads a query from a client frame or a live frame: every field in bounds, at least one of text (with a word in
+         *        it), author and has.
+         * @param error Set to INVALID_FORMAT or TOO_LONG when it is refused.
+         */
+        static std::optional<SearchQuery> parse(const QJsonObject& o, QString* error) {
+            *error = QStringLiteral("INVALID_FORMAT");
+            SearchQuery q;
+            const auto present = [&](const char* key) {
+                const QJsonValue v = o.value(QLatin1String(key));
+                return !v.isUndefined() && !v.isNull();
+            };
+
+            if (present("text")) {
+                const QJsonValue v = o.value(QLatin1String("text"));
+                if (!v.isString()) return std::nullopt;
+                if (v.toString().size() > model::search::kMaxQueryChars) {
+                    *error = QStringLiteral("TOO_LONG");
+                    return std::nullopt;
+                }
+                q.text = v.toString();
+            }
+            if (present("channel")) {
+                q.channel = o.value(QLatin1String("channel")).toString();
+                if (!isId(q.channel)) return std::nullopt;
+            }
+            if (present("author")) {
+                const QJsonObject a = o.value(QLatin1String("author")).toObject();
+                q.authorFp = a.value(QLatin1String("fp")).toString();
+                const auto userId = plexusdm::userIdIn(a.value(QLatin1String("userId")));
+                if (!isFp(q.authorFp) || !userId) return std::nullopt;
+                q.authorUserId = *userId;
+            }
+            if (present("has")) {
+                q.has = o.value(QLatin1String("has")).toString();
+                if (q.hasBit() == 0) return std::nullopt;
+            }
+            for (const char* key : { "before", "after" }) {
+                if (!present(key)) continue;
+                const auto t = timeIn(o.value(QLatin1String(key)));
+                if (!t) return std::nullopt;
+                (QLatin1String(key) == QLatin1String("before") ? q.before : q.after) = *t;
+            }
+            if (present("offset")) {
+                const auto offset = countIn(o.value(QLatin1String("offset")), kMaxSearchReach - 1);
+                if (!offset) return std::nullopt;
+                q.offset = *offset;
+            }
+            if (present("limit")) {
+                const auto limit = countIn(o.value(QLatin1String("limit")), kMaxSearchPage);
+                if (!limit || *limit < 1) return std::nullopt;
+                q.limit = *limit;
+            }
+            q.limit = std::min(q.limit, kMaxSearchReach - q.offset);
+
+            // Something to look by: a word, a member, or what posts hold.
+            if (model::search::terms(q.text).isEmpty() && !q.hasAuthor() && q.has.isEmpty()) return std::nullopt;
+            error->clear();
+            return q;
+        }
+    };
+
     // --- Errors ---------------------------------------------------------------------------------------
 
     /** @brief Whether @p error is one the header names, so one from another server is passed on as it is (else SERVER_ERROR). */
@@ -955,7 +1263,8 @@ namespace synapsys::services::plexushub {
                                         QStringLiteral("HUBS_FULL"), QStringLiteral("SERVERS_FULL"), QStringLiteral("NOT_LINKED"),
                                         QStringLiteral("NOT_SUPPORTED"), QStringLiteral("HOST_OFFLINE"), QStringLiteral("BAD_SIGNATURE"),
                                         QStringLiteral("TOO_LONG"), QStringLiteral("RATE_LIMITED"), QStringLiteral("JOINS_STOPPED"),
-                                        QStringLiteral("PEER_UNREACHABLE"), QStringLiteral("BANNED") };
+                                        QStringLiteral("PEER_UNREACHABLE"), QStringLiteral("BANNED"), QStringLiteral("FILE_TOO_LARGE"),
+                                        QStringLiteral("HUB_STORAGE_FULL") };
         return known.contains(error) ? error : QStringLiteral("SERVER_ERROR");
     }
 

@@ -40,6 +40,18 @@
  * (PlexusDm, block-user) bans them from every hub hosted here and keeps
  * their posts out of everything this server passes to its own members.
  *
+ * Protocol 66 (17g-6b): files and search. A member uploads a hub's file to
+ * their home server (AttachmentHandler, scope "hub"). On the host it is the
+ * hub's file at once; elsewhere the home server keeps it until the act that
+ * names it, then queues its chunks (hub/file) and the act in one batch, all
+ * or nothing, and deletes its copy. The host parks the chunks under the
+ * file's derived id, checks the file whole, the author's, its hash and its
+ * size against the act, binds it to the post, and deletes it with the post
+ * on every path a post goes. Fetches from other servers come over the live
+ * lane in pieces (files have a budget of their own there); taking-part
+ * servers keep nothing of them. Search runs on the host over an in-memory
+ * index per hub (PlexusHubSearch.h).
+ *
  * Threads: item handlers and live frames on the link's receiving worker,
  * the tick hook and expiry on the link layer's tick thread, everything else
  * on client workers and the console. Memory state is under one mutex, never
@@ -50,7 +62,9 @@
 
 #pragma once
 
+#include "AttachmentDatabase.h"
 #include "PlexusHubRules.h"
+#include "PlexusHubSearch.h"
 #include "PlexusHubStore.h"
 #include "PlexusLinks.h"
 #include "RateLimiter.h"
@@ -65,6 +79,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -92,8 +107,9 @@ namespace synapsys::services {
             int maxHosted = plexushub::kDefaultMaxHosted;
             int maxMembers = plexushub::kDefaultMaxMembers;
             int maxServers = plexushub::kDefaultMaxServers;
+            int maxHubFilesMb = plexushub::kDefaultMaxHubFilesMb;   ///< MAX_HUB_FILES_MB: files one hosted hub may hold (17g-6b).
 
-            /** @brief Reads MAX_HUBS_PER_SERVER, MAX_HUB_MEMBERS and MAX_HUB_SERVERS, each clamped; @p warnings gets what was out of range. */
+            /** @brief Reads MAX_HUBS_PER_SERVER, MAX_HUB_MEMBERS, MAX_HUB_SERVERS and MAX_HUB_FILES_MB, each clamped; @p warnings gets what was out of range. */
             static Config fromEnv(QStringList* warnings);
         };
 
@@ -144,6 +160,9 @@ namespace synapsys::services {
         /** @brief The server's own profile (its name, for "hosted on"); set by the wiring before start(). */
         void setServerProfile(ServerProfile* profile) { serverProfile_ = profile; }
 
+        /** @brief The attachment store hub files live in (17g-6b); set by the wiring before start(). Without it hubs take no files. */
+        void setFiles(AttachmentDatabase* attachments) { attachments_ = attachments; }
+
         /** @brief Registers the item kinds, the hub lane and the hooks with the links; before they start. */
         void start();
 
@@ -154,6 +173,9 @@ namespace synapsys::services {
         bool ready() const { return hostStore_.ready(); }
 
         const Config& config() const { return config_; }
+
+        /** @return This server's fingerprint as hubs name it (64 lower-case hex digits). */
+        QString ownFingerprint() const { return ownFp_; }
 
         // --- Members --------------------------------------------------------------------------------------
 
@@ -194,6 +216,35 @@ namespace synapsys::services {
 
         /** @brief HUB_UNSEND. @return Empty when the op went from the queue; NOT_FOUND when it was sent already; else the error. */
         QString unsend(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId);
+
+        // --- Files and search (protocol 66) ----------------------------------------------------------------
+
+        /** @brief Where an upload for a hub may go: the error, or the link to the host (0 for a hub hosted here). */
+        struct UploadCheck {
+            QString error;
+            quint64 linkId = 0;
+        };
+
+        /** @brief ATTACH_BEGIN with scope hub: whether @p userId may upload a file of @p size bytes for the hub. */
+        UploadCheck uploadAllowed(uint64_t userId, const QString& hostFp, const QString& hub, qint64 size);
+
+        /**
+         * @brief A host-local upload for a hub that uploadAllowed() let begin has ended (stored, refused or dropped): the bytes it
+         *        kept for it go back (stored, its record counts them now).
+         */
+        void uploadEnded(const QString& hub, qint64 size);
+
+        /** @return The largest file, in MB, @p userId's posts in a hub hosted at @p hostFp may carry (HUB_LIST maxFileMb); 0 for none now. */
+        int fileCapMb(const QString& hostFp) const;
+
+        /**
+         * @brief ATTACH_FETCH of a hub's file: chunk @p index of file @p fileId, from the store here or from the host over the
+         *        link; @p reply gets {attachmentId, index, chunkCount, size, data, hostFp, hub} or the error.
+         */
+        void fetchFile(uint64_t userId, const QString& hostFp, const QString& hub, const QString& fileId, int index, Reply reply);
+
+        /** @brief HUB_SEARCH, as history(). */
+        void search(uint64_t userId, const QString& hostFp, const QString& hub, const plexushub::SearchQuery& query, Reply reply);
 
         // --- The operator (Server Settings › Plexus › Hubs, the console) ----------------------------------
 
@@ -287,6 +338,7 @@ namespace synapsys::services {
             QByteArray key;          ///< Its identity key as its hellos proved it; empty before one.
             QString name;            ///< Its own name for itself, cleaned (17g-3).
             QString iconHash;
+            int peerMaxFileMb = 0;   ///< The largest file it takes, as its hello said (17g-3).
             bool up = false;
             bool hub = false;        ///< The link agreed on hub/v1.
             bool blocked = false;
@@ -309,6 +361,16 @@ namespace synapsys::services {
             QString avatarData;      ///< avatar: the pieces so far.
             int avatarParts = 0;
             int avatarNext = 0;
+
+            // file (protocol 66): one chunk of a hub's file, in pieces asked for one by one under one req.
+            QString fileId;
+            int index = 0;
+            int parts = 0;           ///< 0 until the first piece says.
+            int chunkCount = 0;
+            qint64 size = 0;
+            std::vector<QByteArray> pieces;
+            int got = 0;
+            int nextPart = 0;        ///< The next piece not asked for yet.
         };
 
         // Routes.
@@ -333,6 +395,7 @@ namespace synapsys::services {
         Handled onOp(const Item& item);
         Handled onOpState(const Item& item);
         Handled onOut(const Item& item);
+        Handled onFile(const Item& item);
 
         /** @brief A frame of the hub lane. */
         void onLive(quint64 linkId, const QJsonObject& frame);
@@ -346,6 +409,9 @@ namespace synapsys::services {
         void linkDropping(quint64 linkId);
         void linkDropped(quint64 linkId, bool removed);
         void linkCut(quint64 linkId);
+
+        /** @brief Queues a post's or reply's files (hub/file) and the act itself for @p route in one batch, all or nothing. */
+        QString pushWithFiles(const Route& route, uint64_t userId, const std::vector<AttachmentRecord>& files, const QByteArray& opBody);
 
         /** @brief Queues an item for @p route; the queue's error, or empty. */
         QString enqueue(const Route& route, const QString& kind, const QByteArray& body, uint64_t owner = 0, qint64 ttlMs = 0);
@@ -380,6 +446,50 @@ namespace synapsys::services {
 
         /** @brief Checks and applies one act of member (@p fp, @p userId) of a hosted hub; @p authorKey their server's key. */
         Applied apply(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& authorKey, const plexushub::Act& act);
+
+        /**
+         * @brief The files a post or reply names, as the host holds them: each whole, this author's for this hub, on no post yet,
+         *        its hash the act's and its size within the cap. @param out Set to them with their sizes.
+         * @return Empty when they are; else the error.
+         */
+        QString checkFiles(const QString& hub, const QString& fp, uint64_t userId, const std::vector<plexushub::FileRef>& files,
+                           std::vector<plexushub::FileRef>* out);
+
+        /** @brief A refused act's files parked from a link and on no post: deleted, they would only wait out their day. */
+        void dropParked(const QString& hub, const QString& fp, uint64_t userId, const std::vector<plexushub::FileRef>& files);
+
+        /** @return The largest blob a file of member server @p fp may be on this host (its MAX_ATTACHMENT_MB, and the link's cap). */
+        qint64 hostBlobLimit(const QString& fp) const;
+
+        /**
+         * @return Bytes a hosted hub's files hold: their records, chunks parked and not whole yet (a counter, recounted from the
+         *         store when unknown and every hour), and uploads under way here (reserved at their start); -1 on failure.
+         */
+        qint64 hubFileBytes(const QString& hub, bool withReserved = true);
+        void looseChanged(const QString& hub, qint64 delta);
+        void forgetLoose(const QString& hub);
+
+        /** @brief Notes why a parked file was refused, for the act that names it (a half hour, at most 4096). */
+        void refuseFile(const QString& id, const QString& why);
+        QString refusalOf(const QString& id);
+
+        /** @return A hub's file a member may read: in the hub, on a post (or their own upload), the member joined and not banned. */
+        std::optional<AttachmentRecord> readableFile(const QString& hub, const QString& fp, uint64_t userId, const QString& fileId);
+
+        /** @return Chunk @p index of a stored file, through a small cache (a chunk is asked for piece by piece). */
+        QByteArray fileChunk(const QString& id, int index);
+
+        /** @brief The host's answer to one piece of a file for a member of server @p fp. */
+        QJsonObject fileAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& fileId, int index, int part, QString* error);
+
+        /** @brief The host's answer to a search of member (@p fp, @p userId). */
+        QJsonObject searchAnswer(const QString& hub, const QString& fp, uint64_t userId, const plexushub::SearchQuery& query, QString* error);
+
+        /** @brief A file piece came for a waiting chunk fetch; the caller holds mutex_. @return The parts still to ask for. */
+        std::vector<int> takePiece(Pending& waiting, const QJsonObject& frame, bool* failed, bool* done);
+
+        /** @brief The search index's view of a post. */
+        static plexushub::HubSearch::Doc searchDoc(const plexushub::Post& p);
 
         /** @brief role, kick, ban, unban, channel of an actor of rank @p actorRank (signed and checked already). The caller holds opMutex_. */
         void applyOnHub(const plexushub::Hub& hub, const plexushub::Member& actor, plexushub::Rank actorRank, const plexushub::Act& act,
@@ -519,6 +629,8 @@ namespace synapsys::services {
         plexushub::HostStore hostStore_;
         plexushub::LocalStore localStore_;
         ServerProfile* serverProfile_ = nullptr;
+        AttachmentDatabase* attachments_ = nullptr;
+        plexushub::HubSearch search_;
         QByteArray ownKey_;
         QString ownFp_;
 
@@ -541,6 +653,18 @@ namespace synapsys::services {
         RateLimiter joinsPerServer_;
         RateLimiter readsPerMember_;     ///< Host: history and members requests per (server, member).
         RateLimiter avatarsPerMember_;   ///< Host: picture requests per (server, member).
+        RateLimiter filePiecesPerMember_;   ///< Host: pieces of files per (server, member).
+        RateLimiter searchesPerMember_;     ///< Host: searches per (server, member).
+        RateLimiter searchesPerServer_;     ///< Host: searches per server.
+        std::map<QString, qint64> looseBytes_;   ///< Host: hub -> bytes of parked chunks not whole yet; under mutex_.
+        std::map<QString, qint64> reserved_;     ///< Host: hub -> bytes of host-local uploads under way; under mutex_.
+        RateLimiter parkBytesPerMember_;    ///< Host: file bytes parked per (server, member) an hour, in pieces of 64 KiB.
+        RateLimiter parkBytesPerLink_;      ///< Host: file bytes parked per link an hour.
+        std::atomic<int> pushing_{0};       ///< Home: pushes of files being queued now.
+        std::map<QString, std::pair<QString, qint64>> refusedFiles_;   ///< Host: parked id -> (why, steady ms); under mutex_.
+        std::deque<QString> refusedOrder_;
+        std::mutex cacheMutex_;
+        std::deque<std::pair<QString, QByteArray>> chunkCache_;       ///< Host: "id:index" -> chunk, the last few.
         qint64 lastInviteSweepMs_ = 0;   ///< Tick thread: when invites past their 30 days were last dropped.
     };
 

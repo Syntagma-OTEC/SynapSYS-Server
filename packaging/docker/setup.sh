@@ -197,10 +197,11 @@ PLEXUS_QUEUE_TTL_HOURS=168
 PLEXUS_LINK_RATE=50
 PLEXUS_LINK_MB_PER_MIN=64
 PLEXUS_FILES_MAX_MB=2048
-# Plexus Hubs: hubs hosted here, and members and servers per hosted hub.
+# Plexus Hubs: hubs hosted here, members and servers per hosted hub, and MB of files per hosted hub.
 MAX_HUBS_PER_SERVER=8
 MAX_HUB_MEMBERS=5000
 MAX_HUB_SERVERS=32
+MAX_HUB_FILES_MB=10240
 
 # on arms the Apoptosis Codes; on for the drop also deletes both databases
 # once the key is destroyed by Second Apoptosis. Read once at start.

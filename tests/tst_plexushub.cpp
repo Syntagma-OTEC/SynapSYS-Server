@@ -20,6 +20,9 @@
 
 #include <sodium.h>
 
+#include <QtEndian>
+#include <functional>
+
 using namespace synapsys::services::plexushub;
 namespace plexus = synapsys::services::plexus;
 
@@ -620,8 +623,273 @@ private slots:
         QCOMPARE(knownError(QStringLiteral("<script>")), QStringLiteral("SERVER_ERROR"));
     }
 
+    // --- Protocol 66: the shared vectors of workbench/17G6B-VECTORS.md ---------------------------------------
+
+    static FileRef vectorFile(const char* id, const QByteArray& blob) { return FileRef{ QString::fromLatin1(id), fileHash(blob), blob.size() }; }
+
+    /** @return The vectors' act @p name with its files (unsigned). */
+    static Act filesAct(const QString& name) {
+        const QByteArray blob1("first encrypted blob");
+        QByteArray blob2;
+        for (int i = 0; i < 256; ++i) blob2.append(static_cast<char>(i));
+        const QByteArray blob3("third encrypted blob");
+        const QByteArray blob4(1000, '\x5a');
+        Act a;
+        a.opId = QString(32, QLatin1Char('a'));
+        a.channel = kChannel;
+        a.postId = kPost;
+        a.time = 1767225601000LL;
+        if (name == QLatin1String("post")) {
+            a.op = QStringLiteral("post");
+            a.text = QString::fromUtf8("two files \xc3\xbc");
+            a.files = { vectorFile("a1a2a3a4a5a6a7a8a9aaabacadaeafb0", blob1), vectorFile("b1b2b3b4b5b6b7b8b9babbbcbdbebfc0", blob2) };
+        } else if (name == QLatin1String("reply")) {
+            a.op = QStringLiteral("reply");
+            a.postId = QStringLiteral("aabbccddeeff00112233445566778899");
+            a.thread = kPost;
+            a.text = QStringLiteral("a reply with files");
+            a.files = { vectorFile("e23f1559bba60ec1ab59b2ee018df398", blob3), vectorFile("6c8491a779ae24ec1dbd2b6ea0d903b2", blob4) };
+        } else if (name == QLatin1String("edit")) {
+            a.op = QStringLiteral("edit");
+            a.time = 1767225602000LL;
+            a.text = QStringLiteral("two files, one left");
+            a.files = { vectorFile("b1b2b3b4b5b6b7b8b9babbbcbdbebfc0", blob2) };
+        } else {
+            a.op = QStringLiteral("edit");
+            a.time = 1767225603000LL;
+            a.text = QStringLiteral("no files left");
+        }
+        return a;
+    }
+
+    void protocol66ActsMatchTheVectors_data() {
+        QTest::addColumn<QByteArray>("payload");
+        QTest::addColumn<QByteArray>("hash");
+        QTest::addColumn<QByteArray>("sig");
+        QTest::newRow("post")
+            << QByteArray("74776f2066696c657320c3bc0061316132613361346135613661376138613961616162616361646165616662303a383532623531613065366237623532356663323438653233313234613164366563313230393866303237663333363035393935353866376130386135613562660a62316232623362346235623662376238623962616262626362646265626663303a333961376562396665646331396161626338333432356336373535646439306536663964306338303439363461316634616165656133623966623539393833350a")
+            << QByteArray("e737fe6651fe653e98a5834fc8a8db54835159f6cc9a3712d0ed31989aa01fc4")
+            << QByteArray("61f8483a566b65e4daa5291b6ca9392ece49904a58507d0dfc2e03fec0be7c443e4b548c5b9ea7001b1a41ead03e99b3f74cb3ff7a0b053e8f461d4b688c6006");
+        QTest::newRow("reply")
+            << QByteArray("666564636261393837363534333231306665646362613938373635343332313061207265706c7920776974682066696c65730065323366313535396262613630656331616235396232656530313864663339383a366133346533376265353932333333616436626231333733343865363261636637306435303932633765623139616339333132373734643033306633343437360a36633834393161373739616532346563316462643262366561306439303362323a623838356437316239666361376237613230666561306530663138383535633161323936373736323638633832373431316163363164316462363134356335320a")
+            << QByteArray("5a5f74781b95a77152de8653db8a782c59c9eca2582e58a4b9af99486e73da04")
+            << QByteArray("82461d9df15504dd316ae652cf3f8096876e726b03c45ebae66d699968909f4f5a3d37861269eb3d75161cff41315fb3f9377b41b0f19326fb7de77758b8430b");
+        QTest::newRow("edit")
+            << QByteArray("74776f2066696c65732c206f6e65206c6566740062316232623362346235623662376238623962616262626362646265626663303a333961376562396665646331396161626338333432356336373535646439306536663964306338303439363461316634616165656133623966623539393833350a")
+            << QByteArray("f38d89bdb4ad7d4bf86911c9199647ef653770e43529c6b72ef2a0b14cb9f529")
+            << QByteArray("dc6ff326502d5bd2cb0223bf8bfa99f64b7d06482494eeb7994eb6df0c4dfc5623992954f0cb8681a324f4ade593b37e8036aabdf67756450d77c06aefc21d0a");
+        QTest::newRow("edit-all")
+            << QByteArray("6e6f2066696c6573206c656674")
+            << QByteArray("6187657fcea116f331a377ea9b872b6d7840a6ce0824da7ab7726c137c100606")
+            << QByteArray("a14bb39d8b7a21559c621b861ae2231b020dbeac9744a5b42e0824ade1d31abe59a70844a62a34d3bab707af045e190944f65ffdb33f42e4eacdad201b939903");
+    }
+
+    void protocol66ActsMatchTheVectors() {
+        QFETCH(QByteArray, payload);
+        QFETCH(QByteArray, hash);
+        QFETCH(QByteArray, sig);
+
+        Act a = filesAct(QString::fromLatin1(QTest::currentDataTag()));
+        QCOMPARE(a.payload().toHex(), payload);
+        QCOMPARE(payloadHash(a.payload()).toHex(), hash);
+        a.sig = sign(author_, a.message(host_.pub, kHub, home_.pub, 42));
+        QCOMPARE(a.sig.toHex(), sig);
+
+        // As a client sends it: the files read back, signed the same.
+        QString why;
+        const auto back = Act::parse(a.json(), &why);
+        QVERIFY2(back, qPrintable(why));
+        QCOMPARE(back->files.size(), a.files.size());
+        QVERIFY(back->signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+
+        // Through an item too.
+        const auto item = OpItem::parse(OpItem{ kHub, 42, a, author_.pub }.body());
+        QVERIFY(item && item->act.files.size() == a.files.size() && item->act.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42));
+    }
+
+    void protocol66FailingCases() {
+        Act post = filesAct(QStringLiteral("post"));
+        post.sig = sign(author_, post.message(host_.pub, kHub, home_.pub, 42));
+        const auto refused = [&](Act changed) { return !changed.signedBy(author_.pub, host_.pub, kHub, home_.pub, 42); };
+
+        Act noFiles = post;
+        noFiles.files.clear();
+        QVERIFY(refused(noFiles));
+        Act swapped = post;
+        std::swap(swapped.files[0], swapped.files[1]);
+        QVERIFY(refused(swapped));
+        Act otherHash = post;
+        otherHash.files[0].hash = fileHash("third encrypted blob");
+        QVERIFY(refused(otherHash));
+
+        Act reply = filesAct(QStringLiteral("reply"));
+        reply.sig = sign(author_, reply.message(host_.pub, kHub, home_.pub, 42));
+        reply.files[0].id = QStringLiteral("c1c2c3c4c5c6c7c8c9cacbcccdcecfd0");
+        reply.files[1].id = QStringLiteral("d1d2d3d4d5d6d7d8d9dadbdcdddedfe0");
+        QVERIFY(refused(reply));
+
+        Act edit = filesAct(QStringLiteral("edit"));
+        edit.sig = sign(author_, edit.message(host_.pub, kHub, home_.pub, 42));
+        edit.files = post.files;
+        QVERIFY(refused(edit));
+    }
+
+    void theParkedIdMatchesTheVectors() {
+        using synapsys::services::plexusdm::parkedFileId;
+        using synapsys::services::plexusdm::fileIdOf;
+        QByteArray fp, fileId;
+        for (int i = 0; i < 32; ++i) fp.append(static_cast<char>(i));
+        for (int i = 0xf0; i <= 0xff; ++i) fileId.append(static_cast<char>(i));
+        QCOMPARE(parkedFileId(fp, fileId), QStringLiteral("fcf4e679abb16afc03d0ac570f003cf8"));
+        const QByteArray homeFp = QByteArray::fromHex(fpOf(home_.pub).toLatin1());
+        QCOMPARE(fpOf(home_.pub), QStringLiteral("25843b3a196efcefbf5b1390d78db52babc290f100cb8455508ebcfb9923ba58"));
+        QCOMPARE(parkedFileId(homeFp, fileId), QStringLiteral("27011ccea8b19e9863a3de13abfada0f"));
+        QCOMPARE(parkedFileId(homeFp, fileIdOf(QStringLiteral("c1c2c3c4c5c6c7c8c9cacbcccdcecfd0"))), QStringLiteral("e23f1559bba60ec1ab59b2ee018df398"));
+        QCOMPARE(parkedFileId(homeFp, fileIdOf(QStringLiteral("d1d2d3d4d5d6d7d8d9dadbdcdddedfe0"))), QStringLiteral("6c8491a779ae24ec1dbd2b6ea0d903b2"));
+    }
+
+    void filesOfActsReadStrictly() {
+        const QJsonObject good{ {"id", QString(32, QLatin1Char('1'))}, {"hash", QString(64, QLatin1Char('2'))} };
+        QString why;
+        const auto with = [&](const QString& op, const QJsonValue& files) {
+            QJsonObject o = actJson(op);
+            o.insert("files", files);
+            return Act::parse(o, &why);
+        };
+        QVERIFY(with(QStringLiteral("post"), QJsonArray{ good }));
+        QVERIFY(with(QStringLiteral("edit"), QJsonArray{}));
+        QVERIFY(with(QStringLiteral("post"), QJsonValue::Null));
+        // Ten at most, no id twice, ids and hashes of their shape, an array of objects.
+        QJsonArray ten, eleven;
+        for (int i = 0; i < 11; ++i) {
+            QJsonObject f = good;
+            f.insert("id", QStringLiteral("%1").arg(i, 32, 16, QLatin1Char('0')));
+            (i < 10 ? ten : eleven).append(f);
+            if (i < 10) eleven.append(f);
+        }
+        QVERIFY(with(QStringLiteral("post"), ten));
+        QVERIFY(!with(QStringLiteral("post"), eleven));
+        QVERIFY(!with(QStringLiteral("post"), QJsonArray{ good, good }));
+        QVERIFY(!with(QStringLiteral("post"), QJsonArray{ QJsonObject{ {"id", QString(32, QLatin1Char('A'))}, {"hash", good.value("hash")} } }));
+        QVERIFY(!with(QStringLiteral("post"), QJsonArray{ QJsonObject{ {"id", good.value("id")}, {"hash", QString(63, QLatin1Char('2'))} } }));
+        QVERIFY(!with(QStringLiteral("post"), QJsonArray{ QStringLiteral("x") }));
+        QVERIFY(!with(QStringLiteral("post"), good));
+        // Files on other acts are not read, never part of their payload.
+        const auto react = with(QStringLiteral("react"), QJsonArray{ good, good });
+        QVERIFY(react && react->files.empty());
+        QCOMPARE(react->payload(), QString::fromUtf8("\xf0\x9f\x91\x8d").toUtf8());
+        QCOMPARE(knownError(QStringLiteral("FILE_TOO_LARGE")), QStringLiteral("FILE_TOO_LARGE"));
+        QCOMPARE(knownError(QStringLiteral("HUB_STORAGE_FULL")), QStringLiteral("HUB_STORAGE_FULL"));
+    }
+
+    void fileChunksReadStrictly() {
+        namespace dm = synapsys::services::plexusdm;
+        const qint64 size = 2LL * 1024 * 1024 + 100;
+        FileChunk c;
+        c.hub = kHub;
+        c.fileId = QString(32, QLatin1Char('c'));
+        c.userId = 42;
+        c.index = 1;
+        c.count = 2;
+        c.size = size;
+        c.data = QByteArray(100, '\x07');
+        const QByteArray body = c.body();
+        QVERIFY(body.startsWith("SPH1"));
+        const auto back = FileChunk::parse(body, 3 * 1024 * 1024);
+        QVERIFY(back && back->hub == kHub && back->fileId == c.fileId && back->userId == 42 && back->index == 1 && back->count == 2
+                && back->size == size && back->data == c.data);
+        QString hub, fileId;
+        uint64_t userId = 0;
+        QVERIFY(FileChunk::header(body, &hub, &fileId, &userId) && hub == kHub && userId == 42);
+
+        // Larger than taken: told apart.
+        bool tooLarge = false;
+        QVERIFY(!FileChunk::parse(body, 2 * 1024 * 1024, &tooLarge));
+        QVERIFY(tooLarge);
+
+        // Hostile: wrong magic, data of the wrong size, a count that does not fit, an index past it, an extra key, a bad id.
+        const auto with = [&](const std::function<void(FileChunk&)>& change) {
+            FileChunk x = c;
+            change(x);
+            bool big = false;
+            return FileChunk::parse(x.body(), 3 * 1024 * 1024, &big).has_value() || big;
+        };
+        QVERIFY(!FileChunk::parse(QByteArray("SPF1") + body.mid(4), 3 * 1024 * 1024));
+        QVERIFY(!with([](FileChunk& x) { x.data.chop(1); }));
+        QVERIFY(!with([](FileChunk& x) { x.count = 3; }));
+        QVERIFY(!with([](FileChunk& x) { x.index = 2; }));
+        QVERIFY(!with([](FileChunk& x) { x.fileId = QStringLiteral("nothex"); }));
+        QVERIFY(!with([](FileChunk& x) { x.hub.clear(); }));
+        QByteArray extra = body;
+        const QByteArray header = QJsonDocument(QJsonObject{ {"hub", kHub}, {"fileId", c.fileId}, {"userId", "42"}, {"index", 1}, {"count", 2},
+                                                              {"size", static_cast<double>(size)}, {"x", 1} }).toJson(QJsonDocument::Compact);
+        QByteArray forged("SPH1");
+        const quint16 length = qToBigEndian(static_cast<quint16>(header.size()));
+        forged.append(reinterpret_cast<const char*>(&length), 2);
+        forged += header + c.data;
+        QVERIFY(!FileChunk::parse(forged, 3 * 1024 * 1024));
+        QVERIFY(!FileChunk::parse(QByteArray("SPH1\x00"), 3 * 1024 * 1024));
+        QCOMPARE(dm::linkChunksFor(size), 2);
+    }
+
+    void searchQueriesReadStrictly() {
+        QString why;
+        auto q = SearchQuery::parse({ {"text", "hello world"}, {"offset", 25}, {"limit", 25} }, &why);
+        QVERIFY2(q, qPrintable(why));
+        QCOMPARE(q->offset, 25);
+        q = SearchQuery::parse({ {"has", "image"} }, &why);
+        QVERIFY(q && q->hasBit() == synapsys::model::search::HasImage && q->limit == kMaxSearchPage);
+        q = SearchQuery::parse({ {"author", QJsonObject{ {"fp", QString(64, QLatin1Char('a'))}, {"userId", "7"} }}, {"channel", kChannel},
+                                 {"before", 2000.0}, {"after", 1000.0} }, &why);
+        QVERIFY(q && q->authorUserId == 7 && q->before == 2000 && q->after == 1000);
+        // The reach: a page never runs past the 500th result.
+        q = SearchQuery::parse({ {"text", "x"}, {"offset", 490}, {"limit", 25} }, &why);
+        QVERIFY(q && q->limit == 10);
+
+        // Nothing to look by; out of bounds; of the wrong type.
+        QVERIFY(!SearchQuery::parse({ {"channel", kChannel} }, &why));
+        QCOMPARE(why, QStringLiteral("INVALID_FORMAT"));
+        QVERIFY(!SearchQuery::parse({ {"text", "!!! ..."} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"text", QString(301, QLatin1Char('a'))} }, &why));
+        QCOMPARE(why, QStringLiteral("TOO_LONG"));
+        QVERIFY(!SearchQuery::parse({ {"text", "x"}, {"has", "video"} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"text", "x"}, {"offset", 500} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"text", "x"}, {"limit", 26} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"text", "x"}, {"limit", 0} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"text", "x"}, {"channel", "lobby"} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"text", 5} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"author", QJsonObject{ {"fp", "short"}, {"userId", "7"} }} }, &why));
+        QVERIFY(!SearchQuery::parse({ {"text", "x"}, {"before", -1} }, &why));
+
+        // What a frame carries reads back the same.
+        const auto again = SearchQuery::parse(SearchQuery::parse({ {"text", "a b"}, {"has", "link"}, {"offset", 3} }, &why)->json(), &why);
+        QVERIFY(again && again->text == QStringLiteral("a b") && again->has == QStringLiteral("link") && again->offset == 3);
+    }
+
+    void filesHaveABudgetOfTheirOwn() {
+        const auto compact = [](const QJsonObject& o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); };
+        // The file lane is told by a cheap scan of what QJsonDocument writes; words in a post never look like it.
+        QVERIFY(plexus::hubFileFrame(compact({ {"hub", kHub}, {"op", "file"}, {"req", kPost}, {"part", 0} })));
+        QVERIFY(plexus::hubFileFrame(compact({ {"hub", kHub}, {"op", "fileAnswer"}, {"req", kPost}, {"data", "AAAA"} })));
+        QVERIFY(!plexus::hubFileFrame(compact({ {"hub", kHub}, {"op", "history"}, {"req", kPost} })));
+        QVERIFY(!plexus::hubFileFrame(compact({ {"hub", kHub}, {"op", "event"}, {"post", QJsonObject{ {"text", "\"op\":\"file\""} }} })));
+        QVERIFY(plexus::kHubFileBytesPerMinute >= 64LL * 1024 * 1024);
+
+        // A piece under the frame cap; a stored chunk in at most six of them.
+        QVERIFY(4 * ((kFilePieceBytes + 2) / 3) + 512 < kMaxLiveAnswerBytes);
+        QCOMPARE((256 * 1024 + kFilePieceBytes - 1) / kFilePieceBytes, 6);
+
+        // The hub file cap: the lower of both servers' and a quarter of the queue.
+        namespace dm = synapsys::services::plexusdm;
+        QCOMPARE(dm::remoteFileLimitMb(25, 2, 512LL * 1024 * 1024), 2);
+        QCOMPARE(dm::remoteFileLimitMb(25, 0, 512LL * 1024 * 1024), 0);
+        QCOMPARE(fileBlobLimit(2), 2LL * 1024 * 1024 + 2048 + 4096);
+        QCOMPARE(fileBlobLimit(0), 0LL);
+    }
+
     void kindsAndTheFeature() {
         for (const QString& k : kind::all()) QVERIFY2(plexus::validKind(k), qPrintable(k));
+        QVERIFY(kind::all().contains(QStringLiteral("hub/file")));
         QVERIFY(plexus::ownFeatures(false).contains(QStringLiteral("hub/v1")));
         QVERIFY(plexus::ownFeatures(true).contains(QStringLiteral("hub/v1")));
         QVERIFY(plexus::ownFeatures(true).contains(QStringLiteral("call/v1")));

@@ -31,6 +31,10 @@
  * Safe to use from any thread: queries share a lock, changes take it alone,
  * and the work of decrypting and splitting a message into words is done
  * before the lock is taken.
+ *
+ * Plexus Hubs (17g-6b) use one per hosted hub with words in the clear: made
+ * without a KeyLookup, an entry's content is its text as it is, and the
+ * dictionary has a smaller bound of its own (PlexusHubSearch.h).
  */
 
 #pragma once
@@ -135,8 +139,11 @@ namespace synapsys::services {
             bool more = false;         ///< Whether there is a page after this one.
         };
 
-        /** @param keys Where the channels' keys come from. Asked once per channel. */
-        explicit SearchIndex(KeyLookup keys);
+        /**
+         * @param keys Where the channels' keys come from. Asked once per channel. None: contents are text in the clear.
+         * @param maxDictionary The most distinct words and mentions it keeps (kMaxDictionary for the server's channels).
+         */
+        explicit SearchIndex(KeyLookup keys, size_t maxDictionary = kMaxDictionary);
 
         SearchIndex(const SearchIndex&) = delete;
         SearchIndex& operator=(const SearchIndex&) = delete;
@@ -242,6 +249,7 @@ namespace synapsys::services {
         void compactLocked(bool force = false);
 
         KeyLookup keys_;
+        const size_t maxDictionary_;
         mutable std::mutex keysMutex_;
         mutable std::unordered_map<uint64_t, uint32_t> keyCache_;
 

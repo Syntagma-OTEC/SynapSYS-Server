@@ -110,6 +110,11 @@ struct PlexusLinks::Link {
     TokenBucket hubInBytes{ static_cast<double>(kHubLiveBytesPerMinute), static_cast<double>(kHubLiveBytesPerMinute), 60000 };
     TokenBucket hubOutFrames{ kHubLiveFramesPerSecond * kBurstSeconds * kLivePaceShare, kHubLiveFramesPerSecond * kLivePaceShare, 1000 };
     TokenBucket hubOutBytes{ kHubLiveBytesPerMinute * kLivePaceShare, kHubLiveBytesPerMinute * kLivePaceShare, 60000 };
+    // Hub files (17g-6b): a budget of their own each way, beside the hub lane's.
+    TokenBucket fileInFrames{ kHubFileFramesPerSecond * kBurstSeconds, kHubFileFramesPerSecond, 1000 };
+    TokenBucket fileInBytes{ static_cast<double>(kHubFileBytesPerMinute), static_cast<double>(kHubFileBytesPerMinute), 60000 };
+    TokenBucket fileOutFrames{ kHubFileFramesPerSecond * kBurstSeconds * kLivePaceShare, kHubFileFramesPerSecond * kLivePaceShare, 1000 };
+    TokenBucket fileOutBytes{ kHubFileBytesPerMinute * kLivePaceShare, kHubFileBytesPerMinute * kLivePaceShare, 60000 };
     bool callsLive = false;
     qint64 lastPingMs = 0;                           ///< Steady clock: the last PING while a call is live.
     quint64 activeGen = 0;                           ///< Moves on whenever another connection becomes the active one.
@@ -1091,6 +1096,7 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
     // Which lane a live frame is on, told cheaply before it is admitted (17g-5): a frame with a "hub" key is the hub
     // lane's. It is read only once admitted, and one whose keys say otherwise is malformed.
     const bool hubLive = magic == MAGIC_PLEXUS_LINK_LIVE && body.contains("\"hub\":");
+    const bool fileLive = hubLive && hubFileFrame(body);   // Hub files (17g-6b), on budgets of their own.
 
     // The link's connection, or the newer one standing by while the older is asked whether it still answers.
     std::shared_ptr<Link> link;
@@ -1109,8 +1115,8 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
         if (magic == MAGIC_PLEXUS_LINK_FRAME) {
             admitted = link->limiter.admitItem(wireBytes, now);
         } else if (magic == MAGIC_PLEXUS_LINK_LIVE) {
-            TokenBucket& frames = hubLive ? link->hubInFrames : link->liveInFrames;
-            TokenBucket& bytes = hubLive ? link->hubInBytes : link->liveInBytes;
+            TokenBucket& frames = fileLive ? link->fileInFrames : hubLive ? link->hubInFrames : link->liveInFrames;
+            TokenBucket& bytes = fileLive ? link->fileInBytes : hubLive ? link->hubInBytes : link->liveInBytes;
             admitted = frames.has(1, now) && bytes.has(static_cast<double>(wireBytes), now);
             if (admitted) {
                 frames.take(1, now);
@@ -1150,6 +1156,8 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
                 const QJsonDocument doc = QJsonDocument::fromJson(body);
                 const QJsonObject frame = doc.isObject() ? doc.object() : QJsonObject();
                 if (frame.contains(QLatin1String("hub")) != hubLive) return FrameResult::Close;
+                const QString op = frame.value(QLatin1String("op")).toString();
+                if (hubLive && (op == QLatin1String("file") || op == QLatin1String("fileAnswer")) != fileLive) return FrameResult::Close;
                 return receiveLive(link, frame, hubLive);
             }
         default:
@@ -1515,12 +1523,15 @@ bool PlexusLinks::sendHubLive(quint64 linkId, const QJsonObject& frame) {
             || !link.active->features.contains(kFeatureHub))
             return false;
 
-        // Within this side's share of the hub lane's budget, so the other never strikes it.
+        // Within this side's share of the hub lane's budget (or of the files' own), so the other never strikes it.
         const qint64 now = steadyMs();
         const double cost = static_cast<double>(json.size()) + 64;
-        if (!link.hubOutFrames.has(1, now) || !link.hubOutBytes.has(cost, now)) return false;
-        link.hubOutFrames.take(1, now);
-        link.hubOutBytes.take(cost, now);
+        const bool file = hubFileFrame(json);
+        TokenBucket& frames = file ? link.fileOutFrames : link.hubOutFrames;
+        TokenBucket& bytes = file ? link.fileOutBytes : link.hubOutBytes;
+        if (!frames.has(1, now) || !bytes.has(cost, now)) return false;
+        frames.take(1, now);
+        bytes.take(cost, now);
         session = link.active;
     }
     return session->sendJson(MAGIC_PLEXUS_LINK_LIVE, json);

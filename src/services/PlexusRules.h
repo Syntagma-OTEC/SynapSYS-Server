@@ -114,6 +114,18 @@ namespace synapsys::services::plexus {
     inline constexpr qint64 kHubLiveBytesPerMinute = 16 * 1024 * 1024;
 
     /**
+     * @brief Frames a second and bytes a minute of hub files on the live lane, each way (17g-6b): the hub frames whose op is
+     *        file or fileAnswer, counted apart from the rest of the hub lane, so a file never starves history and events.
+     */
+    inline constexpr int kHubFileFramesPerSecond = 50;
+    inline constexpr qint64 kHubFileBytesPerMinute = 64 * 1024 * 1024;
+
+    /** @brief Whether a live frame's body is one of hub files (op file or fileAnswer), told by a cheap scan before it is parsed. */
+    inline bool hubFileFrame(const QByteArray& body) {
+        return body.contains("\"op\":\"file\"") || body.contains("\"op\":\"fileAnswer\"");
+    }
+
+    /**
      * @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in
      *         calls; hub/v1 always (17g-5).
      */

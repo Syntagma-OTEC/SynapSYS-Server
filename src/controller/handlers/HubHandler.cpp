@@ -69,6 +69,7 @@ namespace {
             case MAGIC_HUB_PINS:          return MAGIC_HUB_PINS_RESPONSE;
             case MAGIC_HUB_THREADS:       return MAGIC_HUB_THREADS_RESPONSE;
             case MAGIC_HUB_ROLES:         return MAGIC_HUB_ROLES_RESPONSE;
+            case MAGIC_HUB_SEARCH:        return MAGIC_HUB_SEARCH_RESPONSE;
             case MAGIC_HUB_ADMIN_ROLE:    return MAGIC_HUB_ADMIN_ROLE_RESPONSE;
             case MAGIC_HUB_ADMIN_FETCH:   return MAGIC_HUB_ADMIN_FETCH_RESPONSE;
             case MAGIC_HUB_NEW:           return MAGIC_HUB_NEW_RESPONSE;
@@ -151,6 +152,7 @@ void HubHandler::handle(quint32 magic, const std::string& message, SocketType so
         case MAGIC_HUB_PINS:    pins(o, socket, userId, layer); break;
         case MAGIC_HUB_THREADS: threads(o, socket, userId, layer); break;
         case MAGIC_HUB_ROLES:   roles(o, socket, userId, layer); break;
+        case MAGIC_HUB_SEARCH:  search(o, socket, userId, layer); break;
         default:                admin(magic, o, socket, userId, layer); break;
     }
 }
@@ -261,6 +263,19 @@ void HubHandler::roles(const QJsonObject& o, SocketType socket, uint64_t userId,
     if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
     if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_ROLES_RESPONSE, naming)) return;
     ctx.plexusHubs->roles(userId, *hostFp, hub, replyOn(socket, MAGIC_HUB_ROLES_RESPONSE), hostFp->isEmpty() && isOperator(userId));
+}
+
+void HubHandler::search(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer) {
+    const auto hostFp = hostFpIn(o);
+    const QString hub = o.value(QLatin1String("hub")).toString();
+    QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
+                        {"offset", countIn(o.value(QLatin1String("offset")), kMaxSearchReach).value_or(0)} };
+    QString why;
+    const auto query = SearchQuery::parse(o, &why);
+    if (!hostFp || !isId(hub)) return answer(layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming, QStringLiteral("INVALID_FORMAT"));
+    if (!query) return answer(layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming, why);
+    if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming)) return;
+    ctx.plexusHubs->search(userId, *hostFp, hub, *query, replyOn(socket, MAGIC_HUB_SEARCH_RESPONSE));
 }
 
 bool HubHandler::isOperator(uint64_t userId) { return ctx.roles.isOwner(userId) || hasServerPermission(ctx, userId, Administrator); }

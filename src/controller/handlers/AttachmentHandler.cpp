@@ -4,12 +4,14 @@
 #include "../../network/SecureProtocol.h"
 #include "../../services/MediaAlbums.h"
 #include "../../services/PlexusDm.h"
+#include "../../services/PlexusHubs.h"
 #include "../../utils/dotenv.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <algorithm>
 #include <mutex>
 #include <sodium/randombytes.h>
@@ -158,6 +160,7 @@ void AttachmentHandler::abandon(const QString& id) {
     if (it == uploads_.end()) return;
     const bool anyStored = it->received > 0;
     adjustAnnounced(it->owner, -it->size);
+    if (it->hubReserved && ctx.plexusHubs) ctx.plexusHubs->uploadEnded(it->hub, it->size);
     uploads_.erase(it);
     if (anyStored) ctx.messageController.attachments().discard(id);
 }
@@ -173,10 +176,36 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
 
     const qint64 size = obj["size"].toInteger(0);
     const QString scope = obj["scope"].toString();
-    if (size <= 0 || (scope != QLatin1String("channel") && scope != QLatin1String("dm"))) return refuse("INVALID_FORMAT");
-    if (size > maxAttachmentBlobBytes()) return refuse("ATTACHMENT_TOO_LARGE");
+    const bool hub = scope == QLatin1String("hub");
+    if (size <= 0 || (scope != QLatin1String("channel") && scope != QLatin1String("dm") && !hub)) return refuse("INVALID_FORMAT");
+    if (!hub && size > maxAttachmentBlobBytes()) return refuse("ATTACHMENT_TOO_LARGE");
 
+    // A hub's file (17g-6b): the hub's say first (member, cap, what the hub may hold), so the answer names the hub's reason.
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    services::PlexusHubs::UploadCheck hubCheck;
+    QString hubId, hubHost;
+    if (hub) {
+        const QJsonValue hostValue = obj.value(QLatin1String("hostFp"));
+        hubHost = hostValue.isString() ? hostValue.toString().toLower() : QString();
+        hubId = obj.value(QLatin1String("hub")).toString();
+        if ((!hostValue.isUndefined() && !hostValue.isNull() && !hostValue.isString())
+            || (!hubHost.isEmpty() && !services::plexushub::isFp(hubHost)) || !services::plexushub::isId(hubId))
+            return refuse("INVALID_FORMAT");
+        if (!ctx.plexusHubs || !ctx.plexusHubs->ready()) return refuse("SERVER_ERROR");
+        hubCheck = ctx.plexusHubs->uploadAllowed(userId, hubHost, hubId, size);
+        if (!hubCheck.error.isEmpty()) {
+            static thread_local QByteArray why;
+            why = hubCheck.error.toLatin1();
+            return refuse(why.constData());
+        }
+    }
+
+    // A hub hosted here kept room for this upload: given back if it is refused below; else when it ends.
+    const bool hubReserved = hub && hubCheck.linkId == 0;
+    auto unreserve = qScopeGuard([&] {
+        if (hubReserved) ctx.plexusHubs->uploadEnded(hubId, size);
+    });
+
     const QString limiterKey = QString::number(userId);
     if (!ctx.services.uploadLimiter.isAllowed(limiterKey)) return refuse("RATE_LIMITED");
     ctx.services.uploadLimiter.recordFailure(limiterKey);   // every upload counts toward the window
@@ -194,7 +223,13 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     upload.chunkCount = chunkCountFor(size);
     upload.lastChunkMs = QDateTime::currentMSecsSinceEpoch();
 
-    if (scope == QLatin1String("dm") && obj.contains(QLatin1String("toServer"))) {
+    if (hub) {
+        upload.hub = hubId;
+        upload.toLinkId = hubCheck.linkId;
+        upload.hubReserved = hubReserved;
+        upload.hash = std::make_shared<crypto_generichash_state>();
+        crypto_generichash_init(upload.hash.get(), nullptr, 0, 32);
+    } else if (scope == QLatin1String("dm") && obj.contains(QLatin1String("toServer"))) {
         const char* code = nullptr;
         if (!beginRemote(obj, client, upload, &code)) return refuse(code);
     } else if (scope == QLatin1String("dm")) {
@@ -249,6 +284,7 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
 
     const QString id = randomId();
     uploads_.insert(id, upload);
+    unreserve.dismiss();
 
     secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_BEGIN_RESPONSE, 0, {
         {"ref", ref},
@@ -345,6 +381,8 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     }
     ++it->received;
     it->lastChunkMs = QDateTime::currentMSecsSinceEpoch();
+    if (it->hash)
+        crypto_generichash_update(it->hash.get(), reinterpret_cast<const unsigned char*>(data.constData()), static_cast<unsigned long long>(data.size()));
 
     if (it->received < it->chunkCount) {
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 0, {{"attachmentId", id}, {"index", index}});
@@ -365,11 +403,29 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     // A file for a person on a linked server waits for its message as a channel upload does; pushed, it lives as a DM file.
     record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(it->dm && it->toLinkId == 0 ? kParkedLifetimeSecs : kUnsentLifetimeSecs);
 
+    // A hub's file (17g-6b): its hash for the act that names it, and on the hub's host its author.
+    if (!it->hub.isEmpty() && it->hash) {
+        unsigned char digest[32];
+        crypto_generichash_final(it->hash.get(), digest, sizeof(digest));
+        record.hub = it->hub;
+        record.hash = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(digest), sizeof(digest)).toHex());
+        if (it->toLinkId == 0) {
+            record.hubFp = ctx.plexusHubs ? ctx.plexusHubs->ownFingerprint() : QString();
+            record.hubUser = record.owner;
+        }
+    }
+
     // The upload is done either way; finish() deletes the chunks itself if it fails.
     adjustAnnounced(it->owner, -it->size);
+    const bool hubReserved = it->hubReserved;
+    const QString hubId = it->hub;
+    const qint64 hubSize = it->size;
     uploads_.erase(it);
 
-    if (!ctx.messageController.attachments().finish(record)) return refuse("SERVER_ERROR");
+    const bool finished = ctx.messageController.attachments().finish(record);
+    // A hub's room kept for it goes back: stored, its record counts it now.
+    if (hubReserved && ctx.plexusHubs) ctx.plexusHubs->uploadEnded(hubId, hubSize);
+    if (!finished) return refuse("SERVER_ERROR");
     secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_CHUNK_RESPONSE, 0,
                             {{"attachmentId", id}, {"index", index}, {"stored", true}});
 }
@@ -397,6 +453,9 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
 
     if (!isAttachmentId(id)) return refuse();
 
+    // A hub's file (17g-6b): the hub decides, here or on its host.
+    if (obj.contains(QLatin1String("hub"))) return fetchHubFile(obj, clientSocket, client, secureLayer);
+
     const auto record = ctx.messageController.attachments().find(id);
     if (!record || index < 0 || index >= record->chunkCount) return refuse();
 
@@ -411,6 +470,9 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
                   && record->devices.contains(QString::number(userId) + QLatin1Char(':') + client.deviceId);
         if (!allowed && client.deviceState == model::DeviceState::Linked && record->syncPins.contains(userId))
             allowed = record->owner == userId || record->recipient == userId;
+    } else if (!record->hub.isEmpty()) {
+        // A hub's file only through the hub (hostFp, hub), whoever uploaded it.
+        allowed = false;
     } else if (record->owner == userId) {
         allowed = true;
     } else if (record->reflexId != 0) {
@@ -498,9 +560,39 @@ void AttachmentHandler::handleRelease(const std::string& message, SocketType cli
         return;
     }
 
+    // A hub's file on a post goes only with the post (17g-6b); one no post holds yet, by its uploader.
+    if (!record->hub.isEmpty() && !record->hubPost.isEmpty()) return;
+
     // Never a reflex's: an editor closed after its save lets go of what it had attached, which the reflex now keeps.
     if (record->owner == userId && record->messageId == 0 && record->reflexId == 0)
         ctx.messageController.attachments().remove(id);
+}
+
+void AttachmentHandler::fetchHubFile(const QJsonObject& obj, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+    const QString id = obj.value(QLatin1String("attachmentId")).toString();
+    const int index = obj.value(QLatin1String("index")).toInt(-1);
+    const QJsonValue hostValue = obj.value(QLatin1String("hostFp"));
+    const QString hostFp = hostValue.isString() ? hostValue.toString().toLower() : QString();
+    const QString hub = obj.value(QLatin1String("hub")).toString();
+    if ((!hostValue.isUndefined() && !hostValue.isNull() && !hostValue.isString()) || (!hostFp.isEmpty() && !services::plexushub::isFp(hostFp))
+        || !services::plexushub::isId(hub) || index < 0 || !ctx.plexusHubs || !ctx.plexusHubs->ready()) {
+        secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_FETCH_RESPONSE, 1,
+                                {{"attachmentId", id}, {"index", index}, {"hostFp", hostFp}, {"hub", hub.left(32)}, {"error", "NOT_FOUND"}});
+        return;
+    }
+
+    // Answered on the connection that asked, when the host's pieces are in; a closed one is not answered.
+    std::weak_ptr<model::ClientChannel> weak;
+    {
+        std::lock_guard<std::mutex> lock(ctx.state.mutex);
+        const auto it = ctx.state.channels.find(clientSocket);
+        if (it != ctx.state.channels.end()) weak = it->second;
+    }
+    ctx.plexusHubs->fetchFile(static_cast<uint64_t>(client.user.userId()), hostFp, hub, id, index,
+                              [weak](quint8 status, const QJsonObject& payload) {
+        const auto channel = weak.lock();
+        if (channel && channel->usable()) channel->layer->sendSecure(channel->socket(), MAGIC_ATTACH_FETCH_RESPONSE, status, payload);
+    });
 }
 
 }

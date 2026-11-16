@@ -67,6 +67,17 @@ namespace synapsys::services {
         bool pushDelivered = false;   ///< A send it was pushed with was delivered: it goes once the sender's devices have it.
         uint64_t fromLinkId = 0;      ///< The link it came over; 0 for a file uploaded here.
         uint64_t fromRemoteUser = 0;  ///< The person there who sent it.
+
+        // 17g-6b: files of Plexus Hubs (scope "hub"). On a hub's host: uploaded there by a member of its own (owner,
+        // hubFp this server) or parked from a linked server under its derived id (fromLinkId, owner 0), and bound to the
+        // post that names it (hubPost). On a member's home server for a hub hosted elsewhere: an upload waiting for the
+        // act that names it (toLinkId = the link to the host), queued with that act and deleted here then.
+        QString hub;                  ///< The hub it is for; empty for any other file.
+        QString hubFp;                ///< On the host: the author's server (64 lower-case hex digits).
+        uint64_t hubUser = 0;         ///< On the host: the author's account there.
+        QString hash;                 ///< BLAKE2b-256 of the blob, lower-case hex (hub files).
+        QString hubPost;              ///< On the host: the post it is on; empty until an act names it.
+        QString hubChannel;           ///< On the host: that post's channel.
     };
 
     /** @brief How long a DM file waits for its devices, from its upload, unless a sync log keeps it. */
@@ -419,6 +430,64 @@ namespace synapsys::services {
          *        waiting, and every device of the sender has it; otherwise it is kept for a Retry until it expires.
          */
         void pushAnswered(uint64_t linkId, uint64_t owner, const QString& sendId, bool delivered);
+
+        // --- Files of Plexus Hubs (17g-6b) --------------------------------------------------------------
+
+        /**
+         * @brief Bytes the records of hosted @p hub's files hold (bound or waiting). An unchecked sum, as bytesStoredForOwner():
+         *        it only decides a bound. @return -1 when the store did not answer.
+         */
+        qint64 hubRecordBytes(const QString& hub);
+
+        /** @brief Bytes of chunks parked for hosted @p hub whose file is not whole yet (a scan: for a periodic recount). -1 on failure. */
+        qint64 hubLooseBytes(const QString& hub);
+
+        /** @return The file size the parked chunks of @p id were stored for (the first chunk pins it); 0 for none; -1 on failure. */
+        qint64 hubChunkSize(const QString& id);
+
+        /** @return The bytes of @p id's stored chunks, summed; -1 on failure. */
+        qint64 storedBytes(const QString& id);
+
+        /**
+         * @brief Stores one chunk of a file parked on a hub's host from a linked server; storing it again is no error. Not tied
+         *        to the link (a hub's files stay with its posts whatever becomes of the link): it counts against the hub's
+         *        files until the file is whole. @p size is the whole file's, as the first chunk said (kept on each chunk).
+         */
+        bool putHubChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt, const QString& hub, qint64 size);
+
+        /**
+         * @brief Binds the hub's files @p ids to post @p postId in @p channel: they no longer expire, and go with the post.
+         *        A file bound to another post already is not taken.
+         * @return false when any of them could not be bound (those bound by this call are left bound: unbindHubFiles()).
+         */
+        bool bindHubFiles(const QStringList& ids, const QString& hub, const QString& postId, const QString& channel);
+
+        /** @brief Undoes bindHubFiles() for a post that could not be stored: they wait again (kUnsent life). */
+        void unbindHubFiles(const QStringList& ids, const QString& hub, const QString& postId);
+
+        /** @brief Deletes the hosted hub's files @p ids (an edit dropped them, or an act refused left them). @return How many went. */
+        int removeHubFiles(const QString& hub, const QStringList& ids);
+
+        /** @brief Deletes the hosted hub's files on these posts (deleted, removed). @return How many went. */
+        int removeHubFilesOfPosts(const QString& hub, const QStringList& postIds);
+
+        /** @brief Deletes the hosted hub's files on posts of @p channel (the channel goes). @return How many went. */
+        int removeHubFilesOfChannel(const QString& hub, const QString& channel);
+
+        /** @brief Deletes every file of hosted @p hub by member (@p fp, @p userId), bound or not. @return How many went. */
+        int removeHubFilesBy(const QString& hub, const QString& fp, uint64_t userId);
+
+        /** @brief Deletes every file of hosted @p hub, and the chunks of files parked for it that were never whole (close). */
+        int removeHubFilesIn(const QString& hub);
+
+        /** @return @p owner's uploads waiting here for an act in @p hub hosted over @p linkId (not expired, checked). */
+        QVector<AttachmentRecord> hubUploadsOf(uint64_t owner, const QString& hub, uint64_t linkId);
+
+        /** @return BLAKE2b-256 of @p id's blob read chunk by chunk (one in memory at a time), lower hex; empty if a chunk is missing. */
+        QString hashOf(const QString& id, int chunkCount);
+
+        /** @brief A linked server took a new key: hub files of its members go under its new fingerprint. */
+        bool renameHubFp(const QString& oldFp, const QString& newFp);
 
     private:
         /** @brief Creates the chunks' TTL index and the lookup indexes, and drops the records' old TTL index; harmless when done. */
