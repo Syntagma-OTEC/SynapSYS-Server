@@ -87,6 +87,8 @@ namespace {
             case MAGIC_HUB_CLOSE:         return MAGIC_HUB_CLOSE_RESPONSE;
             case MAGIC_HUB_MAY_JOIN:      return MAGIC_HUB_MAY_JOIN_RESPONSE;
             case MAGIC_HUB_CHANNEL:       return MAGIC_HUB_CHANNEL_RESPONSE;
+            case MAGIC_HUB_ADMIN_MOVE:    return MAGIC_HUB_ADMIN_MOVE_RESPONSE;
+            case MAGIC_HUB_ADMIN_MOVE_ANSWER: return MAGIC_HUB_ADMIN_MOVE_ANSWER_RESPONSE;
             default:                      return 0;
         }
     }
@@ -147,6 +149,22 @@ void HubHandler::handle(quint32 magic, const std::string& message, SocketType so
     }
 
     const QJsonObject o = parse(message);
+
+    // A hub that left the host the frame names (protocol 68): MOVED, with where it lives now, whatever was asked.
+    if (magic != MAGIC_HUB_LIST && o.contains(QLatin1String("hub")) && o.contains(QLatin1String("hostFp")) && magic != MAGIC_HUB_ADMIN_MOVE_ANSWER) {
+        const auto hostFp = hostFpIn(o);
+        const QString hub = o.value(QLatin1String("hub")).toString();
+        if (hostFp && isId(hub))
+            if (const auto to = ctx.plexusHubs->movedTo(*hostFp, hub)) {
+                QJsonObject naming{ {"hostFp", *hostFp}, {"hub", hub}, {"newHostFp", *to} };
+                for (const char* key : { "opId", "channel", "thread", "offset", "fp", "userId", "hash" })
+                    if (o.value(QLatin1String(key)).isString() || o.value(QLatin1String(key)).isDouble())
+                        naming.insert(QLatin1String(key), o.value(QLatin1String(key)).isString() ? QJsonValue(o.value(QLatin1String(key)).toString().left(64))
+                                                                                                 : o.value(QLatin1String(key)));
+                return answer(layer, socket, response, naming, QStringLiteral("MOVED"));
+            }
+    }
+
     switch (magic) {
         case MAGIC_HUB_LIST:    list(socket, userId, layer); break;
         case MAGIC_HUB_JOIN:    join(o, socket, userId, layer); break;
@@ -382,6 +400,23 @@ void HubHandler::op(const QJsonObject& o, SocketType socket, uint64_t userId, Se
     if (!act) return answer(layer, socket, MAGIC_HUB_OP_RESPONSE, naming, why);
     if (!within(ctx.services.chatLimiter, QStringLiteral("hub:%1").arg(userId), layer, socket, MAGIC_HUB_OP_RESPONSE, naming)) return;
 
+    // The owner moves a hub hosted here (protocol 68): the target is asked first, the answer comes when it has said.
+    if (act->op == QLatin1String("move") && hostFp->isEmpty()) {
+        const auto reply = replyOn(socket, MAGIC_HUB_OP_RESPONSE);
+        ctx.plexusHubs->ownerMove(userId, hub, *act, [reply, naming](const QString& error, const QStringList& unlinked) {
+            QJsonObject out = naming;
+            if (!error.isEmpty()) {
+                out.insert(QStringLiteral("error"), error);
+                reply(1, out);
+                return;
+            }
+            out.insert(QStringLiteral("status"), QStringLiteral("stored"));
+            out.insert(QStringLiteral("unlinked"), QJsonArray::fromStringList(unlinked));
+            reply(0, out);
+        });
+        return;
+    }
+
     const auto outcome = ctx.plexusHubs->op(userId, *hostFp, hub, *act);
     if (outcome.error.isEmpty()) {
         naming.insert(QStringLiteral("status"), outcome.status);
@@ -436,6 +471,12 @@ void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, u
         case MAGIC_HUB_ADMIN_ROLE:    naming = { {"hub", hub.left(32)}, {"fp", o.value(QLatin1String("fp")).toString().left(64)},
                                                  {"userId", o.value(QLatin1String("userId")).toString().left(20)},
                                                  {"op", o.value(QLatin1String("op")).toString().left(16)} }; break;
+        case MAGIC_HUB_ADMIN_MOVE:    naming = { {"hub", hub.left(32)} };
+                                      if (o.value(QLatin1String("target")).isString())
+                                          naming.insert(QStringLiteral("target"), o.value(QLatin1String("target")).toString().toLower().left(64));
+                                      break;
+        case MAGIC_HUB_ADMIN_MOVE_ANSWER: naming = { {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)},
+                                                     {"accept", o.value(QLatin1String("accept")).toBool()} }; break;
         default:                      break;
     }
 
@@ -527,6 +568,40 @@ void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, u
             error = hubs.adminRole(userId, hub, fp, *member, op, role.toString(), removePosts.toBool(false));
             break;
         }
+        case MAGIC_HUB_ADMIN_MOVE: {
+            // Move a hub hosted here to a linked server (protocol 68), or call the move off; the target is asked first.
+            const QJsonValue cancel = o.value(QLatin1String("cancel"));
+            if (!isId(hub) || (!cancel.isUndefined() && !cancel.isBool())) {
+                error = QStringLiteral("INVALID_FORMAT");
+                break;
+            }
+            if (cancel.toBool(false)) {
+                error = hubs.adminMoveCancel(userId, hub);
+                break;
+            }
+            const QString target = o.value(QLatin1String("target")).toString().toLower();
+            if (!isFp(target)) {
+                error = QStringLiteral("INVALID_FORMAT");
+                break;
+            }
+            const auto reply = replyOn(socket, response);
+            hubs.adminMove(userId, hub, target, [reply, naming](const QString& failure, const QStringList& unlinked) {
+                QJsonObject out = naming;
+                if (!failure.isEmpty()) {
+                    out.insert(QStringLiteral("error"), failure);
+                    reply(1, out);
+                    return;
+                }
+                out.insert(QStringLiteral("status"), QStringLiteral("success"));
+                out.insert(QStringLiteral("unlinked"), QJsonArray::fromStringList(unlinked));
+                reply(0, out);
+            });
+            return;
+        }
+        case MAGIC_HUB_ADMIN_MOVE_ANSWER:
+            if (!hostFp || hostFp->isEmpty() || !isId(hub) || !o.value(QLatin1String("accept")).isBool()) error = QStringLiteral("INVALID_FORMAT");
+            else error = hubs.answerMove(userId, *hostFp, hub, o.value(QLatin1String("accept")).toBool());
+            break;
         default:
             return;
     }
@@ -548,6 +623,25 @@ void HubHandler::handleTestTtl(const std::string& message, SocketType socket, Cl
     }
     ctx.plexusHubs->setTestTtl(static_cast<qint64>(seconds) * 1000);
     layer->sendSecure(socket, kPlexusTestHubTtlResponse, 0, { {"status", "success"}, {"ttlSeconds", seconds} });
+}
+
+void HubHandler::handleTestMove(const std::string& message, SocketType socket, Client& client, SecureLayer* layer) {
+    if (!requireLogin(ctx, socket, layer, kPlexusTestHubMoveResponse)) return;
+    const uint64_t actor = static_cast<uint64_t>(client.user.userId());
+    if (!ctx.roles.isOwner(actor) && !hasServerPermission(ctx, actor, Administrator)) {
+        layer->sendSecure(socket, kPlexusTestHubMoveResponse, 1, { {"error", "NO_PERMISSION"} });
+        return;
+    }
+    const QJsonObject o = parse(message);
+    const QJsonValue stall = o.value(QLatin1String("stallSeconds"));
+    const QJsonValue hold = o.value(QLatin1String("holdPull"));
+    const int seconds = stall.isDouble() ? stall.toInt(-1) : -1;
+    if (seconds < 0 || seconds > 3600 || !hold.isBool() || !ctx.plexusHubs) {
+        layer->sendSecure(socket, kPlexusTestHubMoveResponse, 1, { {"error", "INVALID_FORMAT"} });
+        return;
+    }
+    ctx.plexusHubs->setTestMove(static_cast<qint64>(seconds) * 1000, hold.toBool());
+    layer->sendSecure(socket, kPlexusTestHubMoveResponse, 0, { {"status", "success"}, {"stallSeconds", seconds}, {"holdPull", hold.toBool()} });
 }
 
 // --- Wiring ---------------------------------------------------------------------------------------------------

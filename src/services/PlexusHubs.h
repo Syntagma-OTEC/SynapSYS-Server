@@ -52,6 +52,23 @@
  * servers keep nothing of them. Search runs on the host over an in-memory
  * index per hub (PlexusHubSearch.h).
  *
+ * Protocol 68 (17g-6d): moving a hub to another host (PlexusHubMove.cpp).
+ * The owner (HUB_OP move) or the host's operator (HUB_ADMIN_MOVE) names the
+ * target; this server asks it which of the hub's servers it has links to
+ * (live moveProbe), announces the move (hub/moveask), and once the target's
+ * operator accepts answers every write MOVING while the target pulls the hub
+ * page by page (live moveExport) and its files (the file op in move mode);
+ * the target keeps what it pulls staged, out of every read path, checks each
+ * page as a fresh write and the counts frozen at acceptance, and asks for
+ * the switch (hub/moveready). This server then signs the move, queues
+ * hub/moved to the target and every server of the hub, deletes the hub's
+ * content, keeps a pointer for 30 days (MOVED with the new host) and takes
+ * part through its link to the target for its own members. A taking-part
+ * server re-keys its rows to the new host (or leaves when it has no link to
+ * it) and tells its members HUB_MOVED. A failed, cancelled or stalled move
+ * (15 minutes without a page or chunk) deletes the staging and opens the hub
+ * again where it was.
+ *
  * Threads: item handlers and live frames on the link's receiving worker,
  * the tick hook and expiry on the link layer's tick thread, everything else
  * on client workers and the console. Memory state is under one mutex, never
@@ -63,6 +80,7 @@
 #pragma once
 
 #include "AttachmentDatabase.h"
+#include "PlexusHubMoveRules.h"
 #include "PlexusHubRules.h"
 #include "PlexusHubSearch.h"
 #include "PlexusHubStore.h"
@@ -329,10 +347,48 @@ namespace synapsys::services {
          */
         void keyChanged(uint64_t userId);
 
+        // --- Moving a hub (protocol 68) ----------------------------------------------------------------------
+
+        /** @brief How a move's start went: the error, or the hub's servers that have no link to the target. */
+        using MoveDone = std::function<void(const QString& error, const QStringList& unlinked)>;
+
+        /**
+         * @brief HUB_ADMIN_MOVE {hub, target}: the host's operator moves a hub hosted here to a linked server announcing hub/v1.
+         *        Asks the target first (live, 10 s); @p done is called exactly once, on any thread.
+         */
+        void adminMove(uint64_t actor, const QString& hub, const QString& target, MoveDone done);
+
+        /** @brief HUB_ADMIN_MOVE {hub, cancel: true}: the host's operator calls off a move of a hub hosted here, until its switch. */
+        QString adminMoveCancel(uint64_t actor, const QString& hub);
+
+        /**
+         * @brief HUB_OP move by the owner of a hub hosted here: the act checked as any other, then the move started as
+         *        adminMove() starts it; @p done as there.
+         */
+        void ownerMove(uint64_t userId, const QString& hub, const plexushub::Act& act, MoveDone done);
+
+        /**
+         * @brief HUB_ADMIN_MOVE_ANSWER on the target: this server's operator accepts or declines a move here, or (accept false
+         *        after accepting) cancels it before it asked for the switch.
+         */
+        QString answerMove(uint64_t actor, const QString& hostFp, const QString& hub, bool accept);
+
+        /**
+         * @return Where a hub that left (@p hostFp, @p hub) lives now, as this server names hosts ("" for itself); nothing
+         *         when it did not move from there (or the pointer's 30 days are over).
+         */
+        std::optional<QString> movedTo(const QString& hostFp, const QString& hub) const;
+
+        /** @return Whether a hub hosted here is read-only for a move (accepted, not switched or failed yet). */
+        bool movingOut(const QString& hub) const;
+
         // --- Test hooks ---------------------------------------------------------------------------------------
 
         /** @brief PLEXUS_TEST_HOOKS only: the time to live of hub/op items, 0 for the queue's own. */
         void setTestTtl(qint64 ms) { testTtlMs_.store(ms); }
+
+        /** @brief PLEXUS_TEST_HOOKS only: the stall window of moves (0 for 15 minutes) and whether a target holds its pulls. */
+        void setTestMove(qint64 stallMs, bool holdPull);
 
     private:
         /** @brief The hub calls read members, ranks, channels and routes as the hubs keep them, and use the hub lane. */
@@ -408,6 +464,148 @@ namespace synapsys::services {
         Handled onOut(const Item& item);
         Handled onFile(const Item& item);
 
+        // Moving a hub (protocol 68), PlexusHubMove.cpp.
+
+        /** @brief A move as both ends keep it in memory: the row, and when a page or chunk last went or came. */
+        struct MoveState {
+            plexushub::MoveRow row;
+            qint64 progressMs = 0;              ///< Steady clock.
+            QSet<QString> served;               ///< Old host: the pages and chunks counted into done already.
+            qint64 reportedDone = -1;           ///< done when the operators were last told.
+        };
+
+        /** @brief A target's pull of a hub: where it is, what it asked, what came. Under pullMutex_. */
+        struct Pull {
+            quint64 linkId = 0;
+            QString hostFp;
+            QString section = QStringLiteral("meta");
+            QString cursor;
+            QString req;                        ///< The request waiting; empty for none.
+            qint64 sentMs = 0;                  ///< Steady: when it went.
+            qint64 retryAtMs = 0;               ///< Steady: asked to wait until then (RATE_LIMITED).
+            plexushub::move::Counts want;       ///< The old host's frozen counts, from meta.
+            plexushub::move::Counts got;
+            qint64 wantBytes = 0;               ///< The files' bytes meta announced.
+            qint64 listedBytes = 0;             ///< The files' bytes listed so far (never beyond wantBytes).
+            bool haveMeta = false;
+            QSet<QString> channels;             ///< Channel ids staged.
+            QString creatorFp;
+            uint64_t creator = 0;
+
+            // A picture in pieces.
+            QString avatarFp;
+            uint64_t avatarUser = 0;
+            QString avatarHash;
+            int avatarParts = 0;
+            int avatarNext = 0;
+            QString avatarData;
+
+            // Files: listed by the files section, then fetched chunk by chunk, every piece of a chunk asked at once.
+            std::deque<plexushub::move::FileItem> files;
+            bool filesListed = false;           ///< The files section's last page came.
+            bool fileActive = false;
+            plexushub::move::FileItem file;
+            int chunk = 0;
+            int parts = 0;
+            std::vector<QByteArray> pieces;
+            int gotPieces = 0;
+            bool done = false;                  ///< Everything in: hub/moveready queued.
+        };
+
+        /** @brief A start waiting for the target's answer to moveProbe. */
+        struct Probe {
+            quint64 linkId = 0;
+            QString hub;
+            QString target;
+            QStringList servers;
+            QString by;
+            QString byFp;
+            uint64_t byUserId = 0;
+            uint64_t auditActor = 0;
+            qint64 deadlineMs = 0;
+            MoveDone done;
+        };
+
+        Handled onMoveAsk(const Item& item);
+        Handled onMoveAnswer(const Item& item);
+        Handled onMoveReady(const Item& item);
+        Handled onMoved(const Item& item);
+        Handled onMoveCancel(const Item& item);
+
+        /** @brief Registers the move's kinds; loads the moves and pointers, finishes a switch a restart cut short. */
+        void startMoves();
+
+        /** @brief The start, after the act or the operator's request was checked. */
+        void startMove(const QString& hub, const QString& target, const QString& by, const QString& byFp, uint64_t byUserId, uint64_t auditActor,
+                       MoveDone done);
+
+        /** @return (hub, role) of every move server @p fp takes part in: as the other end, or as a server of a hub moving from here. */
+        std::vector<std::pair<QString, QString>> movesTouching(const QString& fp);
+
+        /** @brief Calls off a move of a hub hosted here (owner, operator, or a server or account going): @p reason to the target. */
+        QString cancelOut(const QString& hub, const QString& reason, bool tellPeer, uint64_t auditActor = 0);
+
+        /** @brief A move here fails: staging deleted, @p reason to the old host when @p tellPeer. */
+        void failIn(const QString& hub, const QString& reason, bool tellPeer);
+
+        /** @brief The old host's switch: signed, queued, the content deleted, the pointer kept; again after a restart. */
+        void finishSwitch(plexushub::MoveRow row);
+
+        /** @brief The target opens the hub (hub/moved from the old host). */
+        Handled openMoved(const Route& oldHost, const plexushub::move::MovedItem& moved);
+
+        /** @brief A taking-part server follows the hub to its new host, or leaves it. */
+        Handled followMoved(const Route& oldHost, const plexushub::move::MovedItem& moved);
+
+        /** @return What the hub holds as the copy counts it; nothing on failure. @param bytes Set to its files' bytes. */
+        std::optional<plexushub::move::Counts> moveCounts(const QString& hub, qint64* bytes);
+
+        // The live lane.
+        void answerProbe(const Route& route, const QJsonObject& frame);
+        void takeProbe(const Route& route, const QJsonObject& frame);
+        void answerExport(const Route& route, const QJsonObject& frame);
+        void takeExport(const Route& route, const QJsonObject& frame);
+        void answerMoveFile(const Route& route, const QJsonObject& frame);
+        /** @return Whether the frame answered a move's file request (else it is a member's). */
+        bool takeMoveFile(const Route& route, const QJsonObject& frame);
+
+        /** @brief One page of a section for the target; @p next set to the cursor after it (empty when the section is done). */
+        QJsonArray exportPage(const QString& hub, const plexushub::MoveRow& row, const QString& section, const QString& cursor, QString* next,
+                              QString* error);
+
+        /** @brief Keeps one page the target received. @return Empty when kept; else the move's failure reason. The caller holds pullMutex_. */
+        QString stagePage(const QString& hub, Pull& pull, const QString& section, const QJsonArray& items);
+
+        /** @brief Sends the target's next request for @p hub, if one is due. */
+        void pump(const QString& hub);
+
+        /** @brief The pull's chunk is whole: stored, and the file when it is the last. The caller holds pullMutex_. @return The failure reason, or empty. */
+        QString storeChunk(const QString& hub, Pull& pull);
+
+        /** @brief Every count matched: the switch asked for. The caller holds pullMutex_. @return The failure reason, or empty. */
+        QString pullDone(const QString& hub, Pull& pull);
+
+        /** @brief The move's timers: probes, pulls' requests, stalls; on the tick. */
+        void moveTick();
+
+        /** @return HUB_LIST's moving{} for a hub hosted here or taken part in over @p linkId (0: hosted); empty for none. */
+        QJsonObject movingJson(const QString& hub, quint64 linkId) const;
+
+        /** @return Whether members' writes to a hub hosted elsewhere wait for its move (the host said so, or it comes here). */
+        bool movingAt(quint64 linkId, const QString& hub) const;
+
+        /** @return Whether @p hub is being copied in here (a staged hub: no member reads or writes it). */
+        bool stagedHere(const QString& hub) const;
+
+        /** @brief Adds the hub's former hosts (hosts:[...]) to a page or event that shows a signature made for one of them. */
+        void addHosts(const QString& hub, QJsonObject& page);
+
+        /** @brief Keeps a pointer (oldFp, hub) -> newFp, and drops one that pointed away from newFp (the hub came back). */
+        void keepPointer(const QString& oldFp, const QString& hub, const QString& newFp);
+
+        /** @brief MOVED to a taking-part member's devices for an op that waited for the old host (and was dropped). */
+        void opMoved(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId, const QString& newHostFp);
+
         /** @brief A frame of the hub lane. */
         void onLive(quint64 linkId, const QJsonObject& frame);
         void answerLive(const Route& route, const QJsonObject& frame);
@@ -454,6 +652,10 @@ namespace synapsys::services {
             std::vector<QString> callsEnded;   ///< Channels whose call ends (removed, or another type): told to the calls in publish().
             bool info = false;       ///< Counts or channels changed: hub/info.
             bool admin = false;      ///< Roles or bans changed: HUB_ADMIN_CHANGED.
+
+            // The owner's move acts (protocol 68), checked: the caller starts or calls off the move outside the act lock.
+            QString moveTarget;      ///< move: the new host.
+            bool moveCancel = false; ///< movecancel.
         };
 
         /** @brief Checks and applies one act of member (@p fp, @p userId) of a hosted hub; @p authorKey their server's key. */
@@ -547,8 +749,19 @@ namespace synapsys::services {
         /** @return A member's rank in a hosted hub: the creator (while the account is there) is the owner, then role rows. */
         plexushub::Rank rankIn(const plexushub::Hub& hub, const QString& fp, uint64_t userId);
 
-        /** @return Whether the hub's creator is the owner still (the account is there). */
+        /**
+         * @return Whether the hub's creator is the owner still: the account is there (a creator on another server since a move,
+         *         protocol 68: until that server says the account went).
+         */
         bool ownerAlive(const plexushub::Hub& hub);
+
+        /** @return The owner's server: this one, or (after a move) the creator's. */
+        QString ownerFpOf(const plexushub::Hub& hub) const { return hub.creatorFp.isEmpty() ? ownFp_ : hub.creatorFp; }
+
+        /** @return Whether (@p fp, @p userId) is the hub's owner. */
+        bool isOwner(const plexushub::Hub& hub, const QString& fp, uint64_t userId) {
+            return userId != 0 && userId == hub.creator && fp == ownerFpOf(hub) && ownerAlive(hub);
+        }
 
         /** @return "<username>@<alias>" for a member, as the audit log names them; the fingerprint's start when unknown. */
         QString nameOf(const QString& hub, const QString& fp, uint64_t userId);
@@ -607,7 +820,7 @@ namespace synapsys::services {
 
         /** @brief Tells a member's devices what became of an op (HUB_OP_STATE). */
         void opState(uint64_t userId, const QString& hostFp, const QString& hub, const QString& opId, const QString& state, qint64 seq,
-                     const QString& error);
+                     const QString& error, const QStringList& unlinked = {});
 
         /** @return Under which keys cards for @p route's hubs are issued: hex BLAKE2b-256(own key || host key). */
         QString cardKeysFor(const Route& route) const;
@@ -683,6 +896,21 @@ namespace synapsys::services {
         std::mutex cacheMutex_;
         std::deque<std::pair<QString, QByteArray>> chunkCache_;       ///< Host: "id:index" -> chunk, the last few.
         qint64 lastInviteSweepMs_ = 0;   ///< Tick thread: when invites past their 30 days were last dropped.
+
+        // Moving hubs (protocol 68).
+        mutable std::mutex moveMutex_;                   ///< moves_, pointers_, probes_, takenMoving_; never held across a call out.
+        std::map<QString, MoveState> moves_;             ///< By hub: moves of hubs hosted here and of hubs coming here.
+        std::map<QString, plexushub::Pointer> pointers_; ///< By "oldFp:hub".
+        std::map<QString, Probe> probes_;                ///< By request id.
+        std::map<std::pair<quint64, QString>, QJsonObject> takenMoving_;   ///< (link, hub) -> the host's moving{} (hub/info).
+        std::mutex pullMutex_;                           ///< pulls_: a target's pulls, one page or piece at a time.
+        std::map<QString, Pull> pulls_;
+        RateLimiter moveStarts_;                         ///< Starts per hub.
+        RateLimiter movePages_;                          ///< Old host: export pages per target.
+        RateLimiter movePieces_;                         ///< Old host: file pieces in move mode per target.
+        std::atomic<qint64> stallMs_{plexushub::move::kStallMs};
+        std::atomic<bool> holdPull_{false};
+        qint64 lastPointerSweepMs_ = 0;  ///< Tick thread.
     };
 
 }

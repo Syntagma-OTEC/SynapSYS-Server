@@ -107,6 +107,9 @@ namespace {
             { "hub_roles",            { {}, {} } },
             { "hub_bans",             { {}, {} } },
             { "hub_modacts",          { {}, {} } },
+            // Protocol 68: moves of hubs (both ends) and where a moved hub went (30 days).
+            { "hub_moves",            { {}, {} } },
+            { "hub_pointers",         { {}, {} } },
         };
         return all;
     }

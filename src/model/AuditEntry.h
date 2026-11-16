@@ -270,6 +270,12 @@ namespace synapsys::model {
         inline const QString PlexusHubRemove       = QStringLiteral("plexus.hub_remove");
         /** @brief A hub moderator muted, unmuted, disconnected or stopped the stream of someone in a hub call hosted here (17g-6c). */
         inline const QString PlexusHubCallModerate = QStringLiteral("plexus.hub_call_moderate");
+        // Protocol 68 (17g-6d): moving a hub. On the old host: start (the owner or the operator), the target's answer, done or
+        // failed; on the target: the operator's answer, done or failed. details carry hub, name, the other end and the reason.
+        inline const QString PlexusHubMoveStart    = QStringLiteral("plexus.hub_move_start");
+        inline const QString PlexusHubMoveAnswer   = QStringLiteral("plexus.hub_move_answer");
+        inline const QString PlexusHubMoveDone     = QStringLiteral("plexus.hub_move_done");
+        inline const QString PlexusHubMoveFailed   = QStringLiteral("plexus.hub_move_failed");
     }
 
     /** @return Every action there is. */
@@ -305,7 +311,7 @@ namespace synapsys::model {
             PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock, PlexusMediaChanged, PlexusCallTicket,
             PlexusHubNew, PlexusHubInvite, PlexusHubAnswer, PlexusHubWithdraw, PlexusHubRemoveServer, PlexusHubClose,
             PlexusHubMayJoin, PlexusHubChannel, PlexusHubRole, PlexusHubKick, PlexusHubBan, PlexusHubUnban, PlexusHubRemove,
-            PlexusHubCallModerate,
+            PlexusHubCallModerate, PlexusHubMoveStart, PlexusHubMoveAnswer, PlexusHubMoveDone, PlexusHubMoveFailed,
         };
         return all;
     }

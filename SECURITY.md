@@ -1043,6 +1043,8 @@ is what the software does, not a promise about any particular server.
 | A hub this server hosts (Plexus Hubs): its name, description, channels, the servers in it, and for each member the card their server signed (server fingerprint, account id, username, display name, identity signing key), their picture as this server rebuilt it, when they joined; every post and reply with its author, times, signature and words (encrypted, as channel messages are), its thread, its edit and deletion, its pin (when, the moderator's signature), and each reaction with who and their signature | Until the hub is closed; a member who leaves stays as the author of their posts; an account deleted at home takes its posts and reactions as that server took its messages; a deleted or removed post keeps no words | Keeping the hub's only copy, checking every act |
 | A hosted hub's files (Plexus Hubs, protocol 66): each file's bytes as its author's client encrypted them (the key rides in the post's words, which the host reads, so the host can open them), its size and hash, the hub, the author (server fingerprint, account id) and the post it is on; a file parked from a linked server waits for the post that names it | With its post: a post deleted, an edit dropping the file, a moderator's removal, a ban with "remove posts", an account deleted at home with its messages, the channel removed or the hub closed take it (a server leaving the hub does not; its posts stay); a file no post names goes after an hour (uploaded here) or a day (parked from a link) | Serving the hub's members their files |
 | A member's upload for a hub hosted elsewhere (Plexus Hubs, protocol 66): the encrypted file, its size and hash | Until the post naming it is queued for the host (then only the queued copy, as any queued item, until the host takes it, it expires, or the author unsends the post), or an hour if no post names it | Carrying it to the hub's host |
+| A move of a hub (Plexus Hubs, protocol 68): the hub, the other server, who started it (owner or operator), its state, the counts and estimate, the servers that cannot follow; on the target, the copy kept apart until the switch | Until the move switches, fails or is called off (a failed or cancelled copy is deleted at once) | Moving the hub, telling the operators how far it is |
+| Where a moved hub went (Plexus Hubs, protocol 68): the hub's id, the host it left, the host it went to, when | 30 days | Telling members and servers who still ask the old host where the hub lives now |
 | A hosted hub's ranks and bans (Plexus Hubs): who is an admin or moderator (server fingerprint, account id) and who gave it, when; who is banned, by whom, when; a post a moderator removed: who removed it, when, and their signature | A role until it is changed or its holder leaves (removed, banned, their server out of the hub) or their account is deleted; a ban until lifted, the hub is closed, or the account is deleted at home (a ban outlives its server leaving the hub, so a server that comes back brings no banned person back in) | Deciding who may act on whom; keeping a banned person out |
 | The ids of acts on a hosted hub (roles, removals from the hub, bans, unbans, channel changes): the act's id, a hash of its signature, when | Nine days | Refusing a replayed act (acts older than eight days are refused anyway) |
 | A hub hosted elsewhere this server takes part in or is invited to: its id there, name, description, counts and channels as the host last told them, whether its members may join; which of its own members joined | Until the server withdraws or is removed, the hub is closed, the link goes, or the member leaves (an account deleted takes its rows) | Showing members the hub, forwarding their acts and reads. Nothing of its posts is kept |
@@ -2112,6 +2114,33 @@ the host; `PLEXUS_CALL_MAX_HOURS` (8) for a session of another server's member
 call's eight); up to `maxStreams` screens or cameras at
 once in a streaming channel (4, or 1 to 16 as the host's operator sets it), one
 screen at a time in a voice channel. Call state is memory only, on both ends.
+
+**Moving a hub (protocol 68).** The hub's owner (a signed act) or the host's
+operator moves a hub to another server: one of the hub's servers for the
+owner, any linked server with hubs for the operator; the target's operator
+must accept. The target first says which of the hub's servers it has links to;
+those without one leave the hub at the switch. From the acceptance on the old
+host answers every write MOVING (posts, joins, leaves, channel, role and ban
+acts, uploads, call tickets; calls end), and the target pulls the hub page by
+page and its files chunk by chunk over the link. It checks every page as a
+fresh write (ids, sizes, signatures' and keys' lengths, files' hashes) and
+against the counts the old host froze at the acceptance, keeps the copy apart
+from the hubs it hosts (nobody reads or writes it) and asks for the switch only
+when every count matches; a page beyond the counts, a hub id or file id it
+holds already, its own limits, a cancel by either operator or the owner, or 15
+minutes without a page (stalled) end the move, delete the copy and open the
+hub again where it was. At the switch the old host signs, with its identity
+key, that it hands the hub to the target's key (hubMovedMessage()), queues that
+to the target and every server that stays, deletes everything of the hub, and
+keeps for 30 days only where it went (anything sent for the hub there is
+answered MOVED); its own members stay members through its link to the new
+host. The target learns everything the old host kept of the hub (as its host
+would: words, cards, pictures, files, ranks, bans, who reacted), not the old
+host's audit entries, mutes or search index. Signatures stay as they were made:
+posts and cards signed for a former host say so (host), and pages carry the
+chain of former hosts, each signed by the one before, which clients check up to
+the current host's key, so a new host cannot pass off what it did not get
+from the old one under the old one's name.
 
 ## Known limitations
 

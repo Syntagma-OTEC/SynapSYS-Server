@@ -1157,7 +1157,7 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
                 const QJsonObject frame = doc.isObject() ? doc.object() : QJsonObject();
                 if (frame.contains(QLatin1String("hub")) != hubLive) return FrameResult::Close;
                 const QString op = frame.value(QLatin1String("op")).toString();
-                if (hubLive && (op == QLatin1String("file") || op == QLatin1String("fileAnswer")) != fileLive) return FrameResult::Close;
+                if (hubLive && hubFileOp(op) != fileLive) return FrameResult::Close;
                 return receiveLive(link, frame, hubLive);
             }
         default:

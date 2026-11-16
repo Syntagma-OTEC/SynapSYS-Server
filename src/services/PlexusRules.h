@@ -120,9 +120,20 @@ namespace synapsys::services::plexus {
     inline constexpr int kHubFileFramesPerSecond = 50;
     inline constexpr qint64 kHubFileBytesPerMinute = 64 * 1024 * 1024;
 
-    /** @brief Whether a live frame's body is one of hub files (op file or fileAnswer), told by a cheap scan before it is parsed. */
+    /**
+     * @brief Whether a live frame's body is one of hub files (op file or fileAnswer) or of a hub's move (17g-6d: moveExport,
+     *        moveExportAnswer, whose pages and files share the files' budget, apart from the rest of the hub lane), told by a
+     *        cheap scan before it is parsed.
+     */
     inline bool hubFileFrame(const QByteArray& body) {
-        return body.contains("\"op\":\"file\"") || body.contains("\"op\":\"fileAnswer\"");
+        return body.contains("\"op\":\"file\"") || body.contains("\"op\":\"fileAnswer\"") || body.contains("\"op\":\"moveExport\"")
+            || body.contains("\"op\":\"moveExportAnswer\"");
+    }
+
+    /** @brief The ops hubFileFrame() finds, as the parsed frame names them (a frame whose scan and op disagree is malformed). */
+    inline bool hubFileOp(const QString& op) {
+        return op == QLatin1String("file") || op == QLatin1String("fileAnswer") || op == QLatin1String("moveExport")
+            || op == QLatin1String("moveExportAnswer");
     }
 
     /**

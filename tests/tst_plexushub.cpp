@@ -962,7 +962,7 @@ private slots:
         uint64_t user = 0;
         QVERIFY(OpItem::header(OpItem{ kHub, 42, act, QByteArray() }.body(), &hub, &user, &opId));
         QCOMPARE(opId, act.opId);
-        const auto state = OpStateItem::parse(OpStateItem{ kHub, act.opId, 42, QStringLiteral("stored"), 12, QString() }.body());
+        const auto state = OpStateItem::parse(OpStateItem{ kHub, act.opId, 42, QStringLiteral("stored"), 12, QString(), QString(), {} }.body());
         QVERIFY(state && state->seq == 12);
     }
 

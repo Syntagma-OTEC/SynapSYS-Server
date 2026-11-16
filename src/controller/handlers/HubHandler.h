@@ -26,7 +26,9 @@
  *
  * Server Settings › Plexus › Hubs: HUB_ADMIN_FETCH, HUB_NEW, HUB_INVITE,
  * HUB_ANSWER, HUB_WITHDRAW, HUB_REMOVE_SERVER, HUB_CLOSE, HUB_MAY_JOIN,
- * HUB_CHANNEL, HUB_ADMIN_ROLE, for an Administrator or the owner only (NOT_ALLOWED
+ * HUB_CHANNEL, HUB_ADMIN_ROLE, HUB_ADMIN_MOVE (protocol 68; the target is asked
+ * first, so it is answered when it has said) and, on a move's target,
+ * HUB_ADMIN_MOVE_ANSWER, for an Administrator or the owner only (NOT_ALLOWED
  * otherwise), every change audited under the account that made it and
  * followed by HUB_ADMIN_CHANGED to those allowed.
  *
@@ -54,6 +56,13 @@ namespace synapsys::controller {
     inline constexpr quint32 kPlexusTestHubTtlResponse = 0x101C00F3;
 
     /**
+     * @brief Test hooks only: {stallSeconds (0: 15 minutes), holdPull} -> {status, stallSeconds, holdPull} or {error}: how long a
+     *        move's copy may go without a page or chunk, and whether this server, as a move's target, holds its pulls (17g-6d).
+     */
+    inline constexpr quint32 kPlexusTestHubMove = 0x001C00F4;
+    inline constexpr quint32 kPlexusTestHubMoveResponse = 0x101C00F4;
+
+    /**
      * @class HubHandler
      * @brief The 0x1D frames.
      */
@@ -72,6 +81,9 @@ namespace synapsys::controller {
 
         /** @brief kPlexusTestHubTtl; the caller checked the test hooks are on. */
         void handleTestTtl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
+
+        /** @brief kPlexusTestHubMove; the caller checked the test hooks are on. */
+        void handleTestMove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
     private:
         void list(SocketType socket, uint64_t userId, SecureLayer* layer);

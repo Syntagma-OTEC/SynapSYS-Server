@@ -307,8 +307,11 @@ namespace synapsys::services::plexushub {
     /** @brief The acts on the hub itself (protocol 65): channel = the hub, postId = opId. */
     inline bool memberActOp(const QString& op) {
         return op == QLatin1String("role") || op == QLatin1String("kick") || op == QLatin1String("ban") || op == QLatin1String("unban")
-            || op == QLatin1String("channel");
+            || op == QLatin1String("channel") || op == QLatin1String("move") || op == QLatin1String("movecancel");
     }
+
+    /** @brief The owner's acts that move the hub to another host or call that off (protocol 68). */
+    inline bool moveOp(const QString& op) { return op == QLatin1String("move") || op == QLatin1String("movecancel"); }
 
     /** @brief The acts a member may take in a hub. */
     inline bool validOp(const QString& op) {
@@ -478,11 +481,16 @@ namespace synapsys::services::plexushub {
         QByteArray signPub;    ///< 32 bytes.
         qint64 issuedAt = 0;
         QByteArray cardSig;    ///< 64 bytes.
+        QString host;          ///< Protocol 68: the fingerprint of the former host whose key the card was signed for; empty = the current host.
+        QByteArray serverKey;  ///< 17g-6d: the home server's key (its fingerprint's), kept so the card verifies once that server left.
 
         QJsonObject json() const {
-            return QJsonObject{ {"fp", fp}, {"userId", QString::number(userId)}, {"username", username}, {"displayName", displayName},
-                                {"avatarHash", avatarHash}, {"signPub", b64(signPub)}, {"issuedAt", static_cast<double>(issuedAt)},
-                                {"cardSig", b64(cardSig)} };
+            QJsonObject o{ {"fp", fp}, {"userId", QString::number(userId)}, {"username", username}, {"displayName", displayName},
+                           {"avatarHash", avatarHash}, {"signPub", b64(signPub)}, {"issuedAt", static_cast<double>(issuedAt)},
+                           {"cardSig", b64(cardSig)} };
+            if (!host.isEmpty()) o.insert(QStringLiteral("host"), host);
+            if (!serverKey.isEmpty()) o.insert(QStringLiteral("serverKey"), b64(serverKey));
+            return o;
         }
 
         /** @brief The bytes the home server signs. */
@@ -523,6 +531,13 @@ namespace synapsys::services::plexushub {
             c.signPub = *signPub;
             c.issuedAt = *issuedAt;
             c.cardSig = *cardSig;
+
+            // The home server's key (17g-6d): only the one its fingerprint names.
+            if (o.contains(QLatin1String("serverKey"))) {
+                const auto key = plexus::exactBase64(o.value(QLatin1String("serverKey")), crypto_sign_PUBLICKEYBYTES);
+                if (!key || fpOf(*key) != c.fp) return std::nullopt;
+                c.serverKey = *key;
+            }
             return c;
         }
     };
@@ -677,7 +692,7 @@ namespace synapsys::services::plexushub {
         QByteArray sig;        ///< 64 bytes.
 
         QString thread;        ///< reply: the root post.
-        QString targetFp;      ///< role, kick, ban, unban: the member (fp, targetUserId).
+        QString targetFp;      ///< role, kick, ban, unban: the member (fp, targetUserId); move (protocol 68): the new host.
         uint64_t targetUserId = 0;
         QString role;          ///< role: admin, moderator or member.
         bool removePosts = false;   ///< ban.
@@ -709,6 +724,8 @@ namespace synapsys::services::plexushub {
             if (op == QLatin1String("channel"))
                 return (sub + QLatin1Char('\n') + targetChannel + QLatin1Char('\n') + type + QLatin1Char('\n')
                         + (position >= 0 ? QString::number(position) : QString()) + QLatin1Char('\n') + name).toUtf8();
+            if (op == QLatin1String("move")) return QByteArrayLiteral("move:") + targetFp.toLatin1();
+            if (op == QLatin1String("movecancel")) return QByteArrayLiteral("movecancel");
             return QByteArray();
         }
 
@@ -796,6 +813,10 @@ namespace synapsys::services::plexushub {
                     if (!removePosts.isBool()) return std::nullopt;
                     a.removePosts = removePosts.toBool();
                 }
+            } else if (a.op == QLatin1String("move")) {
+                // The new host (protocol 68): one of the hub's servers, by its fingerprint.
+                a.targetFp = o.value(QLatin1String("target")).toString();
+                if (!isFp(a.targetFp)) return std::nullopt;
             } else if (a.op == QLatin1String("channel")) {
                 a.sub = o.value(QLatin1String("sub")).toString();
                 const bool add = a.sub == QLatin1String("add");
@@ -849,6 +870,7 @@ namespace synapsys::services::plexushub {
             if (op == QLatin1String("role") || op == QLatin1String("kick") || op == QLatin1String("ban") || op == QLatin1String("unban"))
                 o.insert(QStringLiteral("target"), QJsonObject{ {"fp", targetFp}, {"userId", QString::number(targetUserId)} });
             if (op == QLatin1String("role")) o.insert(QStringLiteral("role"), role);
+            if (op == QLatin1String("move")) o.insert(QStringLiteral("target"), targetFp);
             if (op == QLatin1String("ban")) o.insert(QStringLiteral("removePosts"), removePosts);
             if (op == QLatin1String("channel")) {
                 o.insert(QStringLiteral("sub"), sub);
@@ -924,21 +946,31 @@ namespace synapsys::services::plexushub {
             const auto o = objectIn(body);
             if (!o) return std::nullopt;
             RemovedItem r{ o->value(QLatin1String("hub")).toString(), o->value(QLatin1String("reason")).toString() };
-            if (!isId(r.hub) || (r.reason != QLatin1String("removed") && r.reason != QLatin1String("closed"))) return std::nullopt;
+            // moved (protocol 68): the hub went to a host this server has no link to.
+            if (!isId(r.hub) || (r.reason != QLatin1String("removed") && r.reason != QLatin1String("closed") && r.reason != QLatin1String("moved")))
+                return std::nullopt;
             return r;
         }
     };
 
-    /** @brief hub/info {hub, name, description, servers, members, channels}: host -> server, on any change. */
+    /**
+     * @brief hub/info {hub, name, description, servers, members, channels, moving?}: host -> server, on any change.
+     *
+     * moving (protocol 68): {to, name?, state: asked|copying|switching, done, total} while a move of the hub runs, so a
+     * taking-part server answers its members' writes MOVING itself and lists the move; name is the target's own (17g-6d).
+     */
     struct InfoItem {
         QString hub, name, description;
         int servers = 0;
         int members = 0;
         QJsonArray channels;
+        QJsonObject moving;
 
         QByteArray body() const {
-            return bodyOf({ {"hub", hub}, {"name", name}, {"description", description}, {"servers", servers}, {"members", members},
-                            {"channels", channels} });
+            QJsonObject o{ {"hub", hub}, {"name", name}, {"description", description}, {"servers", servers}, {"members", members},
+                           {"channels", channels} };
+            if (!moving.isEmpty()) o.insert(QStringLiteral("moving"), moving);
+            return bodyOf(o);
         }
 
         static std::optional<InfoItem> parse(const QByteArray& body) {
@@ -955,6 +987,17 @@ namespace synapsys::services::plexushub {
             i.servers = *servers;
             i.members = *members;
             i.channels = *channels;
+
+            // A move under way: kept only when every field reads.
+            const QJsonObject moving = o->value(QLatin1String("moving")).toObject();
+            const QString state = moving.value(QLatin1String("state")).toString();
+            const auto done = timeIn(moving.value(QLatin1String("done")));
+            const auto total = timeIn(moving.value(QLatin1String("total")));
+            if (isFp(moving.value(QLatin1String("to")).toString()) && done && total
+                && (state == QLatin1String("asked") || state == QLatin1String("copying") || state == QLatin1String("switching")))
+                i.moving = QJsonObject{ {"to", moving.value(QLatin1String("to"))}, {"state", state}, {"done", static_cast<double>(*done)},
+                                        {"total", static_cast<double>(*total)},
+                                        {"name", plexusdm::cleanServerName(moving.value(QLatin1String("name")).toString())} };
             return i;
         }
     };
@@ -1120,11 +1163,15 @@ namespace synapsys::services::plexushub {
         QString state;
         qint64 seq = 0;
         QString error;
+        QString newHostFp;     ///< Protocol 68: with MOVED, where the hub lives now.
+        QStringList unlinked;  ///< Protocol 68: a stored owner's move: the hub's servers that leave at the switch.
 
         QByteArray body() const {
             QJsonObject o{ {"hub", hub}, {"opId", opId}, {"userId", QString::number(userId)}, {"state", state} };
             if (seq > 0) o.insert(QStringLiteral("seq"), static_cast<double>(seq));
             if (!error.isEmpty()) o.insert(QStringLiteral("error"), error);
+            if (!newHostFp.isEmpty()) o.insert(QStringLiteral("newHostFp"), newHostFp);
+            if (!unlinked.isEmpty()) o.insert(QStringLiteral("unlinked"), QJsonArray::fromStringList(unlinked));
             return bodyOf(o);
         }
 
@@ -1145,6 +1192,13 @@ namespace synapsys::services::plexushub {
                 s.seq = *seq;
             }
             s.error = o->value(QLatin1String("error")).toString().left(32);
+            if (isFp(o->value(QLatin1String("newHostFp")).toString())) s.newHostFp = o->value(QLatin1String("newHostFp")).toString();
+
+            // Fingerprints only, at most a hub's servers, each once (anything else is left out).
+            const QJsonArray unlinked = o->value(QLatin1String("unlinked")).toArray();
+            if (unlinked.size() <= kMaxServersCeiling)
+                for (const QJsonValue& v : unlinked)
+                    if (isFp(v.toString()) && !s.unlinked.contains(v.toString())) s.unlinked << v.toString();
             return s;
         }
     };
@@ -1284,7 +1338,8 @@ namespace synapsys::services::plexushub {
                                         QStringLiteral("NOT_SUPPORTED"), QStringLiteral("HOST_OFFLINE"), QStringLiteral("BAD_SIGNATURE"),
                                         QStringLiteral("TOO_LONG"), QStringLiteral("RATE_LIMITED"), QStringLiteral("JOINS_STOPPED"),
                                         QStringLiteral("PEER_UNREACHABLE"), QStringLiteral("BANNED"), QStringLiteral("FILE_TOO_LARGE"),
-                                        QStringLiteral("HUB_STORAGE_FULL") };
+                                        QStringLiteral("HUB_STORAGE_FULL"), QStringLiteral("MOVING"), QStringLiteral("MOVED"),
+                                        QStringLiteral("MOVE_PENDING"), QStringLiteral("TOO_LARGE"), QStringLiteral("MOVE_FAILED") };
         return known.contains(error) ? error : QStringLiteral("SERVER_ERROR");
     }
 

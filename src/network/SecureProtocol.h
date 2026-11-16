@@ -991,6 +991,80 @@
 // delivers each only to the device holding that session; callLeave is not waited for). The tunnel is protocol 63's: LIVE open/data/
 // close with the hub call's callId; the host mints tokens for room h<hub>_<channel>, identity r<serverTag hex32>-<userId>.<slot>.
 
+// Protocol 68 (17g-6d): moving a hub to another host. The hub keeps its id, channels, members, roles, bans, posts, replies,
+// edits, reactions, pins and files; it changes its host, so everywhere it is named (hostFp, hub) the hostFp changes. Calls
+// end (reason moved), server mutes and the search index do not move (the new host builds its index on first search).
+// Who starts: the hub's owner (HUB_OP op move, signed) or the host's operator (HUB_ADMIN_MOVE, audited). The target is one of
+// the hub's taking-part servers or, for the operator, any linked server announcing hub/v1; its operator must accept
+// (HUB_ADMIN_MOVE_ANSWER). The owner or the host's operator may cancel until the switch, the target's operator too.
+// While a move runs the hub is read-only on the old host (ops answer MOVING; reading, history, search and files work).
+// Servers of the hub with no link to the target cannot follow: the start answer lists them (unlinked) and they leave the
+// hub at the switch (hub/removed reason moved).
+// Copy: the target pulls the hub from the old host over the link (live moveExport pages and the protocol 66 file op), in
+// order meta, channels, servers, cards, members, roles, bans, posts (with replies), pins, files; it checks every page against
+// the limits and the counts the old host announced, keeps it apart from live hubs, and asks for the switch (hub/moveready)
+// only when everything is in. The switch: the old host signs hubMovedMessage(oldHostKey, hub, newHostKey, time) and queues
+// hub/moved to the target and every taking-part server; the target opens the hub; the old host keeps a pointer for 30 days
+// (anything sent there for the hub answers MOVED with the new host) and deletes the hub's content. Its own members who had
+// joined stay members: the old host now takes part through its link to the target.
+// Signatures under a former host: posts (hubPostMessage) and cards (hubMemberMessage) bind the host key they were made for,
+// so moved ones keep verifying under that key. Post and card objects gain host? (64 hex: the fingerprint of the host key the
+// signature binds; absent = the current host). Pages that carry any such object (HUB_HISTORY, HUB_PINS, HUB_THREADS,
+// HUB_SEARCH, HUB_MEMBERS, HUB_ROLES responses and HUB_EVENT) gain hosts:[{fp, key (base64), next (64 hex), time, sig}]: the
+// hub's former hosts, oldest first; each sig is that host's signature over hubMovedMessage(key, hub, key of next, time), and
+// the last next is the current host. A client checks fp = fingerprint(key), each sig, that the chain ends at the current
+// host's key, and then a post or card with host = fp against that key. A post's edit and del carry their own host? the same
+// way (an edit or delete made under another host than the post). Ops are always signed for the current host: an op
+// signed for a former host answers MOVED, and a client signs it again for the new host when the member retries.
+// HUB_LIST_RESPONSE hubs[] gain moving?: {to (fp), alias, state: asked|copying|switching, done, total, leaving?} (done/total:
+// items copied, files counted by chunks; leaving: this server has no link to the target, its members leave at the switch)
+// while a move runs. HUB_ADMIN_FETCH_RESPONSE gains moves:{outgoing:[{hub, name, to, alias,
+// state, done, total, by: owner|operator, unlinked:[fp]}], incoming:[{hostFp, hostAlias, hub, name, members, posts, bytes,
+// servers, state, done, total}]}; hosted[] gain posts and bytes (files) for the estimate.
+// HUB_OP gains ops (signed with hubPostMessage like the others): move {channel = hub, postId = opId, target: fp} payload
+// "move:<fp>"; movecancel {channel = hub, postId = opId} payload "movecancel". Owner only.
+// HUB_OP_RESPONSE / HUB_OP_STATE for a stored move carry unlinked:[fp] (servers that will leave at the switch).
+// Errors gain MOVING (the hub is being moved: read-only), MOVED (with newHostFp: the hub lives there now), MOVE_PENDING (a move
+// already runs for this hub or this link), NOT_LINKED (no link from the host to the target), TOO_LARGE (the target's limits:
+// MAX_HUBS_PER_SERVER, MAX_HUB_MEMBERS, MAX_HUB_SERVERS, MAX_HUB_FILES_MB), MOVE_FAILED (with reason: refused|cancelled|
+// stalled|limits|invalid|collision: the hub stays where it was and opens again).
+// HUB_CALL_ENDED reasons gain moved.
+#define MAGIC_HUB_MOVED                   0x201D000C  // server -> members online, {oldHostFp, hub, newHostFp, newHostAlias}: the hub lives elsewhere
+                                                      //   now; re-key everything held for (oldHostFp, hub) to (newHostFp, hub) ("" when it is this server)
+#define MAGIC_HUB_ADMIN_MOVE              0x001D002A  // client -> server (host), {hub, target: fp} or {hub, cancel: true}
+#define MAGIC_HUB_ADMIN_MOVE_RESPONSE     0x101D002A  // server -> client, {status, hub, target?, unlinked:[fp]} or {hub, target?, error}: a start's
+                                                      //   answer always names its target, a cancel's never
+#define MAGIC_HUB_ADMIN_MOVE_ANSWER       0x001D002B  // client -> server (target), {hostFp, hub, accept} (accept false after accepting: cancel)
+#define MAGIC_HUB_ADMIN_MOVE_ANSWER_RESPONSE 0x101D002B // server -> client, {status, hostFp, hub, accept} or {.., error}
+// Between servers (protocol 68). Live, before the ask (old host -> target): {hub, op: moveProbe, req, servers:[fp]} ->
+//   {op: moveProbeAnswer, req, linked:[fp]} or {.., error: MOVE_PENDING | MOVE_FAILED (reason collision)}; a start needs
+//   the target online (PEER_UNREACHABLE otherwise). Queued:
+//   hub/moveask {hub, name, description, members, posts, bytes, servers:[fp], counts, by: owner|operator}   old host -> target
+//     (counts here are an estimate; the counts the copy must match are frozen at acceptance and come in the meta page)
+//   hub/moveanswer {hub, accept, unlinked:[fp]}                                                    target -> old host
+//   hub/moveready {hub, counts}                                                                    target -> old host
+//   hub/moved {hub, newFp, newKey (base64), time, sig, hosts:[former hosts as above], servers:[fp]}   old host -> target and
+//     every taking-part server (a taking-part server checks sig with the old host's PEERS key, re-keys its rows, tells its
+//     members HUB_MOVED, and leaves the hub when it has no link to the new host; its queued hub items for the old host
+//     answer MOVED with newHostFp to their authors)
+//   hub/movecancel {hub, reason}                                                                   either way
+//   hub/info gains moving?: {to, name?, state, done, total} (name: the target's own; taking-part servers answer their
+//   members' writes MOVING from it, and send HUB_CHANGED when it goes); hub/removed and HUB_OUT take reason moved (a
+//   server that cannot follow).
+// Counts: {channels, servers, cards, members, roles, bans, posts, replies, pins, reactions, avatars, files, chunks}.
+// Live (target -> old host, on the files' lane budget): {hub, op: moveExport, req, section, cursor} -> {op:
+//   moveExportAnswer, req, section, items:[...], next (cursor, empty when the section is done)} or {.., error,
+//   retryAfterSeconds?}. Sections in order: meta (hub record, chain, frozen counts), channels, servers, cards, members,
+//   roles, bans, posts (replies and pins inside), reactions, avatars, files (the protocol 66 file op with userId empty and
+//   move true: only the move's target may ask, only this hub's files). The opIds kept against replayed acts do not move.
+// Posts gain removed.host as edit.host and del.host. Cards gain serverKey? (the home server's key, which its fingerprint
+// names): the host keeps it from the join and a move's export carries it, so a card still verifies once its server left. HUB_OP_STATE (and hub/opstate) refused MOVED carry newHostFp.
+// newHostFp with MOVED is the old host's unsigned word: a client marks the act and fetches HUB_LIST; it re-keys a hub only
+// on HUB_MOVED or when its home server's list names the new host.
+// Limits: one move at a time per hub and per link; a move fails (stalled) when no page or chunk arrives for 15 minutes, and
+// the hub opens again on the old host; pages ≤96 KiB; the target refuses any item beyond the frozen counts; the chain holds
+// at most 16 former hosts.
+
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
 // through LiveKit beside this server, never through it: the server only says
@@ -1248,7 +1322,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 67;
+    constexpr quint8 kProtocolVersion = 68;
 
     /**
      * @brief Largest body a frame may declare.
@@ -1549,6 +1623,27 @@ namespace synapsys::network {
         appendFramed(out, callId);
         appendFramed(out, QByteArray::number(keyIndex));
         appendFramed(out, sealedKeyHash);
+        return out;
+    }
+
+    /**
+     * @brief The bytes a hub's former host signs when it hands the hub to a new host (protocol 68).
+     *
+     * Chains the old host key to the new one, so posts and cards signed for a former host keep verifying after a move.
+     *
+     * @param oldHostKey The handing-over host's Ed25519 identity key.
+     * @param hubId The hub id (32 hex).
+     * @param newHostKey The new host's Ed25519 identity key.
+     * @param time When the hub moved (ms since the epoch).
+     * @return The message to sign or verify.
+     */
+    inline QByteArray hubMovedMessage(const QByteArray& oldHostKey, const QByteArray& hubId, const QByteArray& newHostKey,
+                                      qint64 time) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/plexus/hub/moved/v1");
+        appendFramed(out, oldHostKey);
+        appendFramed(out, hubId);
+        appendFramed(out, newHostKey);
+        appendFramed(out, QByteArray::number(time));
         return out;
     }
 

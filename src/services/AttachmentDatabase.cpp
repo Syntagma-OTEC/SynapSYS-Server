@@ -1518,6 +1518,36 @@ QVector<AttachmentRecord> AttachmentDatabase::hubUploadsOf(uint64_t owner, const
     return out;
 }
 
+QVector<AttachmentRecord> AttachmentDatabase::hubBoundFiles(const QString& hub, const QString& after, int limit, bool* ok) {
+    QVector<AttachmentRecord> out;
+    *ok = false;
+    try {
+        QVector<QString> ids;
+        {
+            auto entry = pool_->acquire();
+            auto files = (*entry)[dbName_][kFiles];
+            bsoncxx::builder::basic::document filter;
+            filter.append(kvp("scope", "hub"), kvp("hub", hub.toStdString()), kvp("toLink", make_document(kvp("$exists", false))),
+                          kvp("hubPost", make_document(kvp("$exists", true))));
+            if (!after.isEmpty()) filter.append(kvp("_id", make_document(kvp("$gt", after.toStdString()))));
+            mongocxx::options::find opts;
+            opts.sort(make_document(kvp("_id", 1)));
+            opts.limit(std::clamp(limit, 1, 500));
+            for (const auto& doc : files.find(filter.view(), opts)) {
+                if (!docseal::verify(kFiles, doc)) continue;
+                if (auto e = doc["_id"]; e && e.type() == bsoncxx::type::k_string)
+                    ids.append(QString::fromStdString(std::string(e.get_string().value)));
+            }
+        }
+        for (const QString& id : ids)
+            if (const auto r = find(id)) out.append(*r);
+        *ok = true;
+    } catch (const std::exception& e) {
+        qWarning() << "Reading a hub's files failed:" << e.what();
+    }
+    return out;
+}
+
 QString AttachmentDatabase::hashOf(const QString& id, int chunkCount) {
     if (chunkCount <= 0) return {};
     crypto_generichash_state state;

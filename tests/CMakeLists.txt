@@ -75,6 +75,9 @@ synapsys_add_test(tst_plexushub)        # header-only
 # Hub calls (17g-6c): the key sealed to a card's key, names, participants, rights.
 synapsys_add_test(tst_plexushubcall)    # header-only
 target_link_libraries(tst_plexushubcall PRIVATE Qt6::Network)
+# Moving a hub (17g-6d): the signed move against workbench/17G6D-VECTORS.md, the former hosts' chain, counts, the copy's items.
+synapsys_add_test(tst_plexushubmove)    # header-only (the store's structs; mongocxx headers only)
+target_link_libraries(tst_plexushubmove PRIVATE Qt6::Network MongoCxx::mongocxx)
 synapsys_add_test(tst_plexus ${CMAKE_SOURCE_DIR}/src/services/PlexusAddress.cpp ${CMAKE_SOURCE_DIR}/src/services/PlexusDialer.cpp)
 target_link_libraries(tst_plexus PRIVATE Qt6::Network resolv)
 synapsys_add_test(tst_rowseal ${CMAKE_SOURCE_DIR}/src/services/RowSeal.cpp ${CMAKE_SOURCE_DIR}/src/services/IntegrityAnchor.cpp ${CMAKE_SOURCE_DIR}/src/services/FieldCipher.cpp

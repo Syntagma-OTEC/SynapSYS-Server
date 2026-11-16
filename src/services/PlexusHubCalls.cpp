@@ -293,6 +293,8 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostTicket(const Who& who, const QString
         return out;
     };
 
+    // A hub being moved takes no new tickets (protocol 68, M10): its calls ended at the move's acceptance.
+    if (hubs_.movingOut(hub)) return fail(QStringLiteral("MOVING"));
     if (!hosts()) return fail(QStringLiteral("NOT_SUPPORTED"));
     Channel channel;
     if (const QString error = admit(who, hub, channelId, &channel); !error.isEmpty()) return fail(error);
@@ -974,14 +976,14 @@ void PlexusHubCalls::channelSettings(const QString& hub, const QString& channel,
     if (it != hosted_.end()) it->second.maxStreams = std::clamp(maxStreams, 1, plexushub::kMaxStreamsCeiling);
 }
 
-void PlexusHubCalls::hubGone(const QString& hub) {
+void PlexusHubCalls::hubGone(const QString& hub, const QString& reason) {
     if (stopped_.load()) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const QString prefix = hub + QLatin1Char(':');
         for (auto it = serverMuted_.lower_bound(prefix); it != serverMuted_.end() && it->startsWith(prefix);) it = serverMuted_.erase(it);
     }
-    removeWhere([&](const Call& c, const Person&) { return c.hub == hub; }, QStringLiteral("channel"), true);
+    removeWhere([&](const Call& c, const Person&) { return c.hub == hub; }, reason, true);
 }
 
 void PlexusHubCalls::cardChanged(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& signPub) {

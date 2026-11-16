@@ -1283,6 +1283,10 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         hubs_.handleTestTtl(messageStr, socket, client, secureLayer.get());
         return true;
     }
+    if (magic == kPlexusTestHubMove && context.plexus && context.plexus->testHooks()) {
+        hubs_.handleTestMove(messageStr, socket, client, secureLayer.get());
+        return true;
+    }
 
     // Plexus Hubs (17g-5): every 0x1D frame is the hub handler's.
     if (HubHandler::handles(magic)) {

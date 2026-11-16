@@ -37,6 +37,7 @@
 #include <QJsonObject>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <functional>
@@ -59,8 +60,13 @@ namespace synapsys::services {
             QString id;
             QString name;
             QString description;
-            uint64_t creator = 0;    ///< The member of this server who created it: its only hub admin in 17g-5.
+            uint64_t creator = 0;    ///< The member who created it, its owner (17g-6a); 0 once that account is gone.
             qint64 createdAt = 0;
+
+            // Protocol 68 (17g-6d): moving a hub.
+            QString creatorFp;       ///< The creator's server; empty for this one (a hub created here, or moved back).
+            QJsonArray hosts;        ///< The former hosts, oldest first, as pages carry them (hosts:[{fp, key, next, time, sig}]).
+            bool staged = false;     ///< Copied in by a move that has not switched yet: no read path sees it.
         };
 
         /** @brief One server of a hosted hub: the host itself, one invited, or one taking part. */
@@ -129,6 +135,12 @@ namespace synapsys::services {
             QByteArray removedSig;   ///< Only when one moderator removed this one post.
             QByteArray removedSignPub;
 
+            // Protocol 68: the fingerprint of the former host each signature was made for; empty = the current host.
+            QString hostFp;          ///< The post's own signature.
+            QString editHostFp;
+            QString delHostFp;
+            QString removedHostFp;
+
             // Protocol 66.
             std::vector<FileRef> files;       ///< As posted (signed with the post); a dropped one stays named here.
             std::vector<FileRef> editFiles;   ///< As the latest edit kept them (signed with the edit).
@@ -161,6 +173,52 @@ namespace synapsys::services {
             qint64 at = 0;
         };
 
+        /** @brief A move of a hosted hub to another host, or of one hosted elsewhere to this server (protocol 68). */
+        struct MoveRow {
+            QString hub;
+            QString role;            ///< old (this server hosts it) or target (it comes here).
+            QString peer;            ///< The other end: the target, or the old host (64 hex).
+            QString state;           ///< asked, copying, switching; the old host's switched while it finishes the switch.
+            QString by;              ///< owner or operator.
+            QString byFp;            ///< Who asked: the owner's server, empty for the operator.
+            uint64_t byUserId = 0;
+            QString name;
+            QString description;
+            int members = 0;         ///< As the old host announced them (the estimate the target's operator sees).
+            int posts = 0;
+            qint64 bytes = 0;
+            QStringList servers;     ///< The hub's servers but the two ends, as announced.
+            QStringList unlinked;    ///< Of those, the ones without a link to the target (they leave at the switch).
+            QJsonObject counts;      ///< What the copy holds to: the announced estimate, then the frozen counts.
+            qint64 done = 0;         ///< Items and chunks copied so far.
+            qint64 total = 0;
+            qint64 startedAt = 0;    ///< Wall ms.
+            QByteArray moved;        ///< The old host's hub/moved body once switched (sent again after a restart).
+        };
+
+        /** @brief Where a hub that left a host lives now: (oldFp, hub) -> newFp, for 30 days (protocol 68). */
+        struct Pointer {
+            QString oldFp;           ///< The host it left (64 hex; this server's own for a hub it hosted).
+            QString hub;
+            QString newFp;           ///< Where it went (64 hex).
+            qint64 at = 0;           ///< Wall ms.
+        };
+
+        /** @brief A member's picture as a host keeps it. */
+        struct AvatarDoc {
+            QString id;              ///< hub:fp:userId.
+            QString fp;
+            uint64_t userId = 0;
+            QString hash;
+            QByteArray data;         ///< Base64 of the picture, as the host rebuilt it.
+        };
+
+        /** @brief How much of each kind a hosted hub holds, as a move counts it (protocol 68). */
+        struct HubCounts {
+            qint64 channels = 0, servers = 0, cards = 0, members = 0, roles = 0, bans = 0, posts = 0, replies = 0, pins = 0, reactions = 0,
+                   avatars = 0;
+        };
+
         /** @brief A card as one key of a member named it: (server, account, signing key). */
         using CardKey = std::tuple<QString, uint64_t, QByteArray>;
 
@@ -187,9 +245,12 @@ namespace synapsys::services {
             bool ready() const { return ready_; }
 
             // Hubs.
-            /** @param ok When given, set to whether the database answered (an empty answer then means none, not a failure). */
-            std::vector<Hub> hubs(bool* ok = nullptr);
-            std::optional<Hub> hub(const QString& id, bool* ok = nullptr);
+            /**
+             * @param ok When given, set to whether the database answered (an empty answer then means none, not a failure).
+             * @param withStaged Hubs a move is copying in too (protocol 68); every read path leaves them out.
+             */
+            std::vector<Hub> hubs(bool* ok = nullptr, bool withStaged = false);
+            std::optional<Hub> hub(const QString& id, bool* ok = nullptr, bool withStaged = false);
             bool createHub(const Hub& hub, const ServerRow& host, const Channel& lobby);
             /** @brief Deletes the hub and everything in it. */
             bool deleteHub(const QString& id);
@@ -337,6 +398,56 @@ namespace synapsys::services {
             bool deleteReactionsOf(const QString& hub, const QString& fp, uint64_t userId);
             /** @brief Deletes every reaction on a post (a deleted post keeps none). */
             bool deleteReactionsOn(const Post& post);
+
+            // Moving a hub (protocol 68).
+            std::vector<MoveRow> moves(bool* ok = nullptr);
+            bool putMove(const MoveRow& row);
+            bool deleteMove(const QString& hub);
+            std::vector<Pointer> pointers(bool* ok = nullptr);
+            bool putPointer(const Pointer& p);
+            bool deletePointer(const QString& oldFp, const QString& hub);
+            /** @brief Drops pointers older than @p before (ms). @return How many went. */
+            int sweepPointers(qint64 before);
+
+            /** @return How much of each kind @p hub holds; nothing on failure. */
+            std::optional<HubCounts> counts(const QString& hub);
+            /** @return The documents a hub keeps for its files' estimate: posts and replies. -1 on failure. */
+            qint64 postCount(const QString& hub);
+
+            /**
+             * @brief One page of a hub's documents in their id order, after @p after (empty: from the first), for a move's copy.
+             * @param last Set to the id of the last one read (the next page's @p after), empty when none was.
+             * @return false when the store could not be read.
+             */
+            bool cardsPage(const QString& hub, const QString& after, int limit, std::vector<Card>* out, QString* last);
+            bool membersPage(const QString& hub, const QString& after, int limit, std::vector<Member>* out, QString* last);
+            bool bansPage(const QString& hub, const QString& after, int limit, std::vector<BanRow>* out, QString* last);
+            bool postsPage(const QString& hub, const QString& after, int limit, std::vector<Post>* out, QString* last);
+            /** @param out (postId, reaction) pairs, taken back ones too. */
+            bool reactionsPage(const QString& hub, const QString& after, int limit, std::vector<std::pair<QString, Reaction>>* out, QString* last);
+            /** @return The first picture of @p hub whose id is @p from or after it (@p inclusive) or after it; nothing for none, or on failure (@p ok). */
+            std::optional<AvatarDoc> avatarFrom(const QString& hub, const QString& from, bool inclusive, bool* ok);
+
+            /** @brief A hub a move copies in: kept apart (staged) until openStaged(). */
+            bool createStaged(const Hub& hub);
+            /** @brief The switch: the staged hub becomes a hub hosted here, with its former hosts @p hosts. */
+            bool openStaged(const QString& id, const QJsonArray& hosts);
+            /** @brief The hub's owner after its creator's account went (0 for none). */
+            bool setCreator(const QString& id, const QString& fp, uint64_t userId);
+            /**
+             * @brief Writes a copied channel as it was, its last seq too. Channel ids are one namespace for every hub here: a
+             *        channel of that id in another hub is never touched (false).
+             */
+            bool importChannel(const QString& hub, const Channel& channel);
+            /** @return Whether a channel of @p id belongs to a hub other than @p hub here (a move's id collision); nothing on failure. */
+            std::optional<bool> channelHeldElsewhere(const QString& id, const QString& hub);
+            /** @brief Writes a copied card (current or superseded). */
+            bool importCard(const QString& hub, const Card& card);
+            /** @brief Writes a copied member document (its picture apart: importAvatar()). */
+            bool importMember(const Member& member);
+            /** @brief Writes a copied post whole: words, edit, deletion or removal, thread, replies, pin, files, hosts. */
+            bool importPost(const Post& post);
+            bool importAvatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash, const QByteArray& data);
 
         private:
             void ensureIndexes();

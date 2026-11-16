@@ -483,6 +483,12 @@ namespace synapsys::services {
         /** @return @p owner's uploads waiting here for an act in @p hub hosted over @p linkId (not expired, checked). */
         QVector<AttachmentRecord> hubUploadsOf(uint64_t owner, const QString& hub, uint64_t linkId);
 
+        /**
+         * @brief The hosted hub's files on posts, in id order after @p after (empty: from the first), at most @p limit: a move's
+         *        copy (17g-6d). @param ok Set to whether the store answered.
+         */
+        QVector<AttachmentRecord> hubBoundFiles(const QString& hub, const QString& after, int limit, bool* ok);
+
         /** @return BLAKE2b-256 of @p id's blob read chunk by chunk (one in memory at a time), lower hex; empty if a chunk is missing. */
         QString hashOf(const QString& id, int chunkCount);
 

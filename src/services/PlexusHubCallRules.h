@@ -102,7 +102,8 @@ namespace synapsys::services::plexushubcall {
     /** @brief Whether @p reason is one HUB_CALL_ENDED names. */
     inline bool validEndReason(const QString& reason) {
         static const QStringList known{ QStringLiteral("disconnected"), QStringLiteral("left"), QStringLiteral("banned"), QStringLiteral("host"),
-                                        QStringLiteral("link"), QStringLiteral("time"), QStringLiteral("channel") };
+                                        QStringLiteral("link"), QStringLiteral("time"), QStringLiteral("channel"),
+                                        QStringLiteral("moved") };   // moved: the hub went to another host (protocol 68).
         return known.contains(reason);
     }
 
@@ -122,6 +123,7 @@ namespace synapsys::services::plexushubcall {
             QStringLiteral("CALL_FULL"), QStringLiteral("CALLS_FULL"), QStringLiteral("STREAMS_FULL"), QStringLiteral("ROOM_SHARE_TAKEN"),
             QStringLiteral("NOT_ALLOWED"), QStringLiteral("NOT_SUPPORTED"), QStringLiteral("RATE_LIMITED"), QStringLiteral("INVALID_FORMAT"),
             QStringLiteral("NO_TICKET"), QStringLiteral("NOT_IN_CALL"), QStringLiteral("VOICE_UNAVAILABLE"), QStringLiteral("TOO_LONG"),
+            QStringLiteral("MOVING"),   // Protocol 68: the hub is being moved; no new tickets until it is through.
         };
         return known.contains(error) ? error : QStringLiteral("CALL_UNAVAILABLE");
     }
