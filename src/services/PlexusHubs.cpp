@@ -1,5 +1,7 @@
 #include "PlexusHubs.h"
 
+#include "PlexusHubCalls.h"
+
 #include "ServerProfile.h"
 #include "UserDatabase.h"
 #include "../controller/handlers/UploadedPicture.h"
@@ -340,6 +342,8 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
         if (!hostStore_.putMember(m, avatar.toLatin1())) return QStringLiteral("SERVER_ERROR");
         lock.unlock();
 
+        // A call they are in follows a card with another key (protocol 67).
+        if (PlexusHubCalls* calls = calls_.load()) calls->cardChanged(hub, card->fp, card->userId, card->signPub);
         memberJoined(hub, *card);
         infoChanged(hub);
         *status = QStringLiteral("joined");
@@ -409,8 +413,9 @@ QString PlexusHubs::leave(uint64_t userId, const QString& hostFp, const QString&
     if (!error.isEmpty()) return error;
     if (!localStore_.dropMember(route->linkId, hub, userId)) return QStringLiteral("SERVER_ERROR");
 
-    // What the member still had waiting for this hub goes with them; other hubs' items stay.
+    // What the member still had waiting for this hub goes with them; other hubs' items stay. So does a call they are in there.
     dropWaiting(route->linkId, userId, hub);
+    if (PlexusHubCalls* calls = calls_.load()) calls->homeGone(route->linkId, hub, userId, QStringLiteral("left"));
     if (host_.toAccounts) host_.toAccounts({ userId }, MAGIC_HUB_CHANGED, QJsonObject{});
     return QString();
 }
@@ -1321,21 +1326,26 @@ QString PlexusHubs::close(uint64_t actor, const QString& hubId) {
     const auto hub = hostStore_.hub(hubId);
     if (!hub) return QStringLiteral("NOT_FOUND");
 
-    std::lock_guard<std::mutex> lock(opMutex_);
-    // Every server is told first; then nothing of the hub is left here.
-    for (const ServerRow& r : hostStore_.servers(hubId)) {
-        if (r.state == QLatin1String("host")) continue;
-        if (const auto route = routeByFp(r.fp)) enqueue(*route, kind::Removed, RemovedItem{ hubId, QStringLiteral("closed") }.body());
-    }
-    if (!hostStore_.deleteHub(hubId)) return QStringLiteral("SERVER_ERROR");
-    if (attachments_) attachments_->removeHubFilesIn(hubId);
-    forgetLoose(hubId);
-    search_.drop(hubId);
     {
-        std::lock_guard<std::mutex> memory(mutex_);
-        infoDue_.erase(hubId);
-        infoSentAt_.erase(hubId);
+        std::lock_guard<std::mutex> lock(opMutex_);
+        // Every server is told first; then nothing of the hub is left here.
+        for (const ServerRow& r : hostStore_.servers(hubId)) {
+            if (r.state == QLatin1String("host")) continue;
+            if (const auto route = routeByFp(r.fp)) enqueue(*route, kind::Removed, RemovedItem{ hubId, QStringLiteral("closed") }.body());
+        }
+        if (!hostStore_.deleteHub(hubId)) return QStringLiteral("SERVER_ERROR");
+        if (attachments_) attachments_->removeHubFilesIn(hubId);
+        forgetLoose(hubId);
+        search_.drop(hubId);
+        {
+            std::lock_guard<std::mutex> memory(mutex_);
+            infoDue_.erase(hubId);
+            infoSentAt_.erase(hubId);
+        }
     }
+
+    // Its calls end (protocol 67), outside the act lock: they tell their people.
+    if (PlexusHubCalls* calls = calls_.load()) calls->hubGone(hubId);
 
     audit(actor, model::audit::PlexusHubClose, { {"hub", hubId}, {"name", hub->name} });
     adminChanged();
@@ -1370,21 +1380,29 @@ QString PlexusHubs::setMayJoin(uint64_t actor, const QString& hostFp, const QStr
 }
 
 QString PlexusHubs::channelOp(uint64_t actor, const QString& hubId, const QString& op, const QString& channelId, const QString& nameText,
-                              const QString& typeText, int position, QString* channelOut) {
+                              const QString& typeText, int position, QString* channelOut, int maxStreams) {
     if (stopped_.load()) return QStringLiteral("SERVER_ERROR");
     const auto hub = hostStore_.hub(hubId);
     if (!hub) return QStringLiteral("NOT_FOUND");
 
     Channel touched;
+    bool callEnds = false;
     {
         std::lock_guard<std::mutex> lock(opMutex_);
-        const QString error = channelChange(hubId, op, channelId, nameText, typeText, position, &touched);
+        const QString error = channelChange(hubId, op, channelId, nameText, typeText, position, &touched, &callEnds, maxStreams);
         if (!error.isEmpty()) return error;
     }
 
+    // A channel's call follows it (protocol 67): gone with it or a change of its type, its streams' cap as set.
+    if (PlexusHubCalls* calls = calls_.load()) {
+        if (callEnds) calls->channelGone(hubId, touched.id);
+        else if (op == QLatin1String("settings")) calls->channelSettings(hubId, touched.id, touched.maxStreams);
+    }
+
     *channelOut = touched.id;
-    audit(actor, model::audit::PlexusHubChannel, { {"hub", hubId}, {"name", hub->name}, {"op", op}, {"channel", touched.id},
-                                                   {"channelName", touched.name} });
+    QJsonObject details{ {"hub", hubId}, {"name", hub->name}, {"op", op}, {"channel", touched.id}, {"channelName", touched.name} };
+    if (op == QLatin1String("settings")) details.insert(QStringLiteral("maxStreams"), touched.maxStreams);
+    audit(actor, model::audit::PlexusHubChannel, details);
     // Members fetch the list again (protocol 65); servers get the new channels with hub/info.
     publishHubEvent(hubId, QJsonObject{ {"kind", "channels"} });
     infoChanged(hubId);
@@ -1393,7 +1411,7 @@ QString PlexusHubs::channelOp(uint64_t actor, const QString& hubId, const QStrin
 }
 
 QString PlexusHubs::channelChange(const QString& hubId, const QString& op, const QString& channelId, const QString& nameText,
-                                  const QString& typeText, int position, Channel* touchedOut) {
+                                  const QString& typeText, int position, Channel* touchedOut, bool* callEnds, int maxStreams) {
     std::vector<Channel> channels = hostStore_.channels(hubId);
     const auto find = [&](const QString& id) -> std::optional<Channel> {
         for (const Channel& c : channels)
@@ -1424,6 +1442,8 @@ QString PlexusHubs::channelChange(const QString& hubId, const QString& op, const
             touched.name = name;
             if (!typeText.isEmpty()) {
                 if (!validChannelType(typeText)) return QStringLiteral("INVALID_FORMAT");
+                // A call channel that changes its type loses its call: the rules of the other kind are not the call's.
+                if (typeText != c->type && holdsCall(c->type) && callEnds) *callEnds = true;
                 touched.type = typeText;
             }
         } else {
@@ -1438,9 +1458,18 @@ QString PlexusHubs::channelChange(const QString& hubId, const QString& op, const
         touched = *c;
 
         if (!hostStore_.removeChannel(hubId, channelId)) return QStringLiteral("SERVER_ERROR");
-        // Its posts' files go with them (protocol 66).
+        // Its posts' files go with them (protocol 66), its call too (protocol 67).
         if (attachments_) attachments_->removeHubFilesOfChannel(hubId, channelId);
         search_.drop(hubId);
+        if (holdsCall(c->type) && callEnds) *callEnds = true;
+    } else if (op == QLatin1String("settings")) {
+        // A streaming channel's streams at once (protocol 67): the host's operator's setting, never a member's act.
+        const auto c = find(channelId);
+        if (!c) return QStringLiteral("NOT_FOUND");
+        if (c->type != QLatin1String("streaming") || maxStreams < 1 || maxStreams > kMaxStreamsCeiling) return QStringLiteral("INVALID_FORMAT");
+        touched = *c;
+        touched.maxStreams = maxStreams;
+        if (!hostStore_.putChannel(hubId, touched)) return QStringLiteral("SERVER_ERROR");
     } else {
         return QStringLiteral("INVALID_FORMAT");
     }
@@ -1666,6 +1695,7 @@ void PlexusHubs::reissueHosted(const QString& hub, uint64_t onlyUserId) {
         if (!card) continue;
         m->card = *card;
         if (!hostStore_.putMember(*m, avatar.toLatin1())) qWarning() << "plexus hub: a member's card could not be replaced";
+        else if (PlexusHubCalls* calls = calls_.load()) calls->cardChanged(hub, card->fp, card->userId, card->signPub);
     }
 }
 

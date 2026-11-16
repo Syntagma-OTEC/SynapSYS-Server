@@ -351,6 +351,10 @@ PlexusCalls::Answer PlexusCalls::ticket(const PlexusDm::Route& route, uint64_t m
             if (other(key, h.member, h.remote, h.deviceId)) return fail(QStringLiteral("INVALID_FORMAT"));
         for (const auto& [key, p] : pending_)
             if (other(key, p.member, p.remote, p.deviceId)) return fail(QStringLiteral("INVALID_FORMAT"));
+
+        // A hub call's session (protocol 67) holds its id on its link too.
+        if (hubHosted_.count(CallKey{ route.linkId, callId }) || hubHome_.count(CallKey{ route.linkId, callId }))
+            return fail(QStringLiteral("INVALID_FORMAT"));
     }
 
     if (here) {
@@ -670,6 +674,7 @@ void PlexusCalls::onOpen(quint64 linkId, const QString& callId, const QJsonObjec
     }
 
     QString room, identity;
+    quint8 sources = 0;
     bool reopened = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -681,6 +686,7 @@ void PlexusCalls::onOpen(quint64 linkId, const QString& callId, const QJsonObjec
             h->conns[*conn] = Conn{};
             room = h->room;
             identity = h->identity;
+            sources = h->sources;
         }
     }
     if (room.isEmpty()) {
@@ -689,10 +695,10 @@ void PlexusCalls::onOpen(quint64 linkId, const QString& callId, const QJsonObjec
     }
     if (reopened) relayClose(linkId, callId, *conn);
 
-    // The token is minted now, for this connection, and never leaves this server. What came after the head waits for
-    // LiveKit's switch to a WebSocket; /rtc/validate passes nothing of the client's but its head.
+    // The token is minted now, for this connection, with what the session may send now (everything in a DM call), and never
+    // leaves this server. What came after the head waits for LiveKit's switch to a WebSocket; /rtc/validate passes nothing of
+    // the client's but its head.
     const qint64 seconds = QDateTime::currentSecsSinceEpoch();
-    const quint8 sources = LiveKit::Microphone | LiveKit::ScreenShare | LiveKit::CameraVideo;
     const QString token = liveKit_.joinToken(room, identity, sources, true, seconds);
     const bool upgrade = head->path == Path::Rtc;
     relayOpen(linkId, callId, *conn, rewriteHead(*head, hostHeader(liveKit_.apiUrl()), token), upgrade ? head->rest : QByteArray(), upgrade);
@@ -722,15 +728,15 @@ void PlexusCalls::onData(quint64 linkId, const QString& callId, const QJsonObjec
             }
         } else {
             // A call of a member here, hosted there: towards the device.
-            const auto it = home_.find(CallKey{ linkId, callId });
-            if (it != home_.end() && it->second.conns.count(*conn)) {
-                Conn& c = it->second.conns[*conn];
+            Home* held = homeByCall(CallKey{ linkId, callId });
+            if (held && held->conns.count(*conn)) {
+                Conn& c = held->conns[*conn];
                 if (c.down.take(static_cast<double>(bytes->size()), now)) {
                     to = To::Device;
-                    home = it->second;
+                    home = *held;
                 } else {
-                    it->second.conns.erase(*conn);
-                    home = it->second;
+                    held->conns.erase(*conn);
+                    home = *held;
                     to = To::Over;
                 }
             }
@@ -748,8 +754,7 @@ void PlexusCalls::onData(quint64 linkId, const QString& callId, const QJsonObjec
                                 { {"callId", callId}, {"conn", *conn}, {"op", "data"}, {"data", b64(*bytes)} })) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    const auto it = home_.find(CallKey{ linkId, callId });
-                    if (it != home_.end()) it->second.conns.erase(*conn);
+                    if (Home* h = homeByCall(CallKey{ linkId, callId })) h->conns.erase(*conn);
                 }
                 live(linkId, callId, QStringLiteral("close"), { {"conn", *conn} });
             }
@@ -773,9 +778,8 @@ void PlexusCalls::onClose(quint64 linkId, const QString& callId, const QJsonObje
         std::lock_guard<std::mutex> lock(mutex_);
         if (Hosted* h = hostedByCall(linkId, callId)) {
             hosted = h->conns.erase(*conn) > 0;
-        } else {
-            const auto it = home_.find(CallKey{ linkId, callId });
-            if (it != home_.end() && it->second.conns.erase(*conn) > 0) home = it->second;
+        } else if (Home* held = homeByCall(CallKey{ linkId, callId }); held && held->conns.erase(*conn) > 0) {
+            home = *held;
         }
     }
     if (hosted) relayClose(linkId, callId, *conn);
@@ -830,16 +834,21 @@ void PlexusCalls::tunnel(uint64_t member, const QString& deviceId, const QJsonOb
         TunnelBudget& budget = tunnelBudgets_[std::make_pair(member, deviceId)];
         pastBudget = op == QLatin1String("open") ? !budget.opens.take(1, now) : !budget.frames.take(1, now);
 
-        auto it = home_.begin();
-        while (it != home_.end() && !(it->first.second == *callId && it->second.member == member && it->second.deviceId == deviceId)) ++it;
-        if (it != home_.end() && pastBudget) {
-            Home& h = it->second;
+        // A DM call's tunnel, or a hub call's (protocol 67).
+        Home* found = nullptr;
+        for (auto* calls : { &home_, &hubHome_ }) {
+            for (auto& [key, h] : *calls)
+                if (key.second == *callId && h.member == member && h.deviceId == deviceId) found = &h;
+            if (found) break;
+        }
+        if (found && pastBudget) {
+            Home& h = *found;
             known = h.conns.erase(*conn) > 0;
             over = known;
             home = h;
-        } else if (it != home_.end()) {
+        } else if (found) {
             known = true;
-            Home& h = it->second;
+            Home& h = *found;
             if (op == QLatin1String("open")) {
                 reopened = h.conns.count(*conn) > 0;
                 h.conns[*conn] = Conn{};
@@ -887,8 +896,7 @@ void PlexusCalls::tunnel(uint64_t member, const QString& deviceId, const QJsonOb
     if (!sent) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            const auto it = home_.find(CallKey{ home.linkId, *callId });
-            if (it != home_.end()) it->second.conns.erase(*conn);
+            if (Home* h = homeByCall(CallKey{ home.linkId, *callId })) h->conns.erase(*conn);
         }
         closeOnDevice(home, *conn);
     }
@@ -908,6 +916,18 @@ void PlexusCalls::onLiveReset(quint64 linkId) {
             h.conns.clear();
         }
         for (auto& [id, h] : home_) {
+            if (h.linkId != linkId) continue;
+            for (const auto& [conn, c] : h.conns) devices.emplace_back(h, conn);
+            h.conns.clear();
+        }
+
+        // Hub calls' sessions (protocol 67) lose their connections too; the sessions are the hub calls' to end.
+        for (auto& [key, h] : hubHosted_) {
+            if (h.linkId != linkId) continue;
+            for (const auto& [conn, c] : h.conns) upstream.emplace_back(h.callId, conn);
+            h.conns.clear();
+        }
+        for (auto& [key, h] : hubHome_) {
             if (h.linkId != linkId) continue;
             for (const auto& [conn, c] : h.conns) devices.emplace_back(h, conn);
             h.conns.clear();
@@ -1194,6 +1214,8 @@ void PlexusCalls::removeStrays(const std::map<QString, QStringList>& seen) {
         std::set<std::pair<QString, QString>> held;
         for (const auto& [key, h] : hosted_)
             if (!h.identity.isEmpty()) held.emplace(h.room, h.identity);
+        for (const auto& [key, h] : hubHosted_)
+            if (!h.identity.isEmpty()) held.emplace(h.room, h.identity);
         for (const auto& [room, present] : seen)
             for (const QString& identity : present)
                 if (identity.startsWith(QLatin1Char('r')) && !held.count(std::make_pair(room, identity))) orphans.emplace_back(room, identity);
@@ -1228,6 +1250,7 @@ void PlexusCalls::sweepHomes(qint64 now) {
     std::lock_guard<std::mutex> lock(mutex_);
     std::set<std::pair<uint64_t, QString>> holding;
     for (const auto& [key, h] : home_) holding.emplace(h.member, h.deviceId);
+    for (const auto& [key, h] : hubHome_) holding.emplace(h.member, h.deviceId);
     for (auto it = tunnelBudgets_.begin(); it != tunnelBudgets_.end();) {
         if (holding.count(it->first)) ++it;
         else it = tunnelBudgets_.erase(it);
@@ -1293,6 +1316,8 @@ void PlexusCalls::updateLive(quint64 linkId) {
         for (const auto& [key, h] : hosted_) any = any || h.linkId == linkId;
         for (const auto& [id, h] : home_) any = any || h.linkId == linkId;
         for (const auto& [id, p] : pending_) any = any || p.linkId == linkId;
+        for (const auto& [key, h] : hubHosted_) any = any || h.linkId == linkId;
+        for (const auto& [key, h] : hubHome_) any = any || h.linkId == linkId;
     }
     links_.setCallsLive(linkId, any);
 }
@@ -1310,7 +1335,123 @@ std::optional<PlexusDm::Route> PlexusCalls::routeOf(quint64 linkId) const {
 PlexusCalls::Hosted* PlexusCalls::hostedByCall(quint64 linkId, const QString& callId) {
     for (auto& [key, h] : hosted_)
         if (h.linkId == linkId && h.callId == callId) return &h;
+    const auto hub = hubHosted_.find(CallKey{ linkId, callId });
+    return hub != hubHosted_.end() ? &hub->second : nullptr;
+}
+
+PlexusCalls::Home* PlexusCalls::homeByCall(const CallKey& key) {
+    if (const auto it = home_.find(key); it != home_.end()) return &it->second;
+    if (const auto it = hubHome_.find(key); it != hubHome_.end()) return &it->second;
     return nullptr;
+}
+
+// --- Hub calls (protocol 67) -------------------------------------------------------------------------------------
+
+bool PlexusCalls::callIdTaken(quint64 linkId, const QString& callId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const CallKey key{ linkId, callId };
+    if (home_.count(key) || pending_.count(key) || hubHosted_.count(key) || hubHome_.count(key)) return true;
+    for (const auto& [k, h] : hosted_)
+        if (h.linkId == linkId && h.callId == callId) return true;
+    return false;
+}
+
+bool PlexusCalls::openHubSlot(quint64 linkId, const QString& callId, const QString& room, const QString& identity, quint8 sources) {
+    if (stopped_.load() || !isHex32(callId)) return false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const CallKey key{ linkId, callId };
+        if (home_.count(key) || pending_.count(key) || hubHosted_.count(key) || hubHome_.count(key)) return false;
+        for (const auto& [k, h] : hosted_)
+            if (h.linkId == linkId && h.callId == callId) return false;
+
+        Hosted h;
+        h.linkId = linkId;
+        h.room = room;
+        h.callId = callId;
+        h.slot = identity.section(QLatin1Char('.'), -1);
+        h.identity = identity;
+        h.startedMs = steadyMs();
+        h.ticketMs = h.startedMs;
+        h.sources = sources;
+        hubHosted_.emplace(key, std::move(h));
+    }
+    updateLive(linkId);
+    return true;
+}
+
+void PlexusCalls::setHubSlotSources(quint64 linkId, const QString& callId, quint8 sources) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = hubHosted_.find(CallKey{ linkId, callId });
+    if (it != hubHosted_.end()) it->second.sources = sources;
+}
+
+void PlexusCalls::closeHubSlot(quint64 linkId, const QString& callId) {
+    std::vector<int> conns;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = hubHosted_.find(CallKey{ linkId, callId });
+        if (it == hubHosted_.end()) return;
+        for (const auto& [conn, c] : it->second.conns) conns.push_back(conn);
+        hubHosted_.erase(it);
+    }
+
+    // Each connection closed at LiveKit and towards the member's server, which closes it on the device.
+    for (const int conn : conns) {
+        relayClose(linkId, callId, conn);
+        live(linkId, callId, QStringLiteral("close"), { {"conn", conn} });
+    }
+    updateLive(linkId);
+}
+
+bool PlexusCalls::openHubHome(quint64 linkId, uint64_t member, const QString& deviceId, const QString& callId, const QString& server,
+                              QJsonObject* relay, qint64* expiresAtMs) {
+    if (stopped_.load() || !relays() || !isHex32(callId)) return false;
+
+    // The relay's credentials, for as long as a hub session may last (PLEXUS_CALL_MAX_HOURS): the device cannot swap them in a call.
+    const qint64 expires = QDateTime::currentSecsSinceEpoch() + static_cast<qint64>(config_.maxHours) * 3600;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const CallKey key{ linkId, callId };
+        if (home_.count(key) || pending_.count(key) || hubHosted_.count(key) || hubHome_.count(key)) return false;
+        for (const auto& [k, h] : hosted_)
+            if (h.linkId == linkId && h.callId == callId) return false;
+
+        Home h;
+        h.linkId = linkId;
+        h.member = member;
+        h.deviceId = deviceId;
+        h.callId = callId;
+        h.server = server;
+        h.expiresAtMs = expires * 1000;
+        hubHome_.emplace(key, std::move(h));
+    }
+
+    const QString username = turnUsername(expires, callId);
+    *relay = QJsonObject{ {"urls", QJsonArray::fromStringList(config_.turnUrls)}, {"username", username},
+                          {"credential", turnCredential(config_.turnSecret, username)} };
+    *expiresAtMs = expires * 1000;
+    updateLive(linkId);
+    return true;
+}
+
+void PlexusCalls::closeHubHome(quint64 linkId, const QString& callId) {
+    Home home;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = hubHome_.find(CallKey{ linkId, callId });
+        if (it == hubHome_.end()) return;
+        home = it->second;
+        hubHome_.erase(it);
+    }
+
+    // Its connections closed on the device and at the host; its relay sessions end now where the console is there to say so.
+    for (const auto& [conn, c] : home.conns) {
+        closeOnDevice(home, conn);
+        live(linkId, callId, QStringLiteral("close"), { {"conn", conn} });
+    }
+    cutRelaySessions({ callId });
+    updateLive(linkId);
 }
 
 // --- The relay's allowlist and console ---------------------------------------------------------------------------

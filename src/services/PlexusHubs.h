@@ -95,6 +95,7 @@ namespace synapsys::services {
 
     class UserDatabase;
     class ServerProfile;
+    class PlexusHubCalls;
 
     /**
      * @class PlexusHubs
@@ -162,6 +163,12 @@ namespace synapsys::services {
 
         /** @brief The attachment store hub files live in (17g-6b); set by the wiring before start(). Without it hubs take no files. */
         void setFiles(AttachmentDatabase* attachments) { attachments_ = attachments; }
+
+        /**
+         * @brief The calls of voice and streaming channels (protocol 67), told of members, servers and channels that go; set by
+         *        the wiring before the links start. Without it hub channels hold no calls.
+         */
+        void setCalls(PlexusHubCalls* calls) { calls_.store(calls); }
 
         /** @brief Registers the item kinds, the hub lane and the hooks with the links; before they start. */
         void start();
@@ -261,11 +268,12 @@ namespace synapsys::services {
         QString setMayJoin(uint64_t actor, const QString& hostFp, const QString& hub, bool on);
 
         /**
-         * @brief HUB_CHANNEL: add, rename, remove or move a channel of a hub hosted here.
+         * @brief HUB_CHANNEL: add, rename, remove or move a channel of a hub hosted here, or (protocol 67) set a streaming
+         *        channel's @p maxStreams (op settings, the operator's alone: no member act takes it).
          * @param channelOut Set to the channel acted on (the new one's id for add).
          */
         QString channelOp(uint64_t actor, const QString& hub, const QString& op, const QString& channel, const QString& name,
-                          const QString& type, int position, QString* channelOut);
+                          const QString& type, int position, QString* channelOut, int maxStreams = 0);
 
         /**
          * @brief HUB_ADMIN_ROLE: the host's operator gives a role, removes, bans or unbans a member of a hub hosted here (E2).
@@ -327,6 +335,9 @@ namespace synapsys::services {
         void setTestTtl(qint64 ms) { testTtlMs_.store(ms); }
 
     private:
+        /** @brief The hub calls read members, ranks, channels and routes as the hubs keep them, and use the hub lane. */
+        friend class PlexusHubCalls;
+
         using Item = PlexusLinks::Item;
         using Handled = PlexusLinks::Handled;
 
@@ -440,6 +451,7 @@ namespace synapsys::services {
             plexushub::HostStore::Removal removal;       ///< A ban's removePosts: one remove event each for those shown.
             std::vector<Out> outs;
             std::vector<std::tuple<uint64_t, QString, QJsonObject>> audits;   ///< (actor, action, details), recorded once applied.
+            std::vector<QString> callsEnded;   ///< Channels whose call ends (removed, or another type): told to the calls in publish().
             bool info = false;       ///< Counts or channels changed: hub/info.
             bool admin = false;      ///< Roles or bans changed: HUB_ADMIN_CHANGED.
         };
@@ -503,9 +515,13 @@ namespace synapsys::services {
         void memberChange(const plexushub::Hub& hub, const QString& op, const QString& fp, uint64_t userId, const QString& role, bool removePosts,
                           const QString& byFp, uint64_t byUserId, uint64_t auditActor, Applied* out);
 
-        /** @brief add, rename, remove or move a channel. The caller holds opMutex_. @return Empty when done; else the error. */
+        /**
+         * @brief add, rename, remove or move a channel, or settings (@p maxStreams of a streaming channel). The caller holds opMutex_.
+         * @param callEnds Set when the channel's call (if any) must end: the channel went, or its type changed.
+         * @return Empty when done; else the error.
+         */
         QString channelChange(const QString& hub, const QString& sub, const QString& channel, const QString& nameText, const QString& typeText,
-                              int position, plexushub::Channel* touched);
+                              int position, plexushub::Channel* touched, bool* callEnds = nullptr, int maxStreams = 0);
 
         /**
          * @brief Takes a member out of a hosted hub (left, role gone) and notes whom to tell. The caller holds opMutex_.
@@ -636,6 +652,7 @@ namespace synapsys::services {
 
         std::atomic<bool> stopped_{false};
         std::atomic<qint64> testTtlMs_{0};
+        std::atomic<PlexusHubCalls*> calls_{nullptr};   ///< Protocol 67; null: no calls.
 
         std::mutex opMutex_;   ///< Acts and membership changes on hosted hubs, one at a time.
 

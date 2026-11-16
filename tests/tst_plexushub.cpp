@@ -447,8 +447,16 @@ private slots:
         o.insert("name", QString(kMaxChannelNameChars + 1, QLatin1Char('n')));
         QVERIFY(refused(o, "TOO_LONG"));
         o = json(QStringLiteral("channel add"));
-        o.insert("type", "voice");
+        o.insert("type", "video");
         QVERIFY(refused(o, "INVALID_FORMAT"));
+        for (const char* type : { "voice", "streaming" }) {   // Protocol 67: the channel act takes the call types.
+            o = json(QStringLiteral("channel add"));
+            o.insert("type", type);
+            QString why;
+            const auto parsed = Act::parse(o, &why);
+            QVERIFY2(parsed, qPrintable(why));
+            QCOMPARE(parsed->type, QLatin1String(type));
+        }
         o = json(QStringLiteral("channel add"));
         o.insert("sub", "move");
         o.insert("target", kChannel);
@@ -604,7 +612,10 @@ private slots:
         QVERIFY(!validEmoji(QString()));
         QVERIFY(!validEmoji(QStringLiteral("\n")));
         QVERIFY(validChannelType(QStringLiteral("announcement")));
-        QVERIFY(!validChannelType(QStringLiteral("voice")));
+        QVERIFY(validChannelType(QStringLiteral("voice")));       // Protocol 67.
+        QVERIFY(validChannelType(QStringLiteral("streaming")));
+        QVERIFY(!validChannelType(QStringLiteral("video")));
+        QVERIFY(holdsCall(QStringLiteral("voice")) && holdsCall(QStringLiteral("streaming")) && !holdsCall(QStringLiteral("text")));
 
         const qint64 now = 1767225600000LL;
         QVERIFY(actTimeOk(now, now));
@@ -976,10 +987,26 @@ private slots:
             many.append(each.json());
         }
         QVERIFY(!InfoItem::parse(bodyOf({ {"hub", kHub}, {"name", "x"}, {"description", ""}, {"servers", 1}, {"members", 1}, {"channels", many} })));
-        QJsonObject voice = c.json();
-        voice.insert("type", "voice");
+        QJsonObject video = c.json();
+        video.insert("type", "video");
         QVERIFY(!InfoItem::parse(bodyOf({ {"hub", kHub}, {"name", "x"}, {"description", ""}, {"servers", 1}, {"members", 1},
-                                          {"channels", QJsonArray{ voice }} })));
+                                          {"channels", QJsonArray{ video }} })));
+
+        // A streaming channel (protocol 67) carries its streams at once, 1 to 16; absent reads as 4; other types carry none.
+        Channel streaming = c;
+        streaming.type = QStringLiteral("streaming");
+        QCOMPARE(streaming.json().value("maxStreams").toInt(), kDefaultMaxStreams);
+        QVERIFY(!c.json().contains("maxStreams"));
+        QJsonObject eight = streaming.json();
+        eight.insert("maxStreams", 8);
+        QCOMPARE(Channel::parse(eight)->maxStreams, 8);
+        eight.remove("maxStreams");
+        QCOMPARE(Channel::parse(eight)->maxStreams, kDefaultMaxStreams);
+        for (const QJsonValue& bad : { QJsonValue(0), QJsonValue(17), QJsonValue("4"), QJsonValue(2.5) }) {
+            QJsonObject odd = streaming.json();
+            odd.insert("maxStreams", bad);
+            QVERIFY(!Channel::parse(odd));
+        }
 
         // A join with no card, or a picture past the cap.
         QVERIFY(!JoinItem::parse(bodyOf({ {"hub", kHub} })));

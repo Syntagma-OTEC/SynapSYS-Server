@@ -154,6 +154,10 @@ PLEXUS_MEDIA_ADDRESSES=
 # Calls hosted here for one linked server at once, and the longest one, in hours.
 PLEXUS_CALLS_PER_LINK=4
 PLEXUS_CALL_MAX_HOURS=8
+# Calls in hub voice and streaming channels: people in one call of a hub hosted
+# here, and hub call sessions over one link at once (each way).
+MAX_HUB_CALL_MEMBERS=25
+PLEXUS_HUB_CALL_SESSIONS_PER_LINK=32
 
 # --- Secrets, made by setup.sh
 

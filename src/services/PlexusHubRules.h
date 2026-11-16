@@ -289,10 +289,20 @@ namespace synapsys::services::plexushub {
         return true;
     }
 
-    /** @brief A channel's type: text or announcement. */
+    /** @brief A channel's type: text or announcement; voice or streaming (protocol 67), which hold a call beside their chat. */
     inline bool validChannelType(const QString& type) {
-        return type == QLatin1String("text") || type == QLatin1String("announcement");
+        return type == QLatin1String("text") || type == QLatin1String("announcement") || type == QLatin1String("voice")
+            || type == QLatin1String("streaming");
     }
+
+    /** @brief Whether a channel of @p type holds a call (protocol 67): voice and streaming. */
+    inline bool holdsCall(const QString& type) {
+        return type == QLatin1String("voice") || type == QLatin1String("streaming");
+    }
+
+    /** @brief A streaming channel's screens and cameras at once: 4 unless the host's operator sets 1 to 16 (protocol 67). */
+    inline constexpr int kDefaultMaxStreams = 4;
+    inline constexpr int kMaxStreamsCeiling = 16;
 
     /** @brief The acts on the hub itself (protocol 65): channel = the hub, postId = opId. */
     inline bool memberActOp(const QString& op) {
@@ -401,9 +411,12 @@ namespace synapsys::services::plexushub {
         QString type = QStringLiteral("text");
         int position = 0;
         qint64 last = 0;   ///< The newest seq, 0 for none.
+        int maxStreams = kDefaultMaxStreams;   ///< Streaming channels only (protocol 67): screens and cameras at once, 1-16.
 
         QJsonObject json() const {
-            return QJsonObject{ {"id", id}, {"name", name}, {"type", type}, {"position", position}, {"last", static_cast<double>(last)} };
+            QJsonObject o{ {"id", id}, {"name", name}, {"type", type}, {"position", position}, {"last", static_cast<double>(last)} };
+            if (type == QLatin1String("streaming")) o.insert(QStringLiteral("maxStreams"), maxStreams);
+            return o;
         }
 
         static std::optional<Channel> parse(const QJsonValue& v) {
@@ -418,6 +431,13 @@ namespace synapsys::services::plexushub {
             if (!isId(c.id) || c.name.isEmpty() || !validChannelType(c.type) || !position || !last) return std::nullopt;
             c.position = *position;
             c.last = *last;
+
+            // A streaming channel's streams at once (protocol 67): absent reads as the default, anything else out of range drops it.
+            if (c.type == QLatin1String("streaming") && o.contains(QLatin1String("maxStreams"))) {
+                const auto streams = countIn(o.value(QLatin1String("maxStreams")), kMaxStreamsCeiling);
+                if (!streams || *streams < 1) return std::nullopt;
+                c.maxStreams = *streams;
+            }
             return c;
         }
     };

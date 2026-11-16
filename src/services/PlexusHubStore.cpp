@@ -403,9 +403,9 @@ void HostStore::ensureIndexes() {
     db[kModActs].create_index(make_document(kvp("hub", 1)));
 }
 
-std::vector<Hub> HostStore::hubs() {
+std::vector<Hub> HostStore::hubs(bool* ok) {
     std::vector<Hub> out;
-    withDb(pool_.get(), dbName_, "reading the hubs", [&](mongocxx::database& db) {
+    const bool answered = withDb(pool_.get(), dbName_, "reading the hubs", [&](mongocxx::database& db) {
         for (const auto& v : db[kHubs].find({})) {
             if (!docseal::verify(kHubs, v)) continue;
             Hub h;
@@ -419,12 +419,14 @@ std::vector<Hub> HostStore::hubs() {
         return true;
     });
     std::sort(out.begin(), out.end(), [](const Hub& a, const Hub& b) { return a.createdAt < b.createdAt; });
+    if (ok) *ok = answered;
     return out;
 }
 
-std::optional<Hub> HostStore::hub(const QString& id) {
+std::optional<Hub> HostStore::hub(const QString& id, bool* ok) {
+    if (ok) *ok = true;
     if (!isId(id)) return std::nullopt;
-    for (const Hub& h : hubs())
+    for (const Hub& h : hubs(ok))
         if (h.id == id) return h;
     return std::nullopt;
 }
@@ -452,9 +454,9 @@ bool HostStore::deleteHub(const QString& id) {
     });
 }
 
-std::vector<ServerRow> HostStore::servers(const QString& hub) {
+std::vector<ServerRow> HostStore::servers(const QString& hub, bool* ok) {
     std::vector<ServerRow> out;
-    withDb(pool_.get(), dbName_, "reading a hub's servers", [&](mongocxx::database& db) {
+    const bool answered = withDb(pool_.get(), dbName_, "reading a hub's servers", [&](mongocxx::database& db) {
         for (const auto& v : db[kServers].find(make_document(kvp("hub", s(hub))).view())) {
             if (!docseal::verify(kServers, v)) continue;
             out.push_back(ServerRow{ str(v, "hub"), str(v, "fp"), str(v, "state"), i64(v, "since"), !flag(v, "joinsStopped") });
@@ -462,11 +464,12 @@ std::vector<ServerRow> HostStore::servers(const QString& hub) {
         return true;
     });
     std::sort(out.begin(), out.end(), [](const ServerRow& a, const ServerRow& b) { return a.since < b.since; });
+    if (ok) *ok = answered;
     return out;
 }
 
-std::optional<ServerRow> HostStore::server(const QString& hub, const QString& fp) {
-    for (const ServerRow& r : servers(hub))
+std::optional<ServerRow> HostStore::server(const QString& hub, const QString& fp, bool* ok) {
+    for (const ServerRow& r : servers(hub, ok))
         if (r.fp == fp) return r;
     return std::nullopt;
 }
@@ -563,9 +566,9 @@ bool HostStore::renameServer(const QString& oldFp, const QString& newFp) {
     return ok;
 }
 
-std::vector<Channel> HostStore::channels(const QString& hub) {
+std::vector<Channel> HostStore::channels(const QString& hub, bool* ok) {
     std::vector<Channel> out;
-    withDb(pool_.get(), dbName_, "reading a hub's channels", [&](mongocxx::database& db) {
+    const bool answered = withDb(pool_.get(), dbName_, "reading a hub's channels", [&](mongocxx::database& db) {
         for (const auto& v : db[kChannels].find(make_document(kvp("hub", s(hub))).view())) {
             if (!docseal::verify(kChannels, v)) continue;
             Channel c;
@@ -574,6 +577,8 @@ std::vector<Channel> HostStore::channels(const QString& hub) {
             c.type = str(v, "type");
             c.position = static_cast<int>(i64(v, "position"));
             c.last = i64(v, "last");
+            const qint64 streams = i64(v, "maxStreams");
+            if (streams >= 1 && streams <= kMaxStreamsCeiling) c.maxStreams = static_cast<int>(streams);
             out.push_back(c);
         }
         return true;
@@ -581,11 +586,12 @@ std::vector<Channel> HostStore::channels(const QString& hub) {
     std::sort(out.begin(), out.end(), [](const Channel& a, const Channel& b) {
         return a.position != b.position ? a.position < b.position : a.id < b.id;
     });
+    if (ok) *ok = answered;
     return out;
 }
 
-std::optional<Channel> HostStore::channel(const QString& hub, const QString& id) {
-    for (const Channel& c : channels(hub))
+std::optional<Channel> HostStore::channel(const QString& hub, const QString& id, bool* ok) {
+    for (const Channel& c : channels(hub, ok))
         if (c.id == id) return c;
     return std::nullopt;
 }
@@ -600,6 +606,7 @@ bool HostStore::putChannel(const QString& hub, const Channel& channel) {
             d.set("name", docseal::Value(channel.name));
             d.set("type", docseal::Value(channel.type));
             d.set("position", docseal::Value(static_cast<int64_t>(channel.position)));
+            d.set("maxStreams", docseal::Value(static_cast<int64_t>(channel.maxStreams)));
             if (!d.has("last")) d.set("last", docseal::Value(static_cast<int64_t>(0)));
             return true;
         }, options);
@@ -660,14 +667,15 @@ QHash<QString, int> HostStore::membersPerServer(const QString& hub) {
     return out;
 }
 
-std::optional<Member> HostStore::member(const QString& hub, const QString& fp, uint64_t userId) {
+std::optional<Member> HostStore::member(const QString& hub, const QString& fp, uint64_t userId, bool* ok) {
     std::optional<Member> out;
-    withDb(pool_.get(), dbName_, "reading a hub member", [&](mongocxx::database& db) {
+    const bool answered = withDb(pool_.get(), dbName_, "reading a hub member", [&](mongocxx::database& db) {
         const auto v = db[kMembers].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
         if (!v || !docseal::verify(kMembers, v->view())) return true;
         out = memberFrom(v->view());
         return true;
     });
+    if (ok) *ok = answered;
     return out;
 }
 

@@ -187,15 +187,16 @@ namespace synapsys::services {
             bool ready() const { return ready_; }
 
             // Hubs.
-            std::vector<Hub> hubs();
-            std::optional<Hub> hub(const QString& id);
+            /** @param ok When given, set to whether the database answered (an empty answer then means none, not a failure). */
+            std::vector<Hub> hubs(bool* ok = nullptr);
+            std::optional<Hub> hub(const QString& id, bool* ok = nullptr);
             bool createHub(const Hub& hub, const ServerRow& host, const Channel& lobby);
             /** @brief Deletes the hub and everything in it. */
             bool deleteHub(const QString& id);
 
             // Servers.
-            std::vector<ServerRow> servers(const QString& hub);
-            std::optional<ServerRow> server(const QString& hub, const QString& fp);
+            std::vector<ServerRow> servers(const QString& hub, bool* ok = nullptr);
+            std::optional<ServerRow> server(const QString& hub, const QString& fp, bool* ok = nullptr);
             bool putServer(const ServerRow& row);
             /** @brief Takes a server out of a hub; its members are marked left (their posts stay). */
             bool removeServer(const QString& hub, const QString& fp);
@@ -208,8 +209,8 @@ namespace synapsys::services {
             bool renameServer(const QString& oldFp, const QString& newFp);
 
             // Channels.
-            std::vector<Channel> channels(const QString& hub);
-            std::optional<Channel> channel(const QString& hub, const QString& id);
+            std::vector<Channel> channels(const QString& hub, bool* ok = nullptr);
+            std::optional<Channel> channel(const QString& hub, const QString& id, bool* ok = nullptr);
             bool putChannel(const QString& hub, const Channel& channel);
             /** @brief Deletes a channel, its posts and their reactions. */
             bool removeChannel(const QString& hub, const QString& id);
@@ -220,7 +221,7 @@ namespace synapsys::services {
             int memberCount(const QString& hub);
             /** @return How many joined members each server has in @p hub. */
             QHash<QString, int> membersPerServer(const QString& hub);
-            std::optional<Member> member(const QString& hub, const QString& fp, uint64_t userId);
+            std::optional<Member> member(const QString& hub, const QString& fp, uint64_t userId, bool* ok = nullptr);
             /** @return Joined members, ordered by server then account, from @p offset. */
             std::vector<Member> members(const QString& hub, int offset, int limit);
             /** @return The cards of the given authors, left or not. */

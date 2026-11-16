@@ -268,6 +268,8 @@ namespace synapsys::model {
         inline const QString PlexusHubBan          = QStringLiteral("plexus.hub_ban");
         inline const QString PlexusHubUnban        = QStringLiteral("plexus.hub_unban");
         inline const QString PlexusHubRemove       = QStringLiteral("plexus.hub_remove");
+        /** @brief A hub moderator muted, unmuted, disconnected or stopped the stream of someone in a hub call hosted here (17g-6c). */
+        inline const QString PlexusHubCallModerate = QStringLiteral("plexus.hub_call_moderate");
     }
 
     /** @return Every action there is. */
@@ -303,6 +305,7 @@ namespace synapsys::model {
             PlexusPeerLogForked, PlexusUserBlock, PlexusUserUnblock, PlexusMediaChanged, PlexusCallTicket,
             PlexusHubNew, PlexusHubInvite, PlexusHubAnswer, PlexusHubWithdraw, PlexusHubRemoveServer, PlexusHubClose,
             PlexusHubMayJoin, PlexusHubChannel, PlexusHubRole, PlexusHubKick, PlexusHubBan, PlexusHubUnban, PlexusHubRemove,
+            PlexusHubCallModerate,
         };
         return all;
     }

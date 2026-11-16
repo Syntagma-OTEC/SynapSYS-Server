@@ -159,6 +159,41 @@ namespace synapsys::services {
         /** @brief One PLEXUS_CALL_TUNNEL frame from a member's device; nothing is answered but what the tunnel itself says. */
         void tunnel(uint64_t member, const QString& deviceId, const QJsonObject& frame);
 
+        // --- Hub calls (17g-6c, protocol 67) -------------------------------------------------------------
+        //
+        // A hub call's participant of another server reaches this server's LiveKit through the same tunnel as a DM
+        // call's, and a member here reaches a hub call hosted elsewhere through it too. Who is in which hub call, and
+        // when a session ends, is PlexusHubCalls' to say: these sessions are never swept, timed out or ended here,
+        // and a LIVE end never names one.
+
+        /**
+         * @brief Host: lets @p linkId's tunnel connections of @p callId reach LiveKit as @p identity in @p room, each with a
+         *        token minted at its open for @p sources (LiveKit::Source bits).
+         * @return false when the call id is taken on that link (by a DM call or another session).
+         */
+        bool openHubSlot(quint64 linkId, const QString& callId, const QString& room, const QString& identity, quint8 sources);
+
+        /** @brief Host: what the tokens of a hub session's next connections let it send (its live permissions are the caller's). */
+        void setHubSlotSources(quint64 linkId, const QString& callId, quint8 sources);
+
+        /** @brief Host: a hub session's connections closed and the session gone; taking its participant out of LiveKit is the caller's. */
+        void closeHubSlot(quint64 linkId, const QString& callId);
+
+        /**
+         * @brief Home: a member's device may tunnel @p callId of a hub call hosted at @p linkId, with this server's relay.
+         * @param relay Set to the relay's {urls, username, credential} for the call (kRelayCredentialSeconds).
+         * @param expiresAtMs Set to when those credentials run out (wall clock).
+         * @return false when the call id is taken on that link, or there is no relay.
+         */
+        bool openHubHome(quint64 linkId, uint64_t member, const QString& deviceId, const QString& callId, const QString& server,
+                         QJsonObject* relay, qint64* expiresAtMs);
+
+        /** @brief Home: a member's hub call hosted elsewhere is over: its tunnel connections closed, its relay sessions cut. */
+        void closeHubHome(quint64 linkId, const QString& callId);
+
+        /** @return Whether a call (DM or hub, either side) holds @p callId on @p linkId. */
+        bool callIdTaken(quint64 linkId, const QString& callId) const;
+
     private:
         struct Relay;
 
@@ -190,6 +225,7 @@ namespace synapsys::services {
             qint64 ticketMs = 0;            ///< The latest ticket either side got.
             qint64 memberSeenMs = 0;        ///< When the sweep last found the member in the room.
             qint64 linkDownSinceMs = 0;
+            quint8 sources = 0x07;          ///< What each connection's token lets it send: everything in a DM call; a hub call's as granted.
             std::map<int, Conn> conns;
         };
 
@@ -282,8 +318,11 @@ namespace synapsys::services {
         void relayDrain(const QString& key);
         void relayCloseUp(const QString& key, bool tell);
 
-        /** @return The hosted call of @p linkId with @p callId. Caller holds mutex_. */
+        /** @return The hosted call (DM or hub session) of @p linkId with @p callId. Caller holds mutex_. */
         Hosted* hostedByCall(quint64 linkId, const QString& callId);
+
+        /** @return The call of a member here hosted elsewhere (DM or hub) by its link and id. Caller holds mutex_. */
+        Home* homeByCall(const CallKey& key);
 
         qint64 sweepMs() const { return config_.testHooks ? plexuscall::kTestSweepMs : plexuscall::kSweepMs; }
         qint64 absentMs() const { return config_.testHooks ? plexuscall::kTestMemberAbsentMs : plexuscall::kMemberAbsentMs; }
@@ -301,6 +340,8 @@ namespace synapsys::services {
         std::map<std::pair<quint64, uint64_t>, Hosted> hosted_;   ///< By (link, person there).
         std::map<CallKey, Home> home_;
         std::map<CallKey, Pending> pending_;
+        std::map<CallKey, Hosted> hubHosted_;   ///< Hub sessions hosted here for people of linked servers (protocol 67).
+        std::map<CallKey, Home> hubHome_;       ///< Hub calls of members here hosted elsewhere (protocol 67).
         std::map<uint64_t, plexus::TokenBucket> relayTickets_;    ///< Each member's relay tickets.
         std::map<std::pair<uint64_t, QString>, TunnelBudget> tunnelBudgets_;   ///< By (member, device).
         std::map<QString, std::pair<quint64, qint64>> recentRooms_;            ///< Rooms of calls ended here: their link and when (steady clock).

@@ -145,6 +145,12 @@ namespace synapsys::services {
          */
         bool setPermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const;
 
+        /** @brief How a permission change went: taken, nobody by that identity in the room, or no answer / an error. */
+        enum class Change { Applied, Absent, Failed };
+
+        /** @brief setPermissions(), telling apart a change LiveKit took from one it could not apply (17g-6c). Blocks. */
+        Change updatePermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const;
+
         /**
          * @brief Who is in @p room now, by identity (Twirp ListParticipants). Blocks.
          * @return Their identities (none for a room LiveKit does not have); nothing when LiveKit did not answer.

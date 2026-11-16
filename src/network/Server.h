@@ -14,6 +14,7 @@
 #include "../services/PlexusLinks.h"
 #include "../services/PlexusDm.h"
 #include "../services/PlexusCalls.h"
+#include "../services/PlexusHubCalls.h"
 #include "../services/PlexusHubs.h"
 #include "../services/RateLimiter.h"
 #include "../services/RoleService.h"
@@ -188,6 +189,7 @@ private:
     std::unique_ptr<synapsys::controller::CallService> calls_;
     std::unique_ptr<synapsys::services::PlexusHubs> plexusHubs_;    ///< Plexus Hubs (17g-5), over plexus_; registered before it starts.
     std::unique_ptr<synapsys::services::PlexusCalls> plexusCalls_;  ///< DM calls across links (17g-4a), over plexus_ and calls_' LiveKit.
+    std::unique_ptr<synapsys::services::PlexusHubCalls> plexusHubCalls_;  ///< Hub voice and streaming calls (17g-6c), over plexusHubs_ and plexusCalls_.
 
     std::unique_ptr<synapsys::services::ServerProfile> serverProfile_;
     std::unique_ptr<RateLimiter> profileLimiter_;

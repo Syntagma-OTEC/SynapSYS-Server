@@ -2044,6 +2044,75 @@ posts stay. Operator changes are audited (`plexus.hub_new`, `hub_invite`,
 `hub_answer`, `hub_withdraw`, `hub_remove_server`, `hub_close`,
 `hub_may_join`, `hub_channel`).
 
+**Voice and streaming channels (protocol 67).** A hub's voice and streaming
+channels hold calls, and every call of a hub lives on its **host's** LiveKit.
+The host's own members connect to it as to a channel call; a member of another
+server reaches it only as in a DM call hosted elsewhere ("Calls across
+servers" above): their device's signalling goes through their own server and
+the link, the host lets only the signalling request through and mints a token
+of its own for each connection (for what that person may send now: a watcher
+of a streaming channel has no microphone, a moderator's mute takes it, a
+screen or camera only once the host granted it), and their media goes only
+through their own server's TURN relay. Taking part needs LiveKit on the host
+and a relay on the member's server. Nothing is recorded and nothing mixed on
+any server; a hub call has no rooms, talk modes or stage.
+
+The call's key is made by the host, 32 random bytes per call, and given to
+each participant only once LiveKit reports them connected, **sealed to the key
+of their member card** (an anonymous box to the X25519 form of the card's
+Ed25519 signing key), so the member's own server, which carries it, cannot
+open it. Each sealed key also carries the host's identity-key signature over
+the call, the member's session, the key's index and the sealed bytes, which
+the member's server and client check, so the server in between can neither
+put in a key of its own nor replay an older one. A new key goes to the others whenever anyone leaves, so someone who
+left cannot follow what is said after. **The host can decrypt a hub call's
+media**: it makes the key. Hubs are not end-to-end encrypted, and their calls
+are no exception; a member who must keep a conversation from the host uses a
+DM call instead.
+
+**What the host learns of a hub call:** everything it learns of a DM call it
+hosts (the relay addresses of members' servers, each person's account id with
+a per-session slot, when they join and leave, the kinds, sizes and timing of
+their tracks, the signalling's contents), who is in which call, their muted,
+deafened, watching and streaming flags and stream titles, and, holding the
+key, what is said and shown. Never a remote member's own IP address, operating
+system or device. **What a member's own server learns:** its member's
+signalling and relay traffic in transit (timing, sizes, track descriptions),
+who is in each call of hubs it takes part in (the host tells every member
+server, for the voice rows its members see), and moderation of its member;
+**never the key**. Other taking-part servers learn who is in each call and
+their flags, as their members see them.
+
+**Who may take part.** Joined members of the hub who are not banned and not
+blocked by the host's operator (a taking-part server's own operator blocks
+hide that person from its members' lists, as for posts). Hub moderators and up
+mute, unmute, disconnect and stop the stream of members of a lower rank; the
+host audits each (`plexus.hub_call_moderate`, with who did it). A mute is the
+member's in that hub, not their session's: it holds for every later session,
+device and channel of the hub until a moderator unmutes them, the hub closes
+or they are banned (in memory: a host restart lifts it). What a participant
+may send is told to LiveKit by the identity it knows them by, again when they
+join (whatever their token said) and at every sweep until LiveKit confirms it. A member
+leaving, removed or banned from the hub, or whose server leaves it, is taken
+out of its call at once (and out of LiveKit); a channel removed or changed to
+another type ends its call; the people of a member server whose link stays
+down for 20 seconds are taken out, and a member whose host stays away that
+long sees their call end. Participants LiveKit has in a hub call's room whom
+no session holds (a token LiveKit refreshed through a tunnel, a restart) are
+taken out at the next sweep.
+
+**Limits.** `MAX_HUB_CALL_MEMBERS` (25) people per call; one hub call per
+member at a time; `PLEXUS_HUB_CALL_SESSIONS_PER_LINK` (32) sessions over one
+link each way and 128 in all (apart from DM calls' `PLEXUS_CALLS_PER_LINK`);
+ten tickets per member in ten minutes, at home and on the host; 20 changes of
+one's own state, 10 moderations and 20 reads (joins confirmed, call lists) per
+member in ten seconds, and 400 requests per member server in ten seconds on
+the host; `PLEXUS_CALL_MAX_HOURS` (8) for a session of another server's member
+(the relay credentials of a hub session last as long, 1 to 24 hours; a DM
+call's eight); up to `maxStreams` screens or cameras at
+once in a streaming channel (4, or 1 to 16 as the host's operator sets it), one
+screen at a time in a voice channel. Call state is memory only, on both ends.
+
 ## Known limitations
 
 These are real and currently unaddressed. They are listed because you should

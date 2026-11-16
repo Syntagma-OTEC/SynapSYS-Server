@@ -19,7 +19,7 @@ using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;
 
 namespace synapsys::controller { class PresenceController; class ReflexEngine; class CallService; }
-namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; class PlexusLinks; class PlexusDm; class PlexusCalls; class PlexusHubs; }
+namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; class PlexusLinks; class PlexusDm; class PlexusCalls; class PlexusHubs; class PlexusHubCalls; }
 
 namespace synapsys::model {
     /**
@@ -59,5 +59,6 @@ namespace synapsys::model {
         services::PlexusDm* plexusDm = nullptr;         ///< Cross-server DMs (17g-2a); set once at startup, before any connection.
         services::PlexusCalls* plexusCalls = nullptr;   ///< DM calls across links (17g-4a); set once at startup, before any connection.
         services::PlexusHubs* plexusHubs = nullptr;     ///< Plexus Hubs (17g-5); set once at startup, before any connection.
+        services::PlexusHubCalls* plexusHubCalls = nullptr;   ///< Calls in hub voice and streaming channels (17g-6c); set once at startup.
     };
 }

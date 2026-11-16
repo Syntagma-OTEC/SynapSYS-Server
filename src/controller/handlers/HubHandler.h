@@ -18,6 +18,12 @@
  * member); files come through AttachmentHandler (ATTACH_BEGIN scope hub,
  * ATTACH_FETCH with hostFp and hub).
  *
+ * Protocol 67 (17g-6c): HUB_CALL_TICKET, HUB_CALL_JOINED, HUB_CALL_LEAVE,
+ * HUB_CALL_SET, HUB_CALL_MODERATE, HUB_CALL_LIST (services/PlexusHubCalls.h);
+ * a ticket and a join need a linked device (LiveKit knows each device as
+ * itself), tickets are held to the chat limiter, the rest to the query budget.
+ * HUB_CHANNEL takes op settings {channel, maxStreams} for a streaming channel.
+ *
  * Server Settings › Plexus › Hubs: HUB_ADMIN_FETCH, HUB_NEW, HUB_INVITE,
  * HUB_ANSWER, HUB_WITHDRAW, HUB_REMOVE_SERVER, HUB_CLOSE, HUB_MAY_JOIN,
  * HUB_CHANNEL, HUB_ADMIN_ROLE, for an Administrator or the owner only (NOT_ALLOWED
@@ -80,6 +86,9 @@ namespace synapsys::controller {
         void threads(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
         void roles(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
         void search(const QJsonObject& o, SocketType socket, uint64_t userId, SecureLayer* layer);
+
+        /** @brief HUB_CALL_TICKET, HUB_CALL_JOINED, HUB_CALL_LEAVE, HUB_CALL_SET, HUB_CALL_MODERATE, HUB_CALL_LIST (protocol 67). */
+        void call(quint32 magic, const QJsonObject& o, SocketType socket, Client& client, SecureLayer* layer);
 
         /** @return Whether @p userId runs this server (Administrator or owner): the host's operator for hubs hosted here. */
         bool isOperator(uint64_t userId);

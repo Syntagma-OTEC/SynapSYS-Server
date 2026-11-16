@@ -4,6 +4,7 @@
 #include "../../model/Role.h"
 #include "../../network/SecureProtocol.h"
 #include "../../services/PlexusDm.h"
+#include "../../services/PlexusHubCalls.h"
 #include "../../services/PlexusHubRules.h"
 
 #include <QJsonArray>
@@ -70,6 +71,12 @@ namespace {
             case MAGIC_HUB_THREADS:       return MAGIC_HUB_THREADS_RESPONSE;
             case MAGIC_HUB_ROLES:         return MAGIC_HUB_ROLES_RESPONSE;
             case MAGIC_HUB_SEARCH:        return MAGIC_HUB_SEARCH_RESPONSE;
+            case MAGIC_HUB_CALL_TICKET:   return MAGIC_HUB_CALL_TICKET_RESPONSE;
+            case MAGIC_HUB_CALL_JOINED:   return MAGIC_HUB_CALL_JOINED_RESPONSE;
+            case MAGIC_HUB_CALL_LEAVE:    return MAGIC_HUB_CALL_LEAVE_RESPONSE;
+            case MAGIC_HUB_CALL_SET:      return MAGIC_HUB_CALL_SET_RESPONSE;
+            case MAGIC_HUB_CALL_MODERATE: return MAGIC_HUB_CALL_MODERATE_RESPONSE;
+            case MAGIC_HUB_CALL_LIST:     return MAGIC_HUB_CALL_LIST_RESPONSE;
             case MAGIC_HUB_ADMIN_ROLE:    return MAGIC_HUB_ADMIN_ROLE_RESPONSE;
             case MAGIC_HUB_ADMIN_FETCH:   return MAGIC_HUB_ADMIN_FETCH_RESPONSE;
             case MAGIC_HUB_NEW:           return MAGIC_HUB_NEW_RESPONSE;
@@ -153,6 +160,14 @@ void HubHandler::handle(quint32 magic, const std::string& message, SocketType so
         case MAGIC_HUB_THREADS: threads(o, socket, userId, layer); break;
         case MAGIC_HUB_ROLES:   roles(o, socket, userId, layer); break;
         case MAGIC_HUB_SEARCH:  search(o, socket, userId, layer); break;
+        case MAGIC_HUB_CALL_TICKET:
+        case MAGIC_HUB_CALL_JOINED:
+        case MAGIC_HUB_CALL_LEAVE:
+        case MAGIC_HUB_CALL_SET:
+        case MAGIC_HUB_CALL_MODERATE:
+        case MAGIC_HUB_CALL_LIST:
+            call(magic, o, socket, client, layer);
+            break;
         default:                admin(magic, o, socket, userId, layer); break;
     }
 }
@@ -276,6 +291,82 @@ void HubHandler::search(const QJsonObject& o, SocketType socket, uint64_t userId
     if (!query) return answer(layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming, why);
     if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, MAGIC_HUB_SEARCH_RESPONSE, naming)) return;
     ctx.plexusHubs->search(userId, *hostFp, hub, *query, replyOn(socket, MAGIC_HUB_SEARCH_RESPONSE));
+}
+
+// --- Calls (protocol 67) ------------------------------------------------------------------------------------
+
+void HubHandler::call(quint32 magic, const QJsonObject& o, SocketType socket, Client& client, SecureLayer* layer) {
+    const quint32 response = responseOf(magic);
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    const auto hostFp = hostFpIn(o);
+    const QString hub = o.value(QLatin1String("hub")).toString();
+    const QString channel = o.value(QLatin1String("channel")).toString();
+    const bool needsChannel = magic != MAGIC_HUB_CALL_LIST;
+
+    // Every answer names the hub and the channel as they were sent, when they read.
+    QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)} };
+    if (needsChannel) naming.insert(QStringLiteral("channel"), channel.left(32));
+    if (!ctx.plexusHubCalls) return answer(layer, socket, response, naming, QStringLiteral("NOT_SUPPORTED"));
+    if (!hostFp || !isId(hub) || (needsChannel && !isId(channel))) return answer(layer, socket, response, naming, QStringLiteral("INVALID_FORMAT"));
+
+    services::PlexusHubCalls& calls = *ctx.plexusHubCalls;
+    const bool linked = client.deviceState == model::DeviceState::Linked && !client.deviceId.isEmpty();
+    switch (magic) {
+        case MAGIC_HUB_CALL_TICKET: {
+            const QJsonValue voice = o.value(QLatin1String("voice"));
+            if (!voice.isUndefined() && !voice.isNull() && !voice.isBool()) return answer(layer, socket, response, naming, QStringLiteral("INVALID_FORMAT"));
+            // LiveKit knows each device as itself, and a tunnel is its device's alone.
+            if (!linked) return answer(layer, socket, response, naming, QStringLiteral("DEVICE_NOT_LINKED"));
+            if (!within(ctx.services.chatLimiter, QStringLiteral("hubcall:%1").arg(userId), layer, socket, response, naming)) return;
+            calls.ticket(userId, client.deviceId, *hostFp, hub, channel, voice.toBool(true), replyOn(socket, response));
+            return;
+        }
+        case MAGIC_HUB_CALL_JOINED: {
+            const QString callId = o.value(QLatin1String("callId")).toString();
+            naming.insert(QStringLiteral("callId"), callId.left(32));
+            if (!services::plexuscall::isHex32(callId)) return answer(layer, socket, response, naming, QStringLiteral("INVALID_FORMAT"));
+            if (!linked) return answer(layer, socket, response, naming, QStringLiteral("DEVICE_NOT_LINKED"));
+            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            calls.joined(userId, client.deviceId, *hostFp, hub, channel, callId,
+                         [reply = replyOn(socket, response), callId](quint8 status, const QJsonObject& payload) {
+                             QJsonObject out = payload;
+                             out.insert(QStringLiteral("callId"), callId);
+                             reply(status, out);
+                         });
+            return;
+        }
+        case MAGIC_HUB_CALL_LEAVE:
+            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            calls.leave(userId, client.deviceId, *hostFp, hub, channel, replyOn(socket, response));
+            return;
+        case MAGIC_HUB_CALL_SET: {
+            QString why;
+            const auto request = services::plexushubcall::SetRequest::parse(o, &why);
+            if (!request) return answer(layer, socket, response, naming, why);
+            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            calls.set(userId, *hostFp, hub, channel, *request, replyOn(socket, response));
+            return;
+        }
+        case MAGIC_HUB_CALL_MODERATE: {
+            const QJsonObject target = o.value(QLatin1String("target")).toObject();
+            const QString fp = target.value(QLatin1String("fp")).toString().toLower();
+            const auto member = services::plexusdm::userIdIn(target.value(QLatin1String("userId")));
+            const QString action = o.value(QLatin1String("action")).toString();
+            naming.insert(QStringLiteral("target"), QJsonObject{ {"fp", fp.left(64)}, {"userId", member ? QString::number(*member) : QString()} });
+            naming.insert(QStringLiteral("action"), action.left(16));
+            if (!isFp(fp) || !member || !services::plexushubcall::validAction(action))
+                return answer(layer, socket, response, naming, QStringLiteral("INVALID_FORMAT"));
+            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            calls.moderate(userId, *hostFp, hub, channel, fp, *member, action, replyOn(socket, response));
+            return;
+        }
+        case MAGIC_HUB_CALL_LIST:
+            if (!within(ctx.services.queryLimiter, QStringLiteral("hubq:%1").arg(userId), layer, socket, response, naming)) return;
+            calls.list(userId, *hostFp, hub, replyOn(socket, response));
+            return;
+        default:
+            return;
+    }
 }
 
 bool HubHandler::isOperator(uint64_t userId) { return ctx.roles.isOwner(userId) || hasServerPermission(ctx, userId, Administrator); }
@@ -405,15 +496,18 @@ void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, u
             const QJsonValue type = o.value(QLatin1String("type"));
             const QJsonValue position = o.value(QLatin1String("position"));
             const bool positionOk = position.isUndefined() || position.isNull() || countIn(position, 10000).has_value();
-            const bool needsChannel = op == QLatin1String("rename") || op == QLatin1String("remove") || op == QLatin1String("move");
+            const bool settings = op == QLatin1String("settings");
+            const bool needsChannel = op == QLatin1String("rename") || op == QLatin1String("remove") || op == QLatin1String("move") || settings;
+            // A streaming channel's streams at once (protocol 67): 1 to 16, the operator's setting alone.
+            const auto maxStreams = countIn(o.value(QLatin1String("maxStreams")), kMaxStreamsCeiling);
             if (!isId(hub) || (needsChannel && !isId(channel)) || (!name.isUndefined() && !name.isString())
-                || (!type.isUndefined() && !type.isString()) || !positionOk) {
+                || (!type.isUndefined() && !type.isString()) || !positionOk || (settings && (!maxStreams || *maxStreams < 1))) {
                 error = QStringLiteral("INVALID_FORMAT");
                 break;
             }
             QString touched;
             error = hubs.channelOp(userId, hub, op, channel, name.toString(), type.toString(),
-                                   position.isDouble() ? position.toInt(-1) : -1, &touched);
+                                   position.isDouble() ? position.toInt(-1) : -1, &touched, maxStreams.value_or(0));
             if (error.isEmpty()) naming.insert(QStringLiteral("channel"), touched);
             break;
         }

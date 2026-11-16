@@ -11,6 +11,8 @@
 
 #include "PlexusHubs.h"
 
+#include "PlexusHubCalls.h"
+
 #include "UserDatabase.h"
 #include "../controller/handlers/UploadedPicture.h"
 #include "../model/AuditEntry.h"
@@ -132,6 +134,9 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     m.joinedAt = existing && !existing->left ? existing->joinedAt : wallNowMs();
     if (!hostStore_.putMember(m, avatar.toLatin1())) return Handled::Retry;
     lock.unlock();
+
+    // A call they are in follows a card with another key (protocol 67).
+    if (PlexusHubCalls* calls = calls_.load()) calls->cardChanged(j->hub, m.card.fp, m.card.userId, m.card.signPub);
 
     // A member who joined already takes the new card in place of the old (a key their server re-issued it under); either way the
     // others' members lists get the card.
@@ -432,6 +437,8 @@ PlexusHubs::Handled PlexusHubs::onOut(const Item& item) {
     // The host took the member out: their row goes, what they had waiting for the hub with it, and their devices are told.
     if (!localStore_.dropMember(route->linkId, o->hub, o->userId)) return Handled::Retry;
     dropWaiting(route->linkId, o->userId, o->hub);
+    if (PlexusHubCalls* calls = calls_.load())
+        calls->homeGone(route->linkId, o->hub, o->userId, o->reason == QLatin1String("banned") ? QStringLiteral("banned") : QStringLiteral("left"));
     if (host_.toAccounts) {
         host_.toAccounts({ o->userId }, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", route->fp}, {"hub", o->hub}, {"reason", o->reason} });
         host_.toAccounts({ o->userId }, MAGIC_HUB_CHANGED, QJsonObject{});
@@ -459,6 +466,8 @@ void PlexusHubs::onLive(quint64 linkId, const QJsonObject& frame) {
     if (asks.contains(op)) answerLive(*route, frame);
     else if (op.endsWith(QLatin1String("Answer")) && asks.contains(op.chopped(6))) takeAnswer(*route, frame);
     else if (op == QLatin1String("event")) forwardEvent(*route, frame);
+    else if (op.startsWith(QLatin1String("call")))
+        if (PlexusHubCalls* calls = calls_.load()) calls->onLive(route->linkId, frame);   // Protocol 67.
 }
 
 void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
@@ -1182,8 +1191,10 @@ void PlexusHubs::applyOnHub(const Hub& hub, const Member& actor, Rank actorRank,
         // Admins keep the channels, as the host's operator does in Settings.
         if (!rights(act.op, actorRank, Rank::Member).isEmpty()) return fail(QStringLiteral("NOT_ALLOWED"));
         Channel touched;
-        const QString error = channelChange(hub.id, act.sub, act.targetChannel, act.name, act.type, act.position, &touched);
+        bool callEnds = false;
+        const QString error = channelChange(hub.id, act.sub, act.targetChannel, act.name, act.type, act.position, &touched, &callEnds);
         if (!error.isEmpty()) return fail(error);
+        if (callEnds) out->callsEnded.push_back(touched.id);
         out->hubEvents.push_back(QJsonObject{ {"kind", "channels"} });
         out->info = true;
         out->admin = true;
@@ -1408,8 +1419,14 @@ void PlexusHubs::publish(const QString& hub, const Applied& applied, const QStri
 
     for (const QJsonObject& e : applied.hubEvents) publishHubEvent(hub, e);
 
-    // Members taken out: their devices here, or their home server (which tells their devices).
+    // Calls of channels an act removed or changed the type of end (protocol 67), here, outside the act lock.
+    if (PlexusHubCalls* calls = calls_.load())
+        for (const QString& channel : applied.callsEnded) calls->channelGone(hub, channel);
+
+    // Members taken out: their devices here, or their home server (which tells their devices); a call they are in ends.
     for (const Out& o : applied.outs) {
+        if (PlexusHubCalls* calls = calls_.load())
+            calls->memberOut(hub, o.fp, o.userId, o.reason == QLatin1String("banned") ? QStringLiteral("banned") : QStringLiteral("left"));
         if (o.fp == ownFp_) {
             if (host_.toAccounts) {
                 host_.toAccounts({ o.userId }, MAGIC_HUB_OUT, QJsonObject{ {"hostFp", QString()}, {"hub", hub}, {"reason", o.reason} });
@@ -1714,6 +1731,7 @@ void PlexusHubs::serverGone(const QString& hub, const QString& fp, bool tell) {
     }
     if (tell)
         if (const auto route = routeByFp(fp)) enqueue(*route, kind::Removed, RemovedItem{ hub, QStringLiteral("removed") }.body());
+    if (PlexusHubCalls* calls = calls_.load()) calls->serverOut(hub, fp);
     // Many members went at once: the others fetch the list again.
     publishHubEvent(hub, QJsonObject{ {"kind", "members"} });
     infoChanged(hub);
@@ -1742,7 +1760,8 @@ void PlexusHubs::memberGone(const QString& hub, const QString& fp, uint64_t user
         else if (deleted) hostStore_.deleteAvatar(hub, fp, userId);
     }
 
-    // The others' members lists lose them (one who had left already is no news).
+    // A call they are in ends; the others' members lists lose them (one who had left already is no news).
+    if (PlexusHubCalls* calls = calls_.load()) calls->memberOut(hub, fp, userId, QStringLiteral("left"));
     if (wasJoined)
         publishHubEvent(hub, QJsonObject{ {"kind", "left"}, {"target", QJsonObject{ {"fp", fp}, {"userId", QString::number(userId)} }},
                                           {"reason", deleted ? "deleted" : "left"} });
@@ -1802,8 +1821,9 @@ QJsonObject PlexusHubs::seenHere(const Route& host, QJsonObject s, const std::ma
 }
 
 void PlexusHubs::takenGone(quint64 linkId, const QString& hub) {
-    // Whatever this server's members still had waiting for the host goes with the hub.
+    // Whatever this server's members still had waiting for the host goes with the hub, and the calls they are in there.
     for (const LocalMember& m : localStore_.members(linkId, hub)) dropWaiting(linkId, m.userId, hub);
+    if (PlexusHubCalls* calls = calls_.load()) calls->homeGone(linkId, hub, 0, QStringLiteral("channel"));
     if (!localStore_.dropTaken(linkId, hub)) qWarning() << "plexus hub: a hub taken part in could not be dropped";
     adminChanged();
     hubsChanged();

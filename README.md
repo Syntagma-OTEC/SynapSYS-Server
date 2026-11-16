@@ -138,6 +138,8 @@ folder. What it needs from the system besides MariaDB and MongoDB:
 | `MAX_HUB_MEMBERS` | `5000` | Members one hosted hub may have, `1` to `50000`. |
 | `MAX_HUB_SERVERS` | `32` | Servers one hosted hub may have, the host among them, `2` to `128`. |
 | `MAX_HUB_FILES_MB` | `10240` | MB of files one hosted hub may hold (posts' files, and files parked for a post that has not come yet), `1` to `1048576`. Each file is also within `MAX_ATTACHMENT_MB` of the host and of the member's own server. |
+| `MAX_HUB_CALL_MEMBERS` | `25` | People in one call of a hosted hub's voice or streaming channel at once, `2` to `100`. |
+| `PLEXUS_HUB_CALL_SESSIONS_PER_LINK` | `32` | Hub call sessions over one link at once, each way (people of that server in calls hosted here; members here in calls hosted there), `1` to `128`; 128 in all on this server. Separate from `PLEXUS_CALLS_PER_LINK`. |
 | `PLEXUS_TEST_HOOKS` | `0` | Test suite only: a test item kind, its request and short timers. Never on a real server. |
 | `MAX_EMOJI` / `MAX_ANIMATED_EMOJI` / `MAX_STICKERS` | `50` / `50` / `30` | How many still emoji, animated emoji and stickers the server may keep, `0` to `500` each. Defaults only, like the pin limit: changed in the app under Server Settings → Limits. Emoji are up to 128 × 128 and 256 KB, stickers up to 320 × 320 and 512 KB. |
 | `MSG_DELETE_MODE` | `soft` | `soft` keeps a tombstone (author id, channel, time), which clients are never sent; `hard` removes the document |
@@ -422,7 +424,15 @@ What this server announces to linked servers as its media addresses is
 `PLEXUS_MEDIA_ADDRESSES` (public addresses only), by default `LIVEKIT_NODE_IP`
 or what `LIVEKIT_URL`'s host resolves to. `PLEXUS_CALLS_PER_LINK` (4) and
 `PLEXUS_CALL_MAX_HOURS` (8) bound the calls hosted here for one linked server.
-The Plexus page shows what each linked server announced. `SECURITY.md` ("Calls
+The Plexus page shows what each linked server announced.
+
+Voice and streaming channels of Plexus Hubs (17g-6c) use the same machinery:
+a hub's calls live on its host's LiveKit, the host's own members connect
+directly, members of other servers through their own server's tunnel and
+relay, so a hub call with people of another server needs LiveKit on the
+host and `TURN_SECRET`/`TURN_URLS` on that server. `MAX_HUB_CALL_MEMBERS` (25)
+bounds one call, `PLEXUS_HUB_CALL_SESSIONS_PER_LINK` (32) the sessions over
+one link, and `PLEXUS_CALL_MAX_HOURS` a session of another server's member. `SECURITY.md` ("Calls
 across servers") says what each operator learns of such a call.
 
 **Ports:** UDP and TCP 3479 and UDP 49152 to 50175 for coturn; and LiveKit's

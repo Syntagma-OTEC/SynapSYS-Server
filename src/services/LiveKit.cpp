@@ -328,6 +328,10 @@ bool LiveKit::remove(const QString& room, const QString& identity) const {
 }
 
 bool LiveKit::setPermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const {
+    return updatePermissions(room, identity, sources, canSubscribe) != Change::Failed;
+}
+
+LiveKit::Change LiveKit::updatePermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const {
     const QJsonObject permission{
         { "canSubscribe", canSubscribe },
         { "canPublish", sources != 0 },
@@ -339,5 +343,5 @@ bool LiveKit::setPermissions(const QString& room, const QString& identity, quint
     int status = 0;
     call(QStringLiteral("UpdateParticipant"), room,
          { { "room", room }, { "identity", identity }, { "permission", permission } }, &status);
-    return status == 200 || status == 404;
+    return status == 200 ? Change::Applied : status == 404 ? Change::Absent : Change::Failed;
 }

@@ -518,6 +518,17 @@ int Server::run(QCoreApplication& app) {
                                                                          synapsys::services::PlexusCalls::Host{ dmHost.toDevice, dmHost.audit });
         plexusCalls_->start();
         serverContext_->plexusCalls = plexusCalls_.get();
+
+        // Calls in hub voice and streaming channels (17g-6c): on the hubs, the links' tunnels and LiveKit.
+        QStringList hubCallWarnings;
+        const auto hubCallConfig = synapsys::services::PlexusHubCalls::Config::fromEnv(&hubCallWarnings);
+        for (const QString& warning : hubCallWarnings) std::cerr << "[WARN] " << warning.toStdString() << "\n";
+        const auto hubHost = synapsys::controller::plexusHubsHost(*serverContext_);
+        plexusHubCalls_ = std::make_unique<synapsys::services::PlexusHubCalls>(
+            *plexusHubs_, *plexus_, *plexusCalls_, calls_->liveKit(), hubCallConfig,
+            synapsys::services::PlexusHubCalls::Host{ dmHost.toDevice, hubHost.toAccounts, hubHost.audit });
+        plexusHubCalls_->start();
+        serverContext_->plexusHubCalls = plexusHubCalls_.get();
     }
 
     QThread* statusThread = new QThread();
@@ -614,6 +625,7 @@ int Server::run(QCoreApplication& app) {
     if (acceptThread.joinable()) acceptThread.join();
 
     // No more dials, and every link cut, before the reactor that carries them stops; nothing more queued for them first.
+    if (plexusHubCalls_) plexusHubCalls_->stop();
     if (plexusCalls_) plexusCalls_->stop();
     if (plexusHubs_) plexusHubs_->stop();
     if (plexusDm_) plexusDm_->stop();

@@ -939,6 +939,57 @@
 // chunkCount, size} (files have their own live budget beside the hub lane's);
 // {hub, op: search, req, userId, text?, channel?, author?, has?, before?, after?, offset, limit} -> {op: searchAnswer, req,
 // total, posts, cards, more}.
+//
+// Protocol 67 (17g-6c): voice and streaming channels in hubs. A hub call lives on the host's LiveKit, exactly as a DM call
+// hosted elsewhere (protocol 63): a member of another server never reaches the host; signalling goes through the home
+// server and the link (PLEXUS_CALL_TUNNEL with the callId the ticket gives), media only through the home server's TURN
+// relay. The host's own members connect to LiveKit directly. Channel types gain voice and streaming (HUB_CHANNEL and the
+// channel act take them); a voice channel is one room with one screen share at a time (protocol 51 rules); a streaming
+// channel has watchers and voice, and up to maxStreams screens or cameras (protocol 28 rules). No rooms, talk modes or stage
+// in hubs. A streaming channel's maxStreams is 4 unless the host's operator sets it (HUB_CHANNEL {op: settings, channel,
+// maxStreams 1-16}); Channel objects carry maxStreams for streaming channels. The call key: the host makes a random 32-byte key per call and seals it to each participant's card key
+// (crypto_box_seal to the X25519 form of the card's signPub), so the member's home server, which carries it, cannot read it;
+// the host can (hubs are not end-to-end encrypted). A new key goes out when anyone leaves.
+// Every sealed key comes with keySig: the host's identity key signs hubCallKeyMessage(hostKey, hub, channel, callId,
+// keyIndex, BLAKE2b-256(sealedKey)); a client takes a key only when keySig checks against the host's key (its own server's
+// key when hostFp is "", else the linked host's PEERS serverKey) and callId is its current session's, so a home server
+// that carries the key can neither read it nor swap in one of its own. JOINED and HUB_CALL_KEY (and callKey's keys[]) carry
+// keySig beside sealedKey.
+// Who: joined members, not banned or blocked; hub moderators and up may mute, disconnect and stop a stream (live, not signed:
+// the home server vouches for its member as for every live read). Needs: the host announces calls host and, for a member of
+// another server, that server a relay (PEERS calls); else NOT_SUPPORTED. A participant is {fp, userId, muted, deafened,
+// serverMuted, voice, screen, camera, title?, liveSince?, watching?} (fields only when not their default).
+// Errors besides protocol 63's: NOT_MEMBER, BANNED, CHANNEL_NOT_FOUND, CALL_FULL (MAX_HUB_CALL_MEMBERS on the host),
+// STREAMS_FULL, ROOM_SHARE_TAKEN, HOST_OFFLINE, NOT_ALLOWED.
+// Also NO_TICKET, NOT_IN_CALL, VOICE_UNAVAILABLE, DEVICE_NOT_LINKED, CALLS_FULL, SERVER_BUSY, TOO_LONG (title ≤64).
+// watching is a boolean (a voice channel has at most one screen). The ticket answer also carries identity; JOINED echoes
+// callId; MODERATE echoes target and action. Members lists hold only participants LiveKit confirmed. keyIndex runs 0-15
+// as for channel calls. Posts are allowed in voice and streaming channels (their chat). HUB_CALL_ENDED reasons on the home
+// side: host = the host's link was down over 20 s, link = the link was cut.
+#define MAGIC_HUB_CALL_TICKET             0x001D000D  // client -> server, {hostFp, hub, channel, voice? (false: only watch a streaming channel)}
+#define MAGIC_HUB_CALL_TICKET_RESPONSE    0x101D000D  // server -> client, host's member: {status, hostFp, hub, channel, callId, url, token, expiresAt,
+                                                      //   tlsPins?}; others: {status, hostFp, hub, channel, callId, tunnel: true, relay:{urls, username,
+                                                      //   credential}, expiresAt} (then PLEXUS_CALL_TUNNEL with callId); or {.., error}
+#define MAGIC_HUB_CALL_JOINED             0x001D000E  // client -> server, {hostFp, hub, channel, callId}: connected to LiveKit
+#define MAGIC_HUB_CALL_JOINED_RESPONSE    0x101D000E  // server -> client, {status, hostFp, hub, channel, sealedKey (base64), keyIndex, members} or {.., error}
+#define MAGIC_HUB_CALL_LEAVE              0x001D000F  // client -> server, {hostFp, hub, channel}
+#define MAGIC_HUB_CALL_LEAVE_RESPONSE     0x101D000F  // server -> client, {status, ..} or {.., error}
+#define MAGIC_HUB_CALL_SET                0x001D0010  // client -> server, {hostFp, hub, channel, muted?, deafened?, voice?, screen?, camera?, title?, watching?}:
+                                                      //   one's own state; screen/camera ask for a stream (granted by the host, then LiveKit permissions follow)
+#define MAGIC_HUB_CALL_SET_RESPONSE       0x101D0010  // server -> client, {status, ..} or {.., error}
+#define MAGIC_HUB_CALL_MODERATE           0x001D0011  // client -> server, {hostFp, hub, channel, target:{fp, userId}, action: mute|unmute|disconnect|stopstream}
+#define MAGIC_HUB_CALL_MODERATE_RESPONSE  0x101D0011  // server -> client, {status, ..} or {.., error}
+#define MAGIC_HUB_CALL_LIST               0x001D0012  // client -> server, {hostFp, hub}: who is in each call of the hub (for the voice rows)
+#define MAGIC_HUB_CALL_LIST_RESPONSE      0x101D0012  // server -> client, {status, hostFp, hub, calls:[{channel, members}]} or {.., error}
+#define MAGIC_HUB_CALL_UPDATE             0x201D0009  // server -> joined members online, {hostFp, hub, channel, members}: everyone in that call now
+#define MAGIC_HUB_CALL_KEY                0x201D000A  // server -> a call's participants, {hostFp, hub, channel, callId, sealedKey, keySig, keyIndex}
+#define MAGIC_HUB_CALL_ENDED              0x201D000B  // server -> whom it took out, {hostFp, hub, channel, callId, reason: disconnected|left|banned|host|link|time|channel}
+// Between servers (protocol 67), live only: {hub, op: callTicket, req, userId, channel, voice, slot} -> {op: callTicketAnswer,
+// req, callId} or {.., error}; {hub, op: callJoined | callLeave | callSet | callModerate | callList, req, userId, ...} ->
+// {op: <op>Answer, req, ...}; host -> member servers {hub, op: callUpdate | callKey | callEnded, channel, userIds?, ...}
+// (callKey carries keyIndex and keys:[{userId, callId, sealedKey}], callEnded reason and ended:[{userId, callId}]: the home server
+// delivers each only to the device holding that session; callLeave is not waited for). The tunnel is protocol 63's: LIVE open/data/
+// close with the hub call's callId; the host mints tokens for room h<hub>_<channel>, identity r<serverTag hex32>-<userId>.<slot>.
 
 // --- Calls (0x19) -------------------------------------------------------------
 // Protocol 25: voice and streaming channels' calls. Sound and pictures go
@@ -1197,7 +1248,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 66;
+    constexpr quint8 kProtocolVersion = 67;
 
     /**
      * @brief Largest body a frame may declare.
@@ -1472,6 +1523,32 @@ namespace synapsys::network {
         appendFramed(out, postId);
         appendFramed(out, QByteArray::number(timeMs));
         appendFramed(out, payloadHash);
+        return out;
+    }
+
+    /**
+     * @brief The bytes a hub's host signs for a sealed call key (protocol 67).
+     *
+     * Binds the sealed key to the hub, channel, the participant's call session and the key's index, so the home server
+     * that carries it cannot replace it or replay one from another call.
+     *
+     * @param hostKey The host's Ed25519 identity key.
+     * @param hubId The hub id (32 hex).
+     * @param channelId The call's channel id (32 hex).
+     * @param callId The participant's call session id (32 hex).
+     * @param keyIndex The key's index (0-15).
+     * @param sealedKeyHash BLAKE2b-256 of the sealed key as sent.
+     * @return The message to sign or verify.
+     */
+    inline QByteArray hubCallKeyMessage(const QByteArray& hostKey, const QByteArray& hubId, const QByteArray& channelId,
+                                        const QByteArray& callId, quint32 keyIndex, const QByteArray& sealedKeyHash) {
+        QByteArray out = QByteArrayLiteral("SynapSYS/plexus/hub/callkey/v1");
+        appendFramed(out, hostKey);
+        appendFramed(out, hubId);
+        appendFramed(out, channelId);
+        appendFramed(out, callId);
+        appendFramed(out, QByteArray::number(keyIndex));
+        appendFramed(out, sealedKeyHash);
         return out;
     }
 
