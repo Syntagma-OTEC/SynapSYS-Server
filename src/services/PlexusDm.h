@@ -126,6 +126,7 @@ namespace synapsys::services {
             int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said.
             bool calls = false;       ///< The link agreed on call/v1 (17g-4).
             plexuscall::Media media;  ///< What it announced of its calls (17g-4).
+            bool friends = false;     ///< The link agreed on friend/v1 (17h): its people understand friend requests.
         };
 
         /** @brief A key question from a member's device. */

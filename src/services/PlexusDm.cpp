@@ -189,6 +189,7 @@ std::optional<PlexusDm::Route> PlexusDm::route(const QByteArray& fingerprint) co
         r.up = p.up && !r.peerKey.isEmpty();
         r.dm = p.features.contains(plexus::kFeatureDm);
         r.dm2 = r.dm && p.features.contains(plexus::kFeatureDm2);
+        r.friends = r.dm && p.features.contains(plexus::kFeatureFriend);
         r.peerMaxFileMb = p.peerMaxFileMb;
         r.calls = p.calls;
         r.media = p.media;
@@ -216,7 +217,7 @@ QJsonArray PlexusDm::peersJson() const {
         // 17g-4: how a call with someone there can go: hosted there (host) or here (relay).
         const plexuscall::Ways ways = plexuscall::waysWith(own, p.media, p.calls);
         out.append(QJsonObject{ {"alias", r->alias}, {"fingerprint", r->server}, {"serverKey", b64(r->peerKey)},
-                                {"up", r->up}, {"dm", r->dm}, {"logForked", r->forked},
+                                {"up", r->up}, {"dm", r->dm}, {"friends", r->friends}, {"logForked", r->forked},
                                 {"maxFileMb", r->up ? fileLimitMb(*r) : 0}, {"name", p.peerName}, {"iconHash", p.peerIconHash},
                                 {"calls", QJsonObject{ {"host", ways.host}, {"relay", ways.relay} }} });
     }

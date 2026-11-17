@@ -950,6 +950,10 @@ private slots:
         QVERIFY(plexus::ownFeatures(false).contains(QStringLiteral("hub/v1")));
         QVERIFY(plexus::ownFeatures(true).contains(QStringLiteral("hub/v1")));
         QVERIFY(plexus::ownFeatures(true).contains(QStringLiteral("call/v1")));
+        // Friends (17h): announced always; nothing else crosses for it.
+        QVERIFY(plexus::ownFeatures(false).contains(QStringLiteral("friend/v1")));
+        QVERIFY(plexus::ownFeatures(true).contains(QStringLiteral("friend/v1")));
+        QVERIFY(plexus::ownFeatures(true).size() <= plexus::kMaxFeatures);
     }
 
     // --- Items ---------------------------------------------------------------------------------------------

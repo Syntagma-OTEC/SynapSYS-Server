@@ -109,6 +109,12 @@ namespace synapsys::services::plexus {
     /** @brief Plexus Hubs (17g-5): the item kinds and live ops of services/PlexusHubRules.h. */
     inline const QString kFeatureHub = QStringLiteral("hub/v1");
 
+    /**
+     * @brief Friends (17h): the link's people understand friend requests. Nothing new crosses: a friend request and its
+     *        answer are sealed DM message kinds on dm/v1; a client offers Add friend only for servers that announce this.
+     */
+    inline const QString kFeatureFriend = QStringLiteral("friend/v1");
+
     /** @brief Frames a second and bytes a minute of the hub live lane, each way, apart from the call lane's (17g-5). */
     inline constexpr int kHubLiveFramesPerSecond = 100;
     inline constexpr qint64 kHubLiveBytesPerMinute = 16 * 1024 * 1024;
@@ -138,12 +144,12 @@ namespace synapsys::services::plexus {
 
     /**
      * @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in
-     *         calls; hub/v1 always (17g-5).
+     *         calls; hub/v1 always (17g-5); friend/v1 always (17h).
      */
     inline QStringList ownFeatures(bool calls = false) {
         QStringList out{ kFeatureLink, kFeatureDm, kFeatureDm2 };
         if (calls) out << kFeatureCall;
-        out << kFeatureHub;
+        out << kFeatureHub << kFeatureFriend;
         return out;
     }
 

@@ -1886,6 +1886,16 @@ the frame is dropped and its connection closed. The live frames have their own b
 minute), and while a call is live the link checks its connection every five
 seconds and gives it up after fifteen silent ones.
 
+**Friends (17h).** Nothing about friends is stored on any server. A friend
+request and its answer are sealed kinds inside an ordinary direct message, so
+they pass every request gate and rate limit a request does; a shared status is
+a sealed direct message too, about every ten minutes to each friend on another
+server the member shares it with. A request to someone on this server may now
+carry its first message (`first` on `DM_REQUEST`, at most 16 KiB, relayed with
+only the receiving device's key); the server learns that a first message came
+and its size, never what it is. Links announce `friend/v1` so clients offer
+friends only where the other side understands them.
+
 ---
 
 ### Plexus Hubs

@@ -259,6 +259,12 @@ namespace {
     /** @brief Most one-time prekeys held for one device; anything past it is dropped. */
     constexpr int kMaxOpksPerDevice = 300;
 
+    /**
+     * @brief The largest first message a request to someone here carries on, in bytes of its compact JSON (17h: a
+     *        friend request, a few hundred bytes); well inside what the control mailbox holds.
+     */
+    constexpr int kMaxLocalFirstBytes = 16 * 1024;
+
     using devices::isBase64Of;
 
     /** @brief Whether a string is lowercase or uppercase hex of exactly @p bytes bytes. */
@@ -1044,6 +1050,22 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     const QString fromDeviceId = client.deviceId;
     const bool own = fromUserId == toUserId;
     if (own && (!deviceSession || toDeviceId == fromDeviceId)) return;
+
+    // A person's request may carry its first message (17h: a friend request to someone here, sealed like any
+    // message and read by nobody here). Read as a linked server's first message is; only the recipient device's key
+    // goes on with it, as their server hands a device its own. One that does not read drops the whole frame.
+    QJsonObject first;
+    if (obj.contains("first")) {
+        if (deviceSession || own) return;
+        const std::optional<services::plexusdm::First> f = services::plexusdm::First::parse(obj["first"], true);
+        const services::plexusdm::Key* key = f ? f->envelope.peerKeyFor(toDeviceId) : nullptr;
+        if (!key) return;
+        first = QJsonObject{ {"sendId", QString::fromLatin1(f->sendId.toBase64())},
+                             {"timestamp", QString::number(f->timestampMs)},
+                             {"body", f->envelope.bodyJson()}, {"key", key->toJson()} };
+        if (QJsonDocument(first).toJson(QJsonDocument::Compact).size() > kMaxLocalFirstBytes) return;
+    }
+
     if (!dmControlBudget(ctx, client, deviceSession ? "devsession:" : "")) return;
 
     // Someone who is there to answer: not a banned account, not an id nobody has.
@@ -1080,6 +1102,7 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     }
 
     QJsonObject relayPayload;
+    if (!first.isEmpty()) relayPayload["first"] = first;
     relayPayload["fromUserId"]          = QString::number(fromUserId);
     relayPayload["fromDeviceId"]        = fromDeviceId;
     relayPayload["toDeviceId"]          = toDeviceId;

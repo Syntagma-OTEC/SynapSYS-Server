@@ -1065,6 +1065,18 @@
 // the hub opens again on the old host; pages ≤96 KiB; the target refuses any item beyond the frozen counts; the chain holds
 // at most 16 former hosts.
 
+// Protocol 70 (17h): friends. Nothing new is stored on any server; the list lives sealed in the sync log (item
+//   friends:list, with optional rq/rt removal watermarks) on the account's devices. Presence is paced on the client (at
+//   most 10 a 10 s per device, one device per account refreshing), so it never starves the DM rate limit.
+// MAGIC_DM_REQUEST (a request to someone on this server) may carry first: {sendId, timestamp, body: {ciphertext, nonce},
+//   keys:[], listVersion, ownListVersion}, the sealed first message (a friend request); the server relays first {sendId,
+//   timestamp, body, key} with only the receiving device's key, at most 16 KiB; an unreadable one drops the frame. Never
+//   on device sessions.
+// PLEXUS_PEERS_FETCH_RESPONSE servers[] gain friends (bool): the link agreed friend/v1. Link feature friend/v1 has no
+//   item kinds of its own: the friend request and answer travel as sealed DM kinds on dm/v1.
+// Sealed DM kinds (inside the encrypted plaintext; no frame changes): friend/request, friend/accept, and presence
+//   {state: online|away|offline, until: ms} for friends on other servers who opted in, each valid 25 minutes.
+
 // Protocol 69 (17g-7): the Plexus security pass.
 // HUB_ROLES gains bansOffset? (0..10000, default 0): bans[] is the page of at most 400 from there, newest first; the answer
 //   adds bansOffset, bansTotal as before. The host's roles answer over the link (op roles) carries the same page (a host
@@ -1339,7 +1351,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 69;
+    constexpr quint8 kProtocolVersion = 70;
 
     /**
      * @brief Largest body a frame may declare.
