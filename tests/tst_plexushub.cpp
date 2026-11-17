@@ -17,6 +17,7 @@
 
 #include "src/services/PlexusHubRules.h"
 #include "src/services/PlexusRules.h"
+#include "src/controller/ConsoleWords.h"
 
 #include <sodium.h>
 
@@ -74,6 +75,27 @@ class TestPlexusHub : public QObject {
     Keys host_, home_, author_;
 
 private slots:
+    /** @brief The console keeps a "quoted name" as one word, and finds a bare name before fixed words (17h-fix). */
+    void consoleWords() {
+        using synapsys::controller::console::quotedWords;
+        using synapsys::controller::console::leadingName;
+        const auto split = [](const char* line) { return QString::fromUtf8(line).split(QLatin1Char(' '), Qt::SkipEmptyParts); };
+
+        QCOMPARE(quotedWords(split("accept \"Workbench Hub\"")), QStringList({ "accept", "Workbench Hub" }));
+        QCOMPARE(quotedWords(split("invite \"Workbench Hub\" basalt")), QStringList({ "invite", "Workbench Hub", "basalt" }));
+        QCOMPARE(quotedWords(split("accept \"One\"")), QStringList({ "accept", "One" }));
+        QCOMPARE(quotedWords(split("accept \"A  B C")), QStringList({ "accept", "A B C" }));   // left open: the rest of the line
+        QCOMPARE(quotedWords(split("status")), QStringList({ "status" }));
+        QCOMPARE(quotedWords(split("x \" y")), QStringList({ "x", " y" }));
+
+        const auto names = [](const QString& t) { return t == QLatin1String("Workbench Hub") || t == QLatin1String("Workbench"); };
+        // The longest name that leaves enough words behind it.
+        QCOMPARE(leadingName(split("Workbench Hub general"), 1, names), std::optional<int>(2));
+        QCOMPARE(leadingName(split("Workbench Hub"), 1, names), std::optional<int>(1));
+        QCOMPARE(leadingName(split("Other Hub general"), 1, names), std::nullopt);
+        QCOMPARE(leadingName(split("Workbench Hub abcd ef01"), 1, names), std::optional<int>(2));
+    }
+
     void initTestCase() {
         QVERIFY(sodium_init() >= 0);
         host_ = keysOf(seedFrom(0x00));

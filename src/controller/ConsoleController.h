@@ -471,6 +471,9 @@ namespace synapsys::controller {
         /** @brief /plexus hub ...: Plexus Hubs hosted here and taken part in (17g-5). */
         void plexusHub(const QStringList& args);
 
+        /** @brief /plexus hub list: hubs hosted here, taken part in and invited to, with name, id, host and state (17h-fix). */
+        void hubList();
+
         /** @brief Prints every key currently locked out, per limiter. Backs /lockouts. */
         void listLockouts();
 

@@ -1,4 +1,5 @@
 #include "ConsoleController.h"
+#include "ConsoleWords.h"
 #include "../services/PlexusCalls.h"
 #include "../services/PlexusDm.h"
 #include "../services/PlexusHubs.h"
@@ -2055,12 +2056,15 @@ void ConsoleController::plexus(const QStringList& args) {
         "block-user <alias|fingerprint> <name|#userId> | unblock-user <alias|fingerprint> <name|#userId> | hub ...");
 }
 
-void ConsoleController::plexusHub(const QStringList& args) {
+void ConsoleController::plexusHub(const QStringList& typed) {
     if (!ctx_.plexusHubs || !ctx_.plexusHubs->ready()) {
         log("[WARN] Plexus Hubs are not running.");
         return;
     }
     services::PlexusHubs& hubs = *ctx_.plexusHubs;
+
+    // A hub's "name in quotes" is one word (17h-fix); where the words after the hub are fixed, its name may go bare.
+    const QStringList args = console::quotedWords(typed);
     const QString sub = args.value(0).toLower();
 
     // What a refusal means, said once for every subcommand.
@@ -2077,77 +2081,123 @@ void ConsoleController::plexusHub(const QStringList& args) {
             { QStringLiteral("HUBS_FULL"), QStringLiteral("MAX_HUBS_PER_SERVER is reached") },
             { QStringLiteral("SERVERS_FULL"), QStringLiteral("MAX_HUB_SERVERS is reached") },
             { QStringLiteral("HOST_OFFLINE"), QStringLiteral("the link's queue is full") },
+            { QStringLiteral("MOVING"), QStringLiteral("the hub is moving to another server") },
             { QStringLiteral("SERVER_ERROR"), QStringLiteral("the database did not take it; see the log") },
         };
         if (code.isEmpty()) log("[INFO] " + what.toStdString() + ".");
         else log("[WARN] " + what.toStdString() + ": " + meaning.value(code, code).toStdString());
     };
+    const auto notNamed = [this](const QString& text) {
+        log("[WARN] No hub (or more than one) is named " + text.toStdString() + "; give its id, or its name in \"quotes\".");
+    };
     const auto named = [&](const QString& text) -> std::optional<std::pair<QString, QString>> {
         const auto found = hubs.resolve(text);
-        if (!found) log("[WARN] No hub (or more than one) is named " + text.toStdString() + "; give its id.");
+        if (!found) notNamed(text);
         return found;
     };
 
+    // The hub named by the leading words of @p words with at least @p after words behind it, and how many it took.
+    const auto leading = [&](const QStringList& words, int after) -> std::optional<std::pair<std::pair<QString, QString>, int>> {
+        const auto n = console::leadingName(words, after, [&](const QString& text) { return hubs.resolve(text).has_value(); });
+        if (!n) {
+            notNamed(words.mid(0, std::max<int>(1, int(words.size()) - after)).join(QLatin1Char(' ')));
+            return std::nullopt;
+        }
+        const auto hub = hubs.resolve(words.mid(0, *n).join(QLatin1Char(' ')));
+        if (!hub) return std::nullopt;
+        return std::make_pair(*hub, *n);
+    };
+
+    // The words after the subcommand, joined: a hub's name typed bare.
+    const QString rest = args.mid(1).join(QLatin1Char(' '));
+
     if (sub == QLatin1String("new") && args.size() >= 2) {
         QString id;
-        const QString name = args.mid(1).join(QLatin1Char(' '));
-        done(QStringLiteral("Hub %1 created").arg(name), hubs.create(model::kAuditConsole, ctx_.roles.ownerId(), name, QString(), &id));
+        done(QStringLiteral("Hub %1 created").arg(rest), hubs.create(model::kAuditConsole, ctx_.roles.ownerId(), rest, QString(), &id));
         if (!id.isEmpty()) log("[INFO] Its id: " + id.toStdString());
         return;
     }
-    if (sub == QLatin1String("invite") && args.size() == 3) {
-        const auto hub = named(args.at(1));
-        if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-        if (hub) done(QStringLiteral("%1 invited").arg(args.at(2)), hubs.invite(model::kAuditConsole, hub->second, args.at(2)));
+    if (sub == QLatin1String("list") && args.size() == 1) {
+        hubList();
         return;
     }
-    if ((sub == QLatin1String("accept") || sub == QLatin1String("decline")) && args.size() == 2) {
-        const auto hub = named(args.at(1));
+    if (sub == QLatin1String("invite") && args.size() >= 3) {
+        // The hub, then the link's alias as the last word.
+        const auto hub = named(args.mid(1, args.size() - 2).join(QLatin1Char(' ')));
+        if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
+        if (hub) done(QStringLiteral("%1 invited").arg(args.last()), hubs.invite(model::kAuditConsole, hub->second, args.last()));
+        return;
+    }
+    if ((sub == QLatin1String("accept") || sub == QLatin1String("decline")) && args.size() >= 2) {
+        const auto hub = named(rest);
         if (hub && hub->first.isEmpty()) return log("[WARN] That hub is hosted here.");
         const bool accept = sub == QLatin1String("accept");
         if (hub) done(accept ? QStringLiteral("Invite accepted") : QStringLiteral("Invite declined"),
                       hubs.answer(model::kAuditConsole, hub->first, hub->second, accept));
         return;
     }
-    if (sub == QLatin1String("leave") && args.size() == 2) {
-        const auto hub = named(args.at(1));
+    if (sub == QLatin1String("leave") && args.size() >= 2) {
+        const auto hub = named(rest);
         if (hub && hub->first.isEmpty()) return log("[WARN] That hub is hosted here; close it instead.");
         if (hub) done(QStringLiteral("This server left the hub; its members with it"), hubs.withdraw(model::kAuditConsole, hub->first, hub->second));
         return;
     }
     if (sub == QLatin1String("remove-server") && args.size() >= 3) {
-        const auto hub = named(args.at(1));
-        const QString fp = hubs.serverFp(args.mid(2).join(QString()));
-        if (hub && fp.isEmpty()) return log("[WARN] Give a link's alias or a fingerprint.");
-        if (hub) done(QStringLiteral("Server removed from the hub"), hubs.removeServer(model::kAuditConsole, hub->second, fp));
+        // The hub, then the server: a link's alias, or a fingerprint that may be typed in groups.
+        const auto found = leading(args.mid(1), 1);
+        if (!found) return;
+        const auto& [hub, taken] = *found;
+        const QString fp = hubs.serverFp(args.mid(1 + taken).join(QString()));
+        if (fp.isEmpty()) return log("[WARN] Give a link's alias or a fingerprint.");
+        if (!hub.first.isEmpty()) return log("[WARN] That hub is not hosted here.");
+        done(QStringLiteral("Server removed from the hub"), hubs.removeServer(model::kAuditConsole, hub.second, fp));
         return;
     }
-    if (sub == QLatin1String("close") && args.size() == 2) {
-        const auto hub = named(args.at(1));
+    if (sub == QLatin1String("close") && args.size() >= 2) {
+        const auto hub = named(rest);
         if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here; leave it instead.");
         if (hub) done(QStringLiteral("Hub closed and deleted everywhere"), hubs.close(model::kAuditConsole, hub->second));
         return;
     }
-    if (sub == QLatin1String("channel") && args.size() >= 3) {
+    if (sub == QLatin1String("channel") && args.size() >= 4) {
         const QString op = args.at(1).toLower();
-        const auto hub = named(args.at(2));
-        if (!hub) return;
-        if (!hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-        QString touched, code;
-        if (op == QLatin1String("add") && args.size() >= 4) {
-            // A trailing "announcement" makes it one.
-            QStringList words = args.mid(3);
-            const bool announcement = words.size() > 1 && words.last().toLower() == QLatin1String("announcement");
-            if (announcement) words.removeLast();
-            code = hubs.channelOp(model::kAuditConsole, hub->second, op, QString(), words.join(QLatin1Char(' ')),
-                                  announcement ? QStringLiteral("announcement") : QStringLiteral("text"), -1, &touched);
-        } else if (op == QLatin1String("rename") && args.size() >= 5) {
-            code = hubs.channelOp(model::kAuditConsole, hub->second, op, args.at(3), args.mid(4).join(QLatin1Char(' ')), QString(), -1, &touched);
-        } else if (op == QLatin1String("remove") && args.size() == 4) {
-            code = hubs.channelOp(model::kAuditConsole, hub->second, op, args.at(3), QString(), QString(), -1, &touched);
+        const QStringList words = args.mid(2);
+        const auto usage = [this] {
+            log("[WARN] Usage: /plexus hub channel add <hub> <name> [announcement] | rename <hub> <channelId> <name> | "
+                "remove <hub> <channelId>");
+        };
+
+        // Which hub: the words before the channel's name (add), before its id and new name (rename), or all but its id (remove).
+        std::optional<std::pair<QString, QString>> hub;
+        int taken = 0;
+        if (op == QLatin1String("add") || op == QLatin1String("rename")) {
+            if (op == QLatin1String("rename") && words.size() < 3) return usage();
+            const auto found = leading(words, op == QLatin1String("add") ? 1 : 2);
+            if (!found) return;
+            hub = found->first;
+            taken = found->second;
+        } else if (op == QLatin1String("remove")) {
+            hub = named(words.mid(0, words.size() - 1).join(QLatin1Char(' ')));
+            if (!hub) return;
+            taken = int(words.size()) - 1;
         } else {
-            return log("[WARN] Usage: /plexus hub channel add <hub> <name> [announcement] | rename <hub> <channelId> <name> | "
-                       "remove <hub> <channelId>");
+            return usage();
+        }
+        if (!hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
+
+        QString touched, code;
+        const QStringList after = words.mid(taken);
+        if (op == QLatin1String("add")) {
+            // A trailing "announcement" makes it one.
+            QStringList name = after;
+            const bool announcement = name.size() > 1 && name.last().toLower() == QLatin1String("announcement");
+            if (announcement) name.removeLast();
+            code = hubs.channelOp(model::kAuditConsole, hub->second, op, QString(), name.join(QLatin1Char(' ')),
+                                  announcement ? QStringLiteral("announcement") : QStringLiteral("text"), -1, &touched);
+        } else if (op == QLatin1String("rename")) {
+            code = hubs.channelOp(model::kAuditConsole, hub->second, op, after.at(0), after.mid(1).join(QLatin1Char(' ')), QString(), -1, &touched);
+        } else {
+            code = hubs.channelOp(model::kAuditConsole, hub->second, op, after.at(0), QString(), QString(), -1, &touched);
         }
         done(QStringLiteral("Channel %1 %2").arg(touched, op == QLatin1String("add") ? QStringLiteral("added")
                                                     : op == QLatin1String("rename") ? QStringLiteral("renamed") : QStringLiteral("removed")),
@@ -2155,8 +2205,8 @@ void ConsoleController::plexusHub(const QStringList& args) {
         return;
     }
     // Roles and moderation (17g-6a): the operator's final say over any member of a hub hosted here.
-    if (sub == QLatin1String("roles") && args.size() == 2) {
-        const auto hub = named(args.at(1));
+    if (sub == QLatin1String("roles") && args.size() >= 2) {
+        const auto hub = named(rest);
         if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
         if (hub)
             for (const QString& line : hubs.roleLines(hub->second)) log("[INFO] " + line.toStdString());
@@ -2165,17 +2215,21 @@ void ConsoleController::plexusHub(const QStringList& args) {
     const bool memberAct = sub == QLatin1String("role") || sub == QLatin1String("kick") || sub == QLatin1String("ban")
                            || sub == QLatin1String("unban");
     if (memberAct && args.size() >= 4) {
-        QStringList rest = args.mid(1);
-        const bool removePosts = sub == QLatin1String("ban") && rest.removeAll(QStringLiteral("--remove-posts")) > 0;
-        const QString role = sub == QLatin1String("role") && rest.size() == 4 ? rest.takeLast().toLower() : QString();
-        if (rest.size() != 3 || (sub == QLatin1String("role") && role.isEmpty()))
+        // The hub, then the server and the person as the last words (and the role after them).
+        QStringList words = args.mid(1);
+        const bool removePosts = sub == QLatin1String("ban") && words.removeAll(QStringLiteral("--remove-posts")) > 0;
+        const int fixed = sub == QLatin1String("role") ? 3 : 2;
+        if (words.size() < fixed + 1)
             return log("[WARN] Usage: /plexus hub role <hub> <alias|fingerprint|here> <userId|name> admin|moderator|member | "
                        "kick|unban <hub> <alias|fingerprint|here> <userId|name> | ban <hub> <alias|fingerprint|here> <userId|name> [--remove-posts]");
-        const auto hub = named(rest.at(0));
+        const QString role = sub == QLatin1String("role") ? words.takeLast().toLower() : QString();
+        const QString person = words.takeLast();
+        const QString server = words.takeLast();
+        const auto hub = named(words.join(QLatin1Char(' ')));
         if (!hub) return;
         if (!hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");
-        const auto member = hubs.memberFor(hub->second, rest.at(1), rest.at(2));
-        if (!member) return log("[WARN] No member is named " + rest.at(2).toStdString() + " on " + rest.at(1).toStdString() + "; give their id.");
+        const auto member = hubs.memberFor(hub->second, server, person);
+        if (!member) return log("[WARN] No member is named " + person.toStdString() + " on " + server.toStdString() + "; give their id.");
         const QString what = sub == QLatin1String("role") ? QStringLiteral("Role %1 given").arg(role)
                            : sub == QLatin1String("kick") ? QStringLiteral("Removed from the hub")
                            : sub == QLatin1String("ban") ? (removePosts ? QStringLiteral("Banned, their posts removed") : QStringLiteral("Banned"))
@@ -2184,10 +2238,10 @@ void ConsoleController::plexusHub(const QStringList& args) {
         return;
     }
 
-    if (sub == QLatin1String("status") && args.size() <= 2) {
+    if (sub == QLatin1String("status")) {
         QString id;
-        if (args.size() == 2) {
-            const auto hub = named(args.at(1));
+        if (args.size() >= 2) {
+            const auto hub = named(rest);
             if (!hub) return;
             id = hub->second;
         }
@@ -2195,10 +2249,48 @@ void ConsoleController::plexusHub(const QStringList& args) {
         return;
     }
 
-    log("[WARN] Usage: /plexus hub new <name> | invite <hub> <alias> | accept <hub> | decline <hub> | leave <hub> | "
+    log("[WARN] Usage: /plexus hub list | new <name> | invite <hub> <alias> | accept <hub> | decline <hub> | leave <hub> | "
         "remove-server <hub> <alias|fingerprint> | close <hub> | channel add|rename|remove <hub> ... | roles <hub> | "
         "role <hub> <alias|fingerprint|here> <userId|name> admin|moderator|member | kick|ban|unban <hub> <alias|fingerprint|here> <userId|name> "
-        "[--remove-posts] | status [hub]");
+        "[--remove-posts] | status [hub]. A <hub> is its id or its name; a name with spaces in \"quotes\" where more words follow.");
+}
+
+void ConsoleController::hubList() {
+    // Hubs hosted here, taken part in and invited to: name, id, host, state, as Settings › Plexus › Hubs lists them.
+    const QJsonObject page = ctx_.plexusHubs->adminPage();
+    const QJsonArray hosted = page.value(QStringLiteral("hosted")).toArray();
+    const QJsonArray taking = page.value(QStringLiteral("taking")).toArray();
+    const QJsonArray invites = page.value(QStringLiteral("invites")).toArray();
+    const auto quoted = [](const QJsonObject& o) { return "\"" + o.value(QStringLiteral("name")).toString().toStdString() + "\""; };
+    const auto text = [](const QJsonObject& o, const char* key) { return o.value(QLatin1String(key)).toString().toStdString(); };
+
+    // A move under way is part of a hub's state.
+    QSet<QString> moving;
+    const QJsonObject moves = page.value(QStringLiteral("moves")).toObject();
+    for (const QJsonValue& m : moves.value(QStringLiteral("outgoing")).toArray()) moving.insert(m.toObject().value(QStringLiteral("hub")).toString());
+
+    log("[INFO] Hosted here: " + std::to_string(hosted.size()) + " of " + std::to_string(page.value(QStringLiteral("maxHosted")).toInt()));
+    for (const QJsonValue& v : hosted) {
+        const QJsonObject o = v.toObject();
+        const std::string state = moving.contains(o.value(QStringLiteral("hub")).toString()) ? "moving" : "hosted";
+        log("[INFO]   " + quoted(o) + "  " + text(o, "hub") + "  host: this server  " + state + ", "
+            + std::to_string(o.value(QStringLiteral("servers")).toArray().size()) + " server(s), "
+            + std::to_string(o.value(QStringLiteral("members")).toInt()) + " member(s)");
+    }
+    log("[INFO] Taking part: " + std::to_string(taking.size()));
+    for (const QJsonValue& v : taking) {
+        const QJsonObject o = v.toObject();
+        log("[INFO]   " + quoted(o) + "  " + text(o, "hub") + "  host: " + text(o, "hostAlias") + "  member, "
+            + (o.value(QStringLiteral("up")).toBool() ? "up" : "host not reachable") + ", "
+            + std::to_string(o.value(QStringLiteral("localMembers")).toInt()) + " of this server's members, "
+            + (o.value(QStringLiteral("mayJoin")).toBool() ? "members may join" : "members may not join"));
+    }
+    log("[INFO] Invites: " + std::to_string(invites.size()));
+    for (const QJsonValue& v : invites) {
+        const QJsonObject o = v.toObject();
+        log("[INFO]   " + quoted(o) + "  " + text(o, "hub") + "  host: " + text(o, "hostAlias") + "  invited, "
+            + std::to_string(o.value(QStringLiteral("servers")).toInt()) + " server(s); /plexus hub accept|decline <hub>");
+    }
 }
 
 void ConsoleController::showFingerprint() {
