@@ -38,6 +38,10 @@ function(synapsys_add_test name)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
+# The files that must match the other repository byte for byte, checked against src/shared/SHA256SUMS.
+add_test(NAME shared_manifest
+         COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_SOURCE_DIR} -P ${CMAKE_SOURCE_DIR}/src/shared/CheckManifest.cmake)
+
 synapsys_add_test(tst_ratelimiter)        # header-only
 synapsys_add_test(tst_invitecodeservice)  # header-only
 synapsys_add_test(tst_authutils)          # header-only

@@ -50,10 +50,15 @@ that moved.
 
 ## Client and server are separate repositories
 
-They share the wire protocol (`SecureProtocol.h`) and several crypto headers
-kept deliberately identical on both sides. **A change to either must land in
-both repositories, and the two copies must stay byte-identical.** Open both pull
-requests, and link each to the other.
+They share the wire protocol (`SecureProtocol.h`), the crypto headers and most
+model headers. `src/shared/SHA256SUMS` lists every file that must stay
+byte-identical on both sides. **A change to one of them must land in both
+repositories.** Make the same edit in both, rewrite the manifest in both with
+
+    cmake -DROOT=. -DUPDATE=ON -P src/shared/CheckManifest.cmake
+
+and open both pull requests, each linking the other. The `shared_manifest` test
+fails when a listed file changed without the manifest.
 
 ## Reporting security problems
 

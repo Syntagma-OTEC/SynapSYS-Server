@@ -634,15 +634,13 @@ src/
 tests/           Qt Test suite, run via ctest
 ```
 
-These are kept **byte-identical** to their copies in the client repository:
-
-- `src/network/SecureProtocol.h`, `SecureLayer.h`, `SocketCompat.h`,
-  `IdentityFingerprint.h`
-- `src/model/Role.h`, `src/model/Message.h`
-- `src/utils/CoreUtils.h`
-
-Change one, change the other. `src/model/User.h` is mirrored too, differing
-only in how `createdAt` is serialised.
+The files listed in `src/shared/SHA256SUMS` are kept **byte-identical** to
+their copies in the client repository: the wire and crypto headers, 17 model
+headers, CONTRIBUTING.md and ADDITIONAL_TERMS.md. The `shared_manifest` test
+fails when one of them changes without the manifest, and CONTRIBUTING.md says
+how to change them. `tests/tst_secureprotocol.cpp` pins the wire format and
+`tests/tst_role.cpp` the permission rules, in both repositories.
+`src/model/Events.h`, `Message.h` and `User.h` exist on both sides but differ.
 
 ## Licence
 
