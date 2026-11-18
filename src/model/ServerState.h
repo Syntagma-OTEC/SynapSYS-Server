@@ -14,7 +14,7 @@
 #include <mutex>
 #include <string>
 #include <unistd.h>
-#include "../network/SecureLayer.h"
+#include "../shared/SecureLayer.h"
 #include "../model/User.h"
 #include "DeviceState.h"
 

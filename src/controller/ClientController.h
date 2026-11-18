@@ -29,7 +29,7 @@
 #include "PresenceController.h"
 #include "../model/User.h"
 #include "../network/OutboundQueue.h"
-#include "../network/SecureLayer.h"
+#include "../shared/SecureLayer.h"
 #include "handlers/AttachmentHandler.h"
 #include "handlers/AuditHandler.h"
 #include "handlers/AuthHandler.h"

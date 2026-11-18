@@ -9,7 +9,7 @@
 #include "../../model/Events.h"
 #include "../../model/Role.h"
 #include "../../model/Thread.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/VoiceRooms.h"
 
 #include <QDateTime>

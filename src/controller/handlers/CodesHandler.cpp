@@ -2,7 +2,7 @@
 
 #include "HandlerSupport.h"
 #include "../../model/AuditEntry.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>

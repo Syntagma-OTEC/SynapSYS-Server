@@ -13,7 +13,7 @@
 #include "handlers/RoleHandler.h"
 #include "reflexes/ReflexEngine.h"
 #include "../model/Role.h"
-#include "../network/IdentityFingerprint.h"
+#include "../shared/IdentityFingerprint.h"
 #include "../utils/FileLogger.h"
 #include "../utils/dotenv.h"
 #include "../services/ApoptosisSwitch.h"

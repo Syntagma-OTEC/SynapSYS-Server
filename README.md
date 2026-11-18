@@ -626,6 +626,7 @@ src/
     handlers/    One per request family: auth, chat, DMs, attachments, GIFs,
                  moderation, roles, recovery
   network/       Reactor, sockets, secure transport, server identity
+  shared/        Wire and crypto contract files, byte-identical with the client repo
   services/      UserDatabase (MariaDB pool), RoleService, MessageDatabase and
                  AttachmentDatabase (MongoDB), GifSearch, SchemaMigrations,
                  RateLimiter, InviteCodeService

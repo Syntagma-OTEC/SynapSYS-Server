@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 
 #include <sodium.h>
 

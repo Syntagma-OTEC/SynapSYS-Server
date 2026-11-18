@@ -29,8 +29,8 @@
 #include <stdexcept>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include "src/network/SecureProtocol.h"
-#include "src/network/SocketCompat.h"
+#include "SecureProtocol.h"
+#include "SocketCompat.h"
 
 using synapsys::network::SecureRequest;
 

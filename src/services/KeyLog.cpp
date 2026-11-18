@@ -3,7 +3,7 @@
 #include "IntegrityAnchor.h"
 #include "RowSeal.h"
 #include "UserDatabase.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../network/ServerIdentity.h"
 
 #include <sodium.h>

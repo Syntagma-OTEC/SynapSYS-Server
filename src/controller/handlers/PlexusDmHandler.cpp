@@ -3,7 +3,7 @@
 #include "DeviceRules.h"
 #include "HandlerSupport.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/PlexusDmRules.h"
 #include "../../services/PlexusPeopleRules.h"
 

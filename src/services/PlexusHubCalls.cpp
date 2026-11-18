@@ -3,7 +3,7 @@
 #include "LiveKit.h"
 #include "PlexusCalls.h"
 #include "../model/AuditEntry.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../network/ServerIdentity.h"
 #include "../utils/dotenv.h"
 

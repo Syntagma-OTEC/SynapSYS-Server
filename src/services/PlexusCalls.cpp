@@ -2,7 +2,7 @@
 
 #include "LiveKit.h"
 #include "../model/AuditEntry.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../utils/dotenv.h"
 
 #include <QDateTime>

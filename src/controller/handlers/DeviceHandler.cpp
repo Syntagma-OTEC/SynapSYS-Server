@@ -5,7 +5,7 @@
 #include "HandlerSupport.h"
 #include "LinkHandler.h"
 #include "../../model/AuditEntry.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/KeyLog.h"
 #include "../../services/PlexusDm.h"
 

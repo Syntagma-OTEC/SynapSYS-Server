@@ -3,7 +3,7 @@
 #include "HandlerSupport.h"
 #include "../../services/PlexusDm.h"
 #include "../PresenceController.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../model/Expressions.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/GifSanitizer.h"

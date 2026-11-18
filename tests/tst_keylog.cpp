@@ -12,7 +12,7 @@
 #include <QtTest>
 
 #include "src/services/KeyLogMath.h"
-#include "src/network/SecureProtocol.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <sodium.h>
 

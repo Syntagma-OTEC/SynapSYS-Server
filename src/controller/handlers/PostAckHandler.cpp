@@ -4,7 +4,7 @@
 #include "../../model/ChannelType.h"
 #include "../../model/Post.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonArray>

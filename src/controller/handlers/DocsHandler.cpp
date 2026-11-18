@@ -7,7 +7,7 @@
 #include "../../model/ChannelType.h"
 #include "../../model/Docs.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

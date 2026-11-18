@@ -1,7 +1,7 @@
 #include "AttachmentHandler.h"
 
 #include "HandlerSupport.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/MediaAlbums.h"
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubs.h"

@@ -2,7 +2,7 @@
 
 #include "HandlerSupport.h"
 #include "../../network/OutboundQueue.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

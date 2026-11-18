@@ -11,8 +11,8 @@
  */
 
 #include <QtTest>
-#include "src/network/SecureLayer.h"
-#include "src/network/SecureProtocol.h"
+#include "src/shared/SecureLayer.h"
+#include "src/shared/SecureProtocol.h"
 
 using synapsys::network::SecureLayer;
 using synapsys::network::SecureRequest;

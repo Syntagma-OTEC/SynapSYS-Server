@@ -100,9 +100,9 @@ synapsys_add_test(tst_serverkey ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 synapsys_add_test(tst_secondapoptosis ${CMAKE_SOURCE_DIR}/src/services/SecondApoptosis.cpp
                                        ${CMAKE_SOURCE_DIR}/src/services/ServerKey.cpp)
 synapsys_add_test(tst_contentcipher ${CMAKE_SOURCE_DIR}/src/services/ContentCipher.cpp)
-synapsys_add_test(tst_searchindex ${CMAKE_SOURCE_DIR}/src/services/SearchIndex.cpp ${CMAKE_SOURCE_DIR}/src/utils/NCCrypt.cpp)
+synapsys_add_test(tst_searchindex ${CMAKE_SOURCE_DIR}/src/services/SearchIndex.cpp ${CMAKE_SOURCE_DIR}/src/shared/NCCrypt.cpp)
 synapsys_add_test(tst_plexushubsearch ${CMAKE_SOURCE_DIR}/src/services/PlexusHubSearch.cpp ${CMAKE_SOURCE_DIR}/src/services/SearchIndex.cpp
-                  ${CMAKE_SOURCE_DIR}/src/utils/NCCrypt.cpp)
+                  ${CMAKE_SOURCE_DIR}/src/shared/NCCrypt.cpp)
 synapsys_add_test(tst_logincredential)  # header-only
 synapsys_add_test(tst_gifsanitizer)     # header-only; Qt Gui only to check that what it keeps decodes
 target_link_libraries(tst_gifsanitizer PRIVATE Qt6::Gui)

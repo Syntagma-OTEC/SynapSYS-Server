@@ -1,6 +1,6 @@
 #include "MessageController.h"
 #include "../model/Message.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include <array>
 #include <iostream>
 #include <iterator>
@@ -17,7 +17,7 @@
 #include "src/services/MediaAlbums.h"
 #include "src/services/RoleMenus.h"
 #include "handlers/HandlerSupport.h"
-#include "src/utils/NCCrypt.h"
+#include "../shared/NCCrypt.h"
 #include "../model/Forward.h"
 #include "../model/Post.h"
 #include <QRegularExpression>

@@ -3,7 +3,7 @@
 #include "FieldCipher.h"
 #include "IntegrityAnchor.h"
 #include "ServerKey.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 
 #include <sodium.h>
 

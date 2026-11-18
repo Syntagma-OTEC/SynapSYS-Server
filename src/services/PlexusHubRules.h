@@ -9,7 +9,7 @@
  *
  * Here: the limits, what a name, a text and an emoji may be, the item kinds
  * between servers and their bodies, the member card and the signatures every
- * act carries (network/SecureProtocol.h hubMemberMessage(), hubPostMessage()),
+ * act carries (shared/SecureProtocol.h hubMemberMessage(), hubPostMessage()),
  * and the post as clients see it. Every item from another server is read as
  * if hostile: a field missing, of the wrong type or out of bounds drops it.
  * Kept apart so each is unit tested (tests/tst_plexushub.cpp, with the shared
@@ -31,7 +31,7 @@
 #include "PlexusPeopleRules.h"
 #include "PlexusWire.h"
 #include "../model/SearchText.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 
 #include <sodium.h>
 

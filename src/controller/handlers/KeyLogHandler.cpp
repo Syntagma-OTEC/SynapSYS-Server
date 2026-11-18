@@ -1,7 +1,7 @@
 #include "KeyLogHandler.h"
 
 #include "HandlerSupport.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/KeyLog.h"
 
 #include <QJsonArray>

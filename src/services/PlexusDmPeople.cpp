@@ -42,7 +42,7 @@
 #include "../controller/handlers/UploadedPicture.h"
 #include "../model/AuditEntry.h"
 #include "../model/User.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QDebug>

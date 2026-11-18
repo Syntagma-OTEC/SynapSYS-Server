@@ -50,7 +50,7 @@
 
 #pragma once
 
-#include "SecureLayer.h"
+#include "../shared/SecureLayer.h"
 #include "../model/ServerState.h"
 
 #include <QByteArray>

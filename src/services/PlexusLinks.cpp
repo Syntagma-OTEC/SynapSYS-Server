@@ -4,7 +4,7 @@
 #include "PlexusWire.h"
 #include "UserDatabase.h"
 #include "../model/AuditEntry.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../network/ServerIdentity.h"
 #include "../utils/CoreUtils.h"
 #include "../utils/dotenv.h"

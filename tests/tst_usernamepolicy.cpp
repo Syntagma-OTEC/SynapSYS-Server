@@ -8,7 +8,7 @@
  */
 
 #include <QtTest>
-#include "src/utils/UsernamePolicy.h"
+#include "src/shared/UsernamePolicy.h"
 
 using namespace synapsys::utils;
 

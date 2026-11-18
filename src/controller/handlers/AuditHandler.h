@@ -17,7 +17,7 @@
 #pragma once
 
 #include "../../model/ServerContext.h"
-#include "../../network/SecureLayer.h"
+#include "../../shared/SecureLayer.h"
 
 #include <string>
 

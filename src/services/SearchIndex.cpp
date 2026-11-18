@@ -6,7 +6,7 @@
 #include <QJsonObject>
 
 #include "../model/SearchText.h"
-#include "../utils/NCCrypt.h"
+#include "../shared/NCCrypt.h"
 
 #include <QDebug>
 

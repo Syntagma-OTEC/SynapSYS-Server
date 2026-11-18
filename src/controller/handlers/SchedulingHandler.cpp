@@ -6,7 +6,7 @@
 #include "../../model/Events.h"
 #include "../../model/Role.h"
 #include "../../model/Scheduling.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonArray>

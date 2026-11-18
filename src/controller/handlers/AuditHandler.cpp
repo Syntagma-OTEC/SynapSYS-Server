@@ -3,7 +3,7 @@
 #include "HandlerSupport.h"
 #include "../../model/AuditEntry.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QHash>
 #include <QJsonArray>

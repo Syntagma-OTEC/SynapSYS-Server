@@ -36,8 +36,8 @@
 #include "PlexusRules.h"
 #include "PlexusWire.h"
 #include "KeyLogMath.h"
-#include "../network/SecureProtocol.h"
-#include "../utils/UsernamePolicy.h"
+#include "../shared/SecureProtocol.h"
+#include "../shared/UsernamePolicy.h"
 
 #include <sodium.h>
 

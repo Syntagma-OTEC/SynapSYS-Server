@@ -2,7 +2,7 @@
 
 #include "src/model/SearchText.h"
 #include "src/services/SearchIndex.h"
-#include "src/utils/NCCrypt.h"
+#include "src/shared/NCCrypt.h"
 
 #include <QElapsedTimer>
 

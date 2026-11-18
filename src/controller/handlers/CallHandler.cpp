@@ -5,7 +5,7 @@
 #include "../../model/AuditEntry.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/PlexusCalls.h"
 #include "../../utils/CoreUtils.h"
 

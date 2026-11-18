@@ -7,7 +7,7 @@
 #include "../reflexes/ReflexEngine.h"
 #include "RoleHandler.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <sys/socket.h>
 #include <mutex>

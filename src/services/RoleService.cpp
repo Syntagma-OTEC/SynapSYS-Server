@@ -1,7 +1,7 @@
 #include "RoleService.h"
 #include "RowSeal.h"
 #include "../utils/CoreUtils.h"
-#include "../utils/UsernamePolicy.h"
+#include "../shared/UsernamePolicy.h"
 
 #include <QDateTime>
 #include <QSqlError>

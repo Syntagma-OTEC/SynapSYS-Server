@@ -5,7 +5,7 @@
 #include "../../model/Post.h"
 
 #include "AttachmentHandler.h"
-#include "../../utils/NCCrypt.h"
+#include "../../shared/NCCrypt.h"
 #include "HandlerSupport.h"
 #include "../reflexes/ReflexEngine.h"
 #include "../../model/ChannelType.h"
@@ -13,7 +13,7 @@
 #include "../../model/Role.h"
 #include "../../model/SearchText.h"
 #include "../../model/Expressions.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <algorithm>
 #include <mutex>

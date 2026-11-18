@@ -8,7 +8,7 @@
 #include "SyncHandler.h"
 #include "../../model/AuditEntry.h"
 #include "../../network/OutboundQueue.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/KeyLog.h"
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusDmRules.h"

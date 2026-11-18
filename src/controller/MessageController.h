@@ -7,8 +7,8 @@
 
 #include <string>
 #include <QJsonObject>
-#include "../network/SecureLayer.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureLayer.h"
+#include "../shared/SecureProtocol.h"
 #include "../model/ServerState.h"
 #include "../model/Message.h"
 #include "../services/MessageDatabase.h"

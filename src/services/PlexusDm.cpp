@@ -5,7 +5,7 @@
 #include "UserDatabase.h"
 #include "../utils/dotenv.h"
 #include "../model/AuditEntry.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../network/ServerIdentity.h"
 
 #include <QDateTime>

@@ -7,7 +7,7 @@
 #include "../../model/ChannelType.h"
 #include "../../model/Role.h"
 #include "../../model/RoleMenu.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/RoleMenus.h"
 #include "../../utils/CoreUtils.h"
 

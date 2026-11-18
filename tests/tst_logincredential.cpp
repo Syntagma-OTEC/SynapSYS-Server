@@ -8,7 +8,7 @@
  */
 
 #include <QtTest>
-#include "src/utils/LoginCredential.h"
+#include "src/shared/LoginCredential.h"
 
 using namespace synapsys::auth;
 

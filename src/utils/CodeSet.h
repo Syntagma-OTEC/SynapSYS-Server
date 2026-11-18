@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "LoginCredential.h"
+#include "../shared/LoginCredential.h"
 
 #include <QByteArray>
 #include <QString>

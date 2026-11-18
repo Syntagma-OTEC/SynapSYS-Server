@@ -6,7 +6,7 @@
 #include "../../model/Forum.h"
 #include "../../model/Role.h"
 #include "../../model/Thread.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

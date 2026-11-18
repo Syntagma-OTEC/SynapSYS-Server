@@ -5,7 +5,7 @@
 #include "../../model/Card.h"
 #include "../../model/ChannelType.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <cmath>

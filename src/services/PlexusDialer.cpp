@@ -2,7 +2,7 @@
 
 #include "PlexusAddress.h"
 #include "PlexusWire.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../network/ServerIdentity.h"
 
 #include <QHostAddress>

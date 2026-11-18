@@ -2,7 +2,7 @@
 
 #include "DeviceRules.h"
 #include "HandlerSupport.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonDocument>

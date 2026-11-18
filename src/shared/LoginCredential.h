@@ -24,7 +24,7 @@
 
 #pragma once
 
-#include "../network/SecureProtocol.h"
+#include "SecureProtocol.h"
 
 #include <QByteArray>
 #include <QString>

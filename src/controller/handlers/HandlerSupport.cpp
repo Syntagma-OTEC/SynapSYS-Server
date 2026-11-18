@@ -15,7 +15,7 @@
 #include "../../model/ChannelType.h"
 #include "../../model/Forum.h"
 #include "../../network/OutboundQueue.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/dotenv.h"
 

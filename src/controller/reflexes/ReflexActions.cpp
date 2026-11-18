@@ -28,9 +28,9 @@
 #include "../../model/Role.h"
 #include "../../model/ServerContext.h"
 #include "../../model/Thread.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../utils/CoreUtils.h"
-#include "../../utils/NCCrypt.h"
+#include "../../shared/NCCrypt.h"
 
 #include <QJsonDocument>
 #include <QRegularExpression>

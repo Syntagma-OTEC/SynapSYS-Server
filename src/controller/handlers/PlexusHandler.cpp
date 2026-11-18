@@ -2,7 +2,7 @@
 
 #include "HandlerSupport.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubs.h"
 #include "../../services/PlexusLinks.h"

@@ -5,7 +5,7 @@
 #include "HandlerSupport.h"
 #include "../reflexes/ReflexEngine.h"
 #include "../../network/OutboundQueue.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/ApoptosisSwitch.h"
 #include "../../services/CredentialVerifier.h"
 #include "../../services/PlexusCalls.h"
@@ -17,8 +17,8 @@
 #include "../../utils/GifSanitizer.h"
 #include "../../utils/ImageUtils.h"
 #include "UploadedPicture.h"
-#include "../../utils/LoginCredential.h"
-#include "../../utils/UsernamePolicy.h"
+#include "../../shared/LoginCredential.h"
+#include "../../shared/UsernamePolicy.h"
 
 #include <sodium.h>
 #include <sys/socket.h>

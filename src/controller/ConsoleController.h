@@ -28,7 +28,7 @@
 #include <ncurses.h>
 #include <QThreadPool>
 
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../utils/SecretBuffer.h"
 
 #include <memory>

@@ -30,7 +30,7 @@
 #include <memory>
 
 #include "../../model/ServerContext.h"
-#include "../../network/SecureLayer.h"
+#include "../../shared/SecureLayer.h"
 
 #include <QByteArray>
 #include <QHash>

@@ -11,11 +11,11 @@
 #include "../../model/SearchText.h"
 #include "../../model/ServerContext.h"
 #include "../../model/User.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../utils/CoreUtils.h"
 #include "../../utils/ImageUtils.h"
-#include "../../utils/NCCrypt.h"
-#include "../../utils/UsernamePolicy.h"
+#include "../../shared/NCCrypt.h"
+#include "../../shared/UsernamePolicy.h"
 #include "../../utils/dotenv.h"
 
 #include <QDateTime>

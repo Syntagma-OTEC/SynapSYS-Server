@@ -6,7 +6,7 @@
 #include "../../model/ChannelType.h"
 #include "../../model/Media.h"
 #include "../../model/Role.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/CallRegistry.h"
 #include "../../services/RateLimiter.h"
 #include "../../services/WatchSessions.h"

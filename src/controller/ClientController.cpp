@@ -1,6 +1,6 @@
 #include "ClientController.h"
 #include "CallService.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 
 #include "../utils/AuthUtils.h"
 #include "../utils/SocketUtils.h"

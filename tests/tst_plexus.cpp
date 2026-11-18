@@ -13,8 +13,8 @@
 #include "src/services/PlexusDialer.h"
 #include "src/services/PlexusRules.h"
 #include "src/services/PlexusWire.h"
-#include "src/network/IdentityFingerprint.h"
-#include "src/network/SecureProtocol.h"
+#include "src/shared/IdentityFingerprint.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QtTest>
 #include <sodium.h>

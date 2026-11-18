@@ -5,7 +5,7 @@
 #include "../../model/Media.h"
 #include "../../model/Role.h"
 #include "../../model/AuditEntry.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../services/MediaAlbums.h"
 #include "AttachmentHandler.h"
 

@@ -4,7 +4,7 @@
 #include "handlers/HandlerSupport.h"
 #include "../model/ChannelType.h"
 #include "../model/Role.h"
-#include "../network/SecureProtocol.h"
+#include "../shared/SecureProtocol.h"
 #include "../services/RowSeal.h"
 
 #include <QDateTime>

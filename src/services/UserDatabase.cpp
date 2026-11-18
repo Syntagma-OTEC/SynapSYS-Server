@@ -6,9 +6,9 @@
 #include "SchemaMigrations.h"
 #include "../utils/ThreadCounts.h"
 #include "../utils/AuthUtils.h"
-#include "../utils/LoginCredential.h"
+#include "../shared/LoginCredential.h"
 #include "../utils/CodeSet.h"
-#include "../utils/UsernamePolicy.h"
+#include "../shared/UsernamePolicy.h"
 #include "../utils/ImageUtils.h"
 
 #include <QSqlQuery>

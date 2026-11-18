@@ -2,9 +2,9 @@
 
 #include "CodesHandler.h"
 #include "HandlerSupport.h"
-#include "../../network/SecureProtocol.h"
+#include "../../shared/SecureProtocol.h"
 #include "../../utils/AuthUtils.h"
-#include "../../utils/LoginCredential.h"
+#include "../../shared/LoginCredential.h"
 #include "../../services/CredentialVerifier.h"
 
 #include <sodium.h>
