@@ -638,10 +638,11 @@ docs/            Build guide and licence terms
 
 The files listed in `src/shared/SHA256SUMS` are kept **byte-identical** to
 their copies in the client repository: the wire and crypto headers, 17 model
-headers, CONTRIBUTING.md and docs/ADDITIONAL_TERMS.md. The `shared_manifest` test
-fails when one of them changes without the manifest, and CONTRIBUTING.md says
-how to change them. `tests/tst_secureprotocol.cpp` pins the wire format and
-`tests/tst_role.cpp` the permission rules, in both repositories.
+headers, the transcript test, CONTRIBUTING.md and docs/ADDITIONAL_TERMS.md. The
+`shared_manifest` test fails when one of them changes without the manifest, and
+CONTRIBUTING.md says how to change them. `tests/tst_transcripts.cpp` pins every
+signed transcript byte for byte and `tests/tst_role.cpp` the permission rules,
+in both repositories.
 `src/model/Events.h`, `Message.h` and `User.h` exist on both sides but differ.
 
 ## Licence

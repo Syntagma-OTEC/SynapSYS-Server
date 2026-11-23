@@ -56,6 +56,8 @@ synapsys_add_test(tst_blockset)         # header-only
 synapsys_add_test(tst_forward)          # header-only
 synapsys_add_test(tst_template)         # header-only
 synapsys_add_test(tst_framing)          # header-only
+# Golden vectors for every signed transcript, byte-identical with the client repo.
+synapsys_add_test(tst_transcripts)      # header-only
 # Linked devices: the list's rules, its signature, which frames each state may send, a message's keys.
 synapsys_add_test(tst_devicerules)      # header-only
 # The sync log: entry sizes and shapes, once tags, the cap, compaction leases and commits, pins.
