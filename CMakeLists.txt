@@ -168,9 +168,9 @@ install(FILES README.md SECURITY.md
 # licence that points at a file the package does not contain is no better than
 # no licence at all.
 install(FILES LICENSE
-        ADDITIONAL_TERMS.md
-        TRADEMARKS.md
-        THIRD_PARTY_LICENSES.md
+        docs/ADDITIONAL_TERMS.md
+        docs/TRADEMARKS.md
+        docs/THIRD_PARTY_LICENSES.md
         DESTINATION .)
 install(DIRECTORY LICENSES/ DESTINATION licenses)
 

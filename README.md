@@ -23,7 +23,7 @@ cannot read any direct message.** Both statements matter; see
 | Qt MySQL driver plugin | Runtime only (`libqt6sql6-mysql` on Debian/Ubuntu) |
 
 That last one is a **runtime** dependency and is deliberately not bundled — see
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for why.
+[THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md) for why.
 
 ## Docker
 
@@ -34,7 +34,7 @@ choose the passphrase at the first start.
 
 ## Building
 
-See [BUILD.md](BUILD.md). `packaging/release.sh` builds what a release
+See [BUILD.md](docs/BUILD.md). `packaging/release.sh` builds what a release
 carries, with only Docker: two Linux `.tar.gz` archives, one for glibc
 systems (Debian 13 and newer, Fedora, Arch and the like) and one for musl
 systems (Alpine, Chimera), which carries its own Qt and libraries; and the
@@ -633,11 +633,12 @@ src/
   model/         Shared data types (also mirrored in the client repo)
   utils/         Helpers, image normalisation, dotenv
 tests/           Qt Test suite, run via ctest
+docs/            Build guide and licence terms
 ```
 
 The files listed in `src/shared/SHA256SUMS` are kept **byte-identical** to
 their copies in the client repository: the wire and crypto headers, 17 model
-headers, CONTRIBUTING.md and ADDITIONAL_TERMS.md. The `shared_manifest` test
+headers, CONTRIBUTING.md and docs/ADDITIONAL_TERMS.md. The `shared_manifest` test
 fails when one of them changes without the manifest, and CONTRIBUTING.md says
 how to change them. `tests/tst_secureprotocol.cpp` pins the wire format and
 `tests/tst_role.cpp` the permission rules, in both repositories.
@@ -650,11 +651,11 @@ how to change them. `tests/tst_secureprotocol.cpp` pins the wire format and
 If you run a modified version as a network service, the AGPL requires you to
 offer its source to that service's users. Unmodified, there is nothing to do.
 
-- [ADDITIONAL_TERMS.md](ADDITIONAL_TERMS.md) — warranty and liability under
+- [ADDITIONAL_TERMS.md](docs/ADDITIONAL_TERMS.md) — warranty and liability under
   German law, as § 7(a) permits. It does not restrict any right the AGPL grants.
-- [TRADEMARKS.md](TRADEMARKS.md) — the code is AGPL, the names are not. Fork
+- [TRADEMARKS.md](docs/TRADEMARKS.md) — the code is AGPL, the names are not. Fork
   freely; call it something else.
-- [CONTRIBUTING.md](CONTRIBUTING.md) and [CLA.md](CLA.md) — if you want to send
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [CLA.md](docs/CLA.md) — if you want to send
   a patch.
-- [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) — Qt, libsodium and the
+- [THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md) — Qt, libsodium and the
   rest.

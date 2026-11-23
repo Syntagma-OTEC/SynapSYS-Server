@@ -1,7 +1,7 @@
 # Additional terms under AGPL-3.0 § 7(a)
 
 SynapSYS is licensed under the GNU Affero General Public License, version 3.
-See [LICENSE](LICENSE) for the full text. **This document does not restrict any
+See [LICENSE](../LICENSE) for the full text. **This document does not restrict any
 right that licence grants you.**
 
 AGPL-3.0 § 7(a) permits a licensor to disclaim warranty or limit liability
@@ -30,7 +30,7 @@ compelled from a server operator, or that it is fit for any particular purpose
 or any particular category of information.
 
 Its security properties, and their documented limits, are described in
-[SECURITY.md](SECURITY.md). **Read it.** In particular: the operator of a
+[SECURITY.md](../SECURITY.md). **Read it.** In particular: the operator of a
 SynapSYS server can read every channel message sent on it.
 
 To the extent that supplying the software free of charge is treated in law as a

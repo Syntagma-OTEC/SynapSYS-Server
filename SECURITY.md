@@ -1479,7 +1479,7 @@ server's rules that the owner can erase the server.
   swapped out, but the keys made from it and what the server reads from the
   databases are not. Encrypt or turn off swap.
 - **No unattended restarts.** After a crash or a reboot the server waits at
-  the console for the passphrase (see BUILD.md for running it on a terminal
+  the console for the passphrase (see docs/BUILD.md for running it on a terminal
   of its own).
 - **`SECOND_APOPTOSIS_DROP`** is an operator choice, not a client one: decide
   before you need it whether you'd rather Second Apoptosis also drop the

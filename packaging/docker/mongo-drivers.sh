@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the MongoDB drivers into /usr/local, as BUILD.md does, from release
+# Builds the MongoDB drivers into /usr/local, as docs/BUILD.md does, from release
 # tarballs checked against these hashes. Used by the Dockerfiles; --cxx-only
 # builds only the C++ driver, over a C driver the system packages.
 

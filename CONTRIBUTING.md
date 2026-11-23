@@ -5,7 +5,7 @@ everything else is ordinary.
 
 ## Before your first pull request
 
-Read [CLA.md](CLA.md) and sign off your commits:
+Read [CLA.md](docs/CLA.md) and sign off your commits:
 
 ```bash
 git commit -s
@@ -17,7 +17,7 @@ explains why that matters and what it cannot do.
 
 ## Building and testing
 
-See [BUILD.md](BUILD.md). Both repositories have a `runtest.sh`:
+See [BUILD.md](docs/BUILD.md). Both repositories have a `runtest.sh`:
 
 ```bash
 ./runtest.sh

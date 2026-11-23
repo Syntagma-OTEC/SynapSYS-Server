@@ -115,7 +115,7 @@ namespace {
         }
 
         std::cerr << "FATAL: the server will not run as root. Run it as a user of its own;\n"
-                     "       BUILD.md has an example service file. (SYNAPSYS_ALLOW_ROOT=1 starts it anyway.)\n";
+                     "       docs/BUILD.md has an example service file. (SYNAPSYS_ALLOW_ROOT=1 starts it anyway.)\n";
         return false;
     }
 }
