@@ -19,7 +19,7 @@
 
 #pragma once
 
-#include "SyncRules.h"
+#include "../../rules/SyncRules.h"
 #include "../../services/UserDatabase.h"
 
 #include <QByteArray>

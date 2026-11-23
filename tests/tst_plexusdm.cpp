@@ -2,19 +2,19 @@
  * @file tst_plexusdm.cpp
  * @brief Cross-server DMs (17g-2a): the gate, the limits, the item kinds read strictly, and the head rules.
  *
- * Everything here is services/PlexusDmRules.h, which needs no database: what
+ * Everything here is rules/PlexusDmRules.h, which needs no database: what
  * the recipient's server answers for each state of a pair and setting, that
  * every item kind reads back what it wrote and refuses what a hostile server
  * might send instead, and when a peer's head is kept, asked about or a fork.
- * 17g-3a (services/PlexusPeopleRules.h): the parked file id and its test
+ * Also rules/PlexusPeopleRules.h: the parked file id and its test
  * vector, the binary file item, a message's files, profiles, server
  * profiles, forgets, the file limit and the gates of files and profiles.
  */
 
 #include <QtTest>
 
-#include "src/services/PlexusDmRules.h"
-#include "src/services/PlexusPeopleRules.h"
+#include "src/rules/PlexusDmRules.h"
+#include "src/rules/PlexusPeopleRules.h"
 
 #include <sodium.h>
 

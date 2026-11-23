@@ -29,7 +29,7 @@
 
 #include "PlexusDmRules.h"
 #include "PlexusPeopleRules.h"
-#include "PlexusWire.h"
+#include "../services/PlexusWire.h"
 #include "../model/SearchText.h"
 #include "../shared/SecureProtocol.h"
 

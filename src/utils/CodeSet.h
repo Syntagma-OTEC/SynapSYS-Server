@@ -4,7 +4,7 @@
  * @author SashexSRB
  *
  * Header-only and free of server state: the database (UserDatabase) and the
- * rules of the frames (controller/handlers/CodeRules.h) both use it, and
+ * rules of the frames (rules/CodeRules.h) both use it, and
  * tests/tst_coderules.cpp tests it.
  *
  * users.backup_codes holds one entry per code, in the order its verifiers

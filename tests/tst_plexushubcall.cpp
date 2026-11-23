@@ -2,7 +2,7 @@
  * @file tst_plexushubcall.cpp
  * @brief Calls in hub voice and streaming channels (17g-6c): the key's sealing, the names LiveKit knows, participants, rights.
  *
- * Everything here is services/PlexusHubCallRules.h, which needs no socket: a
+ * Everything here is rules/PlexusHubCallRules.h, which needs no socket: a
  * call key sealed to a card's Ed25519 key opens with that account's key pair
  * (the X25519 forms a member's client derives) and no other; the room and
  * identities a hub call uses; a participant as the wire has it, read
@@ -13,7 +13,7 @@
 
 #include <QtTest>
 
-#include "src/services/PlexusHubCallRules.h"
+#include "src/rules/PlexusHubCallRules.h"
 
 #include <sodium.h>
 

@@ -80,9 +80,9 @@
 
 #pragma once
 
-#include "PlexusCallRules.h"
+#include "../rules/PlexusCallRules.h"
 #include "PlexusDialer.h"
-#include "PlexusRules.h"
+#include "../rules/PlexusRules.h"
 #include "PlexusSession.h"
 #include "PlexusStore.h"
 

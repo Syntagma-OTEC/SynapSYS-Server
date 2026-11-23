@@ -5,7 +5,7 @@
 #include "../../shared/SecureProtocol.h"
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubCalls.h"
-#include "../../services/PlexusHubRules.h"
+#include "../../rules/PlexusHubRules.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

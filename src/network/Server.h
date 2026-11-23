@@ -22,7 +22,7 @@
 #include "../services/WatchSessions.h"
 #include "../services/RoleMenus.h"
 #include "../controller/MessageController.h"
-#include "../controller/ConsoleController.h"
+#include "../console/ConsoleController.h"
 #include "../controller/PresenceController.h"
 #include "../utils/SocketUtils.h"
 #include "../network/ServerIdentity.h"

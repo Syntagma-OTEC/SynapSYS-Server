@@ -9,7 +9,7 @@
  */
 
 #include <QtTest>
-#include "src/controller/handlers/SyncRules.h"
+#include "src/rules/SyncRules.h"
 
 namespace sync = synapsys::controller::sync;
 namespace devices = synapsys::controller::devices;

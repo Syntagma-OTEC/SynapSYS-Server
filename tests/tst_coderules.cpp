@@ -10,7 +10,7 @@
  */
 
 #include <QtTest>
-#include "src/controller/handlers/CodeRules.h"
+#include "src/rules/CodeRules.h"
 
 namespace codes = synapsys::controller::codes;
 namespace devices = synapsys::controller::devices;

@@ -1,7 +1,7 @@
 #include "DeviceHandler.h"
 
-#include "CodeRules.h"
-#include "DeviceRules.h"
+#include "../../rules/CodeRules.h"
+#include "../../rules/DeviceRules.h"
 #include "HandlerSupport.h"
 #include "LinkHandler.h"
 #include "../../model/AuditEntry.h"

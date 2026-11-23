@@ -21,7 +21,7 @@
 
 #pragma once
 
-#include "LiveKit.h"
+#include "../services/LiveKit.h"
 #include "PlexusCallRules.h"
 #include "PlexusHubRules.h"
 

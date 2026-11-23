@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "PlexusDmRules.h"
+#include "../rules/PlexusDmRules.h"
 
 #include <QByteArray>
 #include <QHash>

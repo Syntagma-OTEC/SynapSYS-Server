@@ -2,9 +2,9 @@
 #include "../../services/PlexusCalls.h"
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubs.h"
-#include "DeviceRules.h"
+#include "../../rules/DeviceRules.h"
 #include "SyncHandler.h"
-#include "SyncRules.h"
+#include "../../rules/SyncRules.h"
 
 #include <unordered_set>
 #include "../CallService.h"

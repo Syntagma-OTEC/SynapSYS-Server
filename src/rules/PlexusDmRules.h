@@ -34,8 +34,8 @@
 #pragma once
 
 #include "PlexusRules.h"
-#include "PlexusWire.h"
-#include "KeyLogMath.h"
+#include "../services/PlexusWire.h"
+#include "../services/KeyLogMath.h"
 #include "../shared/SecureProtocol.h"
 #include "../shared/UsernamePolicy.h"
 

@@ -50,9 +50,9 @@
 
 #pragma once
 
-#include "PlexusDmRules.h"
+#include "../rules/PlexusDmRules.h"
 #include "PlexusDmStore.h"
-#include "PlexusPeopleRules.h"
+#include "../rules/PlexusPeopleRules.h"
 #include "PlexusLinks.h"
 #include "RateLimiter.h"
 

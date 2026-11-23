@@ -1,6 +1,6 @@
 #include "LinkHandler.h"
 
-#include "DeviceRules.h"
+#include "../../rules/DeviceRules.h"
 #include "HandlerSupport.h"
 #include "../../shared/SecureProtocol.h"
 

@@ -20,7 +20,7 @@
 #pragma once
 
 #include "DeviceRules.h"
-#include "../../utils/CodeSet.h"
+#include "../utils/CodeSet.h"
 
 #include <QByteArray>
 #include <QJsonArray>

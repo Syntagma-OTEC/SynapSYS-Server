@@ -2,7 +2,7 @@
  * @file tst_plexuscall.cpp
  * @brief DM calls across links (17g-4a): the relay's credentials, the names LiveKit knows, the request head, media addresses.
  *
- * Everything here is services/PlexusCallRules.h, which needs no socket: the
+ * Everything here is rules/PlexusCallRules.h, which needs no socket: the
  * TURN credential against the vector in SecureProtocol.h, TURN_URLS read
  * strictly, the server tag a client names remote people by, the request head
  * the host lets through (and what it takes out of it, and puts in of its
@@ -13,7 +13,7 @@
 
 #include <QtTest>
 
-#include "src/services/PlexusCallRules.h"
+#include "src/rules/PlexusCallRules.h"
 
 #include <sodium.h>
 

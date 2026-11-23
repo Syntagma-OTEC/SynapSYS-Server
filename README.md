@@ -620,12 +620,14 @@ the identity key pinned at the first connection is checked every time.
 
 ```
 src/
+  console/       ConsoleController (the operator's TUI) and its words
   controller/    ClientController (per-connection dispatch), MessageController
                  (channel tree, per-user visibility, broadcasts),
-                 PresenceController (roster), ConsoleController (TUI)
+                 PresenceController (roster)
     handlers/    One per request family: auth, chat, DMs, attachments, GIFs,
                  moderation, roles, recovery
   network/       Reactor, sockets, secure transport, server identity
+  rules/         Pure validation headers: the Plexus rules and the code, device and sync rules
   shared/        Wire and crypto contract files, byte-identical with the client repo
   services/      UserDatabase (MariaDB pool), RoleService, MessageDatabase and
                  AttachmentDatabase (MongoDB), GifSearch, SchemaMigrations,

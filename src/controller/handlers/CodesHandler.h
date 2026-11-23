@@ -13,7 +13,7 @@
 
 #pragma once
 
-#include "CodeRules.h"
+#include "../../rules/CodeRules.h"
 #include "../../model/ServerContext.h"
 
 #include <QString>

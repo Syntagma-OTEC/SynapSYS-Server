@@ -2,7 +2,7 @@
 #include "../../services/PlexusHubs.h"
 
 #include "DeviceHandler.h"
-#include "DeviceRules.h"
+#include "../../rules/DeviceRules.h"
 #include "HandlerSupport.h"
 #include "LinkHandler.h"
 #include "SyncHandler.h"
@@ -11,7 +11,7 @@
 #include "../../shared/SecureProtocol.h"
 #include "../../services/KeyLog.h"
 #include "../../services/PlexusDm.h"
-#include "../../services/PlexusDmRules.h"
+#include "../../rules/PlexusDmRules.h"
 
 #include <algorithm>
 #include <exception>
@@ -137,7 +137,7 @@ namespace {
      * MAGIC_DM_MESSAGE_SENT_COPY, each with this device's key.
      *
      * A row that came over a Plexus link, or a copy of what went to one,
-     * carries that server and its alias (17g-2a, services/PlexusDmRules.h);
+     * carries that server and its alias (rules/PlexusDmRules.h);
      * empty when that link is gone.
      *
      * @param m The message.

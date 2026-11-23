@@ -11,7 +11,7 @@
  */
 
 #include <QtTest>
-#include "src/controller/handlers/DeviceRules.h"
+#include "src/rules/DeviceRules.h"
 
 namespace devices = synapsys::controller::devices;
 using synapsys::model::DeviceState;

@@ -19,7 +19,7 @@
 #pragma once
 
 #include "PlexusRules.h"
-#include "PlexusWire.h"
+#include "../services/PlexusWire.h"
 
 #include <sodium.h>
 

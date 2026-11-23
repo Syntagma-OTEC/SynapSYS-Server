@@ -3,7 +3,7 @@
  * @brief Moving a hub (17g-6d, protocol 68): the signed move against the shared vector, the former hosts' chain, the copy's
  *        sections and counts, and every item and page read strictly.
  *
- * Everything here is services/PlexusHubMoveRules.h, which needs no database.
+ * Everything here is rules/PlexusHubMoveRules.h, which needs no database.
  * The vector is workbench/17G6D-VECTORS.md's (the client checks the same):
  * fixed seeds, the bytes hubMovedMessage() frames, and the Ed25519 signature
  * over them. Then the chain as a client and a target check it (a broken
@@ -15,7 +15,7 @@
 
 #include <QtTest>
 
-#include "src/services/PlexusHubMoveRules.h"
+#include "src/rules/PlexusHubMoveRules.h"
 
 #include <sodium.h>
 

@@ -1,5 +1,5 @@
 #include "PlexusDmStore.h"
-#include "PlexusPeopleRules.h"
+#include "../rules/PlexusPeopleRules.h"
 
 #include "RowSeal.h"
 #include "UserDatabase.h"

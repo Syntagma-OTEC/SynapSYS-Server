@@ -3,7 +3,7 @@
  * @brief Plexus Hubs (17g-5, 17g-6a): the signed messages against the shared vectors, cards, acts, ranks, and every item kind
  *        read strictly.
  *
- * Everything here is services/PlexusHubRules.h, which needs no database. The
+ * Everything here is rules/PlexusHubRules.h, which needs no database. The
  * vectors are workbench/17G5-VECTORS.md's and, for protocol 65's acts,
  * workbench/17G6A-VECTORS.md's (the client checks the same ones):
  * fixed seeds, the bytes hubMemberMessage() and hubPostMessage() frame, and
@@ -15,9 +15,9 @@
 
 #include <QtTest>
 
-#include "src/services/PlexusHubRules.h"
-#include "src/services/PlexusRules.h"
-#include "src/controller/ConsoleWords.h"
+#include "src/rules/PlexusHubRules.h"
+#include "src/rules/PlexusRules.h"
+#include "src/console/ConsoleWords.h"
 
 #include <sodium.h>
 

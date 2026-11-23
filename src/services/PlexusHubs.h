@@ -80,8 +80,8 @@
 #pragma once
 
 #include "AttachmentDatabase.h"
-#include "PlexusHubMoveRules.h"
-#include "PlexusHubRules.h"
+#include "../rules/PlexusHubMoveRules.h"
+#include "../rules/PlexusHubRules.h"
 #include "PlexusHubSearch.h"
 #include "PlexusHubStore.h"
 #include "PlexusLinks.h"

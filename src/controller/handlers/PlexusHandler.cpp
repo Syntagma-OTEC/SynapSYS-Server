@@ -6,7 +6,7 @@
 #include "../../services/PlexusDm.h"
 #include "../../services/PlexusHubs.h"
 #include "../../services/PlexusLinks.h"
-#include "../../services/PlexusRules.h"
+#include "../../rules/PlexusRules.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

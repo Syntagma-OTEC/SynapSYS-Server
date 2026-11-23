@@ -11,7 +11,7 @@
 
 #include "src/services/PlexusAddress.h"
 #include "src/services/PlexusDialer.h"
-#include "src/services/PlexusRules.h"
+#include "src/rules/PlexusRules.h"
 #include "src/services/PlexusWire.h"
 #include "src/shared/IdentityFingerprint.h"
 #include "src/shared/SecureProtocol.h"
