@@ -1,5 +1,10 @@
-// Golden vectors for every signed transcript in SecureProtocol.h, computed apart from this code from the documented
-// field order. Byte-identical in both repos (src/shared/SHA256SUMS): a change to any label or field fails here first.
+/**
+ * @file tst_transcripts.cpp
+ * @brief Golden vectors for every signed transcript in SecureProtocol.h.
+ *
+ * Computed apart from this code from the documented field order. Byte-identical in both repos (src/shared/SHA256SUMS):
+ * a change to any label or field fails here first.
+ */
 
 #include <QCryptographicHash>
 #include <QtTest>
@@ -9,7 +14,7 @@ namespace net = synapsys::network;
 
 namespace {
 
-// Byte i is (seed + 7 * i) mod 256.
+/** @brief Byte i is (seed + 7 * i) mod 256. */
 QByteArray fill(int n, int seed) {
     QByteArray out(n, '\0');
     for (int i = 0; i < n; ++i) out[i] = static_cast<char>((seed + 7 * i) % 256);

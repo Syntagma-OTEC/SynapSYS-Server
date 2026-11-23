@@ -17,7 +17,7 @@ namespace synapsys::controller {
      * Per connection and stateless; what calls share is CallService's. Each
      * request that reaches LiveKit blocks its worker for up to
      * LiveKit::kTimeoutMs, as a database request may. See "Calls (0x19)" in
-     * SecureProtocol.h for the requests and answers.
+     * docs/PROTOCOL.md for the requests and answers.
      */
     class CallHandler {
     public:

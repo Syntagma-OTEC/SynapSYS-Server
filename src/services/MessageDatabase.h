@@ -634,7 +634,7 @@ namespace synapsys::services {
         std::optional<CardRecord> card(uint64_t id);
 
         /**
-         * @brief The state each card is sent with; see SecureProtocol.h.
+         * @brief The state each card is sent with; see docs/PROTOCOL.md.
          * @param ids Card messages; others are left out.
          * @param viewer Whose own vote or answer goes with it; 0 for nobody's, as in a broadcast.
          */

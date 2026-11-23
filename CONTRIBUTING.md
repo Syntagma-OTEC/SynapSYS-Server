@@ -50,9 +50,9 @@ that moved.
 
 ## Client and server are separate repositories
 
-They share the wire protocol (`SecureProtocol.h`), the crypto headers and most
-model headers. `src/shared/SHA256SUMS` lists every file that must stay
-byte-identical on both sides. **A change to one of them must land in both
+They share the wire protocol (`SecureProtocol.h`, described in docs/PROTOCOL.md),
+the crypto headers and most model headers. `src/shared/SHA256SUMS` lists every
+file that must stay byte-identical on both sides. **A change to one of them must land in both
 repositories.** Make the same edit in both, rewrite the manifest in both with
 
     cmake -DROOT=. -DUPDATE=ON -P src/shared/CheckManifest.cmake

@@ -1,18 +1,9 @@
 /**
  * @file SecureLayer.h
- * @brief Per-connection session crypto: key agreement and framed AEAD.
- * @author SashexSRB
+ * @brief Per-connection session crypto: X25519 key agreement and framed AEAD.
  *
- * One instance per connection, on both sides. It owns the X25519 key pair used
- * to agree a session secret, derives one XChaCha20-Poly1305 key per direction
- * from it, and writes framed requests to a socket.
- *
- * Every frame binds its header as associated data and carries a sequence
- * number inside the ciphertext, so a relay can neither relabel a frame, replay
- * one, nor reflect one back at its sender. A frame that fails any of those
- * checks is an attack or a bug, never a transient, and ends the connection.
- *
- * Kept byte-identical between the server and the client.
+ * One XChaCha20-Poly1305 key per direction and frames with sealed sequence numbers. A frame that fails any check
+ * is an attack or a bug, never a transient, and ends the connection. Byte-identical in both repositories.
  */
 
 #pragma once
@@ -37,62 +28,32 @@ using synapsys::network::SecureRequest;
 namespace synapsys::network {
 
     /**
-     * @class FrameSink
-     * @brief Somewhere for sealed frames to go other than straight to the socket.
-     *
-     * The server gives every connection one: a bounded queue that a peer which
-     * has stopped reading fills up, instead of holding up the thread sending to
-     * it. Without one, as on the client, sendSecure writes each frame itself
-     * and waits until it is out.
+     * @brief Where sealed frames go instead of the socket: the server's bounded queue per connection, so a peer that
+     * stopped reading cannot hold up the sending thread. Without one, as on the client, sendSecure writes and waits.
      */
     class FrameSink {
     public:
         virtual ~FrameSink() = default;
 
         /**
-         * @brief Takes one sealed frame, in the order frames were sealed.
-         *
-         * Called with the layer's send lock held, which is what keeps the
-         * order frames leave in the same as their sequence numbers, so it must
-         * never wait on the peer.
-         *
-         * @param magic The frame's magic, for the sink's own policy.
-         * @param frame The serialized frame.
-         * @return false if the connection is over and the frame was dropped.
+         * @brief Called with the send lock held, which keeps frames in sequence order, so it must never wait on the
+         * peer.
          */
         virtual bool enqueue(quint32 magic, QByteArray&& frame) = 0;
 
         /**
-         * @brief Called after enqueue, once the send lock is released.
-         *
-         * Where a sink that wants a frame gone before its caller carries on may
-         * wait for it, without every other thread sending to the same
-         * connection waiting too.
-         *
-         * @param magic The frame's magic.
-         * @return false if the connection ended meanwhile.
+         * @brief Called after enqueue once the lock is released. A sink may wait for the frame here without blocking
+         * other senders.
          */
         virtual bool settle(quint32 magic) = 0;
     };
 
-    /**
-     * @class SecureLayer
-     * @brief Agrees a session secret with one peer and encrypts traffic to it.
-     */
     class SecureLayer {
     public:
-        /**
-         * @brief Which end of the connection this instance is.
-         *
-         * Decides which of the two directional keys is used to send and which
-         * to receive, and the order the public keys take in the transcript.
-         */
+        /** @brief Picks the send and receive keys and the order of the public keys in the transcript. */
         enum class Role : quint8 { Client, Server };
 
-        /**
-         * @brief Generates a fresh X25519 key pair ready for key agreement.
-         * @param role Which end of the connection this is.
-         */
+        /** @brief Generates a fresh X25519 key pair. */
         explicit SecureLayer(Role role = Role::Client) : role_(role) {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
@@ -105,12 +66,7 @@ namespace synapsys::network {
             );
         }
 
-        /**
-         * @brief Adopts a session secret that was agreed elsewhere.
-         * @param readySecret Session secret, of AEAD key length.
-         * @param role Which end of the connection this is.
-         * @throws std::runtime_error if the secret is the wrong size.
-         */
+        /** @brief Adopts a session secret agreed elsewhere. Throws on a wrong size. */
         SecureLayer(const QByteArray& readySecret, Role role) : role_(role) {
             if (sodium_init() < 0)
                 throw std::runtime_error("libsodium init failed");
@@ -129,33 +85,13 @@ namespace synapsys::network {
         SecureLayer(SecureLayer&&) = delete;
         SecureLayer& operator=(SecureLayer&&) = delete;
 
-        /**
-         * @brief The public half to send to the peer during the handshake.
-         * @return The X25519 public key.
-         */
         QByteArray getPublicKey() const { return publicKey; }
 
-        /**
-         * @brief Which end of the connection this is.
-         * @return The role given at construction.
-         */
         Role role() const { return role_; }
 
-        /**
-         * @brief Whether a session has been agreed and frames can flow.
-         * @return true once keys exist.
-         */
         bool ready() const { return !sendKey_.isEmpty() && !recvKey_.isEmpty(); }
 
-        /**
-         * @brief Derives both directional keys from an already agreed secret.
-         *
-         * The transcript is empty here: this is for callers that agreed the
-         * secret through some other authenticated channel.
-         *
-         * @param secret Session secret, of AEAD key length.
-         * @throws std::runtime_error if the secret is the wrong size.
-         */
+        /** @brief Derives both keys from a secret agreed through another authenticated channel (empty transcript). */
         void setKey(const QByteArray& secret) {
             if (secret.size() != crypto_aead_xchacha20poly1305_ietf_KEYBYTES)
                 throw std::runtime_error("Invalid session secret size");
@@ -163,15 +99,8 @@ namespace synapsys::network {
         }
 
         /**
-         * @brief Agrees the session secret from the peer's public key.
-         *
-         * Discards the private key afterwards, so this can only be done once.
-         * Both public keys go into the derivation, so the keys are bound to
-         * this particular exchange and not just to its shared point.
-         *
-         * @param peerPublicKey The peer's X25519 public key.
-         * @throws std::runtime_error on a wrong-sized or unusable key, or if
-         *         the private key has already been discarded.
+         * @brief Agrees the session from the peer's key and discards the private key, so it runs once. Both public keys
+         * go into the derivation, which binds the keys to this exchange and not just to its shared point.
          */
         void deriveSessionKey(const QByteArray& peerPublicKey) {
             if (peerPublicKey.size() != crypto_box_PUBLICKEYBYTES)
@@ -210,21 +139,12 @@ namespace synapsys::network {
                                reinterpret_cast<const unsigned char*>(bound.constData()), bound.size(), nullptr, 0);
         }
 
-        /** @return 32 bytes that name this session (a hash of both handshake keys); empty before the handshake. */
+        /** @brief 32 bytes that name this session (a hash of both handshake keys), empty before the handshake. */
         const QByteArray& sessionBinding() const { return sessionBinding_; }
 
         /**
-         * @brief Encrypts a payload into one complete wire frame.
-         *
-         * The sequence number, the magic, the status and the body's length are
-         * sealed with the body, and the whole padded; see network::frame. On
-         * the wire is only the ciphertext's length and the nonce.
-         *
-         * @param magic Protocol identifier for the frame.
-         * @param status Status byte, zero for success.
-         * @param plaintext Body to encrypt.
-         * @return The serialized frame, ready to write to the socket.
-         * @throws std::runtime_error if no session has been agreed.
+         * @brief Encrypts a payload into one wire frame. Sequence, magic, status and length are sealed with the body
+         * (see frame).
          */
         QByteArray sealFrame(quint32 magic, quint8 status, const QByteArray& plaintext) {
             std::lock_guard<std::mutex> lock(sendMutex_);
@@ -232,13 +152,7 @@ namespace synapsys::network {
         }
 
     private:
-        /**
-         * @brief sealFrame without taking the send lock. Caller must hold it.
-         * @param magic Protocol identifier for the frame.
-         * @param status Status byte, zero for success.
-         * @param plaintext Body to encrypt.
-         * @return The serialized frame.
-         */
+        /** @brief sealFrame without the send lock. The caller holds it. */
         QByteArray sealFrameUnlocked(quint32 magic, quint8 status, const QByteArray& plaintext) {
             if (!ready())
                 throw std::runtime_error("No session key: cannot seal a frame");
@@ -282,16 +196,8 @@ namespace synapsys::network {
 
     public:
         /**
-         * @brief Authenticates and decrypts one received frame.
-         *
-         * Refuses anything that does not open under this direction's key and
-         * the version's associated data, anything out of sequence, and
-         * anything whose padding is not zeros or whose length does not fit.
-         * Fills in the frame's magic and status, which only the inside holds.
-         *
-         * @param req The parsed frame; its header's magic, status and flags are set here.
-         * @return The body as it was given to sealFrame.
-         * @throws std::runtime_error on any failure. The connection must end.
+         * @brief Opens one frame. Refuses a wrong key or associated data, a sequence gap, padding that is not zeros or
+         * a length that does not fit, and fills in magic and status. Throws on any failure: the connection must end.
          */
         QByteArray openFrame(SecureRequest& req) {
             if (!ready())
@@ -352,51 +258,25 @@ namespace synapsys::network {
             return plain;
         }
 
-        /**
-         * @brief Hands every later frame to @p sink instead of writing it here.
-         * @param sink Where sealed frames go; null to write them directly again.
-         */
+        /** @brief Hands later frames to sink, or writes them directly again when it is null. */
         void setSink(std::shared_ptr<FrameSink> sink) {
             std::lock_guard<std::mutex> lock(sendMutex_);
             sink_ = std::move(sink);
         }
 
         /**
-         * @brief Encrypts a payload and sends it as one frame.
-         *
-         * With a sink set, the frame is handed to it and this returns without
-         * waiting for the peer, unless the sink's settle() chooses to. Without
-         * one, it blocks until the frame is written or
-         * @ref kSendDeadlineSeconds passes, whichever comes first; callers
-         * must then not hold a lock across this, since a peer that has stopped
-         * reading holds it for the whole of that budget.
-         *
-         * @param sock Socket to write to. Unused with a sink, which owns its own.
-         * @param magic Protocol identifier for the frame.
-         * @param status Status byte, zero for success.
-         * @param payload Body to encrypt.
-         * @return false if the frame was refused, or the connection could not
-         *         take it or ended; true once it is written or queued.
+         * @brief Encrypts and sends one frame. With a sink it returns without waiting, unless settle() chooses to.
+         * Without one it blocks until written or kSendDeadlineSeconds pass, so callers must not hold a lock across it.
          */
         bool sendSecure(SocketType sock, quint32 magic, quint8 status, const QJsonObject& payload) {
-            // Serialised before the lock: only sealing and writing need it.
+            // Serialized before the lock: only sealing and writing need it.
             return sendSecureJson(sock, magic, status, QJsonDocument(payload).toJson(QJsonDocument::Compact));
         }
 
-        /**
-         * @brief Encrypts a payload serialised already and sends it as one frame.
-         *
-         * For a broadcast, which serialises its payload once for every
-         * recipient instead of once each. Otherwise as sendSecure().
-         *
-         * @param json The payload as compact JSON.
-         */
+        /** @brief As sendSecure() for a payload serialized once, for broadcasts. */
         bool sendSecureJson(SocketType sock, quint32 magic, quint8 status, const QByteArray& json) {
-            // Seal and write, or seal and queue, as one unit. Several threads
-            // send to one connection (its own handler, the roster broadcaster,
-            // relays from other users), and a frame sealed with sequence N that
-            // reaches the socket after N+1, or interleaved with it, is a dead
-            // connection.
+            // Seal and write, or seal and queue, as one unit. Several threads send to one connection, and a frame
+            // sealed with sequence N that reaches the socket after N+1, or interleaved with it, ends the connection.
             std::unique_lock<std::mutex> lock(sendMutex_);
 
             QByteArray packet;
@@ -416,13 +296,9 @@ namespace synapsys::network {
 
             prepareSend(sock);
 
-            // Two budgets. One for the whole frame, so a peer draining a byte
-            // at a time cannot keep resetting a per-write timeout; and one for
-            // progress, so a peer that takes nothing at all is given up on
-            // long before the frame budget runs out. A frame to a peer that
-            // has stopped reading blocks the thread sending it, and every
-            // broadcast reaches that peer in turn, so the second budget is
-            // what bounds how long one silent connection can stall the rest.
+            // Two budgets. One for the whole frame, so a peer draining a byte at a time cannot keep resetting a
+            // per-write timeout. One for progress, so a peer that takes nothing is dropped long before. Every broadcast
+            // reaches each peer in turn, so the second bounds how long one silent connection can stall the rest.
             using namespace std::chrono;
             const auto started  = steady_clock::now();
             const auto deadline = started + seconds(kSendDeadlineSeconds);
@@ -454,9 +330,7 @@ namespace synapsys::network {
                     continue;
                 }
 
-                // Neither of these is an error: the socket filled up again
-                // between the wait and the write. The budgets above are what
-                // end this loop, not a single write failing to make progress.
+                // Not an error: the socket filled up again between the wait and the write. The budgets end this loop.
                 if (sent < 0 && (sendInterrupted() || sendTimedOut())) continue;
 
                 qDebug() << "Secure send failed after " << totalSent << " bytes (recipient likely disconnected).";
@@ -466,47 +340,26 @@ namespace synapsys::network {
         }
 
         /**
-         * @brief Longest one frame may take to write before it is abandoned.
-         *
-         * Generous on purpose: an avatar batch is megabytes, and a slow but
-         * real link has to be able to finish one.
+         * @brief Longest one frame may take to write. Generous: an avatar batch is megabytes and a slow real link must
+         * finish it.
          */
         static constexpr int kSendDeadlineSeconds = 120;
 
         /**
-         * @brief Longest a send waits for the peer to take a single byte.
-         *
-         * A real link, however slow, drains something every few seconds. One
-         * that drains nothing is dead or hostile, and the connection ends.
+         * @brief Longest a send waits for the peer to take a byte. A link that drains nothing for this long is dead or
+         * hostile.
          */
         static constexpr int kDefaultSendStallSeconds = 15;
 
-        /**
-         * @brief The stall budget in force, in seconds.
-         * @return The value set with setSendStallSeconds, or the default.
-         */
         static int sendStallSeconds() { return stallSeconds_.load(std::memory_order_relaxed); }
 
         /**
-         * @brief Sets the stall budget for every layer in the process.
-         *
-         * For a server that wants it shorter, and for tests, which cannot
-         * afford to wait the default out.
-         *
-         * @param seconds The budget; anything below one is treated as one.
+         * @brief Sets the stall budget for every layer in the process, for servers and tests. Below one counts as one.
          */
         static void setSendStallSeconds(int seconds) { stallSeconds_.store(std::max(1, seconds), std::memory_order_relaxed); }
 
     private:
-        /**
-         * @brief Derives the two directional keys from a secret and a transcript.
-         *
-         * Client-to-server and server-to-client get unrelated keys, so a frame
-         * captured in one direction cannot be replayed in the other.
-         *
-         * @param secret The agreed secret.
-         * @param transcript Both public keys, framed, or empty for a pre-agreed secret.
-         */
+        /** @brief Unrelated keys per direction, so a frame captured one way cannot be replayed the other. */
         void deriveDirectionalKeys(const QByteArray& secret, const QByteArray& transcript) {
             QByteArray toServer = deriveKey(secret, QByteArrayLiteral("SynapSYS-transport-v2|client-to-server|") + transcript);
             QByteArray toClient = deriveKey(secret, QByteArrayLiteral("SynapSYS-transport-v2|server-to-client|") + transcript);
@@ -522,12 +375,7 @@ namespace synapsys::network {
             recvSeq_ = 0;
         }
 
-        /**
-         * @brief Keyed BLAKE2b of a label, for one directional key.
-         * @param secret The key input.
-         * @param label The label and transcript.
-         * @return An AEAD key.
-         */
+        /** @brief Keyed BLAKE2b of the label and transcript: one directional key. */
         static QByteArray deriveKey(const QByteArray& secret, const QByteArray& label) {
             QByteArray key(crypto_aead_xchacha20poly1305_ietf_KEYBYTES, 0);
             crypto_generichash(
@@ -538,10 +386,7 @@ namespace synapsys::network {
             return key;
         }
 
-        /**
-         * @brief Zeroes and empties a buffer holding key material.
-         * @param buffer The buffer to wipe.
-         */
+        /** @brief Zeroes and empties a buffer of key material in place. */
         static void wipe(QByteArray& buffer) {
             if (!buffer.isEmpty())
                 sodium_memzero(buffer.data(), static_cast<size_t>(buffer.size()));
@@ -549,17 +394,8 @@ namespace synapsys::network {
         }
 
         /**
-         * @brief Gives up on a frame, closing the stream if it was half-written.
-         *
-         * A partly written frame leaves the peer waiting on a body length that
-         * will never arrive, and every later frame is then read at the wrong
-         * offset. There is no recovering from that on a stream, so the write
-         * half is closed and the connection is allowed to die rather than
-         * carrying on silently misaligned.
-         *
-         * @param sock Socket the frame was being written to.
-         * @param totalSent How much of the frame reached the socket.
-         * @return false, always.
+         * @brief A half-written frame leaves the peer reading at the wrong offset for good, so the write half is closed
+         * and the connection dies instead of carrying on misaligned. Returns false.
          */
         static bool abandon(SocketType sock, size_t totalSent) {
             if (totalSent > 0) {
@@ -571,49 +407,31 @@ namespace synapsys::network {
         }
 
         /**
-         * @brief Ends a connection whose peer has stopped taking data.
-         *
-         * Both halves, so the reader on this side sees the end as well and
-         * the connection is torn down rather than left holding its slot with
-         * nothing ever arriving on it again.
-         *
-         * @param sock Socket the frame was being written to.
-         * @return false, always.
+         * @brief Ends both halves of a connection whose peer stopped reading, so the reader here sees the end too.
+         * Returns false.
          */
         static bool drop(SocketType sock) {
             shutdownBoth(sock);
             return false;
         }
 
-        /** @brief Serialises sealing and writing, so frames leave in sequence order. */
+        /** @brief Serializes sealing and writing, so frames leave in sequence order. */
         std::mutex sendMutex_;
 
-        /** @brief Where sealed frames go instead of the socket, if anywhere. Guarded by sendMutex_. */
+        /** @brief Guarded by sendMutex_. */
         std::shared_ptr<FrameSink> sink_;
 
-        /** @brief The stall budget, shared by every layer in the process. */
         static inline std::atomic<int> stallSeconds_{kDefaultSendStallSeconds};
-
-        /** @brief Which end of the connection this is. */
         Role role_;
         QByteArray sessionBinding_;  ///< sessionBinding(): set once the handshake has derived the keys.
 
-        /** @brief Key used for every frame this side sends. */
         QByteArray sendKey_;
-
-        /** @brief Key used for every frame this side receives. */
         QByteArray recvKey_;
-
-        /** @brief Sequence number the next sent frame carries. */
         quint64 sendSeq_ = 0;
-
-        /** @brief Sequence number the next received frame must carry. */
         quint64 recvSeq_ = 0;
-
-        /** @brief X25519 public key. */
         QByteArray publicKey;
 
-        /** @brief X25519 private key, wiped once the session is derived. */
+        /** @brief Wiped once the session is derived. */
         QByteArray privateKey;
     };
 
