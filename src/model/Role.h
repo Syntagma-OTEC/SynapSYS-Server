@@ -487,15 +487,17 @@ namespace synapsys::model {
         return top;
     }
 
-    /**
-     * @brief The highest role a user holds, for colour and grouping.
-     * @param roles Every role there is.
-     * @param held Ids of the roles the user holds.
-     * @param owner Whether the user is the owner.
-     * @return The role, or an @everyone-shaped default if they hold none.
-     */
-    inline RoleDef everyoneRole();
+    /** @brief The @everyone role as a fresh server has it. */
+    inline RoleDef everyoneRole() {
+        RoleDef r;
+        r.id = kEveryoneRoleId;
+        r.name = QStringLiteral("@everyone");
+        r.position = kEveryonePosition;
+        r.permissions = kEveryoneDefault;
+        return r;
+    }
 
+    /** @brief The highest role a user holds, for colour and grouping; an @everyone-shaped default if none. */
     inline RoleDef topRole(const QVector<RoleDef>& roles, const QVector<quint64>& held, bool owner) {
         // @everyone when nothing else is held: the list's own row if it has
         // one, so its name and permissions are the server's, else the default.
@@ -508,6 +510,14 @@ namespace synapsys::model {
             if (held.contains(r.id) && (!any || r.position > best.position)) { best = r; any = true; }
         }
         return best;
+    }
+
+    /** @brief The colour of the highest coloured role held (the owner holds the owner role); 0 for none. */
+    inline quint32 topRoleColor(const QVector<RoleDef>& roles, const QVector<quint64>& held) {
+        const RoleDef* best = nullptr;
+        for (const RoleDef& r : roles)
+            if (r.color && (held.contains(r.id) || (r.isOwner() && held.contains(kOwnerRoleId))) && (!best || r.position > best->position)) best = &r;
+        return best ? best->color : 0;
     }
 
     /**
@@ -803,19 +813,6 @@ namespace synapsys::model {
         for (Permission p : allPermissions())
             if (permissionKey(p) == key) return p;
         return 0;
-    }
-
-    /**
-     * @brief The @everyone role as a fresh server has it.
-     * @return The role.
-     */
-    inline RoleDef everyoneRole() {
-        RoleDef r;
-        r.id = kEveryoneRoleId;
-        r.name = QStringLiteral("@everyone");
-        r.position = kEveryonePosition;
-        r.permissions = kEveryoneDefault;
-        return r;
     }
 
     /**
