@@ -60,6 +60,34 @@ repositories.** Make the same edit in both, rewrite the manifest in both with
 and open both pull requests, each linking the other. The `shared_manifest` test
 fails when a listed file changed without the manifest.
 
+## Naming
+
+- Folders are lowercase and say what they hold. No catch-all folders.
+- An `I` prefix only for a plain interface with no Qt base (`IUserPrompts`, `IDmKeyStore`).
+- A data seam a view reads through ends in `Source` (`ChannelSource`, `CalendarSource`).
+- Text sealed under a channel's key goes through a codec (`ChannelTextCodec`). "Seal" means
+  authenticated encryption only.
+
+## Interfaces
+
+An interface needs two implementations, or one and a test fake. One with a single
+implementation and no fake is removed in review: write the class, and add the interface
+when the second implementation comes.
+
+## Adding a channel type
+
+In both repositories, in one change each:
+
+1. Server: the type in `model/ChannelType.h` (on the manifest) and a handler in
+   `controller/handlers/` for its requests, with the permissions it checks.
+2. Client: a row in `model/ChannelTypeInfo.h` (its name, what it is for, what a template
+   may hold of it).
+3. Client: a controller deriving `ChannelTypeController`, which owns the bar buttons while
+   the channel is open.
+4. Client: its view in `ui/channels/<type>/`.
+5. Client: what it may do, as `ChannelAction` values answered by the channel source's
+   `can()`, so a hub channel of the same type works by giving its own answers.
+
 ## Reporting security problems
 
 Not here. See [SECURITY.md](SECURITY.md) — email

@@ -620,20 +620,25 @@ the identity key pinned at the first connection is checked every time.
 
 ```
 src/
-  console/       ConsoleController (the operator's TUI) and its words
+  console/       ConsoleController (the operator's console) and its words
   controller/    ClientController (per-connection dispatch), MessageController
                  (channel tree, per-user visibility, broadcasts),
                  PresenceController (roster)
-    handlers/    One per request family: auth, chat, DMs, attachments, GIFs,
-                 moderation, roles, recovery
-  network/       Reactor, sockets, secure transport, server identity
+    handlers/    One per request family: sign-in and recovery, chat, threads, DMs,
+                 attachments and media, channel types (docs, forum, lists, cards,
+                 events, scheduling, rules, role menus), roles and moderation,
+                 devices, sync, the key log, calls and watching, Plexus and hubs
+    reflexes/    Reflexes: what they match, their steps and the runner
+  network/       Reactor, sockets, the outbound queue, secure transport, server identity
   rules/         Pure validation headers: the Plexus rules and the code, device and sync rules
   shared/        Wire and crypto contract files, byte-identical with the client repo
-  services/      UserDatabase (MariaDB pool), RoleService, MessageDatabase and
-                 AttachmentDatabase (MongoDB), GifSearch, SchemaMigrations,
-                 RateLimiter, InviteCodeService
-  model/         Shared data types (also mirrored in the client repo)
-  utils/         Helpers, image normalisation, dotenv
+  services/      Databases (UserDatabase on MariaDB, MessageDatabase and AttachmentDatabase
+                 on MongoDB), roles, invites, rate limits, migrations, the field and
+                 content ciphers, row seals and the integrity anchor, the key log, the
+                 server key, calls (LiveKit, voice rooms), search, and Plexus (links,
+                 conversations with linked servers, hubs)
+  model/         Data types; the ones on the manifest are shared with the client repo
+  utils/         Helpers: dotenv, image normalisation, the file logger, secret buffers
 tests/           Qt Test suite, run via ctest
 docs/            Build guide, licence terms and the protocol
 ```
