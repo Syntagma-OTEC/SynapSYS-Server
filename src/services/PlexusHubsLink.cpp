@@ -169,9 +169,6 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
         qWarning() << "plexus hub: a member's superseded cards could not be trimmed";
     lock.unlock();
 
-    // A call they are in follows a card with another key (protocol 67).
-    if (PlexusHubCalls* calls = calls_.load()) calls->cardChanged(j->hub, m.card.fp, m.card.userId, m.card.signPub);
-
     // A member who joined already takes the new card in place of the old (a key their server re-issued it under); either way the
     // others' members lists get the card.
     memberJoined(j->hub, j->card);
@@ -1980,6 +1977,8 @@ void PlexusHubs::memberGone(const QString& hub, const QString& fp, uint64_t user
 }
 
 void PlexusHubs::memberJoined(const QString& hub, const Card& card) {
+    // A call they are in follows a card with another key.
+    if (PlexusHubCalls* calls = calls_.load()) calls->cardChanged(hub, card.fp, card.userId, card.signPub);
     const auto row = hostStore_.server(hub, card.fp);
     if (!row) return;
     std::map<QString, Route> byFp;

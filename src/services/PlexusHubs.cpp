@@ -390,9 +390,6 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
         Member m{ hub, *card, wallNowMs(), false };
         if (!hostStore_.putMember(m, avatar.toLatin1())) return QStringLiteral("SERVER_ERROR");
         lock.unlock();
-
-        // A call they are in follows a card with another key (protocol 67).
-        if (PlexusHubCalls* calls = calls_.load()) calls->cardChanged(hub, card->fp, card->userId, card->signPub);
         memberJoined(hub, *card);
         infoChanged(hub);
         *status = QStringLiteral("joined");
@@ -1798,6 +1795,7 @@ QString PlexusHubs::reissue(const Route& route, const LocalMember& member) {
     QString avatar;
     const auto card = cardFor(member.userId, member.hub, route.key, &avatar);
     if (!card) return QStringLiteral("NOT_ALLOWED");
+    dropWaitingFor(route.linkId, member.userId, kind::Join, member.hub);
     const QString error = enqueue(route, kind::Join, JoinItem{ member.hub, *card, avatar }.body(), member.userId);
     if (!error.isEmpty()) return error;
     LocalMember updated = member;
@@ -1817,11 +1815,11 @@ void PlexusHubs::reissueHosted(const QString& hub, uint64_t onlyUserId) {
         if (!card) continue;
         m->card = *card;
         if (!hostStore_.putMember(*m, avatar.toLatin1())) qWarning() << "plexus hub: a member's card could not be replaced";
-        else if (PlexusHubCalls* calls = calls_.load()) calls->cardChanged(hub, card->fp, card->userId, card->signPub);
+        else memberJoined(hub, *card);
     }
 }
 
-void PlexusHubs::keyChanged(uint64_t userId) {
+void PlexusHubs::cardChanged(uint64_t userId) {
     if (stopped_.load() || userId == 0) return;
 
     // Hosted here: the card is replaced at once.
@@ -1832,12 +1830,9 @@ void PlexusHubs::keyChanged(uint64_t userId) {
     }
 
     // Hosted elsewhere: a fresh card to each host, ahead of any act signed with the new key.
-    for (const LocalMember& m : localStore_.membershipsOf(userId)) {
-        const auto route = routeById(m.linkId);
-        if (!route || !route->hub) continue;
-        const QString error = reissue(*route, m);
-        if (!error.isEmpty()) qWarning() << "plexus hub: a member's new card could not be queued:" << error;
-    }
+    for (const LocalMember& m : localStore_.membershipsOf(userId))
+        if (const auto route = routeById(m.linkId); route && route->hub)
+            if (const QString error = reissue(*route, m); !error.isEmpty()) qWarning() << "plexus hub: a member's new card could not be queued:" << error;
 }
 
 void PlexusHubs::checkCardKeys() {
@@ -1854,10 +1849,8 @@ void PlexusHubs::checkCardKeys() {
 
         // Issued under another key of this server or of the host: every member's card goes again.
         if (!t.cardKeys.isEmpty())
-            for (const LocalMember& m : localStore_.members(t.linkId, t.hub)) {
-                const QString error = reissue(it->second, m);
-                if (!error.isEmpty()) qWarning() << "plexus hub: a card could not be issued again:" << error;
-            }
+            for (const LocalMember& m : localStore_.members(t.linkId, t.hub))
+                if (const QString error = reissue(it->second, m); !error.isEmpty()) qWarning() << "plexus hub: a card could not be issued again:" << error;
         t.cardKeys = want;
         localStore_.putTaken(t);
     }
@@ -1865,25 +1858,25 @@ void PlexusHubs::checkCardKeys() {
 
 void PlexusHubs::enqueueInfo(const Route& route, const QString& hub, const QByteArray& body) {
     // One waiting hub/info per hub and server: the newest replaces what an offline server has not taken yet.
-    links_.deleteOwnedItem(route.linkId, 0, kind::Info, [&](const QByteArray& waiting) {
-        const auto o = objectIn(waiting);
-        return o && o->value(QLatin1String("hub")).toString() == hub;
-    });
+    dropWaitingFor(route.linkId, 0, kind::Info, hub);
     enqueue(route, kind::Info, body);
 }
 
 void PlexusHubs::dropWaiting(quint64 linkId, uint64_t userId, const QString& hub) {
-    for (const QString& k : { kind::Op, kind::Join })
-        links_.deleteOwnedItem(linkId, userId, k, [&](const QByteArray& waiting) {
-            const auto o = objectIn(waiting);
-            return o && o->value(QLatin1String("hub")).toString() == hub;
-        });
+    for (const QString& k : { kind::Op, kind::Join }) dropWaitingFor(linkId, userId, k, hub);
 
     // The files of acts that waited (binary items: their header names the hub).
     links_.deleteOwnedItem(linkId, userId, kind::File, [&](const QByteArray& waiting) {
         QString itemHub, fileId;
         uint64_t itemUser = 0;
         return FileChunk::header(waiting, &itemHub, &fileId, &itemUser) && itemHub == hub;
+    });
+}
+
+void PlexusHubs::dropWaitingFor(quint64 linkId, uint64_t userId, const QString& k, const QString& hub) {
+    links_.deleteOwnedItem(linkId, userId, k, [&](const QByteArray& waiting) {
+        const auto o = objectIn(waiting);
+        return o && o->value(QLatin1String("hub")).toString() == hub;
     });
 }
 

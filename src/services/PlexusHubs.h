@@ -338,14 +338,8 @@ namespace synapsys::services {
          */
         void leaveAll(const LeavePlan& plan, const QString& reason, bool removePosts, bool removeReactions);
 
-        /**
-         * @brief A member started over with new DM identity keys: every card of theirs names the old signing key.
-         *
-         * Hubs hosted here get the new card at once; for each hub hosted elsewhere the member joined (or is joining) a
-         * fresh card goes to the host as hub/join, ahead of any act signed with the new key, which the host takes in
-         * place of the old one.
-         */
-        void keyChanged(uint64_t userId);
+        /** @brief A member's card changed (a new signing key, name or picture): a new one to every hub they take part in. */
+        void cardChanged(uint64_t userId);
 
         // --- Moving a hub (protocol 68) ----------------------------------------------------------------------
 
@@ -855,6 +849,9 @@ namespace synapsys::services {
 
         /** @brief Drops what @p userId still has waiting on @p linkId for @p hub (acts, a join); other hubs' items stay. */
         void dropWaiting(quint64 linkId, uint64_t userId, const QString& hub);
+
+        /** @brief Drops the items of @p kind that @p userId has waiting on @p linkId for @p hub. */
+        void dropWaitingFor(quint64 linkId, uint64_t userId, const QString& kind, const QString& hub);
 
         /** @brief Sends a live request and keeps it waiting; @p reply gets HOST_OFFLINE when it cannot go. */
         void ask(const Route& route, Pending pending, QJsonObject frame);

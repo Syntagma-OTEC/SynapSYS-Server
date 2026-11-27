@@ -1455,6 +1455,8 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
                 fresh.setProfilePicture(client.user.profilePicture());
             else
                 fresh = ctx.userDatabase.getUser(userId);
+            const bool cardChanged = fresh.username() != client.user.username() || fresh.displayName() != client.user.displayName()
+                                     || fresh.profilePictureHash() != client.user.profilePictureHash();
 
             client.user = fresh;
             client.user.setPresence(presence);
@@ -1473,6 +1475,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
 
             // People on linked servers who talk with them see the new name or picture; unchanged, nothing goes.
             if (ctx.plexusDm) ctx.plexusDm->profileChanged(static_cast<uint64_t>(userId));
+            if (cardChanged && ctx.plexusHubs) ctx.plexusHubs->cardChanged(static_cast<uint64_t>(userId));
             return true;
         }
 

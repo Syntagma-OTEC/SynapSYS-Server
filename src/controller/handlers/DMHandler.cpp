@@ -428,7 +428,7 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
     recordAudit(ctx, userId, model::audit::DeviceReset, model::AuditTarget::User, userId);
 
     // Its hub cards name the old signing key: new ones go out.
-    if (ctx.plexusHubs) ctx.plexusHubs->keyChanged(userId);
+    if (ctx.plexusHubs) ctx.plexusHubs->cardChanged(userId);
 }
 
 bool DMHandler::signedPrekeyIsValid(uint64_t userId, const QString& deviceId, qint64 keyId, const QString& publicKey,
