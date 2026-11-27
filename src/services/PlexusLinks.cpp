@@ -435,8 +435,10 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
 
         link->row.paused = paused;
         if (paused) {
+            // Connecting until a connection is up again: a stale "up" would swallow the real one, and nobody would be told.
             cut = std::move(link->active);
             cutStandby = std::move(link->challenger);
+            link->runtime = QStringLiteral("connecting");
             resetSender(*link);
         } else {
             // Resumed by hand: the strikes are forgiven and it is dialed at once.
@@ -454,8 +456,7 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
 
     if (paused) linkCut(link->row.id);
 
-    // In effect from here, so audited whatever the write does: a row that could not be saved stays dirty and
-    // is written at the next tick.
+    // In effect from here, so audited whatever the write does: an unsaved row stays dirty and is written at the next tick.
     const bool saved = saveRow(link);
     QJsonObject details{ {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} };
     if (!saved) details.insert(QStringLiteral("savePending"), true);
@@ -1268,20 +1269,9 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
         if (refused(*link) || loses(*link)) return Promotion::Refused;
 
         old = link->active;
-        link->active = session;
-        ++link->activeGen;
-        link->mediaDue = true;
         if (link->challenger == session) link->challenger.reset();
         session->setPhase(Session::Phase::Up);
-        resetSender(*link);
-        setPace(*link, session->peerItemsPerSecond, session->peerMbPerMinute);
-        link->peerMaxAttachmentMb = session->peerMaxAttachmentMb;
-        // Kept with the row: what a member may send it is known while it is down too.
-        if (link->row.peerMaxFileMb != session->peerMaxAttachmentMb) {
-            link->row.peerMaxFileMb = session->peerMaxAttachmentMb;
-            link->dirty = true;
-            peersChanged_ = true;
-        }
+        makeActive(*link, session);
         link->failures = 0;
         link->runtime = QStringLiteral("up");
         if (!link->row.lastError.isEmpty()) {
@@ -1295,6 +1285,21 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
 
     wake();
     return Promotion::Active;
+}
+
+void PlexusLinks::makeActive(Link& link, const std::shared_ptr<Session>& session) {
+    link.active = session;
+    ++link.activeGen;
+    link.mediaDue = true;
+    resetSender(link);
+    setPace(link, session->peerItemsPerSecond, session->peerMbPerMinute);
+    link.peerMaxAttachmentMb = session->peerMaxAttachmentMb;
+    // Kept with the row: what a member may send it is known while it is down too.
+    if (link.row.peerMaxFileMb != session->peerMaxAttachmentMb) {
+        link.row.peerMaxFileMb = session->peerMaxAttachmentMb;
+        link.dirty = true;
+        peersChanged_ = true;
+    }
 }
 
 bool PlexusLinks::adoptFacts(const std::shared_ptr<Link>& link, const std::shared_ptr<Session>& session) {
@@ -1343,18 +1348,8 @@ void PlexusLinks::switchTo(const std::shared_ptr<Link>& link, const std::shared_
 
         // Shown as up before and after: nothing for the page to fetch again.
         old = std::move(link->active);
-        link->active = session;
-        ++link->activeGen;
-        link->mediaDue = true;
         link->challenger.reset();
-        resetSender(*link);
-        setPace(*link, session->peerItemsPerSecond, session->peerMbPerMinute);
-        link->peerMaxAttachmentMb = session->peerMaxAttachmentMb;
-        if (link->row.peerMaxFileMb != session->peerMaxAttachmentMb) {
-            link->row.peerMaxFileMb = session->peerMaxAttachmentMb;
-            link->dirty = true;
-            peersChanged_ = true;
-        }
+        makeActive(*link, session);
         noteState(*link, wallMs());
     }
     if (old) old->close();
@@ -2355,8 +2350,7 @@ QString PlexusLinks::shownState(const Link& link) const {
     if (blocked_.count(link.row.fingerprint)) return QStringLiteral("blocked");
     if (link.row.paused) return QStringLiteral("paused");
 
-    // Up on a connection that proved the pinned key, even while a dial met another key (pendingFingerprint then
-    // stays set for the operator to settle); a standby taking over is up too.
+    // Up on a connection that proved the pinned key (a key a dial met waits for the operator), or a standby taking over.
     const auto up = [](const std::shared_ptr<Session>& s) { return s && s->phase() == Session::Phase::Up; };
     if (up(link.active) || up(link.challenger)) return QStringLiteral("up");
 

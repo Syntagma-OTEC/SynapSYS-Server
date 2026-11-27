@@ -501,6 +501,9 @@ namespace synapsys::services {
         /** @brief Sets the link's pace from its own limits and those @p session's hello announced. Caller holds mutex_. */
         void setPace(Link& link, int peerItemsPerSecond, int peerMbPerMinute) const;
 
+        /** @brief Makes @p session the link's connection (under mutex_): its sender, pace and the peer's file cap with it. */
+        void makeActive(Link& link, const std::shared_ptr<plexus::Session>& session);
+
         FrameResult receiveItem(const std::shared_ptr<Link>& link, const std::shared_ptr<plexus::Session>& session, const QByteArray& body);
         FrameResult receiveLive(const std::shared_ptr<Link>& link, const QJsonObject& frame, bool hub);
 
