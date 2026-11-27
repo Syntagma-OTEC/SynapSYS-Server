@@ -21,10 +21,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class PostAckHandler
-     * @brief MAGIC_POST_ACK, MAGIC_POST_ACKS and MAGIC_POST_REMIND.
-     */
+    /** @brief MAGIC_POST_ACK, MAGIC_POST_ACKS and MAGIC_POST_REMIND. */
     class PostAckHandler {
     public:
         explicit PostAckHandler(ServerContext& context);

@@ -21,10 +21,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @class WatchSessions
-     * @brief The streaming channels' Watch together sessions. Thread-safe.
-     */
+    /** @brief The streaming channels' Watch together sessions. Thread-safe. */
     class WatchSessions {
     public:
         /** @brief How far along a viewer's copy is. */

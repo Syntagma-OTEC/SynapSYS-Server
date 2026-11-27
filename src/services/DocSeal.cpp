@@ -43,10 +43,7 @@ namespace {
     constexpr uint64_t kDocSubkey = 2;
     constexpr int kMaxAttempts = 32;
 
-    /**
-     * @struct Policy
-     * @brief What of a collection's documents is outside the seal (loose) or in it by a hash (hashed).
-     */
+    /** @brief What of a collection's documents is outside the seal (loose) or in it by a hash (hashed). */
     struct Policy {
         std::set<std::string> loose;   ///< Counters and caches the server rebuilds, written on hot paths.
         std::set<std::string> hashed;  ///< Large fields: in the seal by their hash in `_h`, so a read may leave them out.
@@ -94,7 +91,7 @@ namespace {
             { "reflex_channels",      { {}, { "data" } } },
             { "attachments",          { {}, {} } },
             { "attachment_uses",      { {}, {} } },
-            // Plexus Hubs this server hosts (17g-5); post texts are sealed (ContentCipher.h) and in the seal by their hash.
+            // Plexus Hubs this server hosts; post texts are sealed (ContentCipher.h) and in the seal by their hash.
             { "hubs",                 { {}, {} } },
             { "hub_servers",          { {}, {} } },
             { "hub_members",          { {}, {} } },
@@ -1413,10 +1410,7 @@ Outcome deleteOne(mongocxx::collection& coll, bsoncxx::document::view filter,
 // ----------------------------------------------------------------------
 
 namespace {
-    /**
-     * @struct Flag
-     * @brief What the flag file records: the database the seals belong to, and each collection's field lists.
-     */
+    /** @brief What the flag file records: the database the seals belong to, and each collection's field lists. */
     struct Flag {
         std::string instance;
         std::map<std::string, Policy> policies;  ///< By collection name on this server.

@@ -816,7 +816,7 @@ namespace synapsys::controller {
             }
 
             case rx::StepKind::Timeout: {
-                // 11a's time-out, as the saver could give it: the permission, a member below them, never an administrator.
+                // The time-out, as the saver could give it: the permission, a member below them, never an administrator.
                 const uint64_t whom = memberFor(step.target);
                 const QJsonObject args{ {"member", QString::number(whom)}, {"seconds", step.seconds} };
                 if (whom == 0) return fail(QStringLiteral("NO_MEMBER"), args);

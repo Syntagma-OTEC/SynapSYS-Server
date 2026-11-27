@@ -166,19 +166,13 @@ namespace synapsys::services {
             if (codes_.size() != before) save();
         }
 
-        /**
-         * @brief Every code still on file, for the console.
-         * @return Copies, oldest first.
-         */
+        /** @brief Every code still on file, for the console. @return Copies, oldest first. */
         QVector<InviteCode> list() {
             std::lock_guard<std::mutex> lock(mutex_);
             return codes_;
         }
 
-        /**
-         * @brief The codes that still register an account: unused and not expired.
-         * @return Copies, oldest first.
-         */
+        /** @brief The codes that still register an account: unused and not expired. @return Copies, oldest first. */
         QVector<InviteCode> live() {
             std::lock_guard<std::mutex> lock(mutex_);
             const QDateTime now = QDateTime::currentDateTimeUtc();

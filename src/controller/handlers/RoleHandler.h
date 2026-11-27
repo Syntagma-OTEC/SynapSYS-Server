@@ -23,10 +23,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class RoleHandler
-     * @brief Answers MAGIC_ROLE_MANAGE and MAGIC_INVITE_CREATE.
-     */
+    /** @brief Answers MAGIC_ROLE_MANAGE and MAGIC_INVITE_CREATE. */
     class RoleHandler {
     public:
         /**
@@ -43,9 +40,7 @@ namespace synapsys::controller {
          */
         void handleManage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /**
-         * @brief Mints a single-use invite code for whoever may create them.
-         */
+        /** @brief Mints a single-use invite code for whoever may create them. */
         void handleInviteCreate(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**

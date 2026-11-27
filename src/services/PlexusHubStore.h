@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubStore.h
- * @brief Where Plexus Hubs are kept (17g-5): the host's hubs in MongoDB, and what a taking-part server keeps in MariaDB.
+ * @brief Where Plexus Hubs are kept: the host's hubs in MongoDB, and what a taking-part server keeps in MariaDB.
  *
  * HostStore: the hubs this server hosts, with everything in them, in sealed
  * MongoDB collections (DocSeal.h): hubs, hub_servers, hub_members,
@@ -60,10 +60,10 @@ namespace synapsys::services {
             QString id;
             QString name;
             QString description;
-            uint64_t creator = 0;    ///< The member who created it, its owner (17g-6a); 0 once that account is gone.
+            uint64_t creator = 0;    ///< The member who created it, its owner; 0 once that account is gone.
             qint64 createdAt = 0;
 
-            // Protocol 68 (17g-6d): moving a hub.
+            // Protocol 68: moving a hub.
             QString creatorFp;       ///< The creator's server; empty for this one (a hub created here, or moved back).
             QJsonArray hosts;        ///< The former hosts, oldest first, as pages carry them (hosts:[{fp, key, next, time, sig}]).
             bool staged = false;     ///< Copied in by a move that has not switched yet: no read path sees it.
@@ -228,10 +228,7 @@ namespace synapsys::services {
          */
         QJsonObject postJson(const Post& p, const std::vector<Reaction>& reactions, const QString& viewerFp, uint64_t viewerUserId);
 
-        /**
-         * @class HostStore
-         * @brief The hosted hubs, in MongoDB.
-         */
+        /** @brief The hosted hubs, in MongoDB. */
         class HostStore {
         public:
             /** @brief Connects with the message database's settings (MSG_DB_HOST, MSG_DB_NAME) and makes the indexes. */
@@ -254,7 +251,7 @@ namespace synapsys::services {
             bool createHub(const Hub& hub, const ServerRow& host, const Channel& lobby);
             /**
              * @brief Deletes the hub and everything in it.
-             * @param keepActs The opIds of acts on it stay until they age out (17g-7): a hub that moved away, or a copy of one
+             * @param keepActs The opIds of acts on it stay until they age out: a hub that moved away, or a copy of one
              *        that failed here, may come back within their nine days, and an act on it then is still a replay.
              */
             bool deleteHub(const QString& id, bool keepActs = false);
@@ -268,7 +265,7 @@ namespace synapsys::services {
             /** @return Every hub a server is in (any state). */
             std::vector<ServerRow> serverIn(const QString& fp);
             /**
-             * @brief A server took a new key (17g-5: hubs are kept): its rows, members, posts, reactions and pictures go under
+             * @brief A server took a new key: its rows, members, posts, reactions and pictures go under
              *        its new fingerprint. The caller holds the service's op lock.
              */
             bool renameServer(const QString& oldFp, const QString& newFp);
@@ -508,10 +505,7 @@ namespace synapsys::services {
             QByteArray signPub;     ///< The identity signing key the member's card names (32 bytes); empty before one.
         };
 
-        /**
-         * @class LocalStore
-         * @brief What this server keeps of hubs hosted elsewhere, in MariaDB.
-         */
+        /** @brief What this server keeps of hubs hosted elsewhere, in MariaDB. */
         class LocalStore {
         public:
             explicit LocalStore(UserDatabase& database) : db_(database) {}

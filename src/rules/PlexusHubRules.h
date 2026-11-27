@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubRules.h
- * @brief The rules of Plexus Hubs (17g-5, link feature "hub/v1") that need no database and no socket.
+ * @brief The rules of Plexus Hubs that need no database and no socket.
  *
  * A hub is one shared space of channels that members of linked servers use
  * together, each from their home server. The server that creates it (the
@@ -15,11 +15,11 @@
  * Kept apart so each is unit tested (tests/tst_plexushub.cpp, with the shared
  * vectors of workbench/17G5-VECTORS.md and workbench/17G6A-VECTORS.md).
  *
- * Protocol 65 (17g-6a) adds hub ranks (owner, admin, moderator, member), the
+ * Protocol 65 adds hub ranks (owner, admin, moderator, member), the
  * acts that use them (remove, pin, unpin, role, kick, ban, unban, channel),
  * replies in threads, and hub/out; rights() says who may do what.
  *
- * Protocol 66 (17g-6b) adds files on posts, replies and edits (FileRef, the
+ * Protocol 66 adds files on posts, replies and edits (FileRef, the
  * files section of the payload, workbench/17G6B-VECTORS.md), the binary
  * hub/file item a home server queues right before the act that names its
  * file, and the search query (SearchQuery).
@@ -83,7 +83,7 @@ namespace synapsys::services::plexushub {
     inline constexpr int kMaxEmojiBytes = 32;
     inline constexpr int kMaxEmojiPerPost = 20;
 
-    /** @brief Reaction documents one member may keep on one post, taken back ones too (17g-7): twice the emoji a post carries. */
+    /** @brief Reaction documents one member may keep on one post, taken back ones too: twice the emoji a post carries. */
     inline constexpr int kMaxReactionDocsPerMember = 2 * kMaxEmojiPerPost;
 
     /** @brief Host rate limits: ops per member and per server in kOpWindowSeconds, joins per server a minute. */
@@ -93,14 +93,14 @@ namespace synapsys::services::plexushub {
     inline constexpr int kJoinsPerServerPerMinute = 30;
 
     /**
-     * @brief Host (17g-7): acts of one member refused BAD_SIGNATURE that verify under a key the host does not hold for them yet
+     * @brief Host: acts of one member refused BAD_SIGNATURE that verify under a key the host does not hold for them yet
      *        (their new card on the way) pass without a strike this many times in the window; past that the link is struck.
      */
     inline constexpr int kNewKeyRefusalsPerMember = 5;
     inline constexpr int kNewKeyRefusalWindowSeconds = 600;
 
     /**
-     * @brief Host (17g-7): cards one member keeps (older ones go once nothing kept is signed by them), and member documents one
+     * @brief Host: cards one member keeps (older ones go once nothing kept is signed by them), and member documents one
      *        server may have in one hub, left ones too, as a multiple of MAX_HUB_MEMBERS; left members who left no trace are
      *        pruned (kPruneLeftAtOnce a join) before a join past that is refused HUB_FULL.
      */
@@ -161,10 +161,10 @@ namespace synapsys::services::plexushub {
     /** @brief How long the host keeps a member act's opId (acts are taken only within kMaxActAgeMs, so a replay is refused). */
     inline constexpr qint64 kModActLifeMs = 9LL * 24 * 3600 * 1000;
 
-    /** @brief Leaves and withdraws a home server remembers, to send again to a hub's new host (17g-7, 6d.1). */
+    /** @brief Leaves and withdraws a home server remembers, to send again to a hub's new host. */
     inline constexpr int kMaxSentAway = 4096;
 
-    /** @brief Leaves a target holds for a hub while it is staged, taken once it opens (17g-7). */
+    /** @brief Leaves a target holds for a hub while it is staged, taken once it opens. */
     inline constexpr int kMaxHeldAtSwitch = 2000;
 
     /** @brief Posts a ban with removePosts tells live, one remove event each; more are seen on the next fetch. */
@@ -184,7 +184,7 @@ namespace synapsys::services::plexushub {
 
     /**
      * @brief How long a file parked on the host waits for its act: it comes right after its chunks, so the hour of an unsent upload
-     *        (17g-7: a server that never sends the act holds at most its hour's park budget of the hub's room).
+     *.
      */
     inline constexpr qint64 kParkedFileLifetimeSecs = kUnsentFileLifetimeSecs;
 
@@ -402,7 +402,7 @@ namespace synapsys::services::plexushub {
     }
 
     /**
-     * @brief Whether a ban may be lifted (17g-7): the host's operator always; a ban the operator set by the operator alone; one
+     * @brief Whether a ban may be lifted: the host's operator always; a ban the operator set by the operator alone; one
      *        the owner set by the owner; any other by the owner or the one who set it. rights() is checked as well.
      * @return Empty when allowed; else NOT_ALLOWED.
      */
@@ -416,7 +416,7 @@ namespace synapsys::services::plexushub {
     }
 
     /**
-     * @brief Whether a member act may remove a channel (17g-7): the owner always; an admin only one that holds no post still
+     * @brief Whether a member act may remove a channel: the owner always; an admin only one that holds no post still
      *        there (removing it would take the owner's and other admins' posts, which no admin may remove one by one).
      * @return Empty when allowed; else NOT_ALLOWED.
      */
@@ -541,7 +541,7 @@ namespace synapsys::services::plexushub {
         qint64 issuedAt = 0;
         QByteArray cardSig;    ///< 64 bytes.
         QString host;          ///< Protocol 68: the fingerprint of the former host whose key the card was signed for; empty = the current host.
-        QByteArray serverKey;  ///< 17g-6d: the home server's key (its fingerprint's), kept so the card verifies once that server left.
+        QByteArray serverKey;  ///< the home server's key (its fingerprint's), kept so the card verifies once that server left.
 
         QJsonObject json() const {
             QJsonObject o{ {"fp", fp}, {"userId", QString::number(userId)}, {"username", username}, {"displayName", displayName},
@@ -591,7 +591,7 @@ namespace synapsys::services::plexushub {
             c.issuedAt = *issuedAt;
             c.cardSig = *cardSig;
 
-            // The home server's key (17g-6d): only the one its fingerprint names.
+            // The home server's key: only the one its fingerprint names.
             if (o.contains(QLatin1String("serverKey"))) {
                 const auto key = plexus::exactBase64(o.value(QLatin1String("serverKey")), crypto_sign_PUBLICKEYBYTES);
                 if (!key || fpOf(*key) != c.fp) return std::nullopt;
@@ -606,7 +606,7 @@ namespace synapsys::services::plexushub {
     /**
      * @brief One file of a post, reply or edit: the id the host keeps it under and the hash of the blob as uploaded.
      *
-     * id: the attachmentId on the author's own host, else parkedFileId(home fp, attachmentId) (17g-3a). hash:
+     * id: the attachmentId on the author's own host, else parkedFileId(home fp, attachmentId). hash:
      * BLAKE2b-256 of the encrypted blob, lower hex; signed with the act, checked by the host and by every viewer.
      */
     struct FileRef {
@@ -1016,7 +1016,7 @@ namespace synapsys::services::plexushub {
      * @brief hub/info {hub, name, description, servers, members, channels, moving?}: host -> server, on any change.
      *
      * moving (protocol 68): {to, name?, state: asked|copying|switching, done, total} while a move of the hub runs, so a
-     * taking-part server answers its members' writes MOVING itself and lists the move; name is the target's own (17g-6d).
+     * taking-part server answers its members' writes MOVING itself and lists the move; name is the target's own.
      */
     struct InfoItem {
         QString hub, name, description;

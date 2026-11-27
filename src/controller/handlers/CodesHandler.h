@@ -1,6 +1,6 @@
 /**
  * @file CodesHandler.h
- * @brief Recovery on any device (17d-3): a backup code opening its wrap, and a device giving the codes their wraps.
+ * @brief Recovery on any device: a backup code opening its wrap, and a device giving the codes their wraps.
  * @author SashexSRB
  *
  * A backup code can carry a wrap of the account's code key, made on a device
@@ -25,10 +25,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class CodesHandler
-     * @brief MAGIC_BACKUP_CODE_OPEN, MAGIC_CODE_WRAPS_SET and MAGIC_KEYRING_SET.
-     */
+    /** @brief MAGIC_BACKUP_CODE_OPEN, MAGIC_CODE_WRAPS_SET and MAGIC_KEYRING_SET. */
     class CodesHandler {
     public:
         explicit CodesHandler(ServerContext& context);

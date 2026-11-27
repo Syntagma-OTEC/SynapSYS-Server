@@ -41,10 +41,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @class RoleService
-     * @brief The role tables, in memory, with every change written through.
-     */
+    /** @brief The role tables, in memory, with every change written through. */
     class RoleService {
     public:
         /**
@@ -59,25 +56,13 @@ namespace synapsys::services {
         /** @return Every role, highest position first. */
         QVector<model::RoleDef> roles() const;
 
-        /**
-         * @brief One role by id.
-         * @param id The role.
-         * @return The role, or nothing.
-         */
+        /** @brief One role by id. @return The role, or nothing. */
         std::optional<model::RoleDef> role(quint64 id) const;
 
-        /**
-         * @brief One role by name, case-insensitively.
-         * @param name The name as shown.
-         * @return The role, or nothing.
-         */
+        /** @brief One role by name, case-insensitively. @return The role, or nothing. */
         std::optional<model::RoleDef> roleByName(const QString& name) const;
 
-        /**
-         * @brief The roles a user holds, the owner role included for the owner.
-         * @param userId The account.
-         * @return Role ids; @everyone is implicit and not listed.
-         */
+        /** @brief The roles a user holds, the owner role included for the owner. @return Role ids; @everyone is implicit and not listed. */
         QVector<quint64> rolesOf(uint64_t userId) const;
 
         /**
@@ -107,18 +92,10 @@ namespace synapsys::services {
         /** @return The owner's user id, or 0 while there is none. */
         uint64_t ownerId() const;
 
-        /**
-         * @brief Whether an account is the owner.
-         * @param userId The account.
-         * @return true for the one owner.
-         */
+        /** @brief Whether an account is the owner. @return true for the one owner. */
         bool isOwner(uint64_t userId) const;
 
-        /**
-         * @brief A user's server-wide permissions. See model::serverPermissions.
-         * @param userId The account.
-         * @return The permission set.
-         */
+        /** @brief A user's server-wide permissions. See model::serverPermissions. @return The permission set. */
         quint64 serverPermissions(uint64_t userId) const;
 
         /**
@@ -193,26 +170,13 @@ namespace synapsys::services {
          */
         QString memberOverwritesKey(uint64_t userId) const;
 
-        /**
-         * @brief The position of a user's highest role.
-         * @param userId The account.
-         * @return The position; kOwnerPosition for the owner.
-         */
+        /** @brief The position of a user's highest role. @return The position; kOwnerPosition for the owner. */
         int topPosition(uint64_t userId) const;
 
-        /**
-         * @brief A user's highest role, for display.
-         * @param userId The account.
-         * @return The role; @everyone if they hold none.
-         */
+        /** @brief A user's highest role, for display. @return The role; @everyone if they hold none. */
         model::RoleDef topRole(uint64_t userId) const;
 
-        /**
-         * @brief Whether one user outranks another. See model::canTarget.
-         * @param actorId Who is acting.
-         * @param targetId Who is acted on.
-         * @return true if the hierarchy allows it.
-         */
+        /** @brief Whether one user outranks another. See model::canTarget. @return true if the hierarchy allows it. */
         bool canTarget(uint64_t actorId, uint64_t targetId) const;
 
         /**
@@ -237,10 +201,7 @@ namespace synapsys::services {
          */
         QVector<model::Overwrite> effectiveOverwrites(uint64_t channelId, uint64_t categoryId) const;
 
-        /**
-         * @struct RoleOverwrite
-         * @brief One overwrite that names a role, with where it is.
-         */
+        /** @brief One overwrite that names a role, with where it is. */
         struct RoleOverwrite {
             uint64_t targetId = 0;     ///< The channel or category.
             bool category = false;     ///< True for a category.
@@ -308,11 +269,7 @@ namespace synapsys::services {
          */
         QString updateRole(const model::RoleDef& def, const model::RoleDef* expected = nullptr);
 
-        /**
-         * @brief Deletes a role and every assignment and overwrite of it.
-         * @param id The role.
-         * @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR.
-         */
+        /** @brief Deletes a role and every assignment and overwrite of it. @return Empty, or ROLE_NOT_FOUND, BUILTIN, SERVER_ERROR. */
         QString deleteRole(quint64 id);
 
         /**
@@ -448,10 +405,7 @@ namespace synapsys::services {
          */
         void foldPendingChannels(const std::function<uint64_t(uint64_t)>& categoryOf);
 
-        /**
-         * @brief Forgets a deleted account, and what any target said about it. The database cascades; this keeps up.
-         * @param userId The account that is gone.
-         */
+        /** @brief Forgets a deleted account, and what any target said about it. The database cascades; this keeps up. */
         void forgetUser(uint64_t userId);
 
         /**
@@ -481,11 +435,7 @@ namespace synapsys::services {
             bool lockActive(qint64 nowMs) const { return locked && (lockUntilMs == 0 || lockUntilMs > nowMs); }
         };
 
-        /**
-         * @brief Until when an account is timed out.
-         * @param userId The account.
-         * @return Milliseconds since the epoch, or 0 when it is not timed out now.
-         */
+        /** @brief Until when an account is timed out. @return Milliseconds since the epoch, or 0 when it is not timed out now. */
         qint64 timedOutUntil(uint64_t userId) const;
 
         /** @return Whether an account is timed out now. */
@@ -570,10 +520,7 @@ namespace synapsys::services {
          */
         QString renumberInto(QHash<quint64, model::RoleDef>& next);
 
-        /**
-         * @brief Whether a role other than @p exceptId is called @p name, or something that passes for it.
-         * Caller holds the write lock.
-         */
+        /** @brief Whether a role other than @p exceptId is called @p name, or something that passes for it. Caller holds the write lock. */
         bool nameTakenBy(quint64 exceptId, const QString& name) const;
 
         /**
@@ -645,10 +592,7 @@ namespace synapsys::services {
 
         UserDatabase& db_;
 
-        /**
-         * @brief Guards what is held below: shared for every read, exclusive
-         *        only while a change already written is put in memory.
-         */
+        /** @brief Guards what is held below: shared for every read, exclusive only while a change already written is put in memory. */
         mutable std::shared_mutex mutex_;
 
         /**

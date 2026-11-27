@@ -23,10 +23,7 @@
 
 namespace synapsys::controller {
 
-    /**
-     * @class LogStreamBuf
-     * @brief Buffers characters into lines, per thread, and hands each one to the console.
-     */
+    /** @brief Buffers characters into lines, per thread, and hands each one to the console. */
     class LogStreamBuf : public std::streambuf {
     public:
         /**
@@ -36,11 +33,7 @@ namespace synapsys::controller {
         explicit LogStreamBuf(ConsoleController& console) : console_(console) {}
 
     protected:
-        /**
-         * @brief Takes one character, emitting the line when it is a newline.
-         * @param ch Character written to the stream.
-         * @return @p ch, or EOF when given EOF.
-         */
+        /** @brief Takes one character, emitting the line when it is a newline. @return @p ch, or EOF when given EOF. */
         int overflow(int ch) override {
             if (ch == EOF) return EOF;
             const char c = static_cast<char>(ch);

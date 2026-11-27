@@ -58,7 +58,7 @@ namespace {
     /** @brief Most kinds logged as unknown, once each. */
     constexpr int kMaxUnknownKindsLogged = 64;
 
-    /** @brief While a call is live, queued items wait until less than this is sealed and not yet written (17g-4). */
+    /** @brief While a call is live, queued items wait until less than this is sealed and not yet written. */
     constexpr std::size_t kLiveLowWaterBytes = 256 * 1024;
 
     /** @brief The share of the live lane's budget this side keeps to when sending, so it never strikes the other. */
@@ -76,10 +76,7 @@ namespace {
     }
 }
 
-/**
- * @struct PlexusLinks::Link
- * @brief One link: its row as memory holds it, and what its connections are doing.
- */
+/** @brief One link: its row as memory holds it, and what its connections are doing. */
 struct PlexusLinks::Link {
     LinkRow row;
 
@@ -99,18 +96,18 @@ struct PlexusLinks::Link {
     quint64 retrySeq = 0;                            ///< The item its handler last said Retry to, and how often.
     int retryCount = 0;
 
-    // The live lane (17g-4): its budgets each way, whether a call is live, and the connection its frames went on.
+    // The live lane: its budgets each way, whether a call is live, and the connection its frames went on.
     TokenBucket liveInFrames{ plexuscall::kLiveFramesPerSecond * kBurstSeconds, plexuscall::kLiveFramesPerSecond, 1000 };
     TokenBucket liveInBytes{ plexuscall::kLiveBytesPerMinute, plexuscall::kLiveBytesPerMinute, 60000 };
     TokenBucket liveOutFrames{ plexuscall::kLiveFramesPerSecond * kBurstSeconds * kLivePaceShare,
                                plexuscall::kLiveFramesPerSecond * kLivePaceShare, 1000 };
     TokenBucket liveOutBytes{ plexuscall::kLiveBytesPerMinute * kLivePaceShare, plexuscall::kLiveBytesPerMinute * kLivePaceShare, 60000 };
-    // The hub lane (17g-5): a budget of its own each way, apart from the calls'.
+    // The hub lane: a budget of its own each way, apart from the calls'.
     TokenBucket hubInFrames{ kHubLiveFramesPerSecond * kBurstSeconds, kHubLiveFramesPerSecond, 1000 };
     TokenBucket hubInBytes{ static_cast<double>(kHubLiveBytesPerMinute), static_cast<double>(kHubLiveBytesPerMinute), 60000 };
     TokenBucket hubOutFrames{ kHubLiveFramesPerSecond * kBurstSeconds * kLivePaceShare, kHubLiveFramesPerSecond * kLivePaceShare, 1000 };
     TokenBucket hubOutBytes{ kHubLiveBytesPerMinute * kLivePaceShare, kHubLiveBytesPerMinute * kLivePaceShare, 60000 };
-    // Hub files (17g-6b): a budget of their own each way, beside the hub lane's.
+    // Hub files: a budget of their own each way, beside the hub lane's.
     TokenBucket fileInFrames{ kHubFileFramesPerSecond * kBurstSeconds, kHubFileFramesPerSecond, 1000 };
     TokenBucket fileInBytes{ static_cast<double>(kHubFileBytesPerMinute), static_cast<double>(kHubFileBytesPerMinute), 60000 };
     TokenBucket fileOutFrames{ kHubFileFramesPerSecond * kBurstSeconds * kLivePaceShare, kHubFileFramesPerSecond * kLivePaceShare, 1000 };
@@ -121,11 +118,11 @@ struct PlexusLinks::Link {
     quint64 liveGen = 0;                             ///< Tick thread: activeGen and the active connection as the live reset hook last saw them.
     const void* liveSeen = nullptr;
 
-    // Media (17g-4): what the other server announced, and whether this server's own is to be sent.
+    // Media: what the other server announced, and whether this server's own is to be sent.
     plexuscall::Media media;
     bool mediaDue = false;
 
-    // 17g-7: changes of its media within a budget (one past it is held and taken when the budget refills, the latest
+    // changes of its media within a budget (one past it is held and taken when the budget refills, the latest
     // only), the churn that strikes it, and the addresses its proved connections came from or went to (the relay
     // sends only to announced addresses among them).
     TokenBucket mediaChanges{ plexuscall::kMediaChangeBurst, plexuscall::kMediaChangesPerHour, 3600 * 1000 };
@@ -134,7 +131,7 @@ struct PlexusLinks::Link {
     int mediaMinuteChanges = 0;
     QStringList seenAddresses;
 
-    // The sender, on the active connection. Its pace is made once and kept across connections (17g-7).
+    // The sender, on the active connection. Its pace is made once and kept across connections.
     quint64 lastSentSeq = 0;
     std::deque<Inflight> inflight;
     qint64 inflightBytes = 0;
@@ -174,7 +171,7 @@ PlexusLinks::PlexusLinks(UserDatabase& database, const network::ServerIdentity& 
     ownKey_ = identity_.publicKeyBytes();
     ownFingerprint_ = fingerprintOf(ownKey_);
 
-    // What the other server says of its calls (17g-4).
+    // What the other server says of its calls.
     registerKind(plexuscall::kMediaKind, [this](const Item& item) { return receiveMedia(item); });
 
     // What dial threads may reach of this object, and only while it lives.
@@ -374,7 +371,7 @@ QString PlexusLinks::add(const QString& aliasText, const QString& addressText, c
 }
 
 QString PlexusLinks::remove(const QString& aliasText, uint64_t actor) {
-    // What is kept for the server behind it is looked at before it goes, outside every lock (17g-2a).
+    // What is kept for the server behind it is looked at before it goes, outside every lock.
     const auto named = byAlias(normalizedAlias(aliasText));
     if (named)
         for (const auto& hook : linkDroppingHooks_) hook(named->row.id);
@@ -415,7 +412,7 @@ QString PlexusLinks::removeLocked(const QString& aliasText, uint64_t actor, quin
     if (cut) cut->close();
     if (cutStandby) cutStandby->close();
 
-    // Its conversations, heads and mailbox rows went with its row (cascade); the caller tells 17g-2a, outside the lock.
+    // Its conversations, heads and mailbox rows went with its row (cascade); the caller tells the DM side, outside the lock.
     *droppedId = link->row.id;
 
     audit(actor, model::audit::PlexusLinkRemove, { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} });
@@ -457,7 +454,7 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
 
     if (paused) linkCut(link->row.id);
 
-    // In effect from here, so audited whatever the write does (17g-7): a row that could not be saved stays dirty and
+    // In effect from here, so audited whatever the write does: a row that could not be saved stays dirty and
     // is written at the next tick.
     const bool saved = saveRow(link);
     QJsonObject details{ {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)} };
@@ -469,7 +466,7 @@ QString PlexusLinks::setPaused(const QString& aliasText, bool paused, uint64_t a
 }
 
 QString PlexusLinks::approve(const QString& aliasText, const QString& fingerprintText, uint64_t actor) {
-    // A new key makes it another server: what is kept for the old one is looked at first, outside every lock (17g-2a).
+    // A new key makes it another server: what is kept for the old one is looked at first, outside every lock.
     const auto named = byAlias(normalizedAlias(aliasText));
     const auto parsed = parseFingerprint(fingerprintText);
     bool takesNewKey = false;
@@ -616,7 +613,7 @@ QString PlexusLinks::setBlocked(const QString& target, bool blocked, uint64_t ac
         if (blocked == (present != blocked_.end())) {
             if (!blocked) return QStringLiteral("NOT_FOUND");
 
-            // Blocked already on a row that failed its seal at start (17g-7): written and sealed again, nothing else.
+            // Blocked already on a row that failed its seal at start: written and sealed again, nothing else.
             if (present->second.sealed) return {};
             reseal = true;
         }
@@ -1128,10 +1125,10 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
         return confirm(session, body);
     }
 
-    // Which lane a live frame is on, told cheaply before it is admitted (17g-5): a frame with a "hub" key is the hub
+    // Which lane a live frame is on, told cheaply before it is admitted: a frame with a "hub" key is the hub
     // lane's. It is read only once admitted, and one whose keys say otherwise is malformed.
     const bool hubLive = magic == MAGIC_PLEXUS_LINK_LIVE && body.contains("\"hub\":");
-    const bool fileLive = hubLive && hubFileFrame(body);   // Hub files (17g-6b), on budgets of their own.
+    const bool fileLive = hubLive && hubFileFrame(body);   // Hub files, on budgets of their own.
 
     // The link's connection, or the newer one standing by while the older is asked whether it still answers.
     std::shared_ptr<Link> link;
@@ -1144,7 +1141,7 @@ PlexusLinks::FrameResult PlexusLinks::onFrame(const std::shared_ptr<Session>& se
         link = it->second;
         standby = link->challenger == session;
 
-        // Items within the item budgets the hello announced; live frames within the lane's own (17g-4); acknowledgements
+        // Items within the item budgets the hello announced; live frames within the lane's own; acknowledgements
         // and liveness within theirs.
         const qint64 now = steadyMs();
         if (magic == MAGIC_PLEXUS_LINK_FRAME) {
@@ -1243,7 +1240,7 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
         std::lock_guard<std::mutex> lock(mutex_);
         if (refused(*link)) return Promotion::Refused;
 
-        // The connection proved the pinned key: where it came from or went to is the server's (17g-7, the relay's
+        // The connection proved the pinned key: where it came from or went to is the server's (the relay's
         // allowlist), whichever connection then carries the link.
         plexuscall::noteSeenAddress(link->seenAddresses, session->peerAddress);
 
@@ -1279,7 +1276,7 @@ PlexusLinks::Promotion PlexusLinks::promote(const std::shared_ptr<Link>& link, c
         resetSender(*link);
         setPace(*link, session->peerItemsPerSecond, session->peerMbPerMinute);
         link->peerMaxAttachmentMb = session->peerMaxAttachmentMb;
-        // Kept with the row (17g-3): what a member may send it is known while it is down too.
+        // Kept with the row: what a member may send it is known while it is down too.
         if (link->row.peerMaxFileMb != session->peerMaxAttachmentMb) {
             link->row.peerMaxFileMb = session->peerMaxAttachmentMb;
             link->dirty = true;
@@ -1369,7 +1366,7 @@ void PlexusLinks::setPace(Link& link, int peerItemsPerSecond, int peerMbPerMinut
     const double bytes = paceOf(static_cast<double>(config_.bytesPerMinute), static_cast<double>(peerMbPerMinute) * 1024 * 1024);
     const double burstBytes = std::max<double>(bytes, wireCost(kMaxItemBodyBytes));
 
-    // Made once per link, full; a later connection only changes the rate and keeps what is left (17g-7). The other
+    // Made once per link, full; a later connection only changes the rate and keeps what is left. The other
     // side's limiter lives as long as the link too, so what this side sends in bursts never runs past its room, however
     // often the connection comes back.
     if (!link.paceShaped) {
@@ -1662,7 +1659,7 @@ QStringList PlexusLinks::mediaAllowlist() const {
         if (link->removed || link->row.paused || blocked_.count(link->row.fingerprint)) continue;
         if (!link->row.features.contains(kFeatureCall) || !link->media.host) continue;
 
-        // Only what the server behind the link is seen at, unless the operator takes any address it announces (17g-7).
+        // Only what the server behind the link is seen at, unless the operator takes any address it announces.
         for (const QString& ip : plexuscall::tiedAddresses(link->media.ips, link->seenAddresses, config_.mediaAnyAddress))
             if (!out.contains(ip)) out << ip;
     }
@@ -1685,7 +1682,7 @@ PlexusLinks::Handled PlexusLinks::receiveMedia(const Item& item) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
-        // Only on a link that agreed on calls (17g-7): elsewhere it is a kind nobody asked for.
+        // Only on a link that agreed on calls: elsewhere it is a kind nobody asked for.
         if (!link->row.features.contains(kFeatureCall)) return Handled::Dropped;
         if (link->removed) return Handled::Taken;
 
@@ -1752,7 +1749,7 @@ void PlexusLinks::takeHeldMedia() {
 }
 
 void PlexusLinks::auditMedia(const QString& alias, const QByteArray& fingerprint, const plexuscall::Media& media, const QStringList& refused) {
-    // A server's media addresses are its operator's to see (17g-7), never a person's: written as announced, with those
+    // A server's media addresses are its operator's to see, never a person's: written as announced, with those
     // the relay does not take because no connection of the link came from or went to them.
     audit(model::kAuditConsole, model::audit::PlexusMediaChanged,
           { {"alias", alias}, {"fingerprint", formatFingerprint(fingerprint)}, {"host", media.host}, {"relay", media.relay},
@@ -2006,7 +2003,7 @@ void PlexusLinks::tickOnce() {
                 const auto& s = link->active;
                 if (s->phase() != Session::Phase::Up || !s->attached()) continue;
 
-                // Sooner while a call is live (17g-4): asked when either side was quiet for a while, at most that often.
+                // Sooner while a call is live: asked when either side was quiet for a while, at most that often.
                 const bool live = link->callsLive;
                 if (now - s->lastHeardMs.load() > (live ? kLiveDeadAfterMs : kDeadAfterMs)) {
                     toClose.push_back(s);
@@ -2060,10 +2057,10 @@ void PlexusLinks::tickOnce() {
 
     for (const auto& link : toPump) pump(link);
 
-    // 17g-7: media changes that waited for their budget.
+    // media changes that waited for their budget.
     takeHeldMedia();
 
-    // 17g-4: this server's media to the links due it, and the links whose live frames' connection is gone.
+    // this server's media to the links due it, and the links whose live frames' connection is gone.
     std::vector<std::pair<QByteArray, QByteArray>> mediaOut;
     std::vector<quint64> liveResets;
     {
@@ -2118,7 +2115,7 @@ void PlexusLinks::tickOnce() {
     if (tellPeers)
         for (const auto& listener : peersListeners_) listener();
 
-    // The relay's allowlist, once at the first tick and whenever it changed (17g-4).
+    // The relay's allowlist, once at the first tick and whenever it changed.
     if (mediaListener_ && !gone_.load()) {
         const QStringList allowlist = mediaAllowlist();
         if (!lastAllowlist_ || *lastAllowlist_ != allowlist) {
@@ -2131,7 +2128,7 @@ void PlexusLinks::tickOnce() {
         }
     }
 
-    // 17g-2's own timers (heads, answers waited for), outside every lock, as the listeners are.
+    // The DM side's own timers (heads, answers waited for), outside every lock, as the listeners are.
     for (const auto& hook : tickHooks_) {
         if (gone_.load()) break;
         try {
@@ -2186,7 +2183,7 @@ void PlexusLinks::pump(const std::shared_ptr<Link>& link) {
     if (!store_.readQueue(id, after, fits, &items, &broken)) return;
 
     // A row that fails its seal can never be sent: dropped (logged once by the store), as the expiry sweep drops one,
-    // so it does not stop every item behind it until it expires (17g-7). The next tick reads past it, the next item
+    // so it does not stop every item behind it until it expires. The next tick reads past it, the next item
     // going as a jump.
     if (!broken.empty()) {
         bool dropped = false;

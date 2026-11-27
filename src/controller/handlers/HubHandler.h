@@ -1,6 +1,6 @@
 /**
  * @file HubHandler.h
- * @brief Plexus Hubs (17g-5, protocol 64): every client frame of 0x1D, for members and for the operator.
+ * @brief Plexus Hubs: every client frame of 0x1D, for members and for the operator.
  *
  * Members: HUB_LIST, HUB_JOIN, HUB_LEAVE, HUB_HISTORY, HUB_MEMBERS, HUB_OP,
  * HUB_UNSEND, HUB_AVATAR. A frame names a hub by (hostFp, hub): hostFp empty
@@ -10,15 +10,15 @@
  * leaves are held to the chat limiter as messages are; reads to the query
  * budget.
  *
- * Protocol 65 (17g-6a): HUB_PINS, HUB_THREADS, HUB_ROLES (moderators and up;
+ * Protocol 65: HUB_PINS, HUB_THREADS, HUB_ROLES (moderators and up;
  * the host's operator for a hub hosted here without joining it, as for
  * HUB_MEMBERS), HUB_HISTORY with a thread, and HUB_OP's new acts.
  *
- * Protocol 66 (17g-6b): HUB_SEARCH (the query budget here, the host's own per
+ * Protocol 66: HUB_SEARCH (the query budget here, the host's own per
  * member); files come through AttachmentHandler (ATTACH_BEGIN scope hub,
  * ATTACH_FETCH with hostFp and hub).
  *
- * Protocol 67 (17g-6c): HUB_CALL_TICKET, HUB_CALL_JOINED, HUB_CALL_LEAVE,
+ * Protocol 67: HUB_CALL_TICKET, HUB_CALL_JOINED, HUB_CALL_LEAVE,
  * HUB_CALL_SET, HUB_CALL_MODERATE, HUB_CALL_LIST (services/PlexusHubCalls.h);
  * a ticket and a join need a linked device (LiveKit knows each device as
  * itself), tickets are held to the chat limiter, the rest to the query budget.
@@ -57,15 +57,12 @@ namespace synapsys::controller {
 
     /**
      * @brief Test hooks only: {stallSeconds (0: 15 minutes), holdPull} -> {status, stallSeconds, holdPull} or {error}: how long a
-     *        move's copy may go without a page or chunk, and whether this server, as a move's target, holds its pulls (17g-6d).
+     *        move's copy may go without a page or chunk, and whether this server, as a move's target, holds its pulls.
      */
     inline constexpr quint32 kPlexusTestHubMove = 0x001C00F4;
     inline constexpr quint32 kPlexusTestHubMoveResponse = 0x101C00F4;
 
-    /**
-     * @class HubHandler
-     * @brief The 0x1D frames.
-     */
+    /** @brief The 0x1D frames. */
     class HubHandler {
     public:
         explicit HubHandler(ServerContext& context);

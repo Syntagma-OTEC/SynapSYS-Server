@@ -70,10 +70,7 @@ namespace {
         return !name.isEmpty() && isAcceptableChatContent(name, media::kMaxSealedAlbumName);
     }
 
-    /**
-     * @brief Ids given as text, each once, as many as an album holds at most.
-     * @return false for anything that is not a list of ids.
-     */
+    /** @brief Ids given as text, each once, as many as an album holds at most. @return false for anything that is not a list of ids. */
     bool idsFrom(const QJsonValue& v, QVector<uint64_t>& out) {
         if (!v.isArray()) return false;
         const QJsonArray a = v.toArray();

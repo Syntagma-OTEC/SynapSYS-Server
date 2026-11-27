@@ -25,10 +25,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class DocsHandler
-     * @brief A docs channel's tree and pages: MAGIC_DOCS_*.
-     */
+    /** @brief A docs channel's tree and pages: MAGIC_DOCS_*. */
     class DocsHandler {
     public:
         explicit DocsHandler(ServerContext& context);

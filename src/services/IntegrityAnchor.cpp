@@ -249,7 +249,6 @@ namespace {
     };
 
     /**
-     * @class Gate
      * @brief A collection's lock: writes share it, a scrub takes it whole, and a scrub waiting goes first.
      *
      * A lock that lets readers in while a writer waits would never let a
@@ -315,7 +314,7 @@ namespace {
         std::vector<Record> carried;  ///< MariaDB writes that may still commit, with their own seqs.
         std::map<Store, StoreAccess> stores;
         QString lastScrub;
-        uint64_t keyLogSize = 0;     ///< The key log's latest head (17b-2): its size and root.
+        uint64_t keyLogSize = 0;     ///< The key log's latest head: its size and root.
         std::string keyLogRoot;
         bool keyLogMoved = false;    ///< Moved since the anchor file was last written.
         std::optional<std::pair<uint64_t, std::string>> keyLogAtOpen;  ///< What the anchor file held at open().

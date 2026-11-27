@@ -758,7 +758,7 @@ int AttachmentDatabase::purgeOwner(uint64_t userId, bool anonymize, uint64_t ano
         make_document(kvp("scope", "dm"), kvp("owner", asB64(userId))),
         make_document(kvp("scope", "dm"), kvp("recipient", asB64(userId))),
         make_document(kvp("owner", asB64(userId)), kvp("scope", "channel"), kvp("messageId", make_document(kvp("$exists", false)))),
-        // Hub uploads no post names (17g-6b); those on posts go with the posts, as the hub's host decides.
+        // Hub uploads no post names; those on posts go with the posts, as the hub's host decides.
         make_document(kvp("owner", asB64(userId)), kvp("scope", "hub"), kvp("hubPost", make_document(kvp("$exists", false))))
     )));
 
@@ -991,7 +991,7 @@ bool AttachmentDatabase::removeUnlessPinned(const QString& id) {
     }
 }
 
-// --- Files across Plexus links (17g-3) -------------------------------------------------------------
+// --- Files across Plexus links -------------------------------------------------------------
 
 bool AttachmentDatabase::putRemoteChunk(const QString& id, int index, const QByteArray& data, const QDateTime& orphanedAt,
                                         uint64_t linkId, uint64_t remoteUser, uint64_t recipient) {
@@ -1247,7 +1247,7 @@ void AttachmentDatabase::pushAnswered(uint64_t linkId, uint64_t owner, const QSt
     }
 }
 
-// --- Files of Plexus Hubs (17g-6b) -------------------------------------------------------------------------
+// --- Files of Plexus Hubs -------------------------------------------------------------------------
 
 namespace {
     /** @brief A hub's files on its host: its records, not the uploads a home server keeps for a hub hosted elsewhere. */

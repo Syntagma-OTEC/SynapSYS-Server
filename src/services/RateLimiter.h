@@ -207,10 +207,7 @@ namespace synapsys::services {
             for (const QString& key : std::as_const(gone)) eraseLocked(entries_.find(key));
         }
 
-        /**
-         * @brief How many keys are tracked right now.
-         * @return The count.
-         */
+        /** @brief How many keys are tracked right now. @return The count. */
         int size() {
             std::lock_guard<std::mutex> lock(mutex_);
             return static_cast<int>(entries_.size());
@@ -230,10 +227,7 @@ namespace synapsys::services {
             return static_cast<int>(now.secsTo(it->lockedUntil));
         }
 
-        /**
-         * @brief Every key currently locked out, for the console.
-         * @return Each key with the seconds left on its lockout.
-         */
+        /** @brief Every key currently locked out, for the console. @return Each key with the seconds left on its lockout. */
         QVector<QPair<QString, int>> lockouts() {
             std::lock_guard<std::mutex> lock(mutex_);
             QVector<QPair<QString, int>> out;

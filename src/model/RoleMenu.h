@@ -62,10 +62,7 @@ namespace synapsys::model {
         }
     }
 
-    /**
-     * @struct RoleMenu
-     * @brief One Roles channel's page.
-     */
+    /** @brief One Roles channel's page. */
     struct RoleMenu {
         /** @brief One role on the page, with the line its tile shows under its name. */
         struct Entry {

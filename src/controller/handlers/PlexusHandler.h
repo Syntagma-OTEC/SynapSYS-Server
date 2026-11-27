@@ -1,6 +1,6 @@
 /**
  * @file PlexusHandler.h
- * @brief Server Settings › Plexus: the links, as an Administrator or the owner sees and changes them (17g-1).
+ * @brief Server Settings › Plexus: the links, as an Administrator or the owner sees and changes them.
  *
  * Every request is the Administrator's or the owner's alone (anyone else is
  * told NO_PERMISSION), counted against the query budget, and every change is
@@ -38,10 +38,7 @@ namespace synapsys::controller {
     inline constexpr quint32 kPlexusTestObserved = 0x001C00F1;
     inline constexpr quint32 kPlexusTestObservedResponse = 0x101C00F1;
 
-    /**
-     * @class PlexusHandler
-     * @brief MAGIC_PLEXUS_LINKS_FETCH, _LINK_ADD, _LINK_REMOVE, _LINK_PAUSE, _LINK_APPROVE, _SERVER_BLOCK.
-     */
+    /** @brief MAGIC_PLEXUS_LINKS_FETCH, _LINK_ADD, _LINK_REMOVE, _LINK_PAUSE, _LINK_APPROVE, _SERVER_BLOCK. */
     class PlexusHandler {
     public:
         explicit PlexusHandler(ServerContext& context);
@@ -64,7 +61,7 @@ namespace synapsys::controller {
         /** @brief Blocks or unblocks a server, linked or not: {fingerprint, blocked}. */
         void handleBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /** @brief PLEXUS_USER_BLOCK {fingerprint|alias, name|userId, blocked} (17g-3): one person on another server. */
+        /** @brief PLEXUS_USER_BLOCK {fingerprint|alias, name|userId, blocked}: one person on another server. */
         void handleUserBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief Test hooks: one of kPlexusTestEnqueue, kPlexusTestObserved. The caller checked the hooks are on. */
@@ -90,7 +87,7 @@ namespace synapsys::controller {
 
     /**
      * @brief The operator blocked a person on another server (@p shown as PlexusDm::setUserBlock() names them): out of every
-     *        hub hosted here, as a ban (17g-6a, E5).
+     *        hub hosted here, as a ban.
      */
     void hubsBlockUser(ServerContext& ctx, const QJsonObject& shown);
 

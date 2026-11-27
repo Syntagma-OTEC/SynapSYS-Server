@@ -45,7 +45,6 @@ namespace synapsys::services {
     class KeyLog;
 
     /**
-     * @struct ProfileExtras
      * @brief The member-card fields a profile update may carry.
      *
      * Each is "leave alone" unless set: a bio or a custom status is written
@@ -64,7 +63,6 @@ namespace synapsys::services {
     };
 
     /**
-     * @class PoolTimeout
      * @brief Thrown by acquire() when no pooled connection comes free in time.
      *
      * Its own type so callers can tell "the server is saturated", which is
@@ -77,7 +75,6 @@ namespace synapsys::services {
     };
 
     /**
-     * @class UserDatabase
      * @brief Owns a fixed pool of QSqlDatabase connections.
      *
      * Thread-safe. Threads block on acquire() if all connections are in use,
@@ -125,16 +122,10 @@ namespace synapsys::services {
                 o.conn_ = nullptr;
             }
 
-            /**
-             * @brief The borrowed connection.
-             * @return The underlying QSqlDatabase.
-             */
+            /** @brief The borrowed connection. @return The underlying QSqlDatabase. */
             QSqlDatabase& db() { return *conn_; }
 
-            /**
-             * @brief The borrowed connection, for const callers.
-             * @return The underlying QSqlDatabase.
-             */
+            /** @brief The borrowed connection, for const callers. @return The underlying QSqlDatabase. */
             const QSqlDatabase& db() const { return *conn_; }
 
         private:
@@ -170,7 +161,7 @@ namespace synapsys::services {
         bool freshSchema() const { return freshSchema_; }
 
         /**
-         * @brief The key log every identity key and device list write appends to (17b-2).
+         * @brief The key log every identity key and device list write appends to.
          *
          * Set once at start, before any connection. Without it those writes fail.
          */
@@ -216,11 +207,7 @@ namespace synapsys::services {
             const std::string& username = {}
         );
 
-        /**
-         * @brief Loads one active account by id.
-         * @param userId The account to load.
-         * @return The user, or a default-constructed one if there is none.
-         */
+        /** @brief Loads one active account by id. @return The user, or a default-constructed one if there is none. */
         User getUser(uint64_t userId);
 
         /**
@@ -249,11 +236,7 @@ namespace synapsys::services {
          */
         User getUserForLogin(qint64 userId, const std::string& username = {});
 
-        /**
-         * @brief Whether an active account has this id, without loading it.
-         * @param userId The account.
-         * @return true if it exists and is active.
-         */
+        /** @brief Whether an active account has this id, without loading it. @return true if it exists and is active. */
         bool userExists(uint64_t userId);
 
         /**
@@ -269,7 +252,6 @@ namespace synapsys::services {
         User getUserByAccountId(const QString& accountId);
 
         /**
-         * @enum UpdateResult
          * @brief Outcome of updateUser().
          *
          * A bool could not distinguish "changed nothing" from "changed
@@ -356,11 +338,7 @@ namespace synapsys::services {
         std::optional<QString> openField(const QString& sealed, const char* column, quint64 rowId) const;
 
 
-        /**
-         * @brief Marks an account inactive, which is what a ban does.
-         * @param userId The account to deactivate.
-         * @return false if it was not active, or on error.
-         */
+        /** @brief Marks an account inactive, which is what a ban does. @return false if it was not active, or on error. */
         bool deactivateUser(const qint64& userId);
 
         /**
@@ -390,7 +368,7 @@ namespace synapsys::services {
         /** @brief How resetWithBackupCode() ended. */
         enum class BackupReset { Done, InvalidCode, Failed };
 
-        // --- Recovery on any device (17d-3) -------------------------------------
+        // --- Recovery on any device -------------------------------------
         //
         // Each backup code may come with its wrap of the account's code key,
         // made on a device and opaque here (dm_code_wraps, one row per slot,
@@ -604,7 +582,6 @@ namespace synapsys::services {
         bool hasRecoveryKey(uint64_t userId);
 
         /**
-         * @struct ApoptosisSlot
          * @brief An account's Apoptosis Code, as the users table holds it.
          *
          * One slot, so every login checks exactly one hash besides the
@@ -673,10 +650,7 @@ namespace synapsys::services {
          */
         bool setFirstApoptosisCode(uint64_t userId, const QString& hash, bool own);
 
-        /**
-         * @brief Empties the slot, if it holds an extra sign-in.
-         * @return false if it held something else, or nothing was written.
-         */
+        /** @brief Empties the slot, if it holds an extra sign-in. @return false if it held something else, or nothing was written. */
         bool removeApoptosisExtra(uint64_t userId);
 
         /** @brief What erasing an account's data leaves in place of its profile. */
@@ -731,28 +705,12 @@ namespace synapsys::services {
         QString decoyRecoverySalt(const QString& accountId);
 
 
-        /**
-
-         * @brief How many accounts exist, active or not.
-
-         * @return The count, or -1 on error.
-
-         */
+        /** @brief How many accounts exist, active or not. @return The count, or -1 on error. */
 
         int countUsers();
 
 
-        /**
-
-         * @brief Marks whether an account must choose a password before doing anything else.
-
-         * @param userId The account.
-
-         * @param value true to require a change.
-
-         * @return false if the row was not updated.
-
-         */
+        /** @brief Marks whether an account must choose a password before doing anything else. @return false if the row was not updated. */
 
         bool setMustChangePassword(uint64_t userId, bool value);
 
@@ -768,92 +726,36 @@ namespace synapsys::services {
         bool revokePassword(uint64_t userId);
 
 
-        /**
-
-         * @brief Records a DM request from one user to another.
-
-         * @param fromUserId Who asked.
-
-         * @param toUserId Who was asked.
-
-         * @return false on a database error.
-
-         */
+        /** @brief Records a DM request from one user to another. @return false on a database error. */
 
         bool upsertDmSessionRequest(uint64_t fromUserId, uint64_t toUserId);
 
 
-        /**
-
-         * @brief Marks a request accepted, if @p accepterId was the one asked.
-
-         * @param accepterId Who is accepting.
-
-         * @param requesterId Who asked.
-
-         * @return false if there was no such open request.
-
-         */
+        /** @brief Marks a request accepted, if @p accepterId was the one asked. @return false if there was no such open request. */
 
         bool acceptDmSession(uint64_t accepterId, uint64_t requesterId);
 
 
-        /**
-
-         * @brief Drops a request, if @p rejecterId was the one asked.
-
-         * @param rejecterId Who is rejecting.
-
-         * @param requesterId Who asked.
-
-         * @return false if there was no such open request.
-
-         */
+        /** @brief Drops a request, if @p rejecterId was the one asked. @return false if there was no such open request. */
 
         bool rejectDmSession(uint64_t rejecterId, uint64_t requesterId);
 
 
-        /**
-
-         * @brief Drops whatever session state the pair has.
-
-         * @param a One user.
-
-         * @param b The other.
-
-         */
+        /** @brief Drops whatever session state the pair has. */
 
         bool endDmSession(uint64_t a, uint64_t b);
 
 
-        /**
-
-         * @brief Whether the pair has an accepted session.
-
-         * @param a One user.
-
-         * @param b The other.
-
-         * @return true if traffic between them may be relayed.
-
-         */
+        /** @brief Whether the pair has an accepted session. @return true if traffic between them may be relayed. */
 
         bool dmSessionAccepted(uint64_t a, uint64_t b);
 
         QString getRecoveryKey(const QString& accountId);
 
-        /**
-         * @brief Marks an account active again, undoing a ban.
-         * @param userId The account to restore.
-         * @return false if it was not inactive, or on error.
-         */
+        /** @brief Marks an account active again, undoing a ban. @return false if it was not inactive, or on error. */
         bool reactivateUser(qint64 userId);
 
-        /**
-         * @brief Loads one account whether or not it is active.
-         * @param userId The account to load.
-         * @return The user, or a default-constructed one if there is none.
-         */
+        /** @brief Loads one account whether or not it is active. @return The user, or a default-constructed one if there is none. */
         User getUserAnyStatus(uint64_t userId);
 
         /**
@@ -866,10 +768,7 @@ namespace synapsys::services {
          */
         QHash<uint64_t, User> getUsersByIds(const QSet<uint64_t>& userIds);
 
-        /**
-         * @struct DmDevicePrekeys
-         * @brief One device's part of a prekey bundle.
-         */
+        /** @brief One device's part of a prekey bundle. */
         struct DmDevicePrekeys {
             QString deviceId;          ///< The device.
             qint64 spkKeyId = 0;       ///< Its signed prekey's id.
@@ -880,10 +779,7 @@ namespace synapsys::services {
             QString opkPublicKey;      ///< That key, base64.
         };
 
-        /**
-         * @struct DmBundles
-         * @brief Everything a caller needs to open sessions with one account's devices.
-         */
+        /** @brief Everything a caller needs to open sessions with one account's devices. */
         struct DmBundles {
             bool found = false;        ///< false if the account has no identity keys.
             QString dhPublicKey;       ///< Their X25519 identity key, hex.
@@ -906,10 +802,7 @@ namespace synapsys::services {
 
         // --- Linked devices ------------------------------------------------------
 
-        /**
-         * @struct DeviceList
-         * @brief An account's device list as the server has it on file.
-         */
+        /** @brief An account's device list as the server has it on file. */
         struct DeviceList {
             bool found = false;    ///< false while the account has none, or its row does not carry its seal.
             quint32 version = 0;   ///< Its version, from 1.
@@ -1004,11 +897,7 @@ namespace synapsys::services {
          */
         KeyWrite setFirstDmIdentityKeys(uint64_t userId, const QString& dhPubKeyHex, const QString& signPubKeyB64);
 
-        /**
-         * @brief Notes that a listed device is active now.
-         * @param userId The account.
-         * @param deviceId The device.
-         */
+        /** @brief Notes that a listed device is active now. */
         void touchDevice(uint64_t userId, const QString& deviceId);
 
         /**
@@ -1034,10 +923,7 @@ namespace synapsys::services {
          */
         QVector<uint64_t> acceptedDmPeers(uint64_t userId);
 
-        /**
-         * @struct DmIdentityKeys
-         * @brief A user's long-term DM identity, without any prekeys.
-         */
+        /** @brief A user's long-term DM identity, without any prekeys. */
         struct DmIdentityKeys {
             bool found = false;    ///< false if the user has uploaded no keys.
             QString dhPublicKey;   ///< X25519 identity key, hex.
@@ -1085,19 +971,10 @@ namespace synapsys::services {
          */
         bool deleteOneTimePrekeys(uint64_t userId, const QString& deviceId);
 
-        /**
-         * @brief How many one-time prekeys one device has left.
-         * @param userId The account to count for.
-         * @param deviceId The device.
-         * @return The remaining count, which the client uses to top up.
-         */
+        /** @brief How many one-time prekeys one device has left. @return The remaining count, which the client uses to top up. */
         int  countOneTimePrekeys(uint64_t userId, const QString& deviceId);
 
-        /**
-         * @brief How many messages are queued for a recipient who is offline.
-         * @param toUserId The recipient.
-         * @return The count, zero on error.
-         */
+        /** @brief How many messages are queued for a recipient who is offline. @return The count, zero on error. */
         int  countDmMessageMailbox(uint64_t toUserId);
 
         /**
@@ -1117,10 +994,7 @@ namespace synapsys::services {
         quint64 queueDmControl(uint64_t toUserId, const QString& toDeviceId, uint64_t fromUserId, const QString& fromDeviceId,
                                const QString& kind, const QJsonObject& payload);
 
-        /**
-         * @struct DmControlMessage
-         * @brief One held control message, as it comes back out.
-         */
+        /** @brief One held control message, as it comes back out. */
         struct DmControlMessage {
             quint64 id = 0;          ///< Its row, which the recipient acknowledges.
             uint64_t fromUserId = 0; ///< Who sent it.
@@ -1159,18 +1033,10 @@ namespace synapsys::services {
          */
         bool acknowledgeDmMailbox(uint64_t userId, const QString& deviceId, quint64 messagesUpTo, quint64 controlsUpTo);
 
-        /**
-         * @brief The server settings set from the app.
-         * @return Name to value; a setting never set has no entry.
-         */
+        /** @brief The server settings set from the app. @return Name to value; a setting never set has no entry. */
         QHash<QString, QString> serverSettings();
 
-        /**
-         * @brief Keeps a server setting.
-         * @param name The setting.
-         * @param value Its value.
-         * @return false on a write error.
-         */
+        /** @brief Keeps a server setting. @return false on a write error. */
         bool storeServerSetting(const QString& name, const QString& value);
 
         /** @brief The server's name, message of the day and picture, as its owner last saved them. */
@@ -1187,10 +1053,7 @@ namespace synapsys::services {
          */
         std::optional<ServerProfileRow> serverProfile();
 
-        /**
-         * @brief Keeps the server's profile, whole.
-         * @return false on a write error.
-         */
+        /** @brief Keeps the server's profile, whole. @return false on a write error. */
         bool storeServerProfile(const ServerProfileRow& profile);
 
         /**
@@ -1241,19 +1104,10 @@ namespace synapsys::services {
         /** @return What kind of picture @p id is, or nothing if there is none. */
         std::optional<model::expressions::Kind> expressionKind(quint64 id);
 
-        /**
-         * @brief The presence an account chose.
-         * @param userId The account.
-         * @return Its choice; Online if it has none or cannot be read.
-         */
+        /** @brief The presence an account chose. @return Its choice; Online if it has none or cannot be read. */
         model::Presence presenceOf(uint64_t userId);
 
-        /**
-         * @brief Keeps the presence an account chose, for its next logins.
-         * @param userId The account.
-         * @param presence The choice.
-         * @return false on a write error.
-         */
+        /** @brief Keeps the presence an account chose, for its next logins. @return false on a write error. */
         bool setPresence(uint64_t userId, model::Presence presence);
 
         /** @brief What came of presenting a resume token. */
@@ -1316,29 +1170,17 @@ namespace synapsys::services {
          */
         void endResumeChains(uint64_t userId, const QString& keep = {});
 
-        /**
-         * @brief Ends one chain of resume tokens.
-         * @param chain The chain's id.
-         */
+        /** @brief Ends one chain of resume tokens. */
         void endResumeChain(const QString& chain);
 
-        /**
-         * @brief Sets whether messages are held while a user is offline.
-         * @param userId The account to change.
-         * @param enabled true to hold messages.
-         * @return false on a write error.
-         */
+        /** @brief Sets whether messages are held while a user is offline. @return false on a write error. */
         bool setDmMailboxPreference(uint64_t userId, bool enabled);
 
-        /**
-         * @brief Whether a user accepts messages while offline.
-         * @param userId The account to check.
-         * @return true if messages should be held.
-         */
+        /** @brief Whether a user accepts messages while offline. @return true if messages should be held. */
         bool getDmMailboxPreference(uint64_t userId);
 
         /**
-         * @brief Whether a user takes requests from people on linked servers (17g-2): "linked" (the default) or "off".
+         * @brief Whether a user takes requests from people on linked servers: "linked" (the default) or "off".
          * @param userId The account.
          * @return true for linked; false for off, and for a row that fails its seal or is not there.
          */
@@ -1356,7 +1198,6 @@ namespace synapsys::services {
         enum class MailboxResult { Queued, Full, Failed };
 
         /**
-         * @struct MailboxedDmMessage
          * @brief One direct message held for one device, as it goes in and comes back out.
          *
          * Opaque here: the body sealed under a key, and that key sealed for
@@ -1376,7 +1217,7 @@ namespace synapsys::services {
             QString keyNonce;                 ///< The key envelope's nonce, base64.
             QString keyCiphertext;            ///< The sealed message key, base64.
             uint64_t copyTo = 0;              ///< For a copy of the sender's own message, the conversation's peer; 0 for a received one.
-            quint64 copyToLinkId = 0;         ///< That peer's link when the peer is on a linked server (17g-2); 0 for a local one.
+            quint64 copyToLinkId = 0;         ///< That peer's link when the peer is on a linked server; 0 for a local one.
             quint64 fromLinkId = 0;           ///< A message from a linked server: its link; 0 for a local sender (fromUserId).
             uint64_t fromRemoteUser = 0;      ///< Its sender's id on that server.
             QString sendId;                   ///< The send it was (base64), for a remote message or its copy; empty for a local one.
@@ -1544,11 +1385,7 @@ namespace synapsys::services {
          */
         bool forgetNamedInAuditDetails(uint64_t userId);
 
-        /**
-         * @brief The keyed index of a username's skeleton.
-         * @param username The name.
-         * @return 64 hex characters.
-         */
+        /** @brief The keyed index of a username's skeleton. @return 64 hex characters. */
         QString skeletonIndex(const QString& username) const;
 
         /**
@@ -1575,10 +1412,7 @@ namespace synapsys::services {
          */
         QString openColumn(const QSqlQuery& query, const char* column) const;
 
-        /**
-         * @brief Returns a connection to the pool and wakes one waiter.
-         * @param conn The connection to give back.
-         */
+        /** @brief Returns a connection to the pool and wakes one waiter. */
         void release(QSqlDatabase* conn);
 
         /**
@@ -1695,12 +1529,7 @@ namespace synapsys::services {
         /** @brief Files an account's keys, or takes them out (@p user nullptr). Call with membersMutex_ held. */
         void indexLookKeysLocked(uint64_t userId, const User* user);
 
-        /**
-         * @brief Whether an account other than @p exceptUserId has a name with this look-alike key.
-         * @param key The key.
-         * @param usernames Count usernames.
-         * @param displayNames Count display names.
-         */
+        /** @brief Whether an account other than @p exceptUserId has a name with this look-alike key. */
         bool lookAlikeTaken(const QString& key, uint64_t exceptUserId, bool usernames, bool displayNames);
 
         std::mutex membersMutex_;

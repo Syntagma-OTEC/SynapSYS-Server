@@ -50,10 +50,7 @@ namespace synapsys::controller {
      */
     extern ConsoleController* g_console;
 
-    /**
-     * @class ConsoleController
-     * @brief Draws the console, reads commands, and receives every log line.
-     */
+    /** @brief Draws the console, reads commands, and receives every log line. */
     class ConsoleController {
     public:
         /** @brief A console command, taking its already-split arguments. */
@@ -101,7 +98,6 @@ namespace synapsys::controller {
 
     private:
         /**
-         * @struct Command
          * @brief One console command: how it is typed, shown and run.
          *
          * One table feeds dispatch, the command pane, /help and tab
@@ -290,9 +286,7 @@ namespace synapsys::controller {
         /** @brief Frees the three panes. */
         void destroyWindows();
 
-        /**
-         * @brief Tells the log pane its lines changed: drawn now by the input thread (or when none runs), else soon by it.
-         */
+        /** @brief Tells the log pane its lines changed: drawn now by the input thread (or when none runs), else soon by it. */
         void showLogChange();
 
         /** @brief Draws the log pane if lines are waiting and a tenth of a second has passed. Input thread only. */
@@ -337,20 +331,13 @@ namespace synapsys::controller {
          */
         model::User resolveUser(const QString& name);
 
-        /**
-         * @brief Sends one frame to every logged-in connection.
-         * @param magic   Frame type.
-         * @param payload Frame body.
-         */
+        /** @brief Sends one frame to every logged-in connection. */
         void sendToAll(quint32 magic, const QJsonObject& payload);
 
         /** @brief Background loop: polls for a key (non-blocking) and dispatches it. */
         void inputLoop();
 
-        /**
-         * @brief Handles one key that has already been read.
-         * @param ch The ncurses key code.
-         */
+        /** @brief Handles one key that has already been read. */
         void processKey(int ch);
 
         /**
@@ -468,10 +455,10 @@ namespace synapsys::controller {
         /** @brief /plexus: add, remove, pause, resume, approve, status, block-server, unblock-server. */
         void plexus(const QStringList& args);
 
-        /** @brief /plexus hub ...: Plexus Hubs hosted here and taken part in (17g-5). */
+        /** @brief /plexus hub ...: Plexus Hubs hosted here and taken part in. */
         void plexusHub(const QStringList& args);
 
-        /** @brief /plexus hub list: hubs hosted here, taken part in and invited to, with name, id, host and state (17h-fix). */
+        /** @brief /plexus hub list: hubs hosted here, taken part in and invited to, with name, id, host and state. */
         void hubList();
 
         /** @brief Prints every key currently locked out, per limiter. Backs /lockouts. */
@@ -495,10 +482,7 @@ namespace synapsys::controller {
         /** @brief A key while locked or at a secret step: it goes into typed_, never the command line. */
         void processSecretKey(int ch);
 
-        /**
-         * @brief Checks what was typed at the lock against the key file, and
-         *        against Second Apoptosis while it is armed.
-         */
+        /** @brief Checks what was typed at the lock against the key file, and against Second Apoptosis while it is armed. */
         void submitUnlock();
 
         /** @brief Takes what was typed at the current /passphrase step. */

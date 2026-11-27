@@ -86,7 +86,6 @@ namespace {
     // --- Append budgets ------------------------------------------------------------
 
     /**
-     * @class AppendBudgets
      * @brief Each device's budget of bytes to append, refilling; past it an append waits.
      *
      * The frame count is the transfer limiter's; this bounds the bytes, which
@@ -126,7 +125,6 @@ namespace {
     // --- Telling the other devices -----------------------------------------------------
 
     /**
-     * @class AppendedPush
      * @brief MAGIC_SYNC_APPENDED to an account's linked devices, at most once a second per account.
      *
      * Live only: a device that is not connected reads the log when it is.
@@ -215,7 +213,6 @@ namespace {
     };
 
     /**
-     * @class PeerRelay
      * @brief Every catch-up running, by pair id; several per account, one per two devices.
      *
      * Its lock covers only its own tables; frames are sent after it is let

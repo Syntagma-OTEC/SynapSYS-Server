@@ -38,10 +38,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @struct AttachmentRecord
-     * @brief One stored attachment, without its bytes.
-     */
+    /** @brief One stored attachment, without its bytes. */
     struct AttachmentRecord {
         QString  id;              ///< 32 hex characters, chosen at random.
         uint64_t owner = 0;       ///< Who uploaded it.
@@ -58,7 +55,7 @@ namespace synapsys::services {
         QDateTime expiresAt;      ///< When it goes if nothing keeps it; invalid once kept.
         QList<uint64_t> syncPins; ///< For a DM file, the accounts whose sync log keeps it: not deleted, and not expiring, while any does.
 
-        // 17g-3: files that cross a Plexus link. A file for a person on a linked server is uploaded here (toLinkId,
+        // files that cross a Plexus link. A file for a person on a linked server is uploaded here (toLinkId,
         // toRemoteUser; recipient 0; devices the sender's others) and pushed with its message; one pushed here from a
         // linked server is parked for its recipient under a derived id (fromLinkId, fromRemoteUser; owner 0).
         uint64_t toLinkId = 0;        ///< The link it goes over; 0 for a file that stays here.
@@ -68,7 +65,7 @@ namespace synapsys::services {
         uint64_t fromLinkId = 0;      ///< The link it came over; 0 for a file uploaded here.
         uint64_t fromRemoteUser = 0;  ///< The person there who sent it.
 
-        // 17g-6b: files of Plexus Hubs (scope "hub"). On a hub's host: uploaded there by a member of its own (owner,
+        // files of Plexus Hubs (scope "hub"). On a hub's host: uploaded there by a member of its own (owner,
         // hubFp this server) or parked from a linked server under its derived id (fromLinkId, owner 0), and bound to the
         // post that names it (hubPost). On a member's home server for a hub hosted elsewhere: an upload waiting for the
         // act that names it (toLinkId = the link to the host), queued with that act and deleted here then.
@@ -90,10 +87,7 @@ namespace synapsys::services {
         Gone,    ///< No such DM file, or it could not be written.
     };
 
-    /**
-     * @class AttachmentDatabase
-     * @brief The attachment and chunk collections.
-     */
+    /** @brief The attachment and chunk collections. */
     class AttachmentDatabase {
     public:
         /**
@@ -127,17 +121,10 @@ namespace synapsys::services {
          */
         bool finish(const AttachmentRecord& record);
 
-        /**
-         * @brief Deletes the chunks of an upload that will not be finished.
-         * @param id The attachment.
-         */
+        /** @brief Deletes the chunks of an upload that will not be finished. */
         void discard(const QString& id);
 
-        /**
-         * @brief Looks an attachment up.
-         * @param id Its id.
-         * @return The record, or nothing if there is none or it has expired.
-         */
+        /** @brief Looks an attachment up. @return The record, or nothing if there is none or it has expired. */
         std::optional<AttachmentRecord> find(const QString& id);
 
         /**
@@ -214,26 +201,13 @@ namespace synapsys::services {
          */
         bool noteShown(const QVector<QString>& ids, uint64_t channelId, uint64_t messageId);
 
-        /**
-         * @brief Lets one person fetch a reflex's blobs it answered them with, in words only they see; keeps nothing.
-         * @param ids The blobs.
-         * @param userId Who was answered.
-         */
+        /** @brief Lets one person fetch a reflex's blobs it answered them with, in words only they see; keeps nothing. */
         void grantTo(const QVector<QString>& ids, uint64_t userId);
 
-        /**
-         * @brief Whether a reflex once answered this person with this blob.
-         * @param id The blob.
-         * @param userId Who asks for it.
-         * @return true if it did.
-         */
+        /** @brief Whether a reflex once answered this person with this blob. @return true if it did. */
         bool isGrantedTo(const QString& id, uint64_t userId);
 
-        /**
-         * @brief The channels a reflex's blob has been shown in.
-         * @param id The blob.
-         * @return Them, each once.
-         */
+        /** @brief The channels a reflex's blob has been shown in. @return Them, each once. */
         QVector<uint64_t> channelsShowing(const QString& id);
 
         /**
@@ -262,9 +236,7 @@ namespace synapsys::services {
         /** @brief Deletes the covers of these albums. */
         void removeForAlbums(const QVector<uint64_t>& albumIds);
 
-        /**
-         * @brief How many files message @p messageId holds; with @p ids, only those among them that @p owner uploaded for it.
-         */
+        /** @brief How many files message @p messageId holds; with @p ids, only those among them that @p owner uploaded for it. */
         int countOfMessage(uint64_t messageId, const QVector<QString>& ids = {}, uint64_t owner = 0);
 
         /** @brief The files message (or docs page) @p messageId holds, by id; records that fail their seal left out. */
@@ -276,10 +248,7 @@ namespace synapsys::services {
          */
         int removeOwnedOfMessage(const QVector<QString>& ids, uint64_t owner, uint64_t messageId);
 
-        /**
-         * @brief Deletes one attachment and its chunks.
-         * @param id The attachment.
-         */
+        /** @brief Deletes one attachment and its chunks. */
         void remove(const QString& id);
 
         /**
@@ -308,11 +277,7 @@ namespace synapsys::services {
          */
         int sweepExpired();
 
-        /**
-         * @brief How many uploads of this user's are waiting, unsent or uncollected.
-         * @param owner The uploader.
-         * @return The count.
-         */
+        /** @brief How many uploads of this user's are waiting, unsent or uncollected. @return The count. */
         int pendingCountForOwner(uint64_t owner);
 
         /**
@@ -359,11 +324,7 @@ namespace synapsys::services {
          */
         QVector<AttachmentRecord> syncPinnedFiles(const QString& afterId, int limit, QString* last);
 
-        /**
-         * @brief Deletes one attachment and its chunks, unless a sync log keeps it.
-         * @param id The attachment.
-         * @return true if it went.
-         */
+        /** @brief Deletes one attachment and its chunks, unless a sync log keeps it. @return true if it went. */
         bool removeUnlessPinned(const QString& id);
 
         /**
@@ -374,7 +335,7 @@ namespace synapsys::services {
          */
         bool releaseByDevice(const QString& id, const QString& device);
 
-        // --- Files across Plexus links (17g-3) ---------------------------------------------------------
+        // --- Files across Plexus links ---------------------------------------------------------
 
         /**
          * @brief Stores one chunk of a file pushed from a linked server, under its parked id; storing it again is no error.
@@ -431,7 +392,7 @@ namespace synapsys::services {
          */
         void pushAnswered(uint64_t linkId, uint64_t owner, const QString& sendId, bool delivered);
 
-        // --- Files of Plexus Hubs (17g-6b) --------------------------------------------------------------
+        // --- Files of Plexus Hubs --------------------------------------------------------------
 
         /**
          * @brief Bytes the records of hosted @p hub's files hold (bound or waiting). An unchecked sum, as bytesStoredForOwner():
@@ -485,7 +446,7 @@ namespace synapsys::services {
 
         /**
          * @brief The hosted hub's files on posts, in id order after @p after (empty: from the first), at most @p limit: a move's
-         *        copy (17g-6d). @param ok Set to whether the store answered.
+         *        copy. @param ok Set to whether the store answered.
          */
         QVector<AttachmentRecord> hubBoundFiles(const QString& hub, const QString& after, int limit, bool* ok);
 

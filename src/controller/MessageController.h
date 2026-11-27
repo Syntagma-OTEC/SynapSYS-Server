@@ -37,10 +37,7 @@ using ServerState = synapsys::model::ServerState;
 using SocketType = synapsys::model::SocketType;
 
 namespace synapsys::controller {
-    /**
-     * @enum ChannelOpType
-     * @brief Defines supported channel management operations.
-     */
+    /** @brief Defines supported channel management operations. */
     enum class ChannelOpType : uint8_t {
         CreateCategory,
         CreateChannel,
@@ -55,7 +52,6 @@ namespace synapsys::controller {
     };
 
     /**
-     * @class MessageController
      * @brief Central component responsible for processing and broadcasting messages.
      *
      * Handles:
@@ -169,14 +165,11 @@ namespace synapsys::controller {
         /** @return The attachment store. */
         services::AttachmentDatabase& attachments() { return attachmentDb; }
 
-        /**
-         * @brief Broadcasts a plain message to all connected clients.
-         * @param message Message to broadcast.
-         */
+        /** @brief Broadcasts a plain message to all connected clients. */
         void broadcastMessage(const std::string& message);
 
         /**
-         * @brief Tells every client that parts of the stored data went read-only (17a-3).
+         * @brief Tells every client that parts of the stored data went read-only.
          *
          * A code the client says in its reader's words, the channels among
          * them, and English text for clients from before.
@@ -192,9 +185,7 @@ namespace synapsys::controller {
          */
         int sweepDocFiles();
 
-        /**
-         * @brief Wrapper function for SecureLayer::sendSecure.
-         */
+        /** @brief Wrapper function for SecureLayer::sendSecure. */
         bool sendSecure(SocketType clientSocket, SecureLayer* secureLayer,
                         quint32 magic, quint8 status = 0,
                         const QJsonObject& payload = QJsonObject());
@@ -246,11 +237,7 @@ namespace synapsys::controller {
          */
         QJsonArray structureFor(uint64_t userId);
 
-        /**
-         * @brief The category a channel is in.
-         * @param channelId The channel.
-         * @return The category id, or 0 for an unknown channel.
-         */
+        /** @brief The category a channel is in. @return The category id, or 0 for an unknown channel. */
         uint64_t categoryOf(uint64_t channelId);
 
         /**
@@ -262,11 +249,7 @@ namespace synapsys::controller {
         /** @brief Notes that a reflex made a channel, or with @p reflex 0 that it no longer holds it; the tree is read again. */
         void setReflexChannel(uint64_t channelId, uint64_t reflex);
 
-        /**
-         * @brief What kind a channel is.
-         * @param channelId The channel.
-         * @return Its kind; text for an unknown channel, which no check lets through anyway.
-         */
+        /** @brief What kind a channel is. @return Its kind; text for an unknown channel, which no check lets through anyway. */
         model::ChannelType channelType(uint64_t channelId);
 
         /**
@@ -282,25 +265,13 @@ namespace synapsys::controller {
          */
         bool showsCategory(uint64_t userId, uint64_t categoryId);
 
-        /**
-         * @brief The channels in a category, as the cache has them (no threads).
-         * @param categoryId The category.
-         * @return Their ids, in no particular order.
-         */
+        /** @brief The channels in a category, as the cache has them (no threads). @return Their ids, in no particular order. */
         std::vector<uint64_t> channelsIn(uint64_t categoryId);
 
-        /**
-         * @brief The name of a channel or category, for an audit entry.
-         * @param id The item.
-         * @param isCategory True for a category.
-         * @return Its name, empty if there is none.
-         */
+        /** @brief The name of a channel or category, for an audit entry. @return Its name, empty if there is none. */
         QString itemName(uint64_t id, bool isCategory) { return msgDb.itemName(id, isCategory); }
 
-        /**
-         * @brief Tells everyone logged in the server's limits, after one changed.
-         * @param limits Setting name to value.
-         */
+        /** @brief Tells everyone logged in the server's limits, after one changed. */
         void broadcastLimits(const QJsonObject& limits) {
             broadcastPayload(QJsonObject{ {"limits", limits} }, MAGIC_SETTINGS_CHANGED);
         }
@@ -447,18 +418,10 @@ namespace synapsys::controller {
          */
         std::vector<Message> returnMessagesAfter(const QString& channelIdStr, const QString& after, int limit, bool& more);
 
-        /**
-         * @brief The newest message id in a channel.
-         * @param channelIdStr Channel identifier.
-         * @return The id, empty if the channel is empty.
-         */
+        /** @brief The newest message id in a channel. @return The id, empty if the channel is empty. */
         QString returnNewestMessageId(const QString& channelIdStr);
 
-        /**
-         * @brief Messages by id, from any channel.
-         * @param ids The ids wanted.
-         * @return The ones that exist.
-         */
+        /** @brief Messages by id, from any channel. @return The ones that exist. */
         std::vector<Message> returnMessagesByIds(const QVector<int64_t>& ids);
 
         /**
@@ -812,10 +775,7 @@ namespace synapsys::controller {
         /** @brief Tells whoever sees them that these pages, each {channel, page}, are free. */
         void announceDocUnlocks(const std::vector<std::pair<uint64_t, uint64_t>>& pages);
 
-        /**
-         * @brief Keeps a page's new version, from the connection holding it, and tells whoever sees the channel.
-         * @param version Set to the new version.
-         */
+        /** @brief Keeps a page's new version, from the connection holding it, and tells whoever sees the channel. */
         DocsResult saveDocPage(uint64_t pageId, int baseVersion, const QString& title, const QString& content,
                                const QVector<QString>& attachmentIds, uint64_t by, SocketType socket, int* version);
 
@@ -1235,26 +1195,13 @@ namespace synapsys::controller {
          */
         void broadcastChannelStructure();
 
-        /**
-         * @brief Sends one client the channel tree as they see it.
-         * @param clientSocket The connection.
-         * @param secureLayer Its session crypto.
-         * @param userId The account on it.
-         */
+        /** @brief Sends one client the channel tree as they see it. */
         void sendChannelStructureTo(SocketType clientSocket, SecureLayer* secureLayer, uint64_t userId);
 
-        /**
-         * @brief Finds which channel a message belongs to.
-         * @param messageId The message to look up.
-         * @return The channel id, empty if there is no such message.
-         */
+        /** @brief Finds which channel a message belongs to. @return The channel id, empty if there is no such message. */
         QString getChannelIdForMessage(const QString& messageId);
 
-    /**
-     * @brief Whether a channel with this id exists.
-     * @param channelId The id.
-     * @return true if there is such a channel.
-     */
+    /** @brief Whether a channel with this id exists. @return true if there is such a channel. */
     bool channelExists(uint64_t channelId);
 
     /** @brief channelExists(), or a channel or thread document there whose seal fails: not served, but not gone. */
@@ -1575,9 +1522,7 @@ namespace synapsys::controller {
         /** @return Which of @p userIds see @p channelId, from their sets of channels; see canView(). */
         QSet<uint64_t> viewersAmong(const std::vector<uint64_t>& userIds, uint64_t channelId);
 
-        /**
-         * @brief Where channels made or moved earlier in a batch are, before the cache knows: channel to category.
-         */
+        /** @brief Where channels made or moved earlier in a batch are, before the cache knows: channel to category. */
         using BatchPlaces = QHash<uint64_t, uint64_t>;
 
         /** @return The category @p channelId is in, as far as the batch so far has put it. */
@@ -1609,11 +1554,7 @@ namespace synapsys::controller {
         bool applySyncOp(const QJsonObject& op, const QHash<QString, uint64_t>& mappings, const BatchPlaces& placed, bool sync,
                          QString& error, std::vector<model::AuditEntry>& done);
 
-        /**
-         * @brief Converts a string operation type into a ChannelOpType enum.
-         * @param typeStr String representation of the operation.
-         * @return Corresponding ChannelOpType value.
-         */
+        /** @brief Converts a string operation type into a ChannelOpType enum. @return Corresponding ChannelOpType value. */
         static ChannelOpType toChannelOpType(const QString& typeStr) {
             static const QHash<QString, ChannelOpType> mapping = {
                 { "create_category",        ChannelOpType::CreateCategory   },

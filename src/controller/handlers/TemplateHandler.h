@@ -22,10 +22,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class TemplateHandler
-     * @brief MAGIC_TEMPLATE_*: whether the server may be replaced, and the import itself.
-     */
+    /** @brief MAGIC_TEMPLATE_*: whether the server may be replaced, and the import itself. */
     class TemplateHandler {
     public:
         explicit TemplateHandler(ServerContext& context);

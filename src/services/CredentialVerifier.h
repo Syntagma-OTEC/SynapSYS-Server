@@ -82,10 +82,7 @@ namespace synapsys::auth {
         }
     }
 
-    /**
-     * @brief Derives and keeps the keys while the data key is still there; call once at start.
-     * @return false without a data key.
-     */
+    /** @brief Derives and keeps the keys while the data key is still there; call once at start. @return false without a data key. */
     inline bool prepareKeys() {
         constexpr size_t n = services::FieldCipher::kKeyBytes;
         auto& k = verifier_detail::keys();
@@ -201,10 +198,7 @@ namespace synapsys::auth {
              + QString::fromLatin1(mac.toBase64(b64));
     }
 
-    /**
-     * @struct KnownDevice
-     * @brief A cookie as read: this server's, still honoured. Which account and password it is for is checked by isFor().
-     */
+    /** @brief A cookie as read: this server's, still honoured. Which account and password it is for is checked by isFor(). */
     struct KnownDevice {
         uint64_t userId = 0;
         QString device;   ///< The device's random id, as hex.

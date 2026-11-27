@@ -10,7 +10,7 @@
  * writes, inside the same transaction (reseal()), and checks it where a row
  * decides something: when a cache is loaded at start and on the reads made
  * per request (verify()). A row that fails is treated as not there and
- * logged once. Deletions and rollbacks are the anchor's job (17a-3).
+ * logged once. Deletions and rollbacks are the anchor's job.
  *
  * Not sealed: the DM queues and the one-time prekeys, which are end-to-end
  * authenticated or harmless if swapped and rewritten constantly; pictures
@@ -44,10 +44,7 @@ namespace synapsys::services::rowseal {
     /** @brief The column a seal is kept in. */
     inline const QString kColumn = QStringLiteral("row_mac");
 
-    /**
-     * @brief Derives and keeps the key while the data key is still there; call once at start.
-     * @return false without a data key.
-     */
+    /** @brief Derives and keeps the key while the data key is still there; call once at start. @return false without a data key. */
     bool prepareKeys();
 
     /** @brief Second Apoptosis: the key is gone, and every check fails from then on. */
@@ -85,7 +82,6 @@ namespace synapsys::services::rowseal {
                 const QVariantMap& binds = QVariantMap());
 
     /**
-     * @class Hold
      * @brief The rows a partial write is about to change, and which of them still held their seal.
      *
      * reseal() seals a row as it is after a write, columns the write did not

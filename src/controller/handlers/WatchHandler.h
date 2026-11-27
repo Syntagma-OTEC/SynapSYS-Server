@@ -24,10 +24,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class WatchHandler
-     * @brief Starts, steers and ends a streaming channel's Watch together session.
-     */
+    /** @brief Starts, steers and ends a streaming channel's Watch together session. */
     class WatchHandler {
     public:
         explicit WatchHandler(ServerContext& context);

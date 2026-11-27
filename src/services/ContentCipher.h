@@ -18,7 +18,7 @@
  *
  * Bound into the seal are the collection, the field and the identity of the
  * document the value belongs to (Binding), so a value moved to another
- * document, field or collection does not open. Format 0x01, from Phase 13a,
+ * document, field or collection does not open. Format 0x01, the first,
  * bound only the field; it is opened only until the first start after the
  * update has sealed every value again as 0x02, and refused from then on.
  *

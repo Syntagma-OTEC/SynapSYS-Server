@@ -94,18 +94,12 @@ namespace synapsys::controller::sync {
     /** @brief Whether @p k is one of the kinds. */
     inline bool isKind(int k) { return k >= 1 && k <= 4; }
 
-    /**
-     * @brief Whether a sealed entry has a size the client's padding makes: a bucket plus the seal.
-     * @param bytes Its decoded size.
-     */
+    /** @brief Whether a sealed entry has a size the client's padding makes: a bucket plus the seal. */
     inline bool isSealedSize(qint64 bytes) {
         return std::any_of(kBuckets.cbegin(), kBuckets.cend(), [bytes](qint64 b) { return b + kSealOverhead == bytes; });
     }
 
-    /**
-     * @brief Whether @p s is an id of 32 lower-case hex digits: an attachment's, a compaction's, a catch-up pair's.
-     * @param s What the client sent.
-     */
+    /** @brief Whether @p s is an id of 32 lower-case hex digits: an attachment's, a compaction's, a catch-up pair's. */
     inline bool isHexId(const QString& s) { return devices::isDeviceId(s); }
 
     /**
@@ -260,10 +254,7 @@ namespace synapsys::controller::sync {
     inline constexpr int kMaxLogMb = 16384;
     inline constexpr int kDefaultLogMb = 1024;
 
-    /**
-     * @brief The cap per account in bytes, from MAX_SYNC_LOG_MB as configured, held to 16..16384 MB.
-     * @param configuredMb The .env value.
-     */
+    /** @brief The cap per account in bytes, from MAX_SYNC_LOG_MB as configured, held to 16..16384 MB. */
     inline qint64 capBytesFromMb(int configuredMb) {
         return static_cast<qint64>(std::clamp(configuredMb, kMinLogMb, kMaxLogMb)) * 1024 * 1024;
     }
@@ -587,10 +578,7 @@ namespace synapsys::controller::sync {
 
     // --- Budgets -------------------------------------------------------------------------
 
-    /**
-     * @struct ByteBudget
-     * @brief A bucket of bytes that refills at a steady rate: how much one device may append.
-     */
+    /** @brief A bucket of bytes that refills at a steady rate: how much one device may append. */
     struct ByteBudget {
         qint64 capacity = 0;    ///< Most it holds.
         qint64 perSecond = 0;   ///< What comes back each second.
@@ -649,10 +637,7 @@ namespace synapsys::controller::sync {
     /** @brief Most catch-ups one connection is part of at once. */
     inline constexpr int kMaxPairsPerConnection = 8;
 
-    /**
-     * @brief A reason a client may pass on: a short word in capitals, or ENDED.
-     * @param v What it sent.
-     */
+    /** @brief A reason a client may pass on: a short word in capitals, or ENDED. */
     inline QString reasonIn(const QJsonValue& v) {
         const QString s = v.toString();
         if (s.isEmpty() || s.size() > 32) return QStringLiteral("ENDED");
@@ -661,13 +646,7 @@ namespace synapsys::controller::sync {
         return s;
     }
 
-    /**
-     * @brief Whether one device may offer catch-up to another of the same account.
-     * @param list The account's list now.
-     * @param self The offering device.
-     * @param to The device offered to.
-     * @return Empty when it may; NOT_ALLOWED otherwise.
-     */
+    /** @brief Whether one device may offer catch-up to another of the same account. @return Empty when it may; NOT_ALLOWED otherwise. */
     inline QString mayOffer(const QStringList& list, const QString& self, const QString& to) {
         if (self == to || !list.contains(self) || !list.contains(to)) return QStringLiteral("NOT_ALLOWED");
         return QString();

@@ -28,10 +28,7 @@
 
 namespace synapsys::auth_detail {
 
-    /**
-     * @class HashGate
-     * @brief Admits a bounded number of Argon2 computations at a time.
-     */
+    /** @brief Admits a bounded number of Argon2 computations at a time. */
     class HashGate {
     public:
         /** @brief Most computations running at once: a few, whatever the core count. */
@@ -91,10 +88,7 @@ namespace synapsys::auth_detail {
             bool previousMember_;
         };
 
-        /**
-         * @brief Takes a slot, waiting for one to come free.
-         * @return false if none came free within this thread's wait; see WaitScope.
-         */
+        /** @brief Takes a slot, waiting for one to come free. @return false if none came free within this thread's wait; see WaitScope. */
         bool acquire() {
             std::unique_lock<std::mutex> lock(mutex_);
             if (!available_.wait_for(lock, std::chrono::seconds(waitSeconds()), [this] { return running_ < limit_; }))
@@ -134,7 +128,6 @@ namespace synapsys::auth_detail {
     };
 
     /**
-     * @class HashGateBusy
      * @brief Thrown when no slot came free in time.
      *
      * Its own type so that a caller can answer "busy, try again", which it
@@ -146,7 +139,6 @@ namespace synapsys::auth_detail {
     };
 
     /**
-     * @struct HashSlot
      * @brief Holds a gate slot for the life of one computation.
      * @throws HashGateBusy if no slot came free in time.
      */

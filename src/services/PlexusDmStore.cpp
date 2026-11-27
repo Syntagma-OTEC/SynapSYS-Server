@@ -268,7 +268,7 @@ bool Store::requestIn(QSqlDatabase& db, uint64_t localUserId, quint64 linkId, ui
     if (!rowseal::reseal(db, kSessions, kPairWhere, pairBinds(localUserId, linkId, remoteUserId))) return false;
     if (byLocal) return true;
 
-    // A member keeps at most kMaxPendingRemoteRequests unanswered requests from other servers (17g-7): past it the
+    // A member keeps at most kMaxPendingRemoteRequests unanswered requests from other servers: past it the
     // oldest go, so made-up people cannot pile up rows that nothing would ever remove.
     QSqlQuery c(db);
     c.prepare(QStringLiteral("SELECT updated_at FROM dm_remote_sessions WHERE local_user_id = :l AND state = 'requested' "
@@ -600,7 +600,7 @@ Delivered Store::markSeen(quint64 linkId, const QByteArray& itemId) {
 
 }
 
-// --- 17g-3: blocks, profiles, forgetting -------------------------------------------------------------------
+// --- Blocks, profiles, forgetting -------------------------------------------------------------------------
 
 namespace synapsys::services::plexusdm {
 
@@ -649,7 +649,7 @@ QHash<quint64, QList<uint64_t>> Store::profilePartners(uint64_t localUserId) {
     QHash<quint64, QList<uint64_t>> out;
     reading(db_, "reading conversations", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
-        // Accepted ones only, in the query: requests from other servers never crowd the real ones out of the limit (17g-7).
+        // Accepted ones only, in the query: requests from other servers never crowd the real ones out of the limit.
         q.prepare(QStringLiteral("SELECT %1 FROM dm_remote_sessions WHERE local_user_id = :l AND state = 'accepted' LIMIT 5000")
                       .arg(rowseal::selectList(kSessions)));
         q.bindValue(QStringLiteral(":l"), u64(localUserId));
@@ -1072,7 +1072,7 @@ std::vector<std::pair<quint64, uint64_t>> Store::pairsOfMember(uint64_t localUse
     std::vector<std::pair<quint64, uint64_t>> out;
     reading(db_, "reading a member's conversations", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
-        // The people whose profiles may be kept for the member: those it began or accepted a conversation with (17g-7: an
+        // The people whose profiles may be kept for the member: those it began or accepted a conversation with (an
         // unanswered request from another server keeps no profile, and many of them must not hide those that do).
         q.prepare(QStringLiteral("SELECT link_id, remote_user_id FROM dm_remote_sessions WHERE local_user_id = :l "
                                  "AND (state = 'accepted' OR requested_by_local = 1) LIMIT 5000"));

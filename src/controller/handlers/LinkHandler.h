@@ -28,10 +28,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class LinkHandler
-     * @brief MAGIC_LINK_WAIT, _JOIN, _MSG and _END.
-     */
+    /** @brief MAGIC_LINK_WAIT, _JOIN, _MSG and _END. */
     class LinkHandler {
     public:
         explicit LinkHandler(ServerContext& context);
@@ -70,10 +67,7 @@ namespace synapsys::controller {
         ServerContext& ctx;
     };
 
-    /**
-     * @brief Ends whatever link a connection that is ending was part of; the other side is told.
-     * @param socket The connection.
-     */
+    /** @brief Ends whatever link a connection that is ending was part of; the other side is told. */
     void linkConnectionClosed(SocketType socket);
 
     /**

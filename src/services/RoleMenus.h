@@ -24,10 +24,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @class RoleMenus
-     * @brief The Roles channels' pages. Thread-safe.
-     */
+    /** @brief The Roles channels' pages. Thread-safe. */
     class RoleMenus {
     public:
         /** @brief Loads every page; throws std::runtime_error when the tables cannot be read. */
@@ -39,10 +36,7 @@ namespace synapsys::services {
         /** @return A channel's page; an empty one for a channel never saved. */
         model::RoleMenu menu(uint64_t channelId) const;
 
-        /**
-         * @brief Replaces a channel's page.
-         * @return Empty, or SERVER_ERROR.
-         */
+        /** @brief Replaces a channel's page. @return Empty, or SERVER_ERROR. */
         QString save(uint64_t channelId, const model::RoleMenu& menu);
 
         /** @brief Removes the pages of channels that are gone. */

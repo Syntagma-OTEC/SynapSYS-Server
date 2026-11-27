@@ -25,10 +25,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class ModerationHandler
-     * @brief Applies promote / demote / kick / ban / unban / delete.
-     */
+    /** @brief Applies promote / demote / kick / ban / unban / delete. */
     class ModerationHandler {
     public:
         /**

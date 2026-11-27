@@ -37,10 +37,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class SyncHandler
-     * @brief MAGIC_SYNC_APPEND, _READ, _COMPACT_BEGIN, _COMPACT_COMMIT, _SET_ENABLED, _PEER_OFFER, _PEER_MSG and _PEER_END.
-     */
+    /** @brief MAGIC_SYNC_APPEND, _READ, _COMPACT_BEGIN, _COMPACT_COMMIT, _SET_ENABLED, _PEER_OFFER, _PEER_MSG and _PEER_END. */
     class SyncHandler {
     public:
         explicit SyncHandler(ServerContext& context);
@@ -123,17 +120,10 @@ namespace synapsys::controller {
         sync::SyncStore store_;
     };
 
-    /**
-     * @brief Ends every catch-up a connection that is ending was part of; the other sides are told.
-     * @param socket The connection.
-     */
+    /** @brief Ends every catch-up a connection that is ending was part of; the other sides are told. */
     void syncConnectionClosed(SocketType socket);
 
-    /**
-     * @brief Ends every catch-up of an account, telling both sides: for Start over.
-     * @param userId The account.
-     * @param reason What they are told.
-     */
+    /** @brief Ends every catch-up of an account, telling both sides: for Start over. */
     void endAccountSyncPeers(uint64_t userId, const QString& reason);
 
     /**

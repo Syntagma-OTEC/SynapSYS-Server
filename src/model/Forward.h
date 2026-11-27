@@ -57,10 +57,7 @@ namespace synapsys::model::forward {
     /** @brief Longest a header is, encoded: what a forward may run past the usual length by. */
     inline constexpr int kHeaderMax = 400;
 
-    /**
-     * @struct Header
-     * @brief Where a forward came from.
-     */
+    /** @brief Where a forward came from. */
     struct Header {
         bool    dm = false;      ///< From a direct message; nothing else in it can be checked.
         quint64 channelId = 0;   ///< The channel or thread it was in; 0 for a direct message.
@@ -75,10 +72,7 @@ namespace synapsys::model::forward {
         }
     };
 
-    /**
-     * @brief A name encoded for a header: cut until it fits, never mid-character.
-     * @param name The name as shown.
-     */
+    /** @brief A name encoded for a header: cut until it fits, never mid-character. */
     inline QString encodedName(const QString& name) {
         QString cut = name.left(kNameMax);
         for (;;) {
@@ -117,10 +111,7 @@ namespace synapsys::model::forward {
         return h;
     }
 
-    /**
-     * @brief The header written out, to put at the front of a copy.
-     * @param h Where it came from.
-     */
+    /** @brief The header written out, to put at the front of a copy. */
     inline QString token(const Header& h) {
         const QString when = QString::number(std::max<qint64>(0, h.sentMs));
         if (h.dm) return QStringLiteral("<fwd:d:") + when + QLatin1Char(':') + encodedName(h.name) + QLatin1Char('>');
@@ -139,11 +130,7 @@ namespace synapsys::model::forward {
                             {"authorId", QString::number(h.authorId)}, {"sentMs", QString::number(h.sentMs)} };
     }
 
-    /**
-     * @brief A stamp read back.
-     * @param v The message's "forward".
-     * @return It, or nothing for a message that is not a forward, or a stamp that does not parse.
-     */
+    /** @brief A stamp read back. @return It, or nothing for a message that is not a forward, or a stamp that does not parse. */
     inline std::optional<Header> fromStamp(const QJsonValue& v) {
         if (!v.isObject()) return std::nullopt;
 
@@ -162,19 +149,14 @@ namespace synapsys::model::forward {
         return h;
     }
 
-    /**
-     * @brief Whether a stamp and the header in the text agree, all but the name.
-     */
+    /** @brief Whether a stamp and the header in the text agree, all but the name. */
     inline bool agree(const Header& stamped, const Header& written) {
         if (stamped.dm || written.dm) return stamped.dm == written.dm;
         return stamped.channelId == written.channelId && stamped.messageId == written.messageId
             && stamped.authorId == written.authorId && stamped.sentMs == written.sentMs;
     }
 
-    /**
-     * @struct Parts
-     * @brief A content taken apart, the way MessageMarkup reads it.
-     */
+    /** @brief A content taken apart, the way MessageMarkup reads it. */
     struct Parts {
         QString header;              ///< The reply header or the forward header, as written; empty for none.
         bool    forwarded = false;   ///< Whether header is a forward's.

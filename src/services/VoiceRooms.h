@@ -11,7 +11,6 @@
 namespace synapsys::services {
 
     /**
-     * @class VoiceRooms
      * @brief The rooms of each voice channel, and the channel's voice settings.
      *
      * Every voice channel has a lobby, room 0, which is not stored and has no

@@ -147,7 +147,7 @@ public:
     bool loggedIn() const { return loggedIn_.load(std::memory_order_relaxed); }
 
     /**
-     * @brief Whether this connection is a Plexus link that is up (17g-1).
+     * @brief Whether this connection is a Plexus link that is up.
      *
      * Read by the reactor, from its own thread: a link is never held back
      * for its peer, and its frames are the link's, not a client's.
@@ -169,10 +169,7 @@ public:
      */
     bool handshaken() const { return handshaken_.load(std::memory_order_relaxed); }
 
-    /**
-     * @brief What is waiting to be written to this connection.
-     * @return The queue, or null before begin().
-     */
+    /** @brief What is waiting to be written to this connection. @return The queue, or null before begin(). */
     const std::shared_ptr<network::OutboundQueue>& outbound() const { return outbound_; }
 
     /**
@@ -316,11 +313,7 @@ private:
      */
     void handleLoginCommand(const std::string& messageStr, bool resume);
 
-    /**
-     * @brief Applies a profile update, then rebroadcasts the roster so
-     *        everyone else's copy of this user catches up.
-     * @param messageStr Decrypted request body.
-     */
+    /** @brief Applies a profile update, then rebroadcasts the roster so everyone else's copy of this user catches up. */
     void handleUpdateCommand(const std::string& messageStr);
 
     /**
@@ -357,10 +350,7 @@ private:
      */
     bool handleLogoutCommand();
 
-    /**
-     * @brief Applies a moderation action, then rebroadcasts the roster.
-     * @param messageStr Decrypted request body.
-     */
+    /** @brief Applies a moderation action, then rebroadcasts the roster. */
     void handleUserManagementCommand(const std::string& messageStr);
 
     /** @brief The largest body maxBodyFor() allows any request: a picture, a profile, a channel layout, a sync log append. */

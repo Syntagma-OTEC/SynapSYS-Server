@@ -1,8 +1,8 @@
 /**
  * @file IntegrityAnchor.h
- * @brief What the databases should hold, pinned outside them, so a deletion or a rollback is caught (17a-3).
+ * @brief What the databases should hold, pinned outside them, so a deletion or a rollback is caught.
  *
- * The seals of 17a-1 and 17a-2 catch a row or document someone changed, moved
+ * The row and document seals catch a row or document someone changed, moved
  * or made up. They cannot catch one deleted, nor one put back as an older
  * version the server once sealed itself. The anchor can: a file beside the
  * key file that holds, for every part of the databases, how many seals live
@@ -51,13 +51,7 @@ namespace synapsys::services::anchor {
     /** @brief Which database a part is in. */
     enum class Store : char { Sql = 's', Mongo = 'm' };
 
-    /**
-     * @struct Part
-     * @brief One part of a database the anchor keeps a sum for.
-     *
-     * @c bucket is empty for a MariaDB table and for MongoDB documents of no
-     * channel; otherwise it is the channel (or thread) id, in decimal.
-     */
+    /** @brief One part of a database the anchor keeps a sum for. */
     struct Part {
         Store store = Store::Sql;
         std::string collection;  ///< Table or collection name.
@@ -68,7 +62,6 @@ namespace synapsys::services::anchor {
     };
 
     /**
-     * @struct Change
      * @brief One key of one table or collection going from one seal to another.
      *
      * An empty seal means none: an insert has no old one, a delete no new one.
@@ -83,10 +76,7 @@ namespace synapsys::services::anchor {
         std::string newBucket, newSeal;
     };
 
-    /**
-     * @struct StoreAccess
-     * @brief How the anchor reads a database back: given by UserDatabase (MariaDB) and MessageDatabase (MongoDB).
-     */
+    /** @brief How the anchor reads a database back: given by UserDatabase (MariaDB) and MessageDatabase (MongoDB). */
     struct StoreAccess {
         /**
          * @brief The seal stored now for @p id: nullopt if the row or document is gone, empty if it has none.
@@ -118,10 +108,7 @@ namespace synapsys::services::anchor {
         std::function<std::vector<std::string>()> collections;
     };
 
-    /**
-     * @brief Derives and keeps the key while the data key is still there; call once at start.
-     * @return false without a data key.
-     */
+    /** @brief Derives and keeps the key while the data key is still there; call once at start. @return false without a data key. */
     bool prepareKeys();
 
     /** @brief Second Apoptosis: the key is gone; nothing is journaled or settled from then on. */
@@ -161,7 +148,6 @@ namespace synapsys::services::anchor {
     void outcome(const std::vector<uint64_t>& seqs, bool written);
 
     /**
-     * @class WriteGuard
      * @brief Held by a MongoDB write from its journal entry until the write returns.
      *
      * A scrub of that collection waits for every guard to go, and new ones
@@ -210,10 +196,7 @@ namespace synapsys::services::anchor {
      */
     bool rolledBack(const std::string& collection, const std::string& bucket, const std::string& id, int64_t version);
 
-    /**
-     * @brief Scrubs now (/integrity-check), on the calling thread.
-     * @return The parts that differ, after it ran; empty if all agree.
-     */
+    /** @brief Scrubs now (/integrity-check), on the calling thread. @return The parts that differ, after it ran; empty if all agree. */
     std::vector<Part> scrubNow();
 
     /**
@@ -235,7 +218,7 @@ namespace synapsys::services::anchor {
     void repin(Store store, const std::string& collection);
 
     /**
-     * @brief The key log's latest signed head (17b-2), kept in the anchor file from the next checkpoint.
+     * @brief The key log's latest signed head, kept in the anchor file from the next checkpoint.
      *
      * Only ever moves forward: a head smaller than the one held is ignored,
      * unless @p replace says the log checked itself against the one held

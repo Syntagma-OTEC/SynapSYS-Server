@@ -16,16 +16,10 @@
 /** @brief Type alias for socket descriptors. */
 using SocketType = int;
 
-/**
- * @namespace SocketUtils
- * @brief Collection of helper functions for socket operations.
- */
+/** @brief Collection of helper functions for socket operations. */
 namespace SocketUtils {
 
-    /**
-     * @brief Creates a TCP socket.
-     * @return SocketType The file descriptor of the created socket, or -1 on error.
-     */
+    /** @brief Creates a TCP socket. @return SocketType The file descriptor of the created socket, or -1 on error. */
     inline SocketType createSocket() {
         SocketType sock = socket(AF_INET, SOCK_STREAM, 0);
         if (sock == -1) {
@@ -34,11 +28,7 @@ namespace SocketUtils {
         return sock;
     }
 
-    /**
-     * @brief Sets SO_REUSEADDR on a socket.
-     * @param sock The socket descriptor.
-     * @return true on success, false on failure.
-     */
+    /** @brief Sets SO_REUSEADDR on a socket. @return true on success, false on failure. */
     inline bool setReuseAddr(SocketType sock) {
         int opt = 1;
         if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
@@ -128,10 +118,7 @@ namespace SocketUtils {
         return buf;
     }
 
-    /**
-     * @brief Closes a socket if it is valid.
-     * @param sock The socket descriptor.
-     */
+    /** @brief Closes a socket if it is valid. */
     inline void closeSocket(SocketType sock) {
         if (sock >= 0) close(sock);
     }

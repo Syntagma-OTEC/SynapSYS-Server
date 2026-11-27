@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubCalls.h
- * @brief Calls in hub voice and streaming channels (17g-6c, protocol 67): the host's calls, a member's sessions at home.
+ * @brief Calls in hub voice and streaming channels: the host's calls, a member's sessions at home.
  *
  * A hub call lives on the host's LiveKit, in the room h<hub>_<channel>, as a
  * DM call hosted there does (services/PlexusCalls.h). The host keeps every
@@ -77,10 +77,7 @@ namespace synapsys::services {
     class LiveKit;
     class PlexusCalls;
 
-    /**
-     * @class PlexusHubCalls
-     * @brief The service: hub calls hosted here, and this server's members' sessions of hub calls hosted elsewhere.
-     */
+    /** @brief The service: hub calls hosted here, and this server's members' sessions of hub calls hosted elsewhere. */
     class PlexusHubCalls {
     public:
         /** @brief The operator's settings, from the .env. */
@@ -170,7 +167,7 @@ namespace synapsys::services {
 
         /**
          * @brief Host: a hub was closed (or, protocol 68, its move accepted: @p reason moved): every call of it ends.
-         * @param keepMutes Moderators' mutes stay (a move accepted may still be called off, 17g-7); otherwise they go too.
+         * @param keepMutes Moderators' mutes stay (a move accepted may still be called off); otherwise they go too.
          */
         void hubGone(const QString& hub, const QString& reason = QStringLiteral("channel"), bool keepMutes = false);
 

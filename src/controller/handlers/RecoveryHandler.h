@@ -26,10 +26,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class RecoveryHandler
-     * @brief Handles the two account-recovery flows.
-     */
+    /** @brief Handles the two account-recovery flows. */
     class RecoveryHandler {
     public:
         /**
@@ -50,9 +47,7 @@ namespace synapsys::controller {
          */
         void handleRecoveryVerify(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
-        /**
-         * @brief Consumes a single-use backup code, by its verifier, and sets a new password.
-         */
+        /** @brief Consumes a single-use backup code, by its verifier, and sets a new password. */
         void handleBackupCodeRecovery(const std::string& message, SocketType clientSocket, const QString& peerIp, SecureLayer* secureLayer);
 
     private:

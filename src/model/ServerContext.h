@@ -22,10 +22,7 @@ namespace synapsys::controller { class PresenceController; class ReflexEngine; c
 namespace synapsys::services { class RoleMenus; class MediaAlbums; class WatchSessions; class KeyLog; class PlexusLinks; class PlexusDm; class PlexusCalls; class PlexusHubs; class PlexusHubCalls; }
 
 namespace synapsys::model {
-    /**
-     * @struct ServerContext
-     * @brief References to everything a request handler may need.
-     */
+    /** @brief References to everything a request handler may need. */
     struct ServerContext {
         /** @brief Connected clients, their sockets and secure layers. */
         ServerState& state;
@@ -54,11 +51,11 @@ namespace synapsys::model {
         services::RoleMenus* roleMenus = nullptr;       ///< The Roles channels' pages; set once at startup, before any connection.
         services::MediaAlbums* mediaAlbums = nullptr;   ///< The media channels' albums; set once at startup, before any connection.
         services::WatchSessions* watchSessions = nullptr; ///< Watch together in streaming channels; set once at startup, before any connection.
-        services::KeyLog* keyLog = nullptr;             ///< The key log (17b-2); set once at startup, before any connection.
-        services::PlexusLinks* plexus = nullptr;        ///< Plexus links (17g-1); set once at startup, before any connection.
-        services::PlexusDm* plexusDm = nullptr;         ///< Cross-server DMs (17g-2a); set once at startup, before any connection.
-        services::PlexusCalls* plexusCalls = nullptr;   ///< DM calls across links (17g-4a); set once at startup, before any connection.
-        services::PlexusHubs* plexusHubs = nullptr;     ///< Plexus Hubs (17g-5); set once at startup, before any connection.
-        services::PlexusHubCalls* plexusHubCalls = nullptr;   ///< Calls in hub voice and streaming channels (17g-6c); set once at startup.
+        services::KeyLog* keyLog = nullptr;             ///< The key log; set once at startup, before any connection.
+        services::PlexusLinks* plexus = nullptr;        ///< Plexus links; set once at startup, before any connection.
+        services::PlexusDm* plexusDm = nullptr;         ///< Cross-server DMs; set once at startup, before any connection.
+        services::PlexusCalls* plexusCalls = nullptr;   ///< DM calls across links; set once at startup, before any connection.
+        services::PlexusHubs* plexusHubs = nullptr;     ///< Plexus Hubs; set once at startup, before any connection.
+        services::PlexusHubCalls* plexusHubCalls = nullptr;   ///< Calls in hub voice and streaming channels; set once at startup.
     };
 }

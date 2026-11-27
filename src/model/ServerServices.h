@@ -24,10 +24,7 @@ using synapsys::services::ServerProfile;
 using synapsys::services::GifSearch;
 
 namespace synapsys::model {
-    /**
-     * @struct ServerServices
-     * @brief References to the services that exist once per server.
-     */
+    /** @brief References to the services that exist once per server. */
     struct ServerServices {
         /** @brief Long-term signing key used to authenticate the server. */
         ServerIdentity& identity;

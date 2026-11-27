@@ -28,7 +28,6 @@
 namespace synapsys::services {
 
     /**
-     * @class Scheduler
      * @brief Runs keyed jobs at their time on a thread of its own.
      *
      * Jobs run one after another, outside the scheduler's lock, so a job may

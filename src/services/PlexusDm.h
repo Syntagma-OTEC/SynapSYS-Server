@@ -1,6 +1,6 @@
 /**
  * @file PlexusDm.h
- * @brief Cross-server DMs (17g-2a): direct messages between members of linked servers, over the Plexus link queue.
+ * @brief Cross-server DMs: direct messages between members of linked servers, over the Plexus link queue.
  *
  * A remote person is (their server's identity key, their userId). Each
  * server enforces the gate for its own members both ways and keeps what it
@@ -37,7 +37,7 @@
  * (plexus.peer_log_forked), shows as logForked, and refuses key fetches from
  * that server from then on; messages in conversations already open go on.
  *
- * 17g-3a (link feature "dm/v2", PlexusDmPeople.cpp): files pushed with
+ * The link feature "dm/v2" (PlexusDmPeople.cpp): files pushed with
  * their messages and parked under a derived id, profiles kept only for
  * members who talk with the person, members' and the operator's blocks of
  * people on linked servers, and forgetting an account that is gone.
@@ -82,10 +82,7 @@ namespace synapsys::services {
     class AttachmentDatabase;
     class ServerProfile;
 
-    /**
-     * @class PlexusDm
-     * @brief The service: the item kinds, the home side's sends and questions, heads, waits.
-     */
+    /** @brief The service: the item kinds, the home side's sends and questions, heads, waits. */
     class PlexusDm {
     public:
         /** @brief What the service needs of the connections and the audit log; set by the server's wiring. */
@@ -102,13 +99,13 @@ namespace synapsys::services {
             /** @brief Records an audit entry as the console. */
             std::function<void(const QString& action, const QJsonObject& details)> audit;
 
-            /** @brief 17g-3: whether a member has a connection now (Invisible counts: their text arrives live anyway). */
+            /** @brief Whether a member has a connection now (Invisible counts: their text arrives live anyway). */
             std::function<bool(uint64_t userId)> online;
 
-            /** @brief 17g-3: whether one device of a member has a connection now, without sending anything. */
+            /** @brief Whether one device of a member has a connection now, without sending anything. */
             std::function<bool(uint64_t userId, const QString& deviceId)> connected;
 
-            /** @brief 17g-3: records an audit entry as @p actor (an operator's block of a person on another server). */
+            /** @brief Records an audit entry as @p actor (an operator's block of a person on another server). */
             std::function<void(uint64_t actor, const QString& action, const QJsonObject& details)> auditAs;
         };
 
@@ -122,11 +119,11 @@ namespace synapsys::services {
             bool up = false;
             bool dm = false;          ///< The link agreed on dm/v1.
             bool forked = false;      ///< Its key log contradicted itself.
-            bool dm2 = false;         ///< The link agreed on dm/v2 (17g-3): files, profiles, blocks, forgetting.
+            bool dm2 = false;         ///< The link agreed on dm/v2: files, profiles, blocks, forgetting.
             int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said.
-            bool calls = false;       ///< The link agreed on call/v1 (17g-4).
-            plexuscall::Media media;  ///< What it announced of its calls (17g-4).
-            bool friends = false;     ///< The link agreed on friend/v1 (17h): its people understand friend requests.
+            bool calls = false;       ///< The link agreed on call/v1.
+            plexuscall::Media media;  ///< What it announced of its calls.
+            bool friends = false;     ///< The link agreed on friend/v1: its people understand friend requests.
         };
 
         /** @brief A key question from a member's device. */
@@ -150,7 +147,7 @@ namespace synapsys::services {
             qint64 timestampMs = 0;
             plexusdm::Envelope envelope;   ///< With the sender's own devices' keys.
             QString edit;                  ///< The edited message's id; empty for a send.
-            QStringList files;             ///< 17g-3: the sender's uploads for this person, pushed before it (attachment ids).
+            QStringList files;             ///< the sender's uploads for this person, pushed before it (attachment ids).
         };
 
         /** @brief A refusal of a send, with what the client needs to try again. */
@@ -228,7 +225,7 @@ namespace synapsys::services {
         /** @brief A member's device list changed: told to the people on linked servers they talk with. */
         void announceDeviceList(uint64_t userId, quint32 version);
 
-        // --- 17g-3: files, profiles, blocks and forgetting -----------------------------------------------
+        // --- Files, profiles, blocks and forgetting -----------------------------------------------------
 
         /** @brief Where files are kept and the server's own profile; set by the wiring before start(). */
         void setFiles(AttachmentDatabase* attachments) { attachments_ = attachments; }
@@ -285,7 +282,7 @@ namespace synapsys::services {
         bool operatorBlocked(const QByteArray& fingerprint, uint64_t remoteUserId) const;
 
         /**
-         * @brief Whether a call may go between @p member and @p remoteUserId over @p route (17g-4).
+         * @brief Whether a call may go between @p member and @p remoteUserId over @p route.
          *
          * A conversation both accepted, and no block of the person by the
          * member or the operator. Everything is read every time, so how long
@@ -501,7 +498,6 @@ namespace synapsys::services {
         RateLimiter rejectsPerRemote_;
         RateLimiter receiptsPerLink_;
 
-        // 17g-3.
         AttachmentDatabase* attachments_ = nullptr;
         ServerProfile* serverProfile_ = nullptr;
         std::atomic<int> pushing_{0};                       ///< Pushes being queued now (kMaxConcurrentPushes).

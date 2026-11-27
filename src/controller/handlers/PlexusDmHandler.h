@@ -1,13 +1,13 @@
 /**
  * @file PlexusDmHandler.h
- * @brief Cross-server DMs (17g-2a): the client frames, read strictly, and handed to services/PlexusDm.
+ * @brief Cross-server DMs: the client frames, read strictly, and handed to services/PlexusDm.
  *
  * The existing DM frames (0xEE) take an optional `toServer` (sends, requests,
  * answers, endings), or `server` (key, list and key log fetches): a frame
  * that names a server is this handler's alone, and DMHandler refuses any
  * that does, so a remote id can never be read as a local one. A frame
  * without one is local and keeps its pre-60 shape exactly. New frames:
- * PLEXUS_PEERS_FETCH, PLEXUS_DM_LOOKUP, PLEXUS_REQUESTS_SET; with 17g-3
+ * PLEXUS_PEERS_FETCH, PLEXUS_DM_LOOKUP, PLEXUS_REQUESTS_SET; with the dm/v2 feature
  * BLOCK_SET takes `server` too, and PLEXUS_PROFILES_FETCH is new.
  *
  * Answers to the client name the server as it was asked (`server`, or
@@ -35,10 +35,7 @@ namespace synapsys::controller {
     inline constexpr quint32 kPlexusTestDmTtl = 0x001C00F2;
     inline constexpr quint32 kPlexusTestDmTtlResponse = 0x101C00F2;
 
-    /**
-     * @class PlexusDmHandler
-     * @brief One connection's cross-server DM frames.
-     */
+    /** @brief One connection's cross-server DM frames. */
     class PlexusDmHandler {
     public:
         explicit PlexusDmHandler(ServerContext& context);
@@ -72,7 +69,7 @@ namespace synapsys::controller {
         /** @brief PLEXUS_REQUESTS_SET {mode: linked|off}. */
         void handleRequestsSet(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /** @brief PLEXUS_PROFILES_FETCH {server, userIds}: kept profiles of people there one talks with (17g-3). */
+        /** @brief PLEXUS_PROFILES_FETCH {server, userIds}: kept profiles of people there one talks with. */
         void handleProfilesFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief kPlexusTestDmTtl; the caller checked the test hooks are on. */

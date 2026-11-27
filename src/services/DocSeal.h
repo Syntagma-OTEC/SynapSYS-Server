@@ -2,10 +2,10 @@
  * @file DocSeal.h
  * @brief A keyed seal on every trusted MongoDB document, so a change the server did not make is caught.
  *
- * The MongoDB side of RowSeal (17a-2). Every document of a sealed collection
+ * The MongoDB side of RowSeal. Every document of a sealed collection
  * carries three fields the server writes and nobody else can:
  *
- *  - `_v`, its version, raised by every trusted write (the anchor of 17a-3 pins it);
+ *  - `_v`, its version, raised by every trusted write (the integrity anchor pins it);
  *  - `_h`, a subdocument with a BLAKE2b hash of each large field (text, specs,
  *    reflex data), so a read may leave those out and still check the rest;
  *  - `_m`, a keyed BLAKE2b over the collection, `_id`, `_v`, `_h` and every
@@ -23,7 +23,7 @@
  * it read again; a document without its seal is never sealed again with
  * someone's change in it. A read checks with verify(), and a document that
  * fails is treated as not there and logged once. Deletions are the anchor's
- * job (17a-3).
+ * job.
  *
  * Not sealed: attachment_chunks (bytes the clients seal; the attachment
  * record that names them is) and post_reminders (one person's reminders,
@@ -63,10 +63,7 @@ namespace synapsys::services::docseal {
     inline constexpr const char* kVersion = "_v";
     inline constexpr const char* kHashes = "_h";
 
-    /**
-     * @brief Derives and keeps the key while the data key is still there; call once at start.
-     * @return false without a data key.
-     */
+    /** @brief Derives and keeps the key while the data key is still there; call once at start. @return false without a data key. */
     bool prepareKeys();
 
     /** @brief Second Apoptosis: the key is gone, and every check fails from then on. */
@@ -87,10 +84,7 @@ namespace synapsys::services::docseal {
 
     class Doc;
 
-    /**
-     * @class Value
-     * @brief One BSON value: a scalar, a document or an array, which a Mutator may change in place.
-     */
+    /** @brief One BSON value: a scalar, a document or an array, which a Mutator may change in place. */
     class Value {
     public:
         enum class Kind { Scalar, Document, Array };
@@ -148,7 +142,6 @@ namespace synapsys::services::docseal {
     };
 
     /**
-     * @class Doc
      * @brief A whole document, changed with the update operators' meanings on dotted paths.
      *
      * Paths are dotted as in a query ("invocation.user", "counts.2"); a
@@ -260,9 +253,7 @@ namespace synapsys::services::docseal {
      */
     ManyResult updateMany(mongocxx::collection& coll, bsoncxx::document::view filter, const Mutator& change);
 
-    /**
-     * @brief Seals a whole new document for insert_one: `_v` 1, `_h`, `_m`, and an ObjectId `_id` if it had none.
-     */
+    /** @brief Seals a whole new document for insert_one: `_v` 1, `_h`, `_m`, and an ObjectId `_id` if it had none. */
     bsoncxx::document::value sealNew(const std::string& collection, bsoncxx::document::view doc);
     bsoncxx::document::value sealNew(const std::string& collection, const Doc& doc);
 

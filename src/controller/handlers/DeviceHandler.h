@@ -24,10 +24,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class DeviceHandler
-     * @brief MAGIC_DEVICE_HELLO, MAGIC_DEVICE_LIST_PUBLISH and MAGIC_DEVICE_LIST_FETCH.
-     */
+    /** @brief MAGIC_DEVICE_HELLO, MAGIC_DEVICE_LIST_PUBLISH and MAGIC_DEVICE_LIST_FETCH. */
     class DeviceHandler {
     public:
         explicit DeviceHandler(ServerContext& context);
@@ -51,7 +48,7 @@ namespace synapsys::controller {
          *
          * A removed device's prekeys, mailbox, resume chains and connections go.
          * A device the list does not hold publishes only with a backup code's
-         * admit token (17d-3): the list on file and itself, once, with exactly
+         * admit token: the list on file and itself, once, with exactly
          * one device removed to make room when the list is full; it says
          * hello again to be linked.
          *

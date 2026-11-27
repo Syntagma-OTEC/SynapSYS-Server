@@ -48,16 +48,10 @@ using synapsys::services::RateLimiter;
 using synapsys::model::ServerServices;
 using synapsys::model::ServerContext;
 
-/**
- * @class Server
- * @brief Owns the listening socket, the worker pool and the reactor.
- */
+/** @brief Owns the listening socket, the worker pool and the reactor. */
 class Server {
 public:
-    /**
-     * @brief Constructs the server.
-     * @param port TCP port to listen on.
-     */
+    /** @brief Constructs the server. */
     Server(int port);
 
     /** @brief Closes the listening socket and stops the presence controller. */
@@ -70,10 +64,7 @@ public:
      */
     int run(QCoreApplication& app);
 
-    /**
-     * @brief Chooses whether deleted messages are removed or only marked.
-     * @param hard true to delete rows outright.
-     */
+    /** @brief Chooses whether deleted messages are removed or only marked. */
     void setHardDelete(bool hard) { context_.hardDelete = hard; }
 
 private:
@@ -155,9 +146,9 @@ private:
     PresenceController* presenceController_;
 
     std::unique_ptr<ServerIdentity> serverIdentity_; ///< Server's long-term signing identity, loaded at startup.
-    std::unique_ptr<synapsys::services::KeyLog> keyLog_; ///< The key log (17b-2); after the identity, which it signs with.
-    std::unique_ptr<synapsys::services::PlexusLinks> plexus_; ///< Plexus links (17g-1); after the identity, before the reactor hands it connections.
-    std::unique_ptr<synapsys::services::PlexusDm> plexusDm_;  ///< Cross-server DMs (17g-2a), over plexus_; registered before it starts.
+    std::unique_ptr<synapsys::services::KeyLog> keyLog_; ///< The key log; after the identity, which it signs with.
+    std::unique_ptr<synapsys::services::PlexusLinks> plexus_; ///< Plexus links; after the identity, before the reactor hands it connections.
+    std::unique_ptr<synapsys::services::PlexusDm> plexusDm_;  ///< Cross-server DMs, over plexus_; registered before it starts.
 
     std::unique_ptr<InviteCodeService> inviteCodeService_;
 
@@ -187,9 +178,9 @@ private:
     std::unique_ptr<synapsys::services::BlockList> blocks_;
     std::unique_ptr<synapsys::controller::ReflexEngine> reflexes_;
     std::unique_ptr<synapsys::controller::CallService> calls_;
-    std::unique_ptr<synapsys::services::PlexusHubs> plexusHubs_;    ///< Plexus Hubs (17g-5), over plexus_; registered before it starts.
-    std::unique_ptr<synapsys::services::PlexusCalls> plexusCalls_;  ///< DM calls across links (17g-4a), over plexus_ and calls_' LiveKit.
-    std::unique_ptr<synapsys::services::PlexusHubCalls> plexusHubCalls_;  ///< Hub voice and streaming calls (17g-6c), over plexusHubs_ and plexusCalls_.
+    std::unique_ptr<synapsys::services::PlexusHubs> plexusHubs_;    ///< Plexus Hubs, over plexus_; registered before it starts.
+    std::unique_ptr<synapsys::services::PlexusCalls> plexusCalls_;  ///< DM calls across links, over plexus_ and calls_' LiveKit.
+    std::unique_ptr<synapsys::services::PlexusHubCalls> plexusHubCalls_;  ///< Hub voice and streaming calls, over plexusHubs_ and plexusCalls_.
 
     std::unique_ptr<synapsys::services::ServerProfile> serverProfile_;
     std::unique_ptr<RateLimiter> profileLimiter_;

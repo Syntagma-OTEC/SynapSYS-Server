@@ -21,10 +21,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class ReflexHandler
-     * @brief The reflex requests: MAGIC_REFLEX_*.
-     */
+    /** @brief The reflex requests: MAGIC_REFLEX_*. */
     class ReflexHandler {
     public:
         explicit ReflexHandler(ServerContext& context);

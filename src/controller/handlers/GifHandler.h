@@ -22,10 +22,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class GifHandler
-     * @brief Answers GIF searches and requests for their files.
-     */
+    /** @brief Answers GIF searches and requests for their files. */
     class GifHandler {
     public:
         /**

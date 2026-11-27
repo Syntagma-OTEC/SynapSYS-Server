@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubMoveRules.h
- * @brief Moving a hub to another host (17g-6d, protocol 68): limits, the item kinds, the former-hosts chain, and the
+ * @brief Moving a hub to another host: limits, the item kinds, the former-hosts chain, and the
  *        pages of a move's copy, each read as strictly as a fresh write.
  *
  * A move runs between the hub's host (the old host) and one linked server
@@ -166,7 +166,7 @@ namespace synapsys::services::plexushub::move {
     };
 
     /**
-     * @brief How far the frozen counts may lie beyond the estimate the target's operator accepted (17g-7): twice each, plus a
+     * @brief How far the frozen counts may lie beyond the estimate the target's operator accepted: twice each, plus a
      *        fixed slack, plus what the hub may have gained per hour between the ask and the acceptance (at most two days of it).
      */
     inline constexpr qint64 kEstimateSlack = 1000;

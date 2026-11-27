@@ -33,10 +33,7 @@ namespace {
     constexpr char kContext[crypto_kdf_CONTEXTBYTES + 1] = "SynInteg";
     constexpr uint64_t kRowSubkey = 1;
 
-    /**
-     * @struct Spec
-     * @brief One sealed table: the columns that name a row, and the ones left out of its seal.
-     */
+    /** @brief One sealed table: the columns that name a row, and the ones left out of its seal. */
     struct Spec {
         QStringList key;
         QStringList skip;  ///< Pictures fetched by a sealed hash, and what the database changes by itself.
@@ -86,26 +83,26 @@ namespace {
             { QStringLiteral("role_menu_roles"),        { {"channel_id", "role_id"}, {} } },
             { QStringLiteral("media_albums"),           { {"album_id"}, {} } },
             { QStringLiteral("media_album_items"),      { {"album_id", "item_id"}, {} } },
-            // The key log (17b-2): its leaves, the hashes of its perfect subtrees, its signed heads.
+            // The key log: its leaves, the hashes of its perfect subtrees, its signed heads.
             { QStringLiteral("keylog_leaves"),          { {"idx"}, {} } },
             { QStringLiteral("keylog_nodes"),           { {"level", "idx"}, {} } },
             { QStringLiteral("keylog_heads"),           { {"size"}, {} } },
-            // Plexus links (17g-1): the links, their queues (a body sealed by its hash in body_hash), blocked servers.
-            // 17g-3a: a linked server's icon is sealed by peer_icon_hash, a remote profile's avatar by avatar_hash.
+            // Plexus links: the links, their queues (a body sealed by its hash in body_hash), blocked servers.
+            // a linked server's icon is sealed by peer_icon_hash, a remote profile's avatar by avatar_hash.
             { QStringLiteral("plexus_links"),           { {"link_id"}, {"peer_icon"} } },
             { QStringLiteral("plexus_queue"),           { {"link_id", "seq"}, {"body"} } },
             { QStringLiteral("plexus_blocked_servers"), { {"fingerprint"}, {} } },
-            // Cross-server DMs (17g-2a): conversations with people on linked servers, item ids taken, peers' heads.
+            // Cross-server DMs: conversations with people on linked servers, item ids taken, peers' heads.
             { QStringLiteral("dm_remote_sessions"),     { {"local_user_id", "link_id", "remote_user_id"}, {} } },
             { QStringLiteral("plexus_dm_seen"),         { {"link_id", "item_id"}, {} } },
             { QStringLiteral("plexus_peer_heads"),      { {"link_id", "role"}, {} } },
             { QStringLiteral("plexus_dm_sent"),         { {"link_id", "send_id"}, {} } },
-            // Files, profiles, blocks and forgetting across links (17g-3a).
+            // Files, profiles, blocks and forgetting across links.
             { QStringLiteral("plexus_member_blocks"),   { {"local_user_id", "link_id", "remote_user_id"}, {} } },
             { QStringLiteral("plexus_blocked_users"),   { {"fingerprint", "remote_user_id"}, {} } },
             { QStringLiteral("plexus_remote_profiles"), { {"link_id", "remote_user_id"}, {"avatar"} } },
             { QStringLiteral("plexus_profile_sent"),    { {"link_id", "user_id"}, {} } },
-            // Plexus Hubs taken part in (17g-5): the hubs, and which of this server's members joined them.
+            // Plexus Hubs taken part in: the hubs, and which of this server's members joined them.
             { QStringLiteral("plexus_hubs"),            { {"link_id", "hub_id"}, {} } },
             { QStringLiteral("plexus_hub_members"),     { {"link_id", "hub_id", "user_id"}, {} } },
         };
@@ -113,10 +110,7 @@ namespace {
     }
 
     /** @brief The sealed columns of each table, as loadColumns() found them, and every column it has. */
-    /**
-     * @struct Cascade
-     * @brief A foreign key that makes MariaDB delete rows of @c child when their parent row goes.
-     */
+    /** @brief A foreign key that makes MariaDB delete rows of @c child when their parent row goes. */
     struct Cascade {
         QString child;
         QStringList childColumns, parentColumns;
@@ -662,10 +656,7 @@ bool scanTable(QSqlDatabase& db, const std::string& table, const std::function<s
 }
 
 namespace {
-    /**
-     * @struct Flag
-     * @brief What the flag file records: the database the seals belong to, and each table's sealed columns.
-     */
+    /** @brief What the flag file records: the database the seals belong to, and each table's sealed columns. */
     struct Flag {
         QString instance;
         QHash<QString, QStringList> columns;

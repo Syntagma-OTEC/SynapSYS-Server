@@ -25,10 +25,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class PostScheduleHandler
-     * @brief MAGIC_POST_SCHEDULE, MAGIC_POST_SCHEDULED and MAGIC_POST_SCHEDULE_CANCEL.
-     */
+    /** @brief MAGIC_POST_SCHEDULE, MAGIC_POST_SCHEDULED and MAGIC_POST_SCHEDULE_CANCEL. */
     class PostScheduleHandler {
     public:
         explicit PostScheduleHandler(ServerContext& context);

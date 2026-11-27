@@ -110,14 +110,14 @@ bool ModerationHandler::handleUserManagementAction(
 
         case UserAction::Ban:
             success = ctx.userDatabase.deactivateUser(target.userId());
-            // What it queued for people on linked servers does not go; nothing is told (17g-3).
+            // What it queued for people on linked servers does not go; nothing is told.
             if (success && ctx.plexusDm) ctx.plexusDm->dropQueued(static_cast<uint64_t>(target.userId()));
-            // Out of every hub (17g-5); its posts there stay, as its messages here do.
+            // Out of every hub; its posts there stay, as its messages here do.
             if (success && ctx.plexusHubs) {
                 const auto userId = static_cast<uint64_t>(target.userId());
                 ctx.plexusHubs->leaveAll(ctx.plexusHubs->leavePlan(userId), QStringLiteral("banned"), false, false);
             }
-            // Its calls with people on linked servers end now, as a block ends them (17g-7).
+            // Its calls with people on linked servers end now, as a block ends them.
             if (success && ctx.plexusCalls) ctx.plexusCalls->memberGone(static_cast<uint64_t>(target.userId()));
             shouldDisconnectTarget = success;
             reasonCode = "BANNED_BY_ADMIN";

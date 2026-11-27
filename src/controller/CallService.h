@@ -17,7 +17,6 @@
 namespace synapsys::controller {
 
     /**
-     * @class CallService
      * @brief What every connection shares about calls: LiveKit, who is in which call, and keeping both right.
      *
      * The request handling is CallHandler's, one per connection; this holds
@@ -148,10 +147,7 @@ namespace synapsys::controller {
          */
         QString saveRoom(const services::VoiceRooms::Room& room, bool isNew);
 
-        /**
-         * @brief Removes room @p roomId of @p channelId; its people go to the lobby.
-         * @return Empty, or ROOM_NOT_FOUND, SERVER_ERROR.
-         */
+        /** @brief Removes room @p roomId of @p channelId; its people go to the lobby. @return Empty, or ROOM_NOT_FOUND, SERVER_ERROR. */
         QString deleteRoom(uint64_t channelId, uint64_t roomId);
 
         /** @return Empty, or SERVER_ERROR; kept in voice_settings, then in memory. */

@@ -54,10 +54,7 @@ namespace {
         return pos < n && v[pos] == x;
     }
 
-    /**
-     * @brief The union of some lists: the list itself if there is one.
-     * @return false if there are none, which no message can match.
-     */
+    /** @brief The union of some lists: the list itself if there is one. @return false if there are none, which no message can match. */
     bool unite(const std::vector<const std::vector<uint32_t>*>& lists, size_t universe, Set& out) {
         if (lists.empty()) return false;
         if (lists.size() == 1) {

@@ -16,7 +16,6 @@
 
 namespace dotenv {
     /**
-     * @class Config
      * @brief Loads and manages the settings in an .env file.
      *
      * Supports string retrieval, type conversion and default fallbacks. The
@@ -24,14 +23,10 @@ namespace dotenv {
      * other processes of the same user can read.
      */
     class Config {
-        /**
-         * @brief Internal storage for key-value pairs.
-         */
+        /** @brief Internal storage for key-value pairs. */
         std::unordered_map<std::string, std::string> vars;
 
-        /**
-         * @brief Keys given to forget(), which a later load() leaves out.
-         */
+        /** @brief Keys given to forget(), which a later load() leaves out. */
         std::unordered_set<std::string> forgotten;
 
         /**
@@ -47,11 +42,7 @@ namespace dotenv {
             for (std::size_t i = 0; i < s.size(); ++i) p[i] = 0;
         }
 
-        /**
-         * @brief Trims whitespace from both ends of a string.
-         * @param s Input string.
-         * @return Trimmed string.
-         */
+        /** @brief Trims whitespace from both ends of a string. @return Trimmed string. */
         static inline std::string trim(const std::string& s) {
             size_t start = s.find_first_not_of(" \t\r\n");
             size_t end = s.find_last_not_of(" \t\r\n");
@@ -168,9 +159,7 @@ namespace dotenv {
         }
     };
 
-    /**
-     * @brief Singleton instance of Config for global access.
-     */
+    /** @brief Singleton instance of Config for global access. */
     inline Config config;
 
 } // namespace dotenv

@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubCallRules.h
- * @brief The rules of calls in hub voice and streaming channels (17g-6c, protocol 67) that need no database and no socket.
+ * @brief The rules of calls in hub voice and streaming channels that need no database and no socket.
  *
  * A hub call lives on the host's LiveKit in the room h<hub>_<channel>. Its
  * participants are the hub's joined members, each at most once: the host's

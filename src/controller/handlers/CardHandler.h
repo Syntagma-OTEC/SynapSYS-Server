@@ -23,10 +23,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class CardHandler
-     * @brief The card requests: MAGIC_CARD_*.
-     */
+    /** @brief The card requests: MAGIC_CARD_*. */
     class CardHandler {
     public:
         explicit CardHandler(ServerContext& context);

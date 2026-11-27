@@ -180,7 +180,7 @@ void AttachmentHandler::handleBegin(const std::string& message, SocketType clien
     if (size <= 0 || (scope != QLatin1String("channel") && scope != QLatin1String("dm") && !hub)) return refuse("INVALID_FORMAT");
     if (!hub && size > maxAttachmentBlobBytes()) return refuse("ATTACHMENT_TOO_LARGE");
 
-    // A hub's file (17g-6b): the hub's say first (member, cap, what the hub may hold), so the answer names the hub's reason.
+    // A hub's file: the hub's say first (member, cap, what the hub may hold), so the answer names the hub's reason.
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     services::PlexusHubs::UploadCheck hubCheck;
     QString hubId, hubHost;
@@ -403,7 +403,7 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
     // A file for a person on a linked server waits for its message as a channel upload does; pushed, it lives as a DM file.
     record.expiresAt = QDateTime::currentDateTimeUtc().addSecs(it->dm && it->toLinkId == 0 ? kParkedLifetimeSecs : kUnsentLifetimeSecs);
 
-    // A hub's file (17g-6b): its hash for the act that names it, and on the hub's host its author.
+    // A hub's file: its hash for the act that names it, and on the hub's host its author.
     if (!it->hub.isEmpty() && it->hash) {
         unsigned char digest[32];
         crypto_generichash_final(it->hash.get(), digest, sizeof(digest));
@@ -453,7 +453,7 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
 
     if (!isAttachmentId(id)) return refuse();
 
-    // A hub's file (17g-6b): the hub decides, here or on its host.
+    // A hub's file: the hub decides, here or on its host.
     if (obj.contains(QLatin1String("hub"))) return fetchHubFile(obj, clientSocket, client, secureLayer);
 
     const auto record = ctx.messageController.attachments().find(id);
@@ -560,7 +560,7 @@ void AttachmentHandler::handleRelease(const std::string& message, SocketType cli
         return;
     }
 
-    // A hub's file on a post goes only with the post (17g-6b); one no post holds yet, by its uploader.
+    // A hub's file on a post goes only with the post; one no post holds yet, by its uploader.
     if (!record->hub.isEmpty() && !record->hubPost.isEmpty()) return;
 
     // Never a reflex's: an editor closed after its save lets go of what it had attached, which the reflex now keeps.

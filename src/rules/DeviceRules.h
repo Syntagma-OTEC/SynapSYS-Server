@@ -46,11 +46,7 @@ namespace synapsys::controller::devices {
     /** @brief Largest sealed message key for one device, decoded. */
     inline constexpr int kMaxKeyCiphertextBytes = 256;
 
-    /**
-     * @brief MAX_DEVICES as configured, held to 1..kDeviceCeiling.
-     * @param configured The .env value.
-     * @return How many devices one account may have.
-     */
+    /** @brief MAX_DEVICES as configured, held to 1..kDeviceCeiling. @return How many devices one account may have. */
     inline int maxDevicesFrom(int configured) { return std::clamp(configured, 1, kDeviceCeiling); }
 
     /** @brief Bytes of a device id: a 16-byte hash of the device's own key. */
@@ -219,13 +215,7 @@ namespace synapsys::controller::devices {
         QStringList removed;     ///< The devices it says leave, sorted.
     };
 
-    /**
-     * @brief Reads a publish request.
-     * @param obj The request.
-     * @param maxDevices MAX_DEVICES.
-     * @param out Filled when it reads.
-     * @return Empty when it reads; INVALID_FORMAT, or TOO_MANY_DEVICES for a list longer than allowed.
-     */
+    /** @brief Reads a publish request. @return Empty when it reads; INVALID_FORMAT, or TOO_MANY_DEVICES for a list longer than allowed. */
     inline QString parseListPublish(const QJsonObject& obj, int maxDevices, ListPublish* out) {
         const auto version = unsignedIn(obj.value("version"), static_cast<quint32>(std::numeric_limits<qint32>::max()));
         if (!version || *version == 0) return QStringLiteral("INVALID_FORMAT");
@@ -301,16 +291,13 @@ namespace synapsys::controller::devices {
      *
      * Only ever the caller's own account. A linked device shows it beside
      * each device; one recovering with a backup code into a full list picks
-     * by it which device makes room (17d-3). A first device has no list.
+     * by it which device makes room. A first device has no list.
      */
     inline bool helloCarriesLastActive(DeviceState state) {
         return state == DeviceState::Linked || state == DeviceState::Unlinked;
     }
 
-    /**
-     * @brief The ids as deviceListMessage() frames them.
-     * @param devices Sorted ids.
-     */
+    /** @brief The ids as deviceListMessage() frames them. */
     inline QList<QByteArray> idBytes(const QStringList& devices) {
         QList<QByteArray> out;
         out.reserve(devices.size());

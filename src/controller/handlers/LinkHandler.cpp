@@ -58,7 +58,6 @@ namespace {
     };
 
     /**
-     * @class Relay
      * @brief Every pending link, by account; one per account.
      *
      * Its lock covers only its own tables. Frames are sent after it is let

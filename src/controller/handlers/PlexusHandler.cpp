@@ -222,7 +222,7 @@ void PlexusHandler::handleUserBlock(const std::string& message, SocketType clien
     naming.insert(QStringLiteral("blocked"), blocked.toBool());
     answer(secureLayer, clientSocket, MAGIC_PLEXUS_USER_BLOCK_RESPONSE, naming, error);
 
-    // Those who see the page fetch it again; a block takes the person out of every hub hosted here (17g-6a, E5).
+    // Those who see the page fetch it again; a block takes the person out of every hub hosted here.
     if (error.isEmpty()) plexusLinksChanged(ctx);
     if (error.isEmpty() && blocked.toBool() && ctx.plexusHubs) hubsBlockUser(ctx, shown);
 }

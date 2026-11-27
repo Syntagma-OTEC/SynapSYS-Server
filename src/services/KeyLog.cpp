@@ -633,7 +633,7 @@ bool KeyLog::start(bool freshSchema, QString* why) {
 
         // The anchor's head: the log must still hold it. Shorter, or another root at that size, is a log
         // rolled back or rewritten; the clients that saw the later head would take it for a split server.
-        // As 17a does for any part found changed, its tables go read-only and the operator decides.
+        // As for any part found changed, its tables go read-only and the operator decides.
         const auto pinned = anchor::pinnedKeyLogHead();
         bool held = false;
         if (pinned && pinned->first > 0 && !freshSchema) {

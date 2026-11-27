@@ -22,10 +22,7 @@ namespace synapsys::services {
 
     class UserDatabase;
 
-    /**
-     * @class ServerProfile
-     * @brief The profile as it is now, read once and kept in step with the database.
-     */
+    /** @brief The profile as it is now, read once and kept in step with the database. */
     class ServerProfile {
     public:
         /** @brief Shortest and longest a server's name may be, in characters. */
@@ -52,10 +49,7 @@ namespace synapsys::services {
             QString    animatedHash;    ///< Its hash, hex, by which members ask for it; empty for none.
         };
 
-        /**
-         * @brief Reads the saved profile, or the .env's when there is none.
-         * @param db Where the profile is kept.
-         */
+        /** @brief Reads the saved profile, or the .env's when there is none. */
         explicit ServerProfile(UserDatabase& db);
 
         /** @return The profile now; cheap to take, and unchanged by what is saved after. */

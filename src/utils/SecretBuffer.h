@@ -19,10 +19,7 @@
 
 namespace synapsys::utils {
 
-    /**
-     * @class SecretBuffer
-     * @brief A fixed-capacity, locked buffer of secret bytes.
-     */
+    /** @brief A fixed-capacity, locked buffer of secret bytes. */
     class SecretBuffer {
     public:
         /**

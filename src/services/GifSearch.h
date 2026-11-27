@@ -32,7 +32,6 @@
 namespace synapsys::services {
 
     /**
-     * @class GifSearch
      * @brief KLIPY search and media, cached and fetched only from what KLIPY listed.
      *
      * Safe to call from any worker thread; each call makes its own network
@@ -40,10 +39,7 @@ namespace synapsys::services {
      */
     class GifSearch {
     public:
-        /**
-         * @struct Item
-         * @brief One GIF from a result, with where its two sizes live.
-         */
+        /** @brief One GIF from a result, with where its two sizes live. */
         struct Item {
             QString id;           ///< KLIPY's slug.
             QString title;        ///< What KLIPY calls it.
@@ -54,20 +50,14 @@ namespace synapsys::services {
             qint64  fullBytes = 0;
         };
 
-        /**
-         * @struct Page
-         * @brief One page of results, or why there is none.
-         */
+        /** @brief One page of results, or why there is none. */
         struct Page {
             QVector<Item> items;
             bool    hasNext = false;
             QString error;        ///< Empty on success.
         };
 
-        /**
-         * @struct Media
-         * @brief One file, or why there is none.
-         */
+        /** @brief One file, or why there is none. */
         struct Media {
             QString    id;
             QByteArray bytes;

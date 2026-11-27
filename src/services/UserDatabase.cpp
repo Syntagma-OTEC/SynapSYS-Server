@@ -1607,7 +1607,7 @@ namespace {
         return QString::fromUtf8(QJsonDocument(codes).toJson(QJsonDocument::Compact));
     }
 
-    // --- Recovery on any device (17d-3) ---------------------------------------
+    // --- Recovery on any device ---------------------------------------
 
     const QString kCodeWraps   = QStringLiteral("dm_code_wraps");
     const QString kKeyringWrap = QStringLiteral("dm_keyring_wrap");
@@ -1707,10 +1707,7 @@ namespace {
         return author.deviceId.size() == 32 ? QVariant(author.deviceId) : QVariant(QMetaType::fromType<QString>());
     }
 
-    /**
-     * @brief The wrap of @p slot, if it is of the set @p setId and carries its seal.
-     * @return 1 found, 0 none, -1 a read error.
-     */
+    /** @brief The wrap of @p slot, if it is of the set @p setId and carries its seal. @return 1 found, 0 none, -1 a read error. */
     int readCodeWrap(QSqlDatabase& db, quint64 userId, int slot, const QByteArray& setId, UserDatabase::CodeWrap* out) {
         if (setId.isEmpty() || slot < 0 || slot >= codeset::kSlots) return 0;
 
@@ -2744,12 +2741,12 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
         && drop("dm_sessions", "user_lo = :user_id OR user_hi = :user_id", byUser)
         && drop("user_blocks", "blocker_id = :user_id", byUser)
         // Its conversations with people on linked servers, its sends to them waiting for an answer, its blocks of them
-        // and the profiles it sent there (17g-3): as a deletion's cascade takes them.
+        // and the profiles it sent there: as a deletion's cascade takes them.
         && drop("dm_remote_sessions", "local_user_id = :user_id", byUser)
         && drop("plexus_dm_sent", "from_user_id = :user_id", byUser)
         && drop("plexus_member_blocks", "local_user_id = :user_id", byUser)
         && drop("plexus_profile_sent", "user_id = :user_id", byUser)
-        // The hubs on linked servers it joined (17g-5).
+        // The hubs on linked servers it joined.
         && drop("plexus_hub_members", "user_id = :user_id", byUser)
         && drop("resume_chains", "user_id = :user_id AND chain_id <> :keep",
                 { { QStringLiteral(":user_id"), id }, { QStringLiteral(":keep"), profile.keepChain } });
@@ -4943,7 +4940,7 @@ UserDatabase::MailboxResult UserDatabase::queueDmMessageMailbox(
     query.bindValue(":key_ct", message.keyCiphertext);
     query.bindValue(":copy_to", message.copyTo != 0 ? QVariant::fromValue<quint64>(message.copyTo)
                                                     : QVariant(QMetaType::fromType<quint64>()));
-    // A copy of one's own message to someone on a linked server (17g-2): the link, and the send it was.
+    // A copy of one's own message to someone on a linked server: the link, and the send it was.
     query.bindValue(":copy_link", message.copyToLinkId != 0 ? QVariant::fromValue<quint64>(message.copyToLinkId)
                                                             : QVariant(QMetaType::fromType<quint64>()));
     query.bindValue(":send_id", message.sendId.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(message.sendId));

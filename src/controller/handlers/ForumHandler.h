@@ -23,7 +23,6 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /**
-     * @class ForumHandler
      * @brief A forum's list, its posts' details, solutions, tags and settings: MAGIC_FORUM_*.
      *
      * Posts themselves are made as messages (ChatHandler, kind "forum"); their

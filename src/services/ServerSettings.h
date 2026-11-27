@@ -22,16 +22,10 @@ namespace synapsys::services {
 
     class UserDatabase;
 
-    /**
-     * @class ServerSettings
-     * @brief The values of the server's settings, read from the database once and kept in step with it.
-     */
+    /** @brief The values of the server's settings, read from the database once and kept in step with it. */
     class ServerSettings {
     public:
-        /**
-         * @struct Spec
-         * @brief One setting: its name, its range, and where its default comes from.
-         */
+        /** @brief One setting: its name, its range, and where its default comes from. */
         struct Spec {
             QString     name;     ///< As the protocol and the database name it.
             int         min;      ///< The smallest value it takes.
@@ -43,10 +37,7 @@ namespace synapsys::services {
         /** @return Every setting there is. */
         static const QVector<Spec>& specs();
 
-        /**
-         * @brief Reads the defaults from the .env and the values set from the app from the database.
-         * @param db Where set values are kept.
-         */
+        /** @brief Reads the defaults from the .env and the values set from the app from the database. */
         explicit ServerSettings(UserDatabase& db);
 
         /**
@@ -65,16 +56,10 @@ namespace synapsys::services {
          */
         bool set(const QString& name, int value, int* previous = nullptr);
 
-        /**
-         * @brief Every setting, for those who may change them.
-         * @return Name to {value, min, max, default}.
-         */
+        /** @brief Every setting, for those who may change them. @return Name to {value, min, max, default}. */
         QJsonObject describe() const;
 
-        /**
-         * @brief Every setting's value, for every client.
-         * @return Name to value.
-         */
+        /** @brief Every setting's value, for every client. @return Name to value. */
         QJsonObject values() const;
 
     private:

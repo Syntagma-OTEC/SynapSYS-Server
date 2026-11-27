@@ -1084,7 +1084,7 @@ void CallHandler::handleDmTicket(const std::string& message, SocketType clientSo
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
 
-    // A person on a linked server (17g-4a): their own form, never read as a local id.
+    // A person on a linked server: their own form, never read as a local id.
     if (obj.contains(QLatin1String("toServer"))) {
         handleRemoteDmTicket(obj, clientSocket, client, secureLayer);
         return;

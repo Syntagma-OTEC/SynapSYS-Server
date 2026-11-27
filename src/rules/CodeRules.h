@@ -51,10 +51,7 @@ namespace synapsys::controller::codes {
         QByteArray blob;      ///< kMinKeyringBlobBytes..kMaxKeyringBlobBytes.
     };
 
-    /**
-     * @brief Reads one wrap: {salt, blob}, both base64 of their exact sizes.
-     * @return false for anything else.
-     */
+    /** @brief Reads one wrap: {salt, blob}, both base64 of their exact sizes. @return false for anything else. */
     inline bool wrapIn(const QJsonValue& v, Wrap* out) {
         if (!v.isObject()) return false;
         const QJsonObject o = v.toObject();
@@ -93,10 +90,7 @@ namespace synapsys::controller::codes {
         return QString();
     }
 
-    /**
-     * @brief Reads a keyring wrap: {version ≥ 1, blob}.
-     * @return Empty when it reads; INVALID_FORMAT otherwise.
-     */
+    /** @brief Reads a keyring wrap: {version ≥ 1, blob}. @return Empty when it reads; INVALID_FORMAT otherwise. */
     inline QString parseKeyring(const QJsonValue& v, Keyring* out) {
         if (!v.isObject()) return QStringLiteral("INVALID_FORMAT");
         const QJsonObject o = v.toObject();
@@ -234,10 +228,7 @@ namespace synapsys::controller::codes {
 
     // --- Answers -------------------------------------------------------------------
 
-    /**
-     * @brief What a code that opened its wrap answers: {codeWrap {salt, blob, slot}, keyring {version, blob}, admit}.
-     * @param out Gets the three fields added.
-     */
+    /** @brief What a code that opened its wrap answers: {codeWrap {salt, blob, slot}, keyring {version, blob}, admit}. */
     inline void addOpening(QJsonObject& out, int slot, const Wrap& wrap, const Keyring& keyring, const QByteArray& admit) {
         out["codeWrap"] = QJsonObject{ {"salt", QString::fromLatin1(wrap.salt.toBase64())},
                                        {"blob", QString::fromLatin1(wrap.blob.toBase64())},

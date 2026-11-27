@@ -33,10 +33,7 @@ namespace synapsys::controller {
     /** @brief What a login's mailbox delivery has sent and had acknowledged; see DMHandler.cpp. */
     struct MailboxDrain;
 
-    /**
-     * @class DMHandler
-     * @brief Handles every DM-related request.
-     */
+    /** @brief Handles every DM-related request. */
     class DMHandler {
     public:
         /**

@@ -14,7 +14,6 @@
 namespace synapsys::services {
 
     /**
-     * @class LiveKit
      * @brief The media server calls go through, as this server sees it: join tickets and its server API.
      *
      * LiveKit runs beside this server and carries every call's sound and
@@ -131,10 +130,7 @@ namespace synapsys::services {
         /** @brief Asks LiveKit whether @p identity is in @p room now. Blocks. */
         Presence presence(const QString& room, const QString& identity) const;
 
-        /**
-         * @brief Takes @p identity out of @p room at LiveKit. Blocks.
-         * @return true once they are out, or were never in.
-         */
+        /** @brief Takes @p identity out of @p room at LiveKit. Blocks. @return true once they are out, or were never in. */
         bool remove(const QString& room, const QString& identity) const;
 
         /**
@@ -148,7 +144,7 @@ namespace synapsys::services {
         /** @brief How a permission change went: taken, nobody by that identity in the room, or no answer / an error. */
         enum class Change { Applied, Absent, Failed };
 
-        /** @brief setPermissions(), telling apart a change LiveKit took from one it could not apply (17g-6c). Blocks. */
+        /** @brief setPermissions(), telling apart a change LiveKit took from one it could not apply. Blocks. */
         Change updatePermissions(const QString& room, const QString& identity, quint8 sources, bool canSubscribe) const;
 
         /**
@@ -163,7 +159,7 @@ namespace synapsys::services {
          */
         std::optional<QStringList> rooms() const;
 
-        /** @return How this server reaches LiveKit: its server API's address, which also takes signal connections (17g-4). */
+        /** @return How this server reaches LiveKit: its server API's address, which also takes signal connections. */
         QUrl apiUrl() const { return apiUrl_; }
 
         /** @return Whether apiUrl() presents the pinned certificate, which is then the only one trusted there. */

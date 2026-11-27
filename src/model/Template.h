@@ -101,10 +101,7 @@ namespace synapsys::model::tmpl {
         bool synced = true;        ///< Follows its category's overwrites; then it lists none.
     };
 
-    /**
-     * @struct Plan
-     * @brief Everything one import makes, in the order it is shown.
-     */
+    /** @brief Everything one import makes, in the order it is shown. */
     struct Plan {
         QString name;                        ///< The template's name, for the audit log.
         Mode mode = Mode::Add;

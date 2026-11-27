@@ -162,7 +162,7 @@ namespace {
                  kvp("issuedAt", static_cast<int64_t>(c.issuedAt)), kvp("cardSig", binary(c.cardSig)));
         // Signed for a former host (protocol 68): its fingerprint; none for the current host.
         if (!c.host.isEmpty()) d.append(kvp("host", s(c.host)));
-        // The home server's key (17g-6d), so the card still verifies once that server left the hub.
+        // The home server's key, so the card still verifies once that server left the hub.
         if (!c.serverKey.isEmpty()) d.append(kvp("serverKey", binary(c.serverKey)));
         return d.extract();
     }
@@ -391,7 +391,7 @@ void HostStore::ensureIndexes() {
     db[kMembers].create_index(make_document(kvp("fp", 1), kvp("userId", 1)));
     db[kChannels].create_index(make_document(kvp("hub", 1)));
     // History by (hub, channel, thread, seq desc): one seq per channel, and one per thread for its replies (protocol 65; the
-    // index of 17g-5 without the thread would refuse a reply's seq, so it goes).
+    // first index without the thread would refuse a reply's seq, so it goes).
     // Looked for first: a store made since protocol 65 has none. A drop that fails throws on, and the hub store is not opened
     // (logged by the constructor), so the old unique index never silently stays.
     if (db.has_collection(kPosts)) {
@@ -411,7 +411,7 @@ void HostStore::ensureIndexes() {
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("ch", 1), kvp("seq", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("postId", 1)));
     db[kReactions].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
-    db[kReactions].create_index(make_document(kvp("on", 1), kvp("time", 1)));   // The hourly sweep of reactions taken back (17g-7).
+    db[kReactions].create_index(make_document(kvp("on", 1), kvp("time", 1)));   // The hourly sweep of reactions taken back.
     db[kAvatars].create_index(make_document(kvp("hub", 1)));
     db[kAvatars].create_index(make_document(kvp("fp", 1)));
     db[kCards].create_index(make_document(kvp("hub", 1), kvp("fp", 1), kvp("userId", 1)));
@@ -581,7 +581,7 @@ bool HostStore::renameServer(const QString& oldFp, const QString& newFp) {
                 d.set("_id", docseal::Value(newId));
                 d.set("fp", docseal::Value(newFp));
                 if (d.has("card.fp")) d.set("card.fp", docseal::Value(newFp));
-                // The old key no longer hashes to the card's server (17g-7): dropped, so the card is not refused at a move's
+                // The old key no longer hashes to the card's server: dropped, so the card is not refused at a move's
                 // import; an export fills in the new one from the link.
                 d.unset("card.serverKey");
                 docseal::deleteMany(coll, make_document(kvp("_id", newId)).view());

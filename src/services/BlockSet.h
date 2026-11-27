@@ -15,7 +15,6 @@
 namespace synapsys::services {
 
     /**
-     * @class BlockSet
      * @brief The blocks themselves, in memory, without locking or storage.
      *
      * One hash map per blocker, so the question every DM asks, whether

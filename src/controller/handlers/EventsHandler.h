@@ -20,10 +20,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class EventsHandler
-     * @brief A calendar's events and their answers: MAGIC_EVENT_*.
-     */
+    /** @brief A calendar's events and their answers: MAGIC_EVENT_*. */
     class EventsHandler {
     public:
         explicit EventsHandler(ServerContext& context);

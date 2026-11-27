@@ -372,7 +372,7 @@ void PlexusDmHandler::send(const QJsonObject& request, bool edit, SocketType cli
         return;
     }
 
-    // 17g-3: the sender's uploads for this person, pushed before the message; at most ten, each once.
+    // the sender's uploads for this person, pushed before the message; at most ten, each once.
     if (request.contains(QLatin1String("files"))) {
         const QJsonValue files = request.value(QLatin1String("files"));
         const QJsonArray named = files.toArray();
@@ -427,7 +427,7 @@ void PlexusDmHandler::send(const QJsonObject& request, bool edit, SocketType cli
     secureLayer->sendSecure(clientSocket, MAGIC_DM_MESSAGE_SEND_RESPONSE, 0, queued);
 }
 
-// --- Blocks (17g-3) -----------------------------------------------------------------------------------
+// --- Blocks -----------------------------------------------------------------------------------
 
 void PlexusDmHandler::blockSet(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_BLOCK_SET_RESPONSE)) return;
@@ -480,7 +480,7 @@ void PlexusDmHandler::blockSet(const QJsonObject& request, SocketType clientSock
                        {"at", QString::number(atMs)}});
 }
 
-// --- Profiles (17g-3) ---------------------------------------------------------------------------------
+// --- Profiles ---------------------------------------------------------------------------------
 
 void PlexusDmHandler::handleProfilesFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE)) return;
@@ -608,7 +608,7 @@ void PlexusDmHandler::handleRequestsSet(const std::string& message, SocketType c
                        secureLayer, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE))
         return;
 
-    // "Only friends" comes with Friends (17h): until then, linked or off.
+    // "Only friends" comes with Friends: until then, linked or off.
     const QString mode = parse(message).value(QLatin1String("mode")).toString();
     if (mode != QLatin1String("linked") && mode != QLatin1String("off")) {
         secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});

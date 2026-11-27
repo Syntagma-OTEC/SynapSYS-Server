@@ -1,6 +1,6 @@
 /**
  * @file CodeSet.h
- * @brief A set of backup codes as the server keeps it, and the admit tokens a code hands out (17d-3).
+ * @brief A set of backup codes as the server keeps it, and the admit tokens a code hands out.
  * @author SashexSRB
  *
  * Header-only and free of server state: the database (UserDatabase) and the

@@ -82,10 +82,7 @@ namespace synapsys::services {
         /** @brief Such a change; runs after the item's id is recorded, before the rows are held. */
         using PairStep = std::function<Step(QSqlDatabase&)>;
 
-        /**
-         * @class Store
-         * @brief Reads and writes the tables of cross-server DMs.
-         */
+        /** @brief Reads and writes the tables of cross-server DMs. */
         class Store {
         public:
             explicit Store(UserDatabase& database) : db_(database) {}
@@ -166,7 +163,7 @@ namespace synapsys::services {
             /** @brief Forgets the sends recorded before @p beforeMs. @return How many went, -1 on failure. */
             int pruneSent(qint64 beforeMs);
 
-            /** @brief Forgets the requests from other servers left unanswered since before @p beforeMs (17g-7). @return How many went, -1 on failure. */
+            /** @brief Forgets the requests from other servers left unanswered since before @p beforeMs. @return How many went, -1 on failure. */
             int pruneRemoteRequests(qint64 beforeMs);
 
             // --- Statuses held for one's own devices ------------------------------------------------------
@@ -200,7 +197,7 @@ namespace synapsys::services {
             /** @brief Records only the item id: for an item that delivers nothing held. Duplicate as deliver(). */
             Delivered markSeen(quint64 linkId, const QByteArray& itemId);
 
-            // --- 17g-3: blocks, profiles, forgetting --------------------------------------------------
+            // --- Blocks, profiles, forgetting --------------------------------------------------------
 
             /** @return This server's members with any conversation row with @p remoteUserId over @p linkId; a few thousand at most. */
             QSet<uint64_t> membersWithRow(quint64 linkId, uint64_t remoteUserId);

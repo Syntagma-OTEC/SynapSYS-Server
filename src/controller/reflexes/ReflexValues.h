@@ -101,10 +101,7 @@ namespace synapsys::controller::reflexes {
 
         // --- Changing ---
 
-        /**
-         * @brief Adds to a number, or sets it, kept within its range.
-         * @return The number now.
-         */
+        /** @brief Adds to a number, or sets it, kept within its range. @return The number now. */
         qint64 change(uint64_t value, uint64_t member, bool setTo, qint64 amount, uint64_t byReflex, uint64_t byHand, qint64 nowMs);
 
         /** @return Empty when added; LIST_FULL when the list has its 1000 lines; NOT_FOUND. */

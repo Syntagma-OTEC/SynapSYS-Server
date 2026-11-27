@@ -20,7 +20,6 @@
 
 namespace synapsys::model {
     /**
-     * @class User
      * @brief One account, as the database holds it and as it crosses the wire.
      *
      * There is one identifier, userId. The table is keyed on it and nothing
@@ -261,11 +260,7 @@ namespace synapsys::model {
             return obj;
         }
 
-        /**
-         * @brief Rebuilds a record from a received JSON object.
-         * @param obj The JSON to read.
-         * @return The user. Missing fields yield defaults.
-         */
+        /** @brief Rebuilds a record from a received JSON object. @return The user. Missing fields yield defaults. */
         static User fromJsonObject(const QJsonObject& obj) {
             User u;
             u.userId_         = obj["userId"].toString().toULongLong();
@@ -291,19 +286,12 @@ namespace synapsys::model {
             return u;
         }
 
-        /**
-         * @brief Serialises the record without the avatar image.
-         * @return Compact JSON.
-         */
+        /** @brief Serialises the record without the avatar image. @return Compact JSON. */
         QByteArray toJson() const {
             return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
         }
 
-        /**
-         * @brief Rebuilds a record from JSON text.
-         * @param json The JSON to parse.
-         * @return The user, or a default-constructed one if parsing fails.
-         */
+        /** @brief Rebuilds a record from JSON text. @return The user, or a default-constructed one if parsing fails. */
         static User fromJson(const QByteArray& json) {
             QJsonDocument doc = QJsonDocument::fromJson(json);
             if (!doc.isNull() && doc.isObject()) {

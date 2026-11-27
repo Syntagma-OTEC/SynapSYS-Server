@@ -23,7 +23,6 @@
 namespace synapsys::services {
 
     /**
-     * @class BlockList
      * @brief The blocks, read once at start, written through to user_blocks.
      *
      * Read on every direct message and written rarely, so a shared lock
@@ -46,10 +45,7 @@ namespace synapsys::services {
          */
         QString block(uint64_t by, uint64_t who, qint64& atMs);
 
-        /**
-         * @brief Unblocks someone.
-         * @return An error code (SERVER_ERROR), empty on success, also when there was no block.
-         */
+        /** @brief Unblocks someone. @return An error code (SERVER_ERROR), empty on success, also when there was no block. */
         QString unblock(uint64_t by, uint64_t who);
 
         /** @return Which of @p first and @p second blocked the other; First if both did. */

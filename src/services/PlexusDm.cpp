@@ -213,8 +213,8 @@ QJsonArray PlexusDm::peersJson() const {
         const auto r = route(p.fingerprint);
         if (!r || r->peerKey.isEmpty()) continue;
 
-        // 17g-3: what a member may send there, and the server as it names itself (its icon fetched like an avatar).
-        // 17g-4: how a call with someone there can go: hosted there (host) or here (relay).
+        // what a member may send there, and the server as it names itself (its icon fetched like an avatar).
+        // how a call with someone there can go: hosted there (host) or here (relay).
         const plexuscall::Ways ways = plexuscall::waysWith(own, p.media, p.calls);
         out.append(QJsonObject{ {"alias", r->alias}, {"fingerprint", r->server}, {"serverKey", b64(r->peerKey)},
                                 {"up", r->up}, {"dm", r->dm}, {"friends", r->friends}, {"logForked", r->forked},
@@ -383,7 +383,7 @@ PlexusDm::Refusal PlexusDm::request(const Route& route, RequestItem item) {
 
     const uint64_t from = item.fromUserId;
 
-    // 17g-3: a person the member blocked is not written to; one the operator blocked is asked silently, and nothing goes.
+    // a person the member blocked is not written to; one the operator blocked is asked silently, and nothing goes.
     if (store_.memberBlocked(from, route.linkId, item.toUserId)) return { QStringLiteral("BLOCKED_BY_YOU"), {} };
     if (operatorBlockedRoute(route, item.toUserId)) return {};
 
@@ -455,8 +455,8 @@ QString PlexusDm::accept(const Route& route, uint64_t fromUserId, const QString&
     if (stopped_.load()) return QStringLiteral("SERVER_BUSY");
     if (!route.dm) return QStringLiteral("NOT_SUPPORTED");
 
-    // Not to someone the member blocked (17g-3); and one the operator blocked has no request left to answer, even one
-    // kept from while their server was blocked too (17g-7).
+    // Not to someone the member blocked; and one the operator blocked has no request left to answer, even one
+    // kept from while their server was blocked too.
     if (store_.memberBlocked(fromUserId, route.linkId, toUserId)) return QStringLiteral("BLOCKED_BY_YOU");
     if (operatorBlockedRoute(route, toUserId)) return QStringLiteral("NO_REQUEST");
 
@@ -519,8 +519,8 @@ PlexusDm::Refusal PlexusDm::send(const Route& route, const Send& send) {
     if (stopped_.load()) return { QStringLiteral("SERVER_BUSY"), {} };
     if (!route.dm) return { QStringLiteral("NOT_SUPPORTED"), {} };
 
-    // Only between two people who agreed to talk, and never to someone the operator blocked (17g-7: as if their
-    // conversation had ended, which it does when the block is made); not to someone the member blocked (17g-3).
+    // Only between two people who agreed to talk, and never to someone the operator blocked (as if their
+    // conversation had ended, which it does when the block is made); not to someone the member blocked.
     if (!messagesAllowed(store_.pair(send.fromUserId, route.linkId, send.toUserId)) || operatorBlockedRoute(route, send.toUserId))
         return { QStringLiteral("NO_DM_SESSION"), {} };
     if (store_.memberBlocked(send.fromUserId, route.linkId, send.toUserId)) return { QStringLiteral("BLOCKED_BY_YOU"), {} };
@@ -870,7 +870,7 @@ PlexusDm::Handled PlexusDm::onRequest(const Item& item) {
 
     // The member's gate: one there to answer, and their setting; else dropped without a word, as if nobody were there.
     // One the operator blocked is dropped too. One the member blocked is answered as an unblocked member would answer,
-    // and nothing is held or pushed (17g-7: a request was the one way left to tell a block from no block).
+    // and nothing is held or pushed.
     const bool exists = db_.userExists(to);
     const PairRow row = store_.pair(to, r->linkId, from);
     const bool byOperator = operatorBlockedRoute(*r, from);
@@ -960,7 +960,7 @@ PlexusDm::Handled PlexusDm::onAccept(const Item& item) {
     const auto r = routeOf(item);
     if (!c || !r) return Handled::Dropped;
 
-    // Answered to the device that asked, which must still be one of the member's; never from someone blocked (17g-3).
+    // Answered to the device that asked, which must still be one of the member's; never from someone blocked.
     if (!db_.deviceList(c->toUserId).devices.contains(c->toDeviceId)) return Handled::Dropped;
     if (blockedEitherWay(*r, c->toUserId, c->fromUserId)) return Handled::Dropped;
 
@@ -980,7 +980,7 @@ PlexusDm::Handled PlexusDm::onAccept(const Item& item) {
 
     pushControl(controls.front(), MAGIC_DM_REQUEST_ACCEPT);
 
-    // The person who accepted now talks with the member: the member's profile goes to them (17g-3). Not with the
+    // The person who accepted now talks with the member: the member's profile goes to them. Not with the
     // request: their server keeps profiles only for conversations its member began or accepted.
     sendProfile(*r, c->toUserId, { c->fromUserId }, true);
     return Handled::Taken;
@@ -1071,13 +1071,13 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
         return Handled::Taken;
     }
 
-    // Taken before (its acknowledgement lost): its receipt again, before anything of its files is looked at (17g-3).
+    // Taken before (its acknowledgement lost): its receipt again, before anything of its files is looked at.
     if (store_.seen(r->linkId, m->id)) {
         receipt(*r, m->sendId, from, to);
         return Handled::Taken;
     }
 
-    // The files it names: pushed before it, all there whole (17g-3).
+    // The files it names: pushed before it, all there whole.
     QStringList fresh;
     if (!m->files.isEmpty()) {
         if (const QString error = checkFiles(*r, *m, &fresh); !error.isEmpty()) {
@@ -1092,7 +1092,7 @@ PlexusDm::Handled PlexusDm::onMessage(const Item& item) {
     const QString sendId = b64(m->sendId);
 
     // A member who blocked the sender gets nothing; every answer above was the one an unblocked member gives, and so is
-    // this one: delivered where it would have reached them, the refusal it would have had where not (17g-3).
+    // this one: delivered where it would have reached them, the refusal it would have had where not.
     if (store_.memberBlocked(to, r->linkId, from)) {
         bool reachable = mailboxOn || !m->edit.isEmpty();
         for (const Key& k : m->envelope.keys)
@@ -1551,7 +1551,7 @@ void PlexusDm::tick() {
         links_.enqueueWithTtl(p.fingerprint, kind::Head, headBody(newId(), sth), kHeadTtlMs);
     }
 
-    // 17g-3: profiles that changed and waited for their link's five minutes; the server's own profile to a link that came up.
+    // profiles that changed and waited for their link's five minutes; the server's own profile to a link that came up.
     tickPeople(now);
 
     // Item ids older than any queue keeps an item, once an hour.
@@ -1569,7 +1569,7 @@ void PlexusDm::tick() {
         store_.pruneSeen(before);
         store_.pruneSent(before);
 
-        // Requests from other servers nobody answered in kPendingRemoteRequestMs (17g-7).
+        // Requests from other servers nobody answered in kPendingRemoteRequestMs.
         store_.pruneRemoteRequests(wallNowMs() - kPendingRemoteRequestMs);
     }
 }
@@ -1602,7 +1602,7 @@ void PlexusDm::linkDropped(quint64 linkId, bool removed) {
     }
     for (const Pending& p : gone) fail(p, QStringLiteral("NOT_LINKED"));
 
-    // What the server behind it pushed here is not the new one's, nor anyone's once it is gone (17g-3).
+    // What the server behind it pushed here is not the new one's, nor anyone's once it is gone.
     if (attachments_) attachments_->purgeRemote(linkId);
     {
         std::lock_guard<std::mutex> lock(mutex_);

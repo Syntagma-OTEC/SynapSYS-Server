@@ -1771,7 +1771,7 @@ void ConsoleController::banUser(const QStringList& args) {
         return;
     }
 
-    // As a ban from a client does (17g-7): what it queued for linked servers does not go, and it is out of every hub, its calls
+    // As a ban from a client does: what it queued for linked servers does not go, and it is out of every hub, its calls
     // there ended; its posts stay. Its calls with people on linked servers end too.
     const auto userId = static_cast<uint64_t>(u.userId());
     if (ctx_.plexusDm) ctx_.plexusDm->dropQueued(userId);
@@ -2032,7 +2032,7 @@ void ConsoleController::plexus(const QStringList& args) {
         return;
     }
 
-    // One person on another server (17g-3): by a link's alias or the server's fingerprint, then a name or #userId.
+    // One person on another server: by a link's alias or the server's fingerprint, then a name or #userId.
     if ((sub == QLatin1String("block-user") || sub == QLatin1String("unblock-user")) && args.size() == 3 && ctx_.plexusDm) {
         const bool block = sub == QLatin1String("block-user");
         QJsonObject shown;
@@ -2063,7 +2063,7 @@ void ConsoleController::plexusHub(const QStringList& typed) {
     }
     services::PlexusHubs& hubs = *ctx_.plexusHubs;
 
-    // A hub's "name in quotes" is one word (17h-fix); where the words after the hub are fixed, its name may go bare.
+    // A hub's "name in quotes" is one word; where the words after the hub are fixed, its name may go bare.
     const QStringList args = console::quotedWords(typed);
     const QString sub = args.value(0).toLower();
 
@@ -2204,7 +2204,7 @@ void ConsoleController::plexusHub(const QStringList& typed) {
              code);
         return;
     }
-    // Roles and moderation (17g-6a): the operator's final say over any member of a hub hosted here.
+    // Roles and moderation: the operator's final say over any member of a hub hosted here.
     if (sub == QLatin1String("roles") && args.size() >= 2) {
         const auto hub = named(rest);
         if (hub && !hub->first.isEmpty()) return log("[WARN] That hub is not hosted here.");

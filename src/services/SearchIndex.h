@@ -32,7 +32,7 @@
  * and the work of decrypting and splitting a message into words is done
  * before the lock is taken.
  *
- * Plexus Hubs (17g-6b) use one per hosted hub with words in the clear: made
+ * Plexus Hubs use one per hosted hub with words in the clear: made
  * without a KeyLookup, an entry's content is its text as it is, and the
  * dictionary has a smaller bound of its own (PlexusHubSearch.h).
  */
@@ -56,10 +56,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @class SearchIndex
-     * @brief The searchable words of every channel message, by message.
-     */
+    /** @brief The searchable words of every channel message, by message. */
     class SearchIndex {
     public:
         /** @brief Gives the key a channel's messages are obfuscated under. Throws if there is none. */
@@ -173,10 +170,7 @@ namespace synapsys::services {
         void reassignAuthor(uint64_t from, uint64_t to);
         ///@}
 
-        /**
-         * @brief Finds messages.
-         * @return Nothing if the index is not built yet.
-         */
+        /** @brief Finds messages. @return Nothing if the index is not built yet. */
         std::optional<Result> search(const Query& query) const;
 
         /** @brief The most posting entries one word of similar() reads: a word that common says little. */

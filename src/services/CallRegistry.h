@@ -14,7 +14,6 @@ namespace synapsys::services {
     using CallSocket = int;
 
     /**
-     * @class CallRegistry
      * @brief Who is in which call, the tickets on their way there, each call's key, and who a moderator muted.
      *
      * A call is a voice or streaming channel's; an account is in at most one.

@@ -25,10 +25,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class MediaHandler
-     * @brief A media channel's gallery: MAGIC_MEDIA_*.
-     */
+    /** @brief A media channel's gallery: MAGIC_MEDIA_*. */
     class MediaHandler {
     public:
         explicit MediaHandler(ServerContext& context);

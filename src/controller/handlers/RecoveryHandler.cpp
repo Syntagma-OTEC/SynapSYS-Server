@@ -244,7 +244,7 @@ void RecoveryHandler::handleBackupCodeRecovery(const std::string& message, Socke
 
     // The check and the reset are one transaction: whatever fails on the way,
     // the code is not spent. Same answer for an unknown account and a wrong code.
-    // A code with a wrap opens it too, in the same transaction (17d-3): its
+    // A code with a wrap opens it too, in the same transaction: its
     // wrap of the code key, the keyring wrap and an admit token come back.
     uint64_t userId = 0;
     UserDatabase::CodeOpening opening;

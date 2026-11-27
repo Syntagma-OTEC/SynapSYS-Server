@@ -72,7 +72,7 @@ namespace {
     // goes back empty; the sender then takes the oldest send it waits on. A
     // refused device list fetch names the account asked about.
     void nameDmSend(quint32 magic, const QByteArray& body, QJsonObject& refusal) {
-        // A remote one (17g-2a) names its server too, as it named it: only then, so a local refusal keeps its shape.
+        // A remote one names its server too, as it named it: only then, so a local refusal keeps its shape.
         const auto nameServer = [&refusal](const QJsonObject& request, const char* key) {
             const QJsonValue v = request.value(QLatin1String(key));
             if (v.isString() && v.toString().size() <= 64) refusal[QLatin1String(key)] = v.toString();
@@ -564,7 +564,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_PLEXUS_LINK_FRAME:
             return kLargestRequestBody;
 
-        // A live frame (17g-4a): a request head or 48 KiB of a signal connection, in base64, and the call's fields.
+        // A live frame: a request head or 48 KiB of a signal connection, in base64, and the call's fields.
         case MAGIC_PLEXUS_LINK_LIVE:
             return 96 * KiB;
 
@@ -644,18 +644,18 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_LINK_WAIT:
             return 4 * KiB;
 
-        // Nothing; two sizes (and the server they are of, 17g-2a).
+        // Nothing; two sizes (and the server they are of).
         case MAGIC_KEYLOG_HEAD:
         case MAGIC_KEYLOG_CONSISTENCY:
             return 4 * KiB;
 
-        // Nothing; a server, a name and a size; a word (cross-server DMs, 17g-2a).
+        // Nothing; a server, a name and a size; a word (cross-server DMs).
         case MAGIC_PLEXUS_PEERS_FETCH:
         case MAGIC_PLEXUS_DM_LOOKUP:
         case MAGIC_PLEXUS_REQUESTS_SET:
             return 4 * KiB;
 
-        // A server and up to 100 ids; a server, a person and a flag (17g-3).
+        // A server and up to 100 ids; a server, a person and a flag.
         case MAGIC_PLEXUS_PROFILES_FETCH:
             return 8 * KiB;
         case MAGIC_PLEXUS_USER_BLOCK:
@@ -1288,13 +1288,13 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
         return true;
     }
 
-    // Plexus Hubs (17g-5): every 0x1D frame is the hub handler's.
+    // Plexus Hubs: every 0x1D frame is the hub handler's.
     if (HubHandler::handles(magic)) {
         hubs_.handle(magic, messageStr, socket, client, secureLayer.get());
         return true;
     }
 
-    // A DM frame that names another server (17g-2a) is the Plexus DM handler's alone, so a remote id is never read as a
+    // A DM frame that names another server is the Plexus DM handler's alone, so a remote id is never read as a
     // local one; DMHandler's other frames refuse one that does. Read whole only when the body may hold such a key.
     if ((PlexusDmHandler::takesRemote(magic) || PlexusDmHandler::localOnly(magic)) && PlexusDmHandler::mayNameServer(messageStr)) {
         const QJsonObject request = QJsonDocument::fromJson(QByteArray::fromStdString(messageStr)).object();

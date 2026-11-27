@@ -9,57 +9,38 @@
 #include <chrono>
 #include <mutex>
 
-/**
- * @brief Alias for the socket descriptor type.
- */
+/** @brief Alias for the socket descriptor type. */
 using SocketType = int;
 
-/**
- * @brief Trims whitespace from the start of a string (in place).
- * @param str String to be trimmed.
- */
+/** @brief Trims whitespace from the start of a string (in place). */
 inline void ltrim(std::string &str) {
     str.erase(str.begin(), std::find_if(str.begin(), str.end(), [](unsigned char ch) {
         return !std::isspace(ch);
     }));
 }
 
-/**
- * @brief Returns a copy of the string with leading whitespace removed.
- * @param str String to be trimmed.
- * @return Copy of the string with leading whitespace removed.
- */
+/** @brief Returns a copy of the string with leading whitespace removed. @return Copy of the string with leading whitespace removed. */
 inline std::string ltrim_copy(std::string str) {
     ltrim(str);
 
     return str;
 }
 
-/**
- * @brief Trims whitespace from the end of a string (in place).
- * @param str String to be trimmed.
- */
+/** @brief Trims whitespace from the end of a string (in place). */
 inline void rtrim(std::string &str) {
     str.erase(std::find_if(str.rbegin(), str.rend(), [](unsigned char ch) {
         return !std::isspace(ch);
     }).base(), str.end());
 }
 
-/**
- * @brief Returns a copy of the string with trailing whitespace removed.
- * @param str String to be trimmed.
- * @return Copy of the string with trailing whitespace removed.
- */
+/** @brief Returns a copy of the string with trailing whitespace removed. @return Copy of the string with trailing whitespace removed. */
 inline std::string rtrim_copy(std::string str) {
     rtrim(str);
 
     return str;
 }
 
-/**
- * @brief Trims whitespace from both ends of a string (in place).
- * @param str String to be trimmed.
- */
+/** @brief Trims whitespace from both ends of a string (in place). */
 inline void trim(std::string &str) {
     rtrim(str);
     ltrim(str);

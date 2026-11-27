@@ -35,11 +35,7 @@ namespace synapsys::model {
     /** @brief How long a device goes untouched before its session counts as away. */
     inline constexpr int kIdleAfterSeconds = 5 * 60;
 
-    /**
-     * @brief A presence as the protocol names it.
-     * @param presence The presence.
-     * @return "online", "idle", "dnd" or "invisible".
-     */
+    /** @brief A presence as the protocol names it. @return "online", "idle", "dnd" or "invisible". */
     inline QString presenceName(Presence presence) {
         switch (presence) {
             case Presence::Idle:         return QStringLiteral("idle");
@@ -50,11 +46,7 @@ namespace synapsys::model {
         return QStringLiteral("online");
     }
 
-    /**
-     * @brief Reads a presence the protocol named.
-     * @param name What arrived.
-     * @return The presence; nothing for anything else.
-     */
+    /** @brief Reads a presence the protocol named. @return The presence; nothing for anything else. */
     inline std::optional<Presence> presenceFromName(const QString& name) {
         if (name == QLatin1String("online"))    return Presence::Online;
         if (name == QLatin1String("idle"))      return Presence::Idle;
@@ -63,11 +55,7 @@ namespace synapsys::model {
         return std::nullopt;
     }
 
-    /**
-     * @brief Reads a stored presence.
-     * @param value The number kept for it.
-     * @return The presence; Online for a number that is none.
-     */
+    /** @brief Reads a stored presence. @return The presence; Online for a number that is none. */
     inline Presence presenceFromStored(int value) {
         return value >= 0 && value <= 3 ? static_cast<Presence>(value) : Presence::Online;
     }

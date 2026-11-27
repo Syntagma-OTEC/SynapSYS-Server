@@ -55,7 +55,6 @@
 namespace synapsys::model {
 
     /**
-     * @enum Permission
      * @brief One thing a role may allow. Combined as a bitmask in a quint64.
      *
      * The low bits are server-wide; the bits from 16 up are channel-scoped
@@ -101,7 +100,7 @@ namespace synapsys::model {
         CreateMedia         = 1ull << 33,  ///< Upload pictures and videos, and add links, to a media channel.
         ManageMedia         = 1ull << 34,  ///< Delete other people's media.
 
-        // Voice and streaming channels (Phase 14). Each means something only in
+        // Voice and streaming channels. Each means something only in
         // the kinds of call channel callPermissionsIn() gives it to.
         Connect             = 1ull << 35,  ///< Join a call: listen, and watch streams.
         Speak               = 1ull << 36,  ///< Send one's voice in a call.
@@ -116,7 +115,7 @@ namespace synapsys::model {
         ShareScreen         = 1ull << 45,  ///< Show a screen or a window in a streaming channel.
         Camera              = 1ull << 46,  ///< Show one's camera in a streaming channel.
 
-        // Threads (Phase 15i): moderating them, apart from their messages.
+        // Threads: moderating them, apart from their messages.
         ManagePublicThreads = 1ull << 47,  ///< Lock, archive, rename, delete and turn into a forum post other people's threads.
         ManagePrivateThreads = 1ull << 48, ///< See every private thread, choose who is in it, and moderate it as the above.
     };
@@ -260,10 +259,7 @@ namespace synapsys::model {
     /** @brief Most roles a server may have, the built-in two included. */
     inline constexpr int kMaxRoles = 250;
 
-    /**
-     * @struct RoleDef
-     * @brief One role as it is stored, sent and shown.
-     */
+    /** @brief One role as it is stored, sent and shown. */
     struct RoleDef {
         quint64 id = 0;             ///< Snowflake, or one of the fixed ids above.
         QString name;               ///< Shown on pills and in lists; unique.
@@ -302,11 +298,7 @@ namespace synapsys::model {
             return o;
         }
 
-        /**
-         * @brief Rebuilds a role from what toJson wrote.
-         * @param o The JSON.
-         * @return The role; an unparsable id yields id 0.
-         */
+        /** @brief Rebuilds a role from what toJson wrote. @return The role; an unparsable id yields id 0. */
         static RoleDef fromJson(const QJsonObject& o) {
             RoleDef r;
             r.id          = o["id"].toString().toULongLong();
@@ -326,10 +318,7 @@ namespace synapsys::model {
     /** @brief Most members one category or channel may say something about. */
     inline constexpr int kMaxMemberOverwrites = 100;
 
-    /**
-     * @struct Overwrite
-     * @brief What a channel or category says about one role or one member, on top of the roles.
-     */
+    /** @brief What a channel or category says about one role or one member, on top of the roles. */
     struct Overwrite {
         quint64 id = 0;         ///< The role, or the member's account when member is set.
         quint64 allow = 0;      ///< Channel permissions granted here whatever the roles say.
@@ -619,19 +608,12 @@ namespace synapsys::model {
         return strokes >= 3 && !words.isEmpty() && words.size() * 2 <= role.name.size();
     }
 
-    /**
-     * @brief Whether a role may be given to a member at all.
-     * @param role The role.
-     * @return false for @everyone, the owner role and dividers.
-     */
+    /** @brief Whether a role may be given to a member at all. @return false for @everyone, the owner role and dividers. */
     inline bool isAssignable(const RoleDef& role) {
         return !role.isBuiltin() && !role.divider;
     }
 
-    /**
-     * @enum UserAction
-     * @brief A moderation action one user can take against another.
-     */
+    /** @brief A moderation action one user can take against another. */
     enum class UserAction : quint8 {
         Kick,        ///< Disconnect the target.
         Ban,         ///< Deactivate the account and disconnect it.
@@ -661,11 +643,7 @@ namespace synapsys::model {
         return UserAction::Unknown;
     }
 
-    /**
-     * @brief Formats an action for a request.
-     * @param a The action.
-     * @return Its name, lowercase.
-     */
+    /** @brief Formats an action for a request. @return Its name, lowercase. */
     inline QString userActionToString(UserAction a) {
         switch (a) {
             case UserAction::Kick:       return "kick";
@@ -681,11 +659,7 @@ namespace synapsys::model {
         return "unknown";
     }
 
-    /**
-     * @brief The permission an action needs.
-     * @param a The action.
-     * @return The permission, or 0 for an unknown action.
-     */
+    /** @brief The permission an action needs. @return The permission, or 0 for an unknown action. */
     inline quint64 permissionFor(UserAction a) {
         switch (a) {
             case UserAction::Kick:       return KickMembers;
@@ -701,11 +675,7 @@ namespace synapsys::model {
         return 0;
     }
 
-    /**
-     * @brief Whether performing this on yourself would lock you out.
-     * @param a The action.
-     * @return true for actions that must not be self-targeted.
-     */
+    /** @brief Whether performing this on yourself would lock you out. @return true for actions that must not be self-targeted. */
     inline bool isSelfLockoutAction(UserAction a) {
         switch (a) {
             case UserAction::Kick:
@@ -732,10 +702,7 @@ namespace synapsys::model {
             || a == UserAction::Timeout || a == UserAction::EndTimeout;
     }
 
-    /**
-     * @brief Every permission, in the order a settings page lists them.
-     * @return The bits, server-wide first.
-     */
+    /** @brief Every permission, in the order a settings page lists them. @return The bits, server-wide first. */
     inline QVector<Permission> allPermissions() {
         return { Administrator, ManageRoles, ManageChannels, ManagePermissions, CreateInvites,
                  KickMembers, BanMembers, TimeoutMembers, DeleteAccounts, ViewAccountIds, ViewAuditLog, ManageExpressions,
@@ -748,11 +715,7 @@ namespace synapsys::model {
                  MuteMembers, DeafenMembers, ShareScreen, Camera };
     }
 
-    /**
-     * @brief A stable key for a permission, for storage, logs and translation lookups.
-     * @param p The permission.
-     * @return A short lowercase name.
-     */
+    /** @brief A stable key for a permission, for storage, logs and translation lookups. @return A short lowercase name. */
     inline QString permissionKey(Permission p) {
         switch (p) {
             case Administrator:     return "administrator";
@@ -804,21 +767,14 @@ namespace synapsys::model {
         return "unknown";
     }
 
-    /**
-     * @brief Parses a permission key.
-     * @param key As permissionKey wrote it.
-     * @return The bit, or 0 for an unknown key.
-     */
+    /** @brief Parses a permission key. @return The bit, or 0 for an unknown key. */
     inline quint64 permissionFromKey(const QString& key) {
         for (Permission p : allPermissions())
             if (permissionKey(p) == key) return p;
         return 0;
     }
 
-    /**
-     * @brief The owner role.
-     * @return The role.
-     */
+    /** @brief The owner role. @return The role. */
     inline RoleDef ownerRole() {
         RoleDef r;
         r.id = kOwnerRoleId;

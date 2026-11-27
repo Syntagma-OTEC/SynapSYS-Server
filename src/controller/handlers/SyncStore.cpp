@@ -91,10 +91,7 @@ namespace {
         return st->nextSeq >= 1;
     }
 
-    /**
-     * @class Tx
-     * @brief One request's transaction on a borrowed connection, rolled back unless committed.
-     */
+    /** @brief One request's transaction on a borrowed connection, rolled back unless committed. */
     class Tx {
     public:
         Tx(UserDatabase& users, const char* what) : guard_(users.acquire()), what_(what) {

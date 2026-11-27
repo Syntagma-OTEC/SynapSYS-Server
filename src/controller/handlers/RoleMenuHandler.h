@@ -13,7 +13,6 @@ namespace synapsys::controller {
     using SocketType = int;
 
     /**
-     * @class RoleMenuHandler
      * @brief A Roles channel's requests: its page, saving it, and members picking roles there. MAGIC_ROLEMENU_*.
      *
      * Every pick is a change to the member's own roles, so each is checked

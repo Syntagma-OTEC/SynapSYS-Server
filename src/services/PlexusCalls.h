@@ -1,6 +1,6 @@
 /**
  * @file PlexusCalls.h
- * @brief DM calls across links (17g-4a, link feature "call/v1"): tickets, the host's sessions, tunnels and the relay's allowlist.
+ * @brief DM calls across links: tickets, the host's sessions, tunnels and the relay's allowlist.
  *
  * A call between a member here and a person on a linked server lives on one
  * server's LiveKit, the host's; which one is the caller's choice, carried in
@@ -81,10 +81,7 @@ namespace synapsys::services {
 
     class LiveKit;
 
-    /**
-     * @class PlexusCalls
-     * @brief The service: both sides of a call across a link.
-     */
+    /** @brief The service: both sides of a call across a link. */
     class PlexusCalls {
     public:
         /** @brief The operator's settings, from the .env. */
@@ -161,20 +158,20 @@ namespace synapsys::services {
         void tunnel(uint64_t member, const QString& deviceId, const QJsonObject& frame);
 
         /**
-         * @brief Spends one of @p member's relay credentials: kRelayTicketBurst, then kRelayTicketsPerHour (17g-7: DM and hub
+         * @brief Spends one of @p member's relay credentials: kRelayTicketBurst, then kRelayTicketsPerHour (DM and hub
          *        calls hosted elsewhere share it, as SECURITY.md promises). Any thread.
          * @return false when the budget is spent: the caller answers RATE_LIMITED.
          */
         bool spendRelayTicket(uint64_t member);
 
         /**
-         * @brief A member banned or deleted (17g-7): their DM calls across links end at once, hosted here or elsewhere, as a
+         * @brief A member banned or deleted: their DM calls across links end at once, hosted here or elsewhere, as a
          *        block ends them: the other side told, their relay sessions cut, tickets waiting dropped. Hub calls are
          *        PlexusHubCalls' (its leave of every hub). Any thread, outside every lock of the caller's.
          */
         void memberGone(uint64_t member);
 
-        // --- Hub calls (17g-6c, protocol 67) -------------------------------------------------------------
+        // --- Hub calls -------------------------------------------------------------
         //
         // A hub call's participant of another server reaches this server's LiveKit through the same tunnel as a DM
         // call's, and a member here reaches a hub call hosted elsewhere through it too. Who is in which hub call, and
@@ -237,12 +234,12 @@ namespace synapsys::services {
             QString slot;                   ///< Empty until the other server asked for its member.
             QString identity;               ///< The remote participant at LiveKit, once there is a slot.
             qint64 startedMs = 0;           ///< Steady clock.
-            qint64 ticketMs = 0;            ///< When it was made, then the member's own latest ticket (17g-7: never the other side's).
+            qint64 ticketMs = 0;            ///< When it was made, then the member's own latest ticket.
             qint64 memberSeenMs = 0;        ///< When the sweep last found the member in the room.
             qint64 linkDownSinceMs = 0;
             quint8 sources = 0x07;          ///< What each connection's token lets it send: everything in a DM call; a hub call's as granted.
             std::map<int, Conn> conns;
-            /** @brief Tunnel opens the other server may make (17g-7): each mints a token and connects to LiveKit. */
+            /** @brief Tunnel opens the other server may make: each mints a token and connects to LiveKit. */
             plexus::TokenBucket opens{ plexuscall::kTunnelOpens, plexuscall::kTunnelOpens, plexuscall::kTunnelOpensWindowMs };
         };
 
@@ -257,7 +254,7 @@ namespace synapsys::services {
             qint64 expiresAtMs = 0;         ///< Wall clock: when its relay credentials run out.
             qint64 linkDownSinceMs = 0;     ///< Steady clock.
             std::map<int, Conn> conns;
-            /** @brief What the device sends towards the host, all its connections together (17g-7): a share of the link's lane. */
+            /** @brief What the device sends towards the host, all its connections together: a share of the link's lane. */
             plexus::TokenBucket up{ plexuscall::kCallUpBurstBytes, plexuscall::kCallUpBytesPerSecond, 1000 };
         };
 

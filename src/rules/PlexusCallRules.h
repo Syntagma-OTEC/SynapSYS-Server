@@ -1,6 +1,6 @@
 /**
  * @file PlexusCallRules.h
- * @brief DM calls across links (17g-4, link feature "call/v1"): what needs no socket, database or LiveKit.
+ * @brief DM calls across links: what needs no socket, database or LiveKit.
  *
  * A call lives on one server's LiveKit, the host's. The member whose server
  * does not host reaches it only through their own server: the signalling as
@@ -102,7 +102,7 @@ namespace synapsys::services::plexuscall {
     inline constexpr int kMaxMediaPerFamily = 4;
 
     /**
-     * @brief Changes of a linked server's media taken at once and an hour (17g-7): past them the latest change waits
+     * @brief Changes of a linked server's media taken at once and an hour: past them the latest change waits
      *        for the budget, then is taken and audited; more than kMediaChurnPerMinute in a minute is a strike.
      */
     inline constexpr double kMediaChangeBurst = 6;
@@ -111,7 +111,7 @@ namespace synapsys::services::plexuscall {
 
     /**
      * @brief Bytes a second one call's tunnel carries from the member's device towards the host, all its connections
-     *        together, and the burst (17g-7): signalling only, so one call never takes the link's whole live lane, and
+     *        together, and the burst: signalling only, so one call never takes the link's whole live lane, and
      *        PLEXUS_CALLS_PER_LINK's default of them fit the pace a server keeps on it.
      */
     inline constexpr double kCallUpBytesPerSecond = 12 * 1024;
@@ -554,7 +554,7 @@ namespace synapsys::services::plexuscall {
     }
 
     /**
-     * @return The addresses of @p announced the relay may send to (17g-7): those among @p seen, the addresses the
+     * @return The addresses of @p announced the relay may send to: those among @p seen, the addresses the
      *         link's own proved connections came from or went to; all of them when @p anyAddress (PLEXUS_MEDIA_ANY_ADDRESS).
      *         The rest (refused()) are shown to the operator and audited, never allowed.
      */

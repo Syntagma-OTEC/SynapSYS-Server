@@ -26,10 +26,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @class MediaAlbums
-     * @brief The media channels' albums. Thread-safe.
-     */
+    /** @brief The media channels' albums. Thread-safe. */
     class MediaAlbums {
     public:
         /** @brief One item in an album: what it is, by the message's target. */

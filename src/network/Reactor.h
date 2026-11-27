@@ -107,7 +107,7 @@ namespace synapsys::network {
         void adopt(model::SocketType socket, const std::string& peerAddress);
 
         /**
-         * @brief Takes over a connection this server dialed to a linked server (17g-1), its hello done.
+         * @brief Takes over a connection this server dialed to a linked server, its hello done.
          *
          * Safe to call from any thread; the loop picks it up when it next
          * wakes. It counts as a connection like an accepted one, and is a link
@@ -160,9 +160,7 @@ namespace synapsys::network {
         }
 
     private:
-        /**
-         * @brief One client, plus the bookkeeping that keeps a single worker on it.
-         */
+        /** @brief One client, plus the bookkeeping that keeps a single worker on it. */
         struct Connection {
             model::SocketType socket = -1;
             std::unique_ptr<controller::ClientController> controller;
@@ -209,10 +207,7 @@ namespace synapsys::network {
              */
             bool heldBack = false;
 
-            /**
-             * @brief Evicted: whatever it sent and has not been handled yet is
-             *        dropped, not worked through on the way down.
-             */
+            /** @brief Evicted: whatever it sent and has not been handled yet is dropped, not worked through on the way down. */
             bool dropInput = false;
 
             /** @brief When the socket was adopted, for the pre-login timeout. */
@@ -265,10 +260,7 @@ namespace synapsys::network {
          */
         void resumeIfCaughtUp(const std::shared_ptr<Connection>& conn);
 
-        /**
-         * @brief Gives a connection to a worker. Loop thread only; the caller has set inFlight.
-         * @param conn The connection.
-         */
+        /** @brief Gives a connection to a worker. Loop thread only; the caller has set inFlight. */
         void schedule(const std::shared_ptr<Connection>& conn);
 
         /**
@@ -292,17 +284,10 @@ namespace synapsys::network {
          */
         void requestWrite(model::SocketType socket, const OutboundQueue* queue);
 
-        /**
-         * @brief Makes room for a new connection within the pre-login limits. Loop thread only.
-         * @param address The new connection's peer address.
-         */
+        /** @brief Makes room for a new connection within the pre-login limits. Loop thread only. */
         void admitPreLogin(const std::string& address);
 
-        /**
-         * @brief Ends a connection that has not logged in, to make room. Loop thread only.
-         * @param conn The connection.
-         * @param why For the log.
-         */
+        /** @brief Ends a connection that has not logged in, to make room. Loop thread only. */
         void evict(const std::shared_ptr<Connection>& conn, const char* why);
 
         /**

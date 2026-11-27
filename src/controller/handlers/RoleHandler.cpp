@@ -371,7 +371,7 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
     if (nameChanged || motdChanged || pictureChanged) {
         if (!ctx.services.profile.store(name, motd, icon, animated)) return refuse("ACTION_FAILED");
 
-        // Linked servers show the new name and icon on their members' badges (17g-3).
+        // Linked servers show the new name and icon on their members' badges.
         if (ctx.plexusDm) ctx.plexusDm->serverProfileChanged();
 
         QJsonObject details;

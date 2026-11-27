@@ -5967,10 +5967,7 @@ namespace {
     /** @brief How a stored value stands against format 0x02. */
     enum class Standing { Empty, Current, Plain, Legacy, Unreadable };
 
-    /**
-     * @brief What @p e holds, and its text when it has to be sealed again.
-     * @param oldField What a 0x01 value bound.
-     */
+    /** @brief What @p e holds, and its text when it has to be sealed again. */
     Standing standingOf(const bsoncxx::document::element& e, const char* oldField, std::string& text) {
         text.clear();
         if (!e) return Standing::Empty;

@@ -28,10 +28,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class AuditHandler
-     * @brief Answers MAGIC_AUDIT_LOG_REQUEST.
-     */
+    /** @brief Answers MAGIC_AUDIT_LOG_REQUEST. */
     class AuditHandler {
     public:
         /**

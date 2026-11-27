@@ -22,10 +22,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class RulesHandler
-     * @brief The rules requests, and the post archive: MAGIC_RULES_*, MAGIC_POST_ARCHIVE.
-     */
+    /** @brief The rules requests, and the post archive: MAGIC_RULES_*, MAGIC_POST_ARCHIVE. */
     class RulesHandler {
     public:
         explicit RulesHandler(ServerContext& context);

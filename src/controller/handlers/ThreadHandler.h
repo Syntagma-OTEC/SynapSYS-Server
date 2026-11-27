@@ -27,10 +27,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class ThreadHandler
-     * @brief The thread requests: MAGIC_THREAD_*.
-     */
+    /** @brief The thread requests: MAGIC_THREAD_*. */
     class ThreadHandler {
     public:
         explicit ThreadHandler(ServerContext& context);

@@ -135,7 +135,6 @@ namespace {
 }
 
 /**
- * @struct PlexusCalls::Relay
  * @brief The connections to this server's LiveKit, on a Qt thread of their own.
  *
  * Everything in it is touched only on that thread: the service hands work
@@ -583,7 +582,7 @@ void PlexusCalls::onTicket(quint64 linkId, const QString& callId, const QJsonObj
         it->second.identity = remoteIdentity(tag, *remote, *slot);
 
         // The member's absence is measured from the call's start and their own tickets: the other side asking again
-        // never keeps a call alive the member stays away from (17g-7).
+        // never keeps a call alive the member stays away from.
         if (created) it->second.ticketMs = now;
     }
 
@@ -683,7 +682,7 @@ void PlexusCalls::onOpen(quint64 linkId, const QString& callId, const QJsonObjec
         if (!h || h->slot.isEmpty()) {
             // No call by that id here, or its person was never asked for.
         } else if (!h->opens.take(1, steadyMs())) {
-            // Past the opens the device side allows too (17g-7): each one would mint a token and join LiveKit again.
+            // Past the opens the device side allows too: each one would mint a token and join LiveKit again.
         } else {
             reopened = h->conns.count(*conn) > 0;
             h->conns[*conn] = Conn{};
@@ -856,7 +855,7 @@ void PlexusCalls::tunnel(uint64_t member, const QString& deviceId, const QJsonOb
                 reopened = h.conns.count(*conn) > 0;
                 h.conns[*conn] = Conn{};
             } else if (op == QLatin1String("data")) {
-                // Within the connection's budget and the call's (17g-7): one call never takes the link's whole lane.
+                // Within the connection's budget and the call's: one call never takes the link's whole lane.
                 const auto c = h.conns.find(*conn);
                 if (c == h.conns.end()) known = false;
                 else if (!h.up.take(static_cast<double>(bytes->size()), now) || !c->second.up.take(static_cast<double>(bytes->size()), now)) {

@@ -35,7 +35,6 @@ namespace synapsys::controller {
 using model::DeviceState;
 
 /**
- * @struct MailboxDrain
  * @brief One device's delivery of its mailbox, a page at a time.
  *
  * Nothing is deleted when it is read: the device acknowledges what it has
@@ -85,7 +84,7 @@ struct MailboxDrain {
     /** @brief Reads and sends the next page; called once a page has gone out in full. */
     std::function<void()> pageSent;
 
-    /** @brief {server, alias} of a link, for a row that came over one or a copy of what went to one (17g-2a). */
+    /** @brief {server, alias} of a link, for a row that came over one or a copy of what went to one. */
     std::function<std::optional<std::pair<QString, QString>>(quint64 linkId)> label;
 };
 
@@ -125,7 +124,7 @@ namespace {
         if (kind == QLatin1String("END"))     return MAGIC_DM_SESSION_END;
         if (kind == QLatin1String("EDIT"))    return MAGIC_DM_MESSAGE_EDIT_RECEIVE;
         if (kind == QLatin1String("COPY"))    return MAGIC_DM_MESSAGE_SENT_COPY;
-        if (kind == QLatin1String("STATUS"))  return MAGIC_PLEXUS_DM_STATUS;   // what became of a send to a linked server (17g-2a)
+        if (kind == QLatin1String("STATUS"))  return MAGIC_PLEXUS_DM_STATUS;   // what became of a send to a linked server
         return 0;
     }
 
@@ -260,7 +259,7 @@ namespace {
     constexpr int kMaxOpksPerDevice = 300;
 
     /**
-     * @brief The largest first message a request to someone here carries on, in bytes of its compact JSON (17h: a
+     * @brief The largest first message a request to someone here carries on, in bytes of its compact JSON (a
      *        friend request, a few hundred bytes); well inside what the control mailbox holds.
      */
     constexpr int kMaxLocalFirstBytes = 16 * 1024;
@@ -428,7 +427,7 @@ void DMHandler::handleDmIdentityUpload(const std::string& message, SocketType cl
     announceDeviceList(ctx, userId, 0);
     recordAudit(ctx, userId, model::audit::DeviceReset, model::AuditTarget::User, userId);
 
-    // Its hub cards name the old signing key: new ones go out (17g-5).
+    // Its hub cards name the old signing key: new ones go out.
     if (ctx.plexusHubs) ctx.plexusHubs->keyChanged(userId);
 }
 
@@ -1051,7 +1050,7 @@ void DMHandler::handleDmRequest(const std::string& message, SocketType clientSoc
     const bool own = fromUserId == toUserId;
     if (own && (!deviceSession || toDeviceId == fromDeviceId)) return;
 
-    // A person's request may carry its first message (17h: a friend request to someone here, sealed like any
+    // A person's request may carry its first message (a friend request to someone here, sealed like any
     // message and read by nobody here). Read as a linked server's first message is; only the recipient device's key
     // goes on with it, as their server hands a device its own. One that does not read drops the whole frame.
     QJsonObject first;
@@ -1273,7 +1272,7 @@ void DMHandler::handleBlockSet(const std::string& message, SocketType clientSock
         error = QStringLiteral("INVALID_USER_ID");
     } else if (ctx.plexusDm && ctx.services.blocks.between(by, who) != services::BlockList::Between::First
                && static_cast<int>(ctx.services.blocks.blockedBy(by).size()) + ctx.plexusDm->memberBlockCount(by) >= services::BlockSet::kMaxPerUser) {
-        // One cap for blocks of people here and on linked servers together (17g-3).
+        // One cap for blocks of people here and on linked servers together.
         error = QStringLiteral("BLOCK_LIMIT");
     } else {
         error = ctx.services.blocks.block(by, who, atMs);

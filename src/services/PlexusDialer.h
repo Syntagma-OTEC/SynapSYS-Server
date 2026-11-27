@@ -1,6 +1,6 @@
 /**
  * @file PlexusDialer.h
- * @brief Dials a linked server and runs the hello exchange as the dialing end (17g-1).
+ * @brief Dials a linked server and runs the hello exchange as the dialing end.
  *
  * Runs on a detached thread of its own, never on a worker or the reactor:
  * everything here waits, on DNS, on connect() and on the peer, each within a
@@ -14,7 +14,7 @@
  *     records first (res_nquery on this thread), then on the default port
  *     (PlexusAddress.h). A record whose target resolves to a loopback or
  *     private address is refused unless the operator allows it
- *     (PLEXUS_ALLOW_PRIVATE=1, 17g-7): the typed name resolving to one is no
+ *     (PLEXUS_ALLOW_PRIVATE=1): the typed name resolving to one is no
  *     proof, since whoever runs the domain sets both.
  *  2. TCP, then the SecureLayer handshake as a client does it, then
  *     MAGIC_SERVER_INFO_REQUEST: the answer's signature over this handshake
@@ -95,7 +95,6 @@ namespace synapsys::services::plexus {
     };
 
     /**
-     * @struct DialShared
      * @brief What dial threads share with PlexusLinks, held by both so it outlives either.
      *
      * Everything a dial does to the server, signing and handing its outcome

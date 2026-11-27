@@ -1,6 +1,6 @@
 /**
  * @file KeyLog.h
- * @brief The key log (17b-2): every DM identity key and device list the server hands out, in an append-only Merkle log.
+ * @brief The key log: every DM identity key and device list the server hands out, in an append-only Merkle log.
  *
  * A server that wanted to read someone's messages could hand one asker a key
  * of its own making and everyone else the real one. The log makes that
@@ -62,10 +62,7 @@ namespace synapsys::services {
 
     class UserDatabase;
 
-    /**
-     * @class KeyLog
-     * @brief The log's state, its appends, its signed heads and its proofs.
-     */
+    /** @brief The log's state, its appends, its signed heads and its proofs. */
     class KeyLog {
     public:
         /** @brief Gap between two signed heads while appends come in. */
@@ -77,10 +74,7 @@ namespace synapsys::services {
         /** @brief Heads kept in keylog_heads: the newest. Clients ask for the latest and prove older ones by size. */
         static constexpr int kHeadsKept = 16;
 
-        /**
-         * @struct Head
-         * @brief A signed tree head.
-         */
+        /** @brief A signed tree head. */
         struct Head {
             uint64_t size = 0;      ///< Leaves it covers; 0 for none signed yet.
             QByteArray root;        ///< The tree's root, 32 bytes.
@@ -112,7 +106,6 @@ namespace synapsys::services {
         void stop();
 
         /**
-         * @class Append
          * @brief Leaves added inside a write's transaction, under the writer lock, to the end of its commit.
          *
          * Taken as the write's last step before its commit, after every other

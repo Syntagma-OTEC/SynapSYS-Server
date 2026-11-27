@@ -108,7 +108,6 @@ namespace synapsys::controller::sync {
     };
 
     /**
-     * @class SyncStore
      * @brief The sync log's reads and writes, on the users database's connections.
      *
      * Holds nothing of its own: any number of them may run at once, each

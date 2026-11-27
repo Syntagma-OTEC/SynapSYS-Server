@@ -1,6 +1,6 @@
 /**
  * @file PlexusDmPeople.cpp
- * @brief PlexusDm, 17g-3a: files, profiles, blocks and forgetting across links (link feature "dm/v2").
+ * @brief PlexusDm, files, profiles, blocks and forgetting across links (link feature "dm/v2").
  *
  * The rest of the service is PlexusDm.cpp; the kinds and rules these read
  * are PlexusPeopleRules.h.
@@ -540,7 +540,7 @@ PlexusDm::Handled PlexusDm::onServerProfile(const Item& item) {
     if (!spend(serverProfilesPerLink_, QString::number(r->linkId))) return Handled::Dropped;
 
     // A still icon only, rebuilt here; a name as this server keeps its own, and none that reads as this server's or
-    // another link's (17g-7).
+    // another link's.
     const QString icon = rebuiltPicture(s->icon, true);
     QString name = cleanServerName(s->name);
     QStringList others;
@@ -700,7 +700,7 @@ QString PlexusDm::setUserBlock(const QString& server, const QString& person, boo
 
     // Every member's conversation with them ends, told as the server's doing; what they left here goes. Their server
     // blocked too has no route, but its link and what was kept for it are there: forgotten all the same, or the
-    // conversations would outlive the block once the server is unblocked (17g-7).
+    // conversations would outlive the block once the server is unblocked.
     if (r) {
         forgetPerson(*r, QByteArray(), userId, QStringLiteral("server"));
     } else {

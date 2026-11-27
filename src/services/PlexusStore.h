@@ -48,7 +48,7 @@ namespace synapsys::services {
             QByteArray rxEpoch;            ///< Its queue's epoch as last seen; empty before.
             quint64 rxLastSeq = 0;         ///< The last item taken from it under rxEpoch.
             qint64 createdAtMs = 0;
-            int peerMaxFileMb = 0;         ///< The largest file it takes, as its last hello said (17g-3); 0 before one.
+            int peerMaxFileMb = 0;         ///< The largest file it takes, as its last hello said; 0 before one.
             QString peerName;              ///< Its server name as it last said (srv/profile/v1), cleaned; empty for none.
             QString peerIconHash;          ///< The hash of its icon as this server rebuilt it; empty for none.
         };
@@ -58,7 +58,7 @@ namespace synapsys::services {
             QByteArray fingerprint;  ///< 32 raw bytes.
             QString alias;           ///< Its alias when blocked, empty if it had none.
             qint64 sinceMs = 0;
-            bool sealed = true;      ///< false: it failed its seal and is kept anyway, as a block fails closed (17g-7); sealed again by the next block.
+            bool sealed = true;      ///< false: it failed its seal and is kept anyway, as a block fails closed; sealed again by the next block.
         };
 
         /** @brief One queued item. */
@@ -68,7 +68,7 @@ namespace synapsys::services {
             QByteArray body;
             qint64 createdAtMs = 0;
             qint64 expiresAtMs = 0;
-            quint64 ownerUserId = 0;  ///< The member it was queued for (17g-3); 0 for none.
+            quint64 ownerUserId = 0;  ///< The member it was queued for; 0 for none.
         };
 
         /** @brief What one link's queue holds. */
@@ -78,10 +78,7 @@ namespace synapsys::services {
             qint64 oldestCreatedMs = 0; ///< 0 when empty.
         };
 
-        /**
-         * @class Store
-         * @brief Reads and writes the Plexus tables.
-         */
+        /** @brief Reads and writes the Plexus tables. */
         class Store {
         public:
             explicit Store(UserDatabase& database) : db_(database) {}
@@ -107,9 +104,7 @@ namespace synapsys::services {
             /** @brief Deletes a blocked server. */
             bool deleteBlocked(const QByteArray& fingerprint);
 
-            /**
-             * @brief Adds @p item to the queue of @p link and writes @p link (its tx_next_seq moved on) in one transaction.
-             */
+            /** @brief Adds @p item to the queue of @p link and writes @p link (its tx_next_seq moved on) in one transaction. */
             bool enqueue(const LinkRow& link, const QueueItem& item);
 
             /**
@@ -120,7 +115,7 @@ namespace synapsys::services {
             using ItemMaker = std::function<bool(int index, QString* kind, QByteArray* body)>;
 
             /**
-             * @brief Adds @p count items made by @p make to the queue of @p link, all or none, and writes @p link (17g-3).
+             * @brief Adds @p count items made by @p make to the queue of @p link, all or none, and writes @p link.
              *
              * Each body is made just before it is written, so a batch of
              * file chunks holds one chunk in memory at a time. The batch is
@@ -133,15 +128,12 @@ namespace synapsys::services {
             bool enqueueBatch(const LinkRow& link, quint64 firstSeq, int count, qint64 createdAtMs, qint64 expiresAtMs,
                               quint64 ownerUserId, qint64 maxBytes, int maxItemBytes, const ItemMaker& make, qint64* bytes);
 
-            /**
-             * @brief Deletes the items of @p linkId queued for @p ownerUserId whose kind starts with one of @p prefixes (17g-3).
-             * @param deleted Set to how many went.
-             */
+            /** @brief Deletes the items of @p linkId queued for @p ownerUserId whose kind starts with one of @p prefixes. */
             bool deleteOwned(quint64 linkId, quint64 ownerUserId, const QStringList& prefixes, int* deleted);
 
             /**
              * @brief Deletes every item of @p kind queued on @p linkId for @p ownerUserId (0: owned by nobody) whose body
-             *        @p match takes (17g-5).
+             *        @p match takes.
              * @param deleted Set to how many went.
              */
             bool deleteOwnedMatching(quint64 linkId, quint64 ownerUserId, const QString& kind,
@@ -160,13 +152,13 @@ namespace synapsys::services {
              * @brief The items of @p linkId after @p afterSeq, in order, at most @p limit.
              *
              * An item whose row or body fails its seal is left out, as not there;
-             * its number goes to @p broken when given (17g-7: the sender drops it
+             * its number goes to @p broken when given (the sender drops it
              * with dropBroken(), so it cannot stop the queue behind it).
              */
             bool readQueue(quint64 linkId, quint64 afterSeq, int limit, std::vector<QueueItem>* out,
                            std::vector<quint64>* broken = nullptr);
 
-            /** @brief Deletes the items of @p linkId numbered @p seqs that failed their seal when read (17g-7). */
+            /** @brief Deletes the items of @p linkId numbered @p seqs that failed their seal when read. */
             bool dropBroken(quint64 linkId, const std::vector<quint64>& seqs);
 
             /**
@@ -176,7 +168,7 @@ namespace synapsys::services {
             bool readQueueSizes(quint64 linkId, quint64 afterSeq, int limit, std::vector<std::pair<quint64, qint64>>* out);
 
             /**
-             * @brief Deletes every item of @p linkId whose kind starts with one of @p prefixes (17g-2: a link's new key is another server).
+             * @brief Deletes every item of @p linkId whose kind starts with one of @p prefixes.
              * @param prefixes A few short ASCII prefixes of kinds, such as "dm/".
              */
             bool deleteKinds(quint64 linkId, const QStringList& prefixes);

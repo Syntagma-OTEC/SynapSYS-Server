@@ -58,10 +58,7 @@ namespace {
     /** @brief The oldest protocol whose servers speak links. */
     constexpr int kFirstLinkProtocol = 59;
 
-    /**
-     * @class Socket
-     * @brief One outgoing socket, closed unless released, with deadline-bound reads and writes.
-     */
+    /** @brief One outgoing socket, closed unless released, with deadline-bound reads and writes. */
     class Socket {
     public:
         explicit Socket(const std::atomic<bool>& stopping) : stopping_(stopping) {}
@@ -400,7 +397,7 @@ DialOutcome dial(const DialTarget& target, DialShared& shared) {
     Socket socket(stopping);
     const auto connectDeadline = Clock::now() + std::chrono::milliseconds(kConnectBudgetMs);
     bool connected = false;
-    // A record pointing a name at a private address is followed only when the operator allows it (17g-7).
+    // A record pointing a name at a private address is followed only when the operator allows it.
     const bool refuseInternal = fromRecords && !target.allowPrivateRecords;
     for (int i = 0; i < endpoints.size() && i < kMaxEndpoints && !connected; ++i) {
         if (stopping.load() || Clock::now() >= connectDeadline) break;

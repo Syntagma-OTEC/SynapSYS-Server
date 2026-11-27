@@ -445,7 +445,7 @@ int Server::run(QCoreApplication& app) {
         plexusDm_->start();
         serverContext_->plexusDm = plexusDm_.get();
 
-        // Plexus Hubs (17g-5): their item kinds, the hub lane and hooks, before any link comes up.
+        // Plexus Hubs: their item kinds, the hub lane and hooks, before any link comes up.
         QStringList hubWarnings;
         const auto hubConfig = synapsys::services::PlexusHubs::Config::fromEnv(&hubWarnings);
         for (const QString& warning : hubWarnings) std::cerr << "[WARN] " << warning.toStdString() << "\n";
@@ -508,7 +508,7 @@ int Server::run(QCoreApplication& app) {
         std::cout << "[INFO] Calls are off: " << calls_->liveKit().whyOff().toStdString() << ".\n";
     calls_->start();
 
-    // Calls across links (17g-4a): on the links and LiveKit, registered before the links start.
+    // Calls across links: on the links and LiveKit, registered before the links start.
     {
         QStringList warnings;
         auto config = synapsys::services::PlexusCalls::Config::fromEnv(&warnings);
@@ -519,7 +519,7 @@ int Server::run(QCoreApplication& app) {
         plexusCalls_->start();
         serverContext_->plexusCalls = plexusCalls_.get();
 
-        // Calls in hub voice and streaming channels (17g-6c): on the hubs, the links' tunnels and LiveKit.
+        // Calls in hub voice and streaming channels: on the hubs, the links' tunnels and LiveKit.
         QStringList hubCallWarnings;
         const auto hubCallConfig = synapsys::services::PlexusHubCalls::Config::fromEnv(&hubCallWarnings);
         for (const QString& warning : hubCallWarnings) std::cerr << "[WARN] " << warning.toStdString() << "\n";

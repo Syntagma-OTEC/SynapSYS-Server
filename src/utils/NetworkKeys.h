@@ -15,10 +15,7 @@
 
 namespace synapsys::net {
 
-    /**
-     * @struct NetworkKeys
-     * @brief An address as the login limits count it.
-     */
+    /** @brief An address as the login limits count it. */
     struct NetworkKeys {
         QString host; ///< One host: the IPv4 address, or the IPv6 /64.
         QString net;  ///< Its neighbourhood: the IPv4 /24, or the IPv6 /48.

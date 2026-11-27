@@ -30,10 +30,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class ChatHandler
-     * @brief Handles channel-scoped message and structure requests.
-     */
+    /** @brief Handles channel-scoped message and structure requests. */
     class ChatHandler {
     public:
         /**

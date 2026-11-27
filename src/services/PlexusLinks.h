@@ -1,6 +1,6 @@
 /**
  * @file PlexusLinks.h
- * @brief Plexus links (17g-1): servers linked by their operators, carrying opaque queued items.
+ * @brief Plexus links: servers linked by their operators, carrying opaque queued items.
  *
  * Linking is curated and pinned. Each operator adds the other server by an
  * alias, an address and its identity fingerprint, and the link comes up only
@@ -48,7 +48,7 @@
  * across its database writes), then mutex_ (memory only, never across a
  * database call or a send).
  *
- * 17g-4 (feature "call/v1"): a live lane beside the queue, PLEXUS_LINK_LIVE,
+ * The "call/v1" feature: a live lane beside the queue, PLEXUS_LINK_LIVE,
  * for the signal connections of calls hosted on one side for a member of the
  * other. Its frames are never queued or numbered: they go on the connection
  * that is up and are gone with it (the live reset hook says so, on the tick
@@ -59,18 +59,18 @@
  * and is down after fifteen silent ones. Each side also announces its media
  * (the queued kind call/media/v1) when the link comes up and when it changes;
  * what the other side announced is kept in memory per link, its addresses cut
- * to public unicast, and makes the relay's allowlist (mediaAllowlist()). Since
- * 17g-7 only the announced addresses the link's own proved connections came
+ * to public unicast, and makes the relay's allowlist (mediaAllowlist()).
+ * Only the announced addresses the link's own proved connections came
  * from or went to are allowed (all with PLEXUS_MEDIA_ANY_ADDRESS=1), and
  * changes are taken within a budget (plexuscall::kMediaChangeBurst, an hour
  * kMediaChangesPerHour; the latest one past it waits) and audited with their
  * addresses; churn past kMediaChurnPerMinute is a strike.
  *
- * 17g-5 (feature "hub/v1"): live frames that carry "hub" instead of "callId"
+ * The "hub/v1" feature: live frames that carry "hub" instead of "callId"
  * are the hub lane's: requests and answers for hubs and their live events,
  * with a budget of their own each way (plexus::kHubLiveFramesPerSecond,
  * kHubLiveBytesPerMinute), on a link that agreed on hub/v1 only; hub files
- * (17g-6b: hub frames whose op is file or fileAnswer, plexus::hubFileFrame())
+ * (hub frames whose op is file or fileAnswer, plexus::hubFileFrame())
  * count against a budget of their own beside it (kHubFileFramesPerSecond,
  * kHubFileBytesPerMinute), and a frame whose op disagrees with its lane is
  * malformed. The hooks a
@@ -112,10 +112,7 @@ namespace synapsys::services {
 
     class UserDatabase;
 
-    /**
-     * @class PlexusLinks
-     * @brief The links, their connections and their queues.
-     */
+    /** @brief The links, their connections and their queues. */
     class PlexusLinks {
     public:
         /** @brief The operator's settings, from the .env. */
@@ -128,8 +125,8 @@ namespace synapsys::services {
             qint64 bytesPerMinute = static_cast<qint64>(plexus::kDefaultLinkMbPerMin) * 1024 * 1024;
             int maxAttachmentMb = 0;    ///< The largest file this server takes, announced in the hello.
             bool testHooks = false;     ///< PLEXUS_TEST_HOOKS=1: the test/echo kind, its trigger, and short timers.
-            bool mediaAnyAddress = false; ///< PLEXUS_MEDIA_ANY_ADDRESS=1: the relay sends to any public address a link announces (17g-7).
-            bool allowPrivate = false;  ///< PLEXUS_ALLOW_PRIVATE=1: a service record may point a link's name at a private address (17g-7).
+            bool mediaAnyAddress = false; ///< PLEXUS_MEDIA_ANY_ADDRESS=1: the relay sends to any public address a link announces.
+            bool allowPrivate = false;  ///< PLEXUS_ALLOW_PRIVATE=1: a service record may point a link's name at a private address.
 
             /** @brief Reads MAX_PLEXUS_LINKS, PLEXUS_QUEUE_*, PLEXUS_LINK_*, PLEXUS_MEDIA_ANY_ADDRESS, PLEXUS_ALLOW_PRIVATE and PLEXUS_TEST_HOOKS, each clamped. */
             static Config fromEnv();
@@ -211,7 +208,7 @@ namespace synapsys::services {
         void setChangeListener(std::function<void()> listener);
 
         /**
-         * @brief Adds a listener called on the tick thread, at most once a tick, after what members see of the links changed (17g-2).
+         * @brief Adds a listener called on the tick thread, at most once a tick, after what members see of the links changed.
          *
          * A link added, removed or given a new key, or one whose state
          * changed (up or down): what peers() says, not the queue counts.
@@ -219,7 +216,7 @@ namespace synapsys::services {
          */
         void setPeersListener(std::function<void()> listener);
 
-        /** @brief Adds a hook called on the tick thread at every tick, after sending (17g-2: heads, waits). At start, before start(). */
+        /** @brief Adds a hook called on the tick thread at every tick, after sending. At start, before start(). */
         void setTickHook(std::function<void()> hook);
 
         /**
@@ -231,7 +228,7 @@ namespace synapsys::services {
         void setLinkDropHook(std::function<void(quint64 linkId, bool removed)> hook);
 
         /**
-         * @brief Adds a hook told just before a link is removed or takes a new key, while what is kept for it is still there (17g-2a).
+         * @brief Adds a hook told just before a link is removed or takes a new key, while what is kept for it is still there.
          *
          * Outside every lock, on the operator's thread; the change may still
          * be refused after it. At start, before start().
@@ -239,7 +236,7 @@ namespace synapsys::services {
         void setLinkDroppingHook(std::function<void(quint64 linkId)> hook);
 
         /**
-         * @brief Adds a hook told when a link is removed, blocked, paused or takes another key (17g-4: its calls end, its relay sessions are cut).
+         * @brief Adds a hook told when a link is removed, blocked, paused or takes another key.
          *
          * Called after the change, outside every lock, on the thread of the
          * operator's action (or the receiving worker, for a link paused by
@@ -247,13 +244,13 @@ namespace synapsys::services {
          */
         void setLinkCutHook(std::function<void(quint64 linkId)> hook);
 
-        /** @brief Announces call/v1 in every hello from now on (17g-4); at start, before start(). */
+        /** @brief Announces call/v1 in every hello from now on; at start, before start(). */
         void setCallsFeature(bool on) { callsFeature_.store(on); }
 
         /** @return The features this server's hellos announce. */
         QStringList features() const { return plexus::ownFeatures(callsFeature_.load()); }
 
-        // --- The live lane and media (17g-4) --------------------------------------------------------
+        // --- The live lane and media --------------------------------------------------------
 
         /** @brief Takes one live frame from a link: its link and the frame as it came. On the receiving worker, never blocking. */
         using LiveHandler = std::function<void(quint64 linkId, const QJsonObject& frame)>;
@@ -264,16 +261,16 @@ namespace synapsys::services {
         /** @brief Told on the tick thread when the connection a link's live frames went on is gone or replaced. At start. */
         void setLiveResetHook(std::function<void(quint64 linkId)> hook) { liveResetHook_ = std::move(hook); }
 
-        /** @brief Sets the handler of the hub lane's frames (17g-5): those that carry "hub"; at start. */
+        /** @brief Sets the handler of the hub lane's frames: those that carry "hub"; at start. */
         void setHubLiveHandler(LiveHandler handler) { hubLiveHandler_ = std::move(handler); }
 
         /**
-         * @brief Sends one frame of the hub lane on the link's connection (17g-5). Any thread.
+         * @brief Sends one frame of the hub lane on the link's connection. Any thread.
          * @return false when the link is not up with hub/v1, or the lane's budget towards it is spent: the frame is gone.
          */
         bool sendHubLive(quint64 linkId, const QJsonObject& frame);
 
-        /** @brief A strike on @p linkId for an item or frame that was malformed or forged (17g-5); the fifth in ten minutes pauses it. */
+        /** @brief A strike on @p linkId for an item or frame that was malformed or forged; the fifth in ten minutes pauses it. */
         void strikeLink(quint64 linkId, const char* why);
 
         /**
@@ -331,20 +328,20 @@ namespace synapsys::services {
         /** @return This server's fingerprint, formatted. */
         QString ownFingerprint() const;
 
-        // --- The queue, for 17g-2. ------------------------------------------------------------------
+        // --- The queue, for the DM side. ----------------------------------------------------------------
 
         /** @brief Queues one item for the link to the server with raw fingerprint @p link. Any thread. */
         EnqueueResult enqueue(const QByteArray& link, const QString& kind, const QByteArray& body);
 
         /**
-         * @brief As enqueue(), with a time to live of its own (17g-2: a key question lives a minute).
-         * @param ownerUserId The member it is queued for (17g-3), so deleteOwned() finds it; 0 for none.
+         * @brief As enqueue(), with a time to live of its own.
+         * @param ownerUserId The member it is queued for, so deleteOwned() finds it; 0 for none.
          */
         EnqueueResult enqueueWithTtl(const QByteArray& link, const QString& kind, const QByteArray& body, qint64 ttlMs,
                                      quint64 ownerUserId = 0);
 
         /**
-         * @brief Queues @p count items made by @p make, in order and one after another, all or none (17g-3: a file's chunks).
+         * @brief Queues @p count items made by @p make, in order and one after another, all or none.
          *
          * Each body is made just before it is written, inside the batch's
          * transaction. The queue must have room for @p count items and
@@ -357,7 +354,7 @@ namespace synapsys::services {
                                    const plexus::Store::ItemMaker& make);
 
         /**
-         * @brief Deletes what is queued on @p linkId for @p ownerUserId, of kinds starting with one of @p prefixes (17g-3).
+         * @brief Deletes what is queued on @p linkId for @p ownerUserId, of kinds starting with one of @p prefixes.
          *
          * What was on the wire is sent again from the oldest left, the
          * first marked as a jump, as after the items before it expired.
@@ -368,7 +365,7 @@ namespace synapsys::services {
 
         /**
          * @brief Deletes the items of @p kind queued on @p linkId for @p ownerUserId (0: owned by nobody) whose body @p match
-         *        takes (17g-5: an unsent hub op, a member's waiting items for one hub, a hub/info superseded).
+         *        takes.
          * @return How many went (0: none, sent and acknowledged already), -1 on failure.
          */
         int deleteOwnedItem(quint64 linkId, quint64 ownerUserId, const QString& kind, const std::function<bool(const QByteArray&)>& match);
@@ -383,7 +380,7 @@ namespace synapsys::services {
         int ownMaxAttachmentMb() const { return config_.maxAttachmentMb; }
 
         /**
-         * @brief Keeps what a linked server said of itself (srv/profile/v1, 17g-3): its name and its icon, rebuilt here.
+         * @brief Keeps what a linked server said of itself (srv/profile/v1): its name and its icon, rebuilt here.
          * @param iconBase64 Base64 of the PNG this server made, empty for none; @p iconHash the hash members ask for it by.
          * @return false on a write error, or when the link is gone.
          */
@@ -392,7 +389,7 @@ namespace synapsys::services {
         /** @return A linked server's icon (base64) if @p hash is the one it has; empty otherwise. */
         QByteArray peerIcon(quint64 linkId, const QString& hash);
 
-        /** @brief What a member's client is told of one link (PLEXUS_PEERS_FETCH), and what 17g-2 routes by. */
+        /** @brief What a member's client is told of one link (PLEXUS_PEERS_FETCH), and what the DM side routes by. */
         struct Peer {
             quint64 linkId = 0;
             QString alias;
@@ -403,10 +400,10 @@ namespace synapsys::services {
             bool blocked = false;
             bool paused = false;
             bool keyChanged = false;  ///< Waiting for the operator to approve another key.
-            int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said (17g-3).
-            QString peerName;         ///< Its own name for itself, cleaned (17g-3); empty for none.
-            QString peerIconHash;     ///< Its icon's hash (17g-3); empty for none.
-            bool calls = false;       ///< The link agreed on call/v1 (17g-4).
+            int peerMaxFileMb = 0;    ///< The largest file it takes, as its last hello said.
+            QString peerName;         ///< Its own name for itself, cleaned; empty for none.
+            QString peerIconHash;     ///< Its icon's hash; empty for none.
+            bool calls = false;       ///< The link agreed on call/v1.
             plexuscall::Media media;  ///< What it announced of its calls since this server started; nothing (all false) before.
         };
 
@@ -513,7 +510,7 @@ namespace synapsys::services {
         /** @brief A call/media/v1 item: what the other server says of its calls; on a link with call/v1 only, within a budget of changes. */
         Handled receiveMedia(const Item& item);
 
-        /** @brief Takes the media changes held past their budget whose budget refilled (17g-7). Tick thread. */
+        /** @brief Takes the media changes held past their budget whose budget refilled. Tick thread. */
         void takeHeldMedia();
 
         /** @brief Audits a link's media as taken: its flags, the addresses it announced and those the relay does not take. */

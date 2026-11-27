@@ -30,10 +30,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class AuthHandler
-     * @brief Handles account entry and account self-service.
-     */
+    /** @brief Handles account entry and account self-service. */
     class AuthHandler {
     public:
         /**
@@ -233,11 +230,7 @@ namespace synapsys::controller {
          */
         static QJsonObject apoptosisJson(const UserDatabase::ApoptosisSlot& slot, bool viaCode);
 
-        /**
-         * @brief How many sessions an account has now.
-         * @param userId The account.
-         * @return Its live connections.
-         */
+        /** @brief How many sessions an account has now. @return Its live connections. */
         int sessionsOf(uint64_t userId) const;
 
         /** @brief Shared server context: state, user DB, message handler, services. */

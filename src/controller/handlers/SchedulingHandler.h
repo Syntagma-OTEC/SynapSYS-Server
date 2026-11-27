@@ -20,10 +20,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class SchedulingHandler
-     * @brief A scheduling channel's poll and its answers: MAGIC_SCHED_*.
-     */
+    /** @brief A scheduling channel's poll and its answers: MAGIC_SCHED_*. */
     class SchedulingHandler {
     public:
         explicit SchedulingHandler(ServerContext& context);

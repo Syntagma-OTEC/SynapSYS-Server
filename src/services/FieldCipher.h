@@ -30,10 +30,7 @@
 
 namespace synapsys::services {
 
-    /**
-     * @class FieldCipher
-     * @brief Seals and opens user columns, and computes the username index.
-     */
+    /** @brief Seals and opens user columns, and computes the username index. */
     class FieldCipher {
     public:
         /** @brief Length of the data key, in bytes. */

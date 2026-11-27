@@ -358,7 +358,7 @@ PlexusHubCalls::Outcome PlexusHubCalls::hostTicket(const Who& who, const QString
         }
         if (inCall >= config_.maxMembers) refusal = QStringLiteral("CALL_FULL");
         else if (who.linkId && (onLink >= config_.sessionsPerLink || remote >= kMaxSessionsPerServer)) refusal = QStringLiteral("CALLS_FULL");
-        // Asked again here (17g-7): a move accepted since the check above ends the hub's calls (hubGone, under this lock), and
+        // Asked again here: a move accepted since the check above ends the hub's calls (hubGone, under this lock), and
         // one let in after that would run for the whole copy.
         if (refusal.isEmpty() && hubs_.movingOut(hub)) refusal = QStringLiteral("MOVING");
 
@@ -1037,7 +1037,7 @@ void PlexusHubCalls::homeTicket(uint64_t userId, const QString& deviceId, const 
     if (!spend(ticketsPerMember_, whoKey(hubs_.ownFp(), userId))) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
 
     // Each answer mints a relay credential that lives for hours: spent first from the member's one budget of them, the
-    // same as for calls with one person (17g-7, PlexusCalls::spendRelayTicket()).
+    // same as for calls with one person (PlexusCalls::spendRelayTicket()).
     if (!calls_.spendRelayTicket(userId)) return respond(reply, named, QStringLiteral("RATE_LIMITED"));
 
     // Within the caps, counting what waits for the host; the member's own session makes way when the answer comes.

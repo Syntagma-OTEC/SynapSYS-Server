@@ -23,7 +23,6 @@
 namespace synapsys::services {
 
     /**
-     * @class InvitePause
      * @brief Whether invites register accounts right now. One row in the database.
      *
      * While paused no invite registers an account; invites themselves are
@@ -59,10 +58,7 @@ namespace synapsys::services {
          */
         QString pause(qint64 untilMs, bool indefinite, uint64_t by);
 
-        /**
-         * @brief Takes a deleted account's id off the pause it set, for one that leaves no trace.
-         * @param userId The account that is gone.
-         */
+        /** @brief Takes a deleted account's id off the pause it set, for one that leaves no trace. */
         void forgetBy(uint64_t userId);
 
         /**
@@ -84,7 +80,6 @@ namespace synapsys::services {
     };
 
     /**
-     * @class SlowModeTracker
      * @brief When each member last wrote in each slow channel. Memory only.
      *
      * Lost at a restart, which at worst lets someone write once early. Old

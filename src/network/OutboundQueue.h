@@ -65,10 +65,7 @@
 
 namespace synapsys::network {
 
-    /**
-     * @class OutboundQueue
-     * @brief One connection's frames that the peer has not taken yet.
-     */
+    /** @brief One connection's frames that the peer has not taken yet. */
     class OutboundQueue final : public FrameSink {
     public:
         /**
@@ -167,10 +164,7 @@ namespace synapsys::network {
          */
         void endAfterFlush(std::chrono::milliseconds budget);
 
-        /**
-         * @brief Whether endAfterFlush() has been called: the connection only waits for its last frames.
-         * @return true from then on.
-         */
+        /** @brief Whether endAfterFlush() has been called: the connection only waits for its last frames. @return true from then on. */
         bool ending() const;
 
         /**
@@ -213,10 +207,7 @@ namespace synapsys::network {
          */
         bool expireIfStalled(std::chrono::steady_clock::time_point now, int stallSeconds);
 
-        /**
-         * @brief Drops everything waiting and shuts the socket down both ways.
-         * @param why For the log.
-         */
+        /** @brief Drops everything waiting and shuts the socket down both ways. */
         void fail(const char* why);
 
         /**
@@ -233,10 +224,7 @@ namespace synapsys::network {
          */
         void setLoggedIn(bool loggedIn) { loggedIn_.store(loggedIn, std::memory_order_relaxed); }
 
-        /**
-         * @brief Bytes waiting to be written.
-         * @return The count.
-         */
+        /** @brief Bytes waiting to be written. @return The count. */
         std::size_t pendingBytes() const;
 
         /**
@@ -272,7 +260,6 @@ namespace synapsys::network {
         Later takeLater();
 
         /**
-         * @class OwnerScope
          * @brief Marks the current thread as running this connection's own handler.
          *
          * Set by the reactor around each hand-off to the controller. It is how
@@ -313,10 +300,7 @@ namespace synapsys::network {
          */
         bool pushLocked(QByteArray&& bytes, bool& notify);
 
-        /**
-         * @brief fail() with the lock already held.
-         * @param why For the log.
-         */
+        /** @brief fail() with the lock already held. */
         void failLocked(const char* why);
 
         /**
@@ -332,16 +316,10 @@ namespace synapsys::network {
         bool waitUntilAtMost(std::size_t atMost, std::chrono::milliseconds budget, int stallSeconds,
                              bool failOnTimeout);
 
-        /**
-         * @brief Whether the connection is over, taking the lock.
-         * @return true once failed or closed.
-         */
+        /** @brief Whether the connection is over, taking the lock. @return true once failed or closed. */
         bool closedNow() const;
 
-        /**
-         * @brief The cap in force.
-         * @return Bytes.
-         */
+        /** @brief The cap in force. @return Bytes. */
         std::size_t capBytes() const {
             return loggedIn_.load(std::memory_order_relaxed) ? kLoggedInCapBytes : kPreLoginCapBytes;
         }

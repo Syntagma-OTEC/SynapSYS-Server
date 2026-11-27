@@ -1757,7 +1757,7 @@ void PlexusHubs::leaveAll(const LeavePlan& plan, const QString& reason, bool rem
     QSet<quint64> links;
     for (const auto& [linkId, hub] : told) {
         localStore_.dropMember(linkId, hub, plan.userId);
-        // A call they are in there ends here at once (17g-7: a banned or deleted account keeps no relay session to the host).
+        // A call they are in there ends here at once.
         if (PlexusHubCalls* calls = calls_.load())
             calls->homeGone(linkId, hub, plan.userId, reason == QLatin1String("banned") ? QStringLiteral("banned") : QStringLiteral("left"));
         const auto route = routeById(linkId);

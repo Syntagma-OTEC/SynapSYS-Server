@@ -10,7 +10,6 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /**
-     * @class CallHandler
      * @brief Calls in voice and streaming channels: tickets, joining, leaving, muting, moderating, listing,
      *        and voice channels' rooms and talk modes.
      *
@@ -47,7 +46,7 @@ namespace synapsys::controller {
         void handleDmTicket(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**
-         * @brief One signal connection of a DM call hosted on a linked server, from the member's device (17g-4a).
+         * @brief One signal connection of a DM call hosted on a linked server, from the member's device.
          *
          * Nothing is answered: what goes wrong closes the tunnel connection on the device (services/PlexusCalls.h).
          */
@@ -61,7 +60,7 @@ namespace synapsys::controller {
         static constexpr int kMaxStreamTitle = 64;
 
     private:
-        /** @brief CALL_DM_TICKET for a person on a linked server: {peerId, toServer, callId, host: here|there} (17g-4a). */
+        /** @brief CALL_DM_TICKET for a person on a linked server: {peerId, toServer, callId, host: here|there}. */
         void handleRemoteDmTicket(const QJsonObject& request, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /**

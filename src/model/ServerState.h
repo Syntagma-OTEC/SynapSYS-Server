@@ -24,13 +24,10 @@ using synapsys::network::SecureLayer;
 namespace synapsys::network { class OutboundQueue; }
 
 namespace synapsys::model {
-    /**
-     * @brief Alias for socket descriptor type.
-     */
+    /** @brief Alias for socket descriptor type. */
     using SocketType = int;
 
     /**
-     * @struct Client
      * @brief Represents a connected client.
      *
      * Stores the client's socket descriptor, and associated user data.
@@ -49,25 +46,15 @@ namespace synapsys::model {
         DeviceState deviceState = DeviceState::None; ///< Whether that device is in the account's list; see DeviceState.h.
         QByteArray deviceNonce;  ///< 32 random bytes the next MAGIC_DEVICE_HELLO signs; handed out with the login and each hello answer, spent by each hello.
 
-        /**
-         * @brief Constructs a Client object.
-         * @param s Socket descriptor.
-         * @param u User object.
-         */
+        /** @brief Constructs a Client object. */
         Client(SocketType s, const User& u) : socket(s), user(u) {}
     };
 
-    /**
-     * @struct SocketHandle
-     * @brief Owns one descriptor and closes it when the last holder lets go.
-     */
+    /** @brief Owns one descriptor and closes it when the last holder lets go. */
     struct SocketHandle {
         SocketType fd = -1; ///< The descriptor, or -1 once it has been released.
 
-        /**
-         * @brief Takes ownership of a descriptor.
-         * @param f The descriptor to own.
-         */
+        /** @brief Takes ownership of a descriptor. */
         explicit SocketHandle(SocketType f) : fd(f) {}
 
         /** @brief Closes the descriptor. */
@@ -81,7 +68,6 @@ namespace synapsys::model {
     };
 
     /**
-     * @struct ClientChannel
      * @brief One connection's descriptor and session crypto, owned together.
      *
      * A broadcast snapshots this under the state mutex and sends after
@@ -96,21 +82,14 @@ namespace synapsys::model {
         /** @brief What waits to be written to it, so a connection being ended can be ended once its last frame has left. */
         std::shared_ptr<network::OutboundQueue> outbound;
 
-        /**
-         * @brief The descriptor to write to.
-         * @return The descriptor, or -1 if this channel has no handle.
-         */
+        /** @brief The descriptor to write to. @return The descriptor, or -1 if this channel has no handle. */
         SocketType socket() const { return handle ? handle->fd : -1; }
 
-        /**
-         * @brief Whether this channel can carry a frame.
-         * @return true if both the descriptor and the session crypto are present.
-         */
+        /** @brief Whether this channel can carry a frame. @return true if both the descriptor and the session crypto are present. */
         bool usable() const { return layer && socket() >= 0; }
     };
 
     /**
-     * @struct ServerState
      * @brief Holds the global state of the server.
      *
      * Tracks connected clients, active sockets, secure layers, and manages concurrency for multithreaded operations.

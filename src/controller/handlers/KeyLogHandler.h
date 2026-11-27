@@ -1,6 +1,6 @@
 /**
  * @file KeyLogHandler.h
- * @brief The key log's heads and consistency proofs, for clients checking that it only grows (17b-2).
+ * @brief The key log's heads and consistency proofs, for clients checking that it only grows.
  *
  * Every answer that hands out an identity key or a device list carries its
  * own inclusion proof (services/KeyLog.h). These two frames are for the rest:
@@ -24,10 +24,7 @@ namespace synapsys::controller {
 
     using SocketType = int;
 
-    /**
-     * @class KeyLogHandler
-     * @brief MAGIC_KEYLOG_HEAD and MAGIC_KEYLOG_CONSISTENCY.
-     */
+    /** @brief MAGIC_KEYLOG_HEAD and MAGIC_KEYLOG_CONSISTENCY. */
     class KeyLogHandler {
     public:
         explicit KeyLogHandler(ServerContext& context);

@@ -375,7 +375,7 @@ namespace synapsys::controller {
             return false;
         }
 
-        // Where people on linked servers know it, read before the cascade takes the rows (17g-3).
+        // Where people on linked servers know it, read before the cascade takes the rows.
         const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
         const auto hubPlan = ctx.plexusHubs ? ctx.plexusHubs->leavePlan(userId) : services::PlexusHubs::LeavePlan{};
 
@@ -391,12 +391,12 @@ namespace synapsys::controller {
         // Its queued items leave the links, and each linked server it talked with forgets it.
         if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
 
-        // Out of every hub (17g-5): its posts there go as its messages here did; signed posts cannot be made nobody's,
+        // Out of every hub: its posts there go as its messages here did; signed posts cannot be made nobody's,
         // so asking for no trace takes them too.
         if (ctx.plexusHubs)
             ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), options.removeMessages || options.removeMetadata, options.removeMetadata);
 
-        // Its calls across servers end now, not at the next sweep (17g-7).
+        // Its calls across servers end now, not at the next sweep.
         if (ctx.plexusCalls) ctx.plexusCalls->memberGone(userId);
 
         ctx.roles.forgetUser(userId);

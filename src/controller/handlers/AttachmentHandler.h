@@ -94,10 +94,7 @@ namespace synapsys::controller {
     /** @brief Most attachments one message may name. */
     inline constexpr int kMaxAttachmentsPerMessage = 10;
 
-    /**
-     * @class AttachmentHandler
-     * @brief Begins, receives, serves and releases attachments for one connection.
-     */
+    /** @brief Begins, receives, serves and releases attachments for one connection. */
     class AttachmentHandler {
     public:
         /**
@@ -118,7 +115,7 @@ namespace synapsys::controller {
          * Refused if it is too large, if this user has too many waiting
          * already, or for a DM file, if the pair has no accepted session or
          * the recipient could not collect it: offline with the mailbox off,
-         * or with too much parked for them. Scope "hub" (17g-6b): a file for a
+         * or with too much parked for them. Scope "hub": a file for a
          * post in a Plexus Hub, as services/PlexusHubs.h uploadAllowed() says.
          */
         void handleBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -134,7 +131,7 @@ namespace synapsys::controller {
         /**
          * @brief Serves one chunk of a stored attachment to someone allowed to have it.
          *
-         * With hostFp and hub (17g-6b), a hub's file: checked and served by the hub's host, through this server for a
+         * With hostFp and hub, a hub's file: checked and served by the hub's host, through this server for a
          * hub hosted elsewhere (answered when the host's pieces are in).
          */
         void handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
@@ -147,18 +144,11 @@ namespace synapsys::controller {
          */
         void handleRelease(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
-        /**
-         * @brief Whether a string has the shape of an attachment id.
-         * @param id The candidate.
-         * @return true for 32 lowercase hex characters.
-         */
+        /** @brief Whether a string has the shape of an attachment id. @return true for 32 lowercase hex characters. */
         static bool isAttachmentId(const QString& id);
 
     private:
-        /**
-         * @struct Upload
-         * @brief An upload whose chunks are still arriving.
-         */
+        /** @brief An upload whose chunks are still arriving. */
         struct Upload {
             bool     dm = false;       ///< A DM file rather than a channel one.
             uint64_t recipient = 0;    ///< For a DM file, who it is for.
@@ -169,15 +159,15 @@ namespace synapsys::controller {
             int      received = 0;     ///< Chunks stored so far, which is the index of the next.
             int      chunkCount = 0;   ///< How many chunks that makes.
             qint64   lastChunkMs = 0;  ///< When the last chunk came, for the idle limit.
-            uint64_t toLinkId = 0;     ///< 17g-3: for a person on a linked server, the link it is pushed over; 0 otherwise.
+            uint64_t toLinkId = 0;     ///< for a person on a linked server, the link it is pushed over; 0 otherwise.
             uint64_t toRemoteUser = 0; ///< And the person there.
-            QString  hub;              ///< 17g-6b: a hub's file: the hub (toLinkId: the link to its host, 0 for one hosted here).
+            QString  hub;              ///< a hub's file: the hub (toLinkId: the link to its host, 0 for one hosted here).
             std::shared_ptr<crypto_generichash_state> hash;   ///< A hub's file: BLAKE2b-256 of the chunks so far (they come in order).
             bool     hubReserved = false; ///< A hub hosted here kept room for it (PlexusHubs::uploadAllowed()); given back when it ends.
         };
 
         /**
-         * @brief ATTACH_BEGIN {scope: "dm", toServer, toUserId} (17g-3): a file for a person on a linked server.
+         * @brief ATTACH_BEGIN {scope: "dm", toServer, toUserId}: a file for a person on a linked server.
          *
          * Kept here for the sender's other devices and pushed with the
          * message that names it; the limit is the lower of both servers'
@@ -187,7 +177,7 @@ namespace synapsys::controller {
          */
         bool beginRemote(const QJsonObject& obj, Client& client, Upload& upload, const char** code);
 
-        /** @brief ATTACH_FETCH {attachmentId, index, hostFp, hub} (17g-6b): a hub's file, from the store here or from its host. */
+        /** @brief ATTACH_FETCH {attachmentId, index, hostFp, hub}: a hub's file, from the store here or from its host. */
         void fetchHubFile(const QJsonObject& obj, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 
         /** @brief Drops an unfinished upload and deletes what arrived of it. */

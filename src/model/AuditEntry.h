@@ -23,10 +23,7 @@
 
 namespace synapsys::model {
 
-    /**
-     * @enum AuditTarget
-     * @brief What kind of thing an entry is about. Stored as its number.
-     */
+    /** @brief What kind of thing an entry is about. Stored as its number. */
     enum class AuditTarget : int {
         None     = 0, ///< Nothing in particular, as for a reorder.
         User     = 1, ///< An account.
@@ -46,10 +43,7 @@ namespace synapsys::model {
      */
     inline constexpr uint64_t kAuditConsole = 2;
 
-    /**
-     * @struct AuditEntry
-     * @brief One recorded action.
-     */
+    /** @brief One recorded action. */
     struct AuditEntry {
         uint64_t    id = 0;        ///< Snowflake, so newer entries sort higher.
         QDateTime   at;            ///< When, in UTC.
@@ -61,10 +55,7 @@ namespace synapsys::model {
         QJsonObject details;       ///< What changed; each action's fields are listed where it is recorded.
     };
 
-    /**
-     * @struct AuditQuery
-     * @brief Which entries a reader asked for.
-     */
+    /** @brief Which entries a reader asked for. */
     struct AuditQuery {
         uint64_t    before = 0;  ///< Only entries older than this one; 0 for the newest.
         int         limit = 50;  ///< How many at most.
@@ -233,7 +224,7 @@ namespace synapsys::model {
         inline const QString ReflexStopRun     = QStringLiteral("reflex.stop_run");
         inline const QString ReflexRunAgain    = QStringLiteral("reflex.run_again");
         inline const QString ReflexRunNow      = QStringLiteral("reflex.run_now");
-        // Plexus links (17g-1): the operator's changes, and what a link did by itself (actor: the console).
+        // Plexus links: the operator's changes, and what a link did by itself (actor: the console).
         // Details: alias and fingerprint, never an address.
         inline const QString PlexusLinkAdd        = QStringLiteral("plexus.link_add");
         inline const QString PlexusLinkRemove     = QStringLiteral("plexus.link_remove");
@@ -248,11 +239,11 @@ namespace synapsys::model {
         inline const QString PlexusPeerLogForked  = QStringLiteral("plexus.peer_log_forked");
         inline const QString PlexusUserBlock      = QStringLiteral("plexus.user_block");
         inline const QString PlexusUserUnblock    = QStringLiteral("plexus.user_unblock");
-        // Calls across links (17g-4): a linked server's media changed (its flags and how many addresses, never one), and a
+        // Calls across links: a linked server's media changed (its flags and how many addresses, never one), and a
         // call this server hosts for a person over a link (counts only: no names, no content).
         inline const QString PlexusMediaChanged   = QStringLiteral("plexus.media_changed");
         inline const QString PlexusCallTicket     = QStringLiteral("plexus.call_ticket");
-        // Plexus Hubs (17g-5): the operator's changes to hubs hosted here and to those taken part in.
+        // Plexus Hubs: the operator's changes to hubs hosted here and to those taken part in.
         inline const QString PlexusHubNew          = QStringLiteral("plexus.hub_new");
         inline const QString PlexusHubInvite       = QStringLiteral("plexus.hub_invite");
         inline const QString PlexusHubAnswer       = QStringLiteral("plexus.hub_answer");
@@ -261,16 +252,16 @@ namespace synapsys::model {
         inline const QString PlexusHubClose        = QStringLiteral("plexus.hub_close");
         inline const QString PlexusHubMayJoin      = QStringLiteral("plexus.hub_may_join");
         inline const QString PlexusHubChannel      = QStringLiteral("plexus.hub_channel");
-        // Protocol 65 (17g-6a): hub roles and moderation; who acted is the operator, or for a hub staff member's signed act the
+        // Protocol 65: hub roles and moderation; who acted is the operator, or for a hub staff member's signed act the
         // server itself with the actor as name@alias in the details ("by").
         inline const QString PlexusHubRole         = QStringLiteral("plexus.hub_role");
         inline const QString PlexusHubKick         = QStringLiteral("plexus.hub_kick");
         inline const QString PlexusHubBan          = QStringLiteral("plexus.hub_ban");
         inline const QString PlexusHubUnban        = QStringLiteral("plexus.hub_unban");
         inline const QString PlexusHubRemove       = QStringLiteral("plexus.hub_remove");
-        /** @brief A hub moderator muted, unmuted, disconnected or stopped the stream of someone in a hub call hosted here (17g-6c). */
+        /** @brief A hub moderator muted, unmuted, disconnected or stopped the stream of someone in a hub call hosted here. */
         inline const QString PlexusHubCallModerate = QStringLiteral("plexus.hub_call_moderate");
-        // Protocol 68 (17g-6d): moving a hub. On the old host: start (the owner or the operator), the target's answer, done or
+        // Protocol 68: moving a hub. On the old host: start (the owner or the operator), the target's answer, done or
         // failed; on the target: the operator's answer, done or failed. details carry hub, name, the other end and the reason.
         inline const QString PlexusHubMoveStart    = QStringLiteral("plexus.hub_move_start");
         inline const QString PlexusHubMoveAnswer   = QStringLiteral("plexus.hub_move_answer");

@@ -21,10 +21,7 @@ using synapsys::model::Client;
 
 namespace synapsys::controller {
 
-    /**
-     * @class ListsHandler
-     * @brief A list's items and settings: MAGIC_LIST_*.
-     */
+    /** @brief A list's items and settings: MAGIC_LIST_*. */
     class ListsHandler {
     public:
         explicit ListsHandler(ServerContext& context);

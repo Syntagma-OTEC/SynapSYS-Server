@@ -658,7 +658,7 @@ services::PlexusHubs::Host plexusHubsHost(ServerContext& ctx) {
     host.audit = [&ctx](uint64_t actor, const QString& action, const QJsonObject& details) {
         recordAudit(ctx, actor, action, model::AuditTarget::None, 0, details);
     };
-    // The operator's blocks of people on other servers (17g-3a): a ban in every hub hosted here, hidden from this server's members.
+    // The operator's blocks of people on other servers: a ban in every hub hosted here, hidden from this server's members.
     host.operatorBlocked = [&ctx](const QByteArray& fingerprint, uint64_t userId) {
         return ctx.plexusDm && ctx.plexusDm->operatorBlocked(fingerprint, userId);
     };

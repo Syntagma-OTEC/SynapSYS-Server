@@ -70,12 +70,7 @@ namespace {
             && type != QLatin1String("sync_permissions") && type != QLatin1String("detach_permissions");
     }
 
-    /**
-     * @brief A real id as the protocol sends ids: decimal text, not zero.
-     * @param value The field.
-     * @param id Set to the id.
-     * @return false for anything else.
-     */
+    /** @brief A real id as the protocol sends ids: decimal text, not zero. @return false for anything else. */
     bool positiveId(const QJsonValue& value, uint64_t& id) {
         if (!value.isString()) return false;
         const QString text = value.toString();
@@ -243,7 +238,6 @@ namespace {
     }
 
     /**
-     * @class PermissionDraft
      * @brief The permission sets as a batch leaves them, operation by operation, for checking the ones after.
      *
      * Each operation is checked against what the batch has done before it,

@@ -50,10 +50,7 @@ namespace synapsys::services::plexus {
         return a.isNull() ? QString() : a.toString();
     }
 
-    /**
-     * @class Session
-     * @brief A link connection: who is on the other end, and how to reach it.
-     */
+    /** @brief A link connection: who is on the other end, and how to reach it. */
     class Session {
     public:
         /** @brief Which end dialed. */
@@ -112,7 +109,7 @@ namespace synapsys::services::plexus {
             return layer->sendSecure(fd, magic, 0, body);
         }
 
-        /** @brief As send(), with the payload serialised already (17g-4: the live lane measures it first). */
+        /** @brief As send(), with the payload serialised already. */
         bool sendJson(quint32 magic, const QByteArray& json) {
             if (!attached() || phase() == Phase::Closed) return false;
 
@@ -153,7 +150,7 @@ namespace synapsys::services::plexus {
         /** @return When the session was made, on the steady clock. */
         qint64 startedMs() const { return startedMs_; }
 
-        /** @return Bytes sealed and waiting to be written to the connection (17g-4: queued items hold back behind live frames). */
+        /** @return Bytes sealed and waiting to be written to the connection. */
         std::size_t pendingBytes() const {
             std::shared_ptr<network::OutboundQueue> outbound;
             {
@@ -181,7 +178,7 @@ namespace synapsys::services::plexus {
         int peerItemsPerSecond = 0;      ///< What the other server takes in, as its hello said.
         int peerMbPerMinute = 0;
         QByteArray ownNonce;             ///< Answerer: the nonce it sent, which the confirm signs.
-        QString peerAddress;             ///< Where the other end is, as its socket says (17g-7: the relay's allowlist is tied to it).
+        QString peerAddress;             ///< Where the other end is, as its socket says.
 
         // --- Clocks, on the steady clock. ---------------------------------------------------------
 

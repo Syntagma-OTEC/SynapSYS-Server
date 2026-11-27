@@ -1,6 +1,6 @@
 /**
  * @file ConsoleWords.h
- * @brief The words of a console command with "quoted names" kept whole (17h-fix): /plexus hub accept "Workbench Hub".
+ * @brief The words of a console command with "quoted names" kept whole: /plexus hub accept "Workbench Hub".
  * @author SashexSRB
  *
  * The console splits a line at its spaces. A name with spaces in it, such as a

@@ -17,7 +17,6 @@
 
 namespace synapsys::model {
     /**
-     * @struct Reaction
      * @brief One kind of reaction to a message, and everyone who chose it.
      *
      * The key is an emoji as text, or "c:" and a server emoji's id; see
@@ -30,7 +29,6 @@ namespace synapsys::model {
     };
 
     /**
-     * @class Message
      * @brief A chat message: who sent it, what it says, when, and where.
      *
      * Carries its own edited and deleted flags, so a client can render a
@@ -282,10 +280,7 @@ namespace synapsys::model {
         /** @param reactions Its reactions; see reactions(). */
         void setReactions(const QVector<Reaction>& reactions) { reactions_ = reactions; }
 
-        /**
-         * @brief Adds or takes back one person's reaction.
-         * @return Whether anything changed.
-         */
+        /** @brief Adds or takes back one person's reaction. @return Whether anything changed. */
         bool setReaction(const QString& key, quint64 user, bool on) {
             for (int i = 0; i < reactions_.size(); ++i) {
                 Reaction& r = reactions_[i];
@@ -309,10 +304,7 @@ namespace synapsys::model {
          */
         void setKind(const QString& kind, const QString& target) { kind_ = kind; target_ = target; }
 
-        /**
-         * @brief Serialises the message for transport.
-         * @return The message as a JSON object.
-         */
+        /** @brief Serialises the message for transport. @return The message as a JSON object. */
         QJsonObject toJsonObject() const {
             QJsonObject obj;
             obj["id"] = id_;
@@ -367,10 +359,7 @@ namespace synapsys::model {
             return obj;
         }
 
-        /**
-         * @brief Converts the message to a JSON-formatted QByteArray
-         * @return Compact JSON, suitable for sending or storing.
-         */
+        /** @brief Converts the message to a JSON-formatted QByteArray @return Compact JSON, suitable for sending or storing. */
         QByteArray toJson() const {
             return QJsonDocument(toJsonObject()).toJson(QJsonDocument::Compact);
         }

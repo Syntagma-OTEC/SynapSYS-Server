@@ -63,7 +63,7 @@ namespace {
     }
 
     /**
-     * @brief A body as it is stored (17g-5): sealed under the content key for its own item, so what waits for a linked
+     * @brief A body as it is stored: sealed under the content key for its own item, so what waits for a linked
      *        server (a hub post's words among it) is not readable in the database without the server key.
      *
      * Without an installed key (unit tests) it is stored as it is.
@@ -216,7 +216,7 @@ bool Store::loadLinks(std::vector<LinkRow>* out) {
         }
 
         // A row without the server's seal was not written by it: left out, as not there (never dialed or answered), with
-        // a warning; its queued items stay until the operator deals with the row (17g-7).
+        // a warning; its queued items stay until the operator deals with the row.
         while (q.next()) {
             if (!rowseal::verify(kLinks, q.record())) {
                 qWarning().noquote() << "plexus: link" << q.value(QStringLiteral("link_id")).toULongLong()
@@ -237,7 +237,7 @@ bool Store::loadBlocked(std::vector<BlockedRow>* out) {
             return false;
         }
 
-        // A block fails closed (17g-7): a row that fails its seal still blocks the fingerprint it names, with a warning,
+        // A block fails closed: a row that fails its seal still blocks the fingerprint it names, with a warning,
         // until the operator blocks it again (sealed anew) or unblocks it. Loosening a block is never a tamper's gain.
         while (q.next()) {
             BlockedRow row{ q.value(QStringLiteral("fingerprint")).toByteArray(), q.value(QStringLiteral("alias_at_block")).toString(),

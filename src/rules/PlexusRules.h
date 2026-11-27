@@ -1,6 +1,6 @@
 /**
  * @file PlexusRules.h
- * @brief The rules of Plexus links (17g-1) that need no database and no socket.
+ * @brief The rules of Plexus links that need no database and no socket.
  *
  * A Plexus link joins this server to another one its operator named: both
  * operators add each other by a name of their own (the alias), an address and
@@ -94,40 +94,40 @@ namespace synapsys::services::plexus {
     inline constexpr int kLinkVersionMin = 1;
     inline constexpr int kLinkVersionMax = 1;
 
-    /** @brief The feature of 17g-1: the link itself. */
+    /** @brief The first feature: the link itself. */
     inline const QString kFeatureLink = QStringLiteral("link/v1");
 
-    /** @brief Cross-server DMs (17g-2): the item kinds of services/PlexusDmRules.h. */
+    /** @brief Cross-server DMs: the item kinds of services/PlexusDmRules.h. */
     inline const QString kFeatureDm = QStringLiteral("dm/v1");
 
-    /** @brief Files, profiles, blocks and forgetting across links (17g-3): the item kinds of services/PlexusPeopleRules.h. */
+    /** @brief Files, profiles, blocks and forgetting across links: the item kinds of services/PlexusPeopleRules.h. */
     inline const QString kFeatureDm2 = QStringLiteral("dm/v2");
 
-    /** @brief DM calls across links (17g-4): the live lane and the item kind of services/PlexusCallRules.h. */
+    /** @brief DM calls across links: the live lane and the item kind of services/PlexusCallRules.h. */
     inline const QString kFeatureCall = QStringLiteral("call/v1");
 
-    /** @brief Plexus Hubs (17g-5): the item kinds and live ops of services/PlexusHubRules.h. */
+    /** @brief Plexus Hubs: the item kinds and live ops of services/PlexusHubRules.h. */
     inline const QString kFeatureHub = QStringLiteral("hub/v1");
 
     /**
-     * @brief Friends (17h): the link's people understand friend requests. Nothing new crosses: a friend request and its
+     * @brief Friends: the link's people understand friend requests. Nothing new crosses: a friend request and its
      *        answer are sealed DM message kinds on dm/v1; a client offers Add friend only for servers that announce this.
      */
     inline const QString kFeatureFriend = QStringLiteral("friend/v1");
 
-    /** @brief Frames a second and bytes a minute of the hub live lane, each way, apart from the call lane's (17g-5). */
+    /** @brief Frames a second and bytes a minute of the hub live lane, each way, apart from the call lane's. */
     inline constexpr int kHubLiveFramesPerSecond = 100;
     inline constexpr qint64 kHubLiveBytesPerMinute = 16 * 1024 * 1024;
 
     /**
-     * @brief Frames a second and bytes a minute of hub files on the live lane, each way (17g-6b): the hub frames whose op is
+     * @brief Frames a second and bytes a minute of hub files on the live lane, each way: the hub frames whose op is
      *        file or fileAnswer, counted apart from the rest of the hub lane, so a file never starves history and events.
      */
     inline constexpr int kHubFileFramesPerSecond = 50;
     inline constexpr qint64 kHubFileBytesPerMinute = 64 * 1024 * 1024;
 
     /**
-     * @brief Whether a live frame's body is one of hub files (op file or fileAnswer) or of a hub's move (17g-6d: moveExport,
+     * @brief Whether a live frame's body is one of hub files (op file or fileAnswer) or of a hub's move (moveExport,
      *        moveExportAnswer, whose pages and files share the files' budget, apart from the rest of the hub lane), told by a
      *        cheap scan before it is parsed.
      */
@@ -144,7 +144,7 @@ namespace synapsys::services::plexus {
 
     /**
      * @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in
-     *         calls; hub/v1 always (17g-5); friend/v1 always (17h).
+     *         calls; hub/v1 always; friend/v1 always.
      */
     inline QStringList ownFeatures(bool calls = false) {
         QStringList out{ kFeatureLink, kFeatureDm, kFeatureDm2 };
@@ -166,7 +166,7 @@ namespace synapsys::services::plexus {
     /** @brief A link that heard nothing for this long is down. */
     inline constexpr int kDeadAfterMs = 90000;
 
-    /** @brief The same two while a call is live on the link (17g-4): a dead link is found within seconds. */
+    /** @brief The same two while a call is live on the link: a dead link is found within seconds. */
     inline constexpr int kLivePingIdleMs = 5000;
     inline constexpr int kLiveDeadAfterMs = 15000;
 
@@ -256,10 +256,7 @@ namespace synapsys::services::plexus {
             && sodium_memcmp(a.constData(), b.constData(), static_cast<size_t>(a.size())) == 0;
     }
 
-    /**
-     * @brief Whether @p kind names an item kind: 1 to 32 of a-z, 0-9, '/', '.', '_' and '-', a letter first.
-     * @param kind As the sender gave it.
-     */
+    /** @brief Whether @p kind names an item kind: 1 to 32 of a-z, 0-9, '/', '.', '_' and '-', a letter first. */
     inline bool validKind(const QString& kind) {
         if (kind.isEmpty() || kind.size() > kMaxKindLength) return false;
         if (kind.at(0) < QLatin1Char('a') || kind.at(0) > QLatin1Char('z')) return false;
@@ -381,10 +378,7 @@ namespace synapsys::services::plexus {
         return firstOnConnection || (lastSent != 0 && seq != lastSent + 1);
     }
 
-    /**
-     * @class TokenBucket
-     * @brief A budget that refills steadily: @p capacity at once, @p capacity again every @p periodMs.
-     */
+    /** @brief A budget that refills steadily: @p capacity at once, @p capacity again every @p periodMs. */
     class TokenBucket {
     public:
         TokenBucket() = default;
@@ -419,7 +413,7 @@ namespace synapsys::services::plexus {
         /**
          * @brief Gives the budget another size and rate, keeping what is left of it (never more than the new size).
          *
-         * A link's pace on a new connection (17g-7): made anew it would start
+         * A link's pace on a new connection: made anew it would start
          * full, and a sender that reconnects every few seconds would burst
          * past what the other side's limiter still has room for.
          */
@@ -443,7 +437,6 @@ namespace synapsys::services::plexus {
     };
 
     /**
-     * @class InboundLimiter
      * @brief What one link may send this server: items a second with a burst, item bytes a minute, and control frames.
      *
      * Only items (LINK_FRAME) count against the item budgets, which the hello
@@ -492,10 +485,7 @@ namespace synapsys::services::plexus {
         return std::max(1.0, kPaceShare * lower);
     }
 
-    /**
-     * @class StrikeCounter
-     * @brief Strikes against a link: kStrikesToPause within kStrikeWindowMs pause it.
-     */
+    /** @brief Strikes against a link: kStrikesToPause within kStrikeWindowMs pause it. */
     class StrikeCounter {
     public:
         /** @return true when this strike is the one that pauses the link. */

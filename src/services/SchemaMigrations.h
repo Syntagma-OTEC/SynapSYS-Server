@@ -16,7 +16,6 @@
 namespace synapsys::services {
 
     /**
-     * @struct Migration
      * @brief One ordered schema change.
      *
      * Statements are applied in sequence. MySQL/MariaDB implicitly commits on

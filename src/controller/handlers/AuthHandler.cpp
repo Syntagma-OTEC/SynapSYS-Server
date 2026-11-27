@@ -726,9 +726,9 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["loginSalt"] = storedUser.loginSalt();
     // What the account chose, which only its own sessions are told.
     payload["presence"] = model::presenceName(storedUser.presence());
-    // Requests from people on linked servers (17g-2a): linked or off.
+    // Requests from people on linked servers: linked or off.
     payload["plexusRequests"] = ctx.userDatabase.plexusRequestsOn(userId) ? QStringLiteral("linked") : QStringLiteral("off");
-    // How this server takes part in DM calls across links (17g-4a): hosting them, relaying its members into others'.
+    // How this server takes part in DM calls across links: hosting them, relaying its members into others'.
     payload["calls"] = ctx.plexusCalls ? ctx.plexusCalls->ownCallsJson() : QJsonObject{ {"host", false}, {"relay", false} };
     // What this account may do, and every role there is; the tree carries
     // what it may do in each channel it is allowed to see.
@@ -751,7 +751,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["motd"] = profile->motd;
     payload["serverPicture"] = QJsonObject{ {"animated", profile->animatedHash} };
     // Whom this account blocked, before any history arrives that would show them.
-    // People on linked servers come after, with the server they are on (17g-3).
+    // People on linked servers come after, with the server they are on.
     {
         QJsonArray blocks = proof.slotAfter ? QJsonArray() : ctx.services.blocks.json(userId);
         if (!proof.slotAfter && ctx.plexusDm)
@@ -913,7 +913,7 @@ bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedP
         return false;
     }
 
-    // Where people on linked servers know it, read before its rows go (17g-3).
+    // Where people on linked servers know it, read before its rows go.
     const auto plexusPlan = ctx.plexusDm ? ctx.plexusDm->forgetPlan(userId) : services::PlexusDm::ForgetPlan{};
     const auto hubPlan = ctx.plexusHubs ? ctx.plexusHubs->leavePlan(userId) : services::PlexusHubs::LeavePlan{};
 
@@ -923,10 +923,10 @@ bool AuthHandler::eraseForApoptosis(uint64_t userId, const UserDatabase::ErasedP
     // Each linked server it talked with forgets it, exactly as for a deleted account: nothing says which it was.
     if (ctx.plexusDm) ctx.plexusDm->forget(plexusPlan);
 
-    // Out of every hub (17g-5), as a deleted account that left no trace: its posts and reactions there go too.
+    // Out of every hub, as a deleted account that left no trace: its posts and reactions there go too.
     if (ctx.plexusHubs) ctx.plexusHubs->leaveAll(hubPlan, QStringLiteral("deleted"), true, true);
 
-    // Its calls across servers end now, not at the next sweep (17g-7).
+    // Its calls across servers end now, not at the next sweep.
     if (ctx.plexusCalls) ctx.plexusCalls->memberGone(userId);
 
     // Memory follows the rows: whom it blocked, the invites it made.
@@ -1471,7 +1471,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
                 disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket);
             }
 
-            // People on linked servers who talk with them see the new name or picture (17g-3); unchanged, nothing goes.
+            // People on linked servers who talk with them see the new name or picture; unchanged, nothing goes.
             if (ctx.plexusDm) ctx.plexusDm->profileChanged(static_cast<uint64_t>(userId));
             return true;
         }
@@ -1561,7 +1561,7 @@ namespace {
             // A reflex's picture is asked for the same way, by the hash its posts carry.
             if (ctx.reflexes && found.size() < asked.size()) found.insert(ctx.reflexes->picturesByHash(asked));
 
-            // People on linked servers (17g-3): only those the asker talks with; and linked servers' icons.
+            // People on linked servers: only those the asker talks with; and linked servers' icons.
             if (ctx.plexusDm && answer->userId != 0 && found.size() < asked.size()) {
                 QSet<QString> rest = asked;
                 for (auto it = found.constBegin(); it != found.constEnd(); ++it) rest.remove(it.key());
@@ -1741,7 +1741,7 @@ void AuthHandler::handleBackupCodeRegenerate(const std::string& message, SocketT
     // The codes are made on the device and never sent; these are their verifiers.
     const std::optional<QStringList> verifiers = backupVerifiersIn(obj.value("verifiers"));
 
-    // With each code's wrap of the code key and the keyring wrap (17d-3): both or neither.
+    // With each code's wrap of the code key and the keyring wrap: both or neither.
     bool withWraps = false;
     QVector<codes::Wrap> wraps;
     codes::Keyring keyring;
@@ -1806,7 +1806,7 @@ void AuthHandler::handleRecoveryProvision(const std::string& message, SocketType
     const QString recoverySalt = obj.value("recoverySalt").toString().trimmed().toLower();
     const std::optional<QStringList> verifiers = backupVerifiersIn(obj.value("verifiers"));
 
-    // The codes' wraps and the keyring wrap may come too (17d-3), both or neither; never required here.
+    // The codes' wraps and the keyring wrap may come too, both or neither; never required here.
     bool withWraps = false;
     QVector<codes::Wrap> wraps;
     codes::Keyring keyring;

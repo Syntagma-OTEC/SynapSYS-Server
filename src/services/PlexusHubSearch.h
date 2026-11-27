@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubSearch.h
- * @brief Search in Plexus Hubs (17g-6b, F6): one in-memory word index per hosted hub, built when it is first searched.
+ * @brief Search in Plexus Hubs: one in-memory word index per hosted hub, built when it is first searched.
  *
  * The host searches its hubs' posts and replies the way the server searches
  * its channels: the same SearchIndex (an inverted index), the same words
@@ -54,10 +54,7 @@
 
 namespace synapsys::services::plexushub {
 
-    /**
-     * @class HubSearch
-     * @brief The search indexes of the hubs this server hosts.
-     */
+    /** @brief The search indexes of the hubs this server hosts. */
     class HubSearch {
     public:
         /** @brief Most hubs indexed at once, posts in all of them, and distinct words in one. */

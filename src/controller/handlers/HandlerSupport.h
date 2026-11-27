@@ -179,9 +179,7 @@ namespace synapsys::controller {
      */
     int disconnectResumeChain(ServerContext& ctx, const QString& chain, const QString& reasonCode);
 
-    /**
-     * @brief Most devices one account may have: MAX_DEVICES, 5 by default, held to 1..5.
-     */
+    /** @brief Most devices one account may have: MAX_DEVICES, 5 by default, held to 1..5. */
     int maxDevices();
 
     /**
@@ -256,7 +254,6 @@ namespace synapsys::controller {
     int deliverToAccounts(ServerContext& ctx, const QSet<uint64_t>& userIds, quint32 magic, const QJsonObject& payload);
 
     /**
-     * @struct AccountDeletion
      * @brief What goes with an account besides the account itself.
      *
      * The account row always goes, and with it everything the users database
@@ -610,10 +607,7 @@ namespace synapsys::controller {
      */
     int takeSlowModeTurn(ServerContext& ctx, uint64_t userId, const QString& channelId, quint64 perms);
 
-    /**
-     * @brief Sends one frame to every session of an account.
-     * @return How many sessions it went to; 0 when the account is not connected.
-     */
+    /** @brief Sends one frame to every session of an account. @return How many sessions it went to; 0 when the account is not connected. */
     int sendToUser(ServerContext& ctx, uint64_t userId, quint32 magic, const QJsonObject& body);
 
     /**
@@ -655,10 +649,7 @@ namespace synapsys::controller {
     /** @brief At shutdown, once the Scheduler is stopped: no retention sweep starts, and one under way is waited for. */
     void stopRetentionSweeps();
 
-    /**
-     * @brief Removes audit log entries older than AUDIT_LOG_DAYS.
-     * @return How many went.
-     */
+    /** @brief Removes audit log entries older than AUDIT_LOG_DAYS. @return How many went. */
     int pruneAuditLog(ServerContext& ctx);
 
     /**

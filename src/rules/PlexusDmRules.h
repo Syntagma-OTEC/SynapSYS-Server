@@ -1,6 +1,6 @@
 /**
  * @file PlexusDmRules.h
- * @brief Cross-server DMs (17g-2a): the item kinds on a link, read strictly, and the decisions that need no database.
+ * @brief Cross-server DMs: the item kinds on a link, read strictly, and the decisions that need no database.
  *
  * Header-only and free of server state, so each rule is tested on its own
  * (tests/tst_plexusdm.cpp). PlexusDm reads what it needs from the database
@@ -21,7 +21,7 @@
  * - dm/accept/v1 {id, fromUserId, fromName, fromDeviceId, toUserId, toDeviceId}
  * - dm/reject/v1 {id, fromUserId, fromDeviceId, toUserId, toDeviceId, reason: KEYS}
  * - dm/end/v1 {id, fromUserId, fromDeviceId, toUserId}
- * - dm/msg/v1 {id, sendId, fromUserId, fromDeviceId, toUserId, timestamp, body, keys, listVersion, edit?, files? (17g-3:
+ * - dm/msg/v1 {id, sendId, fromUserId, fromDeviceId, toUserId, timestamp, body, keys, listVersion, edit?, files? (
  *   [{fileId, size, count}], the files pushed before it)}
  * - dm/done/v1 {id, receipts: [{sendId, fromUserId, toUserId}]}
  * - dm/refused/v1 {id, sendId, fromUserId, toUserId, error, listVersion?}
@@ -117,7 +117,7 @@ namespace synapsys::services::plexusdm {
     /** @brief Pairs whose request burst is remembered at once; past it the oldest is forgotten. */
     inline constexpr int kMaxRequestBursts = 8192;
 
-    /** @brief Unanswered requests from other servers kept per member, and how long one is kept (17g-7). */
+    /** @brief Unanswered requests from other servers kept per member, and how long one is kept. */
     inline constexpr int kMaxPendingRemoteRequests = 500;
     inline constexpr qint64 kPendingRemoteRequestMs = 30LL * 24 * 3600 * 1000;
 
@@ -139,14 +139,13 @@ namespace synapsys::services::plexusdm {
     inline constexpr int kDeviceCeiling = 5;
 
     /**
-     * @class RequestBursts
      * @brief Which requests between one pair spend the request budgets: the first of a round, one per device of the person.
      *
      * A person's client asks each device of the other person once, within
      * moments; that round counts once. Within kRequestBurstMs a request to a
      * device the round has not named yet (at most kDeviceCeiling) is free;
      * any other, a device asked again or a round already full, spends as a
-     * first one and starts a new round with its device (17g-7: before, every
+     * first one and starts a new round with its device (before, every
      * request after the first was free for ten minutes, so one remote person
      * could flood a member with requests from made-up devices).
      */
@@ -888,10 +887,10 @@ namespace synapsys::services::plexusdm {
         }
     };
 
-    /** @brief Bytes of one pushed file chunk on a link (17g-3, PlexusPeopleRules.h); the last chunk is shorter. */
+    /** @brief Bytes of one pushed file chunk on a link; the last chunk is shorter. */
     inline constexpr qint64 kFileChunkBytes = 2 * 1024 * 1024;
 
-    /** @brief A file a message names (17g-3): pushed before it, as dm/file/v1 chunks. */
+    /** @brief A file a message names: pushed before it, as dm/file/v1 chunks. */
     struct FileRef {
         QByteArray fileId;   ///< 16 raw bytes: the sender's attachment id.
         qint64 size = 0;     ///< The blob's bytes.
@@ -923,7 +922,7 @@ namespace synapsys::services::plexusdm {
         qint64 timestampMs = 0;
         Envelope envelope;
         QString edit;   ///< The edited message's id; empty for a send.
-        QList<FileRef> files;   ///< 17g-3, "dm/v2" only: the files pushed before it, at most 10.
+        QList<FileRef> files;   ///< "dm/v2" only: the files pushed before it, at most 10.
 
         QByteArray toBody() const {
             QJsonObject o{ {"id", b64(id)}, {"sendId", b64(sendId)}, {"fromUserId", QString::number(fromUserId)},

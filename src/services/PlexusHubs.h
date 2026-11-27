@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubs.h
- * @brief Plexus Hubs (17g-5, link feature "hub/v1"): shared channels for members of linked servers, kept on one host.
+ * @brief Plexus Hubs: shared channels for members of linked servers, kept on one host.
  *
  * The host is the server that created a hub. It holds the hub's only copy
  * (PlexusHubStore.h HostStore), orders the posts, checks every right and
@@ -31,7 +31,7 @@
  * seconds, and 30 joins per server a minute; on a home server, its members'
  * acts are held to the chat limiter as their messages are.
  *
- * Protocol 65 (17g-6a): ranks held on the host (owner = the hub's creator,
+ * Protocol 65: ranks held on the host (owner = the hub's creator,
  * admins and moderators by role rows), signed acts on posts (remove, pin,
  * unpin) and on the hub (role, kick, ban, unban, channel) checked against
  * the actor's card and rank, replies in threads, pins, and hub/out to a
@@ -40,7 +40,7 @@
  * (PlexusDm, block-user) bans them from every hub hosted here and keeps
  * their posts out of everything this server passes to its own members.
  *
- * Protocol 66 (17g-6b): files and search. A member uploads a hub's file to
+ * Protocol 66: files and search. A member uploads a hub's file to
  * their home server (AttachmentHandler, scope "hub"). On the host it is the
  * hub's file at once; elsewhere the home server keeps it until the act that
  * names it, then queues its chunks (hub/file) and the act in one batch, all
@@ -52,7 +52,7 @@
  * servers keep nothing of them. Search runs on the host over an in-memory
  * index per hub (PlexusHubSearch.h).
  *
- * Protocol 68 (17g-6d): moving a hub to another host (PlexusHubMove.cpp).
+ * Protocol 68: moving a hub to another host (PlexusHubMove.cpp).
  * The owner (HUB_OP move) or the host's operator (HUB_ADMIN_MOVE) names the
  * target; this server asks it which of the hub's servers it has links to
  * (live moveProbe), announces the move (hub/moveask), and once the target's
@@ -115,10 +115,7 @@ namespace synapsys::services {
     class ServerProfile;
     class PlexusHubCalls;
 
-    /**
-     * @class PlexusHubs
-     * @brief The service: hosted hubs, hubs taken part in, the item kinds, the live lane, the members' and operators' requests.
-     */
+    /** @brief The service: hosted hubs, hubs taken part in, the item kinds, the live lane, the members' and operators' requests. */
     class PlexusHubs {
     public:
         /** @brief The operator's limits, from the .env. */
@@ -126,7 +123,7 @@ namespace synapsys::services {
             int maxHosted = plexushub::kDefaultMaxHosted;
             int maxMembers = plexushub::kDefaultMaxMembers;
             int maxServers = plexushub::kDefaultMaxServers;
-            int maxHubFilesMb = plexushub::kDefaultMaxHubFilesMb;   ///< MAX_HUB_FILES_MB: files one hosted hub may hold (17g-6b).
+            int maxHubFilesMb = plexushub::kDefaultMaxHubFilesMb;   ///< MAX_HUB_FILES_MB: files one hosted hub may hold.
 
             /** @brief Reads MAX_HUBS_PER_SERVER, MAX_HUB_MEMBERS, MAX_HUB_SERVERS and MAX_HUB_FILES_MB, each clamped; @p warnings gets what was out of range. */
             static Config fromEnv(QStringList* warnings);
@@ -179,7 +176,7 @@ namespace synapsys::services {
         /** @brief The server's own profile (its name, for "hosted on"); set by the wiring before start(). */
         void setServerProfile(ServerProfile* profile) { serverProfile_ = profile; }
 
-        /** @brief The attachment store hub files live in (17g-6b); set by the wiring before start(). Without it hubs take no files. */
+        /** @brief The attachment store hub files live in; set by the wiring before start(). Without it hubs take no files. */
         void setFiles(AttachmentDatabase* attachments) { attachments_ = attachments; }
 
         /**
@@ -406,9 +403,9 @@ namespace synapsys::services {
             QString fp;              ///< 64 lower-case hex digits.
             QString alias;
             QByteArray key;          ///< Its identity key as its hellos proved it; empty before one.
-            QString name;            ///< Its own name for itself, cleaned (17g-3).
+            QString name;            ///< Its own name for itself, cleaned.
             QString iconHash;
-            int peerMaxFileMb = 0;   ///< The largest file it takes, as its hello said (17g-3).
+            int peerMaxFileMb = 0;   ///< The largest file it takes, as its hello said.
             bool up = false;
             bool hub = false;        ///< The link agreed on hub/v1.
             bool blocked = false;
@@ -547,7 +544,7 @@ namespace synapsys::services {
 
         /**
          * @brief Calls off a move of a hub hosted here (owner, operator, or a server or account going): @p reason to the target.
-         * @param cause What called it off, for the audit log (17g-7): owner, operator, answer, withdraw, leave, account, unlink,
+         * @param cause What called it off, for the audit log: owner, operator, answer, withdraw, leave, account, unlink,
          *        block, target, counts, stall, close; @p byFp / @p byUserId the owner who did (byFp empty: this server).
          */
         QString cancelOut(const QString& hub, const QString& reason, bool tellPeer, uint64_t auditActor = 0, const QString& cause = QString(),
@@ -897,7 +894,7 @@ namespace synapsys::services {
         std::map<QString, qint64> infoDue_;             ///< Hosted hub -> steady ms its hub/info may go; 0 for now.
         std::map<QString, qint64> infoSentAt_;
 
-        /** @brief A hub/leave or hub/withdraw this server queued for a host (17g-7, 6d.1). */
+        /** @brief A hub/leave or hub/withdraw this server queued for a host. */
         struct SentAway {
             quint64 linkId = 0;
             QString hub;
@@ -922,7 +919,7 @@ namespace synapsys::services {
         std::map<QString, qint64> reserved_;     ///< Host: hub -> bytes of host-local uploads under way; under mutex_.
         RateLimiter parkBytesPerMember_;    ///< Host: file bytes parked per (server, member) an hour, in pieces of 64 KiB.
         RateLimiter parkBytesPerLink_;      ///< Host: file bytes parked per link an hour.
-        RateLimiter newKeyRefusals_;        ///< Host: acts refused under a key not held yet, per (server, member), before a strike (17g-7).
+        RateLimiter newKeyRefusals_;        ///< Host: acts refused under a key not held yet, per (server, member), before a strike.
         std::atomic<int> pushing_{0};       ///< Home: pushes of files being queued now.
         std::map<QString, std::pair<QString, qint64>> refusedFiles_;   ///< Host: parked id -> (why, steady ms); under mutex_.
         std::deque<QString> refusedOrder_;
@@ -939,7 +936,7 @@ namespace synapsys::services {
         std::mutex pullMutex_;                           ///< pulls_: a target's pulls, one page or piece at a time.
         std::map<QString, Pull> pulls_;
         RateLimiter moveStarts_;                         ///< Starts per hub.
-        RateLimiter moveProbes_;                         ///< Target: move questions answered per asking link (17g-7).
+        RateLimiter moveProbes_;                         ///< Target: move questions answered per asking link.
         RateLimiter movePages_;                          ///< Old host: export pages per target.
         RateLimiter movePieces_;                         ///< Old host: file pieces in move mode per target.
         std::atomic<qint64> stallMs_{plexushub::move::kStallMs};

@@ -45,10 +45,7 @@ namespace synapsys::services::plexus {
         bool declined = false;     ///< The domain says it has no such service.
     };
 
-    /**
-     * @struct Address
-     * @brief A host and a port, 0 meaning automatic.
-     */
+    /** @brief A host and a port, 0 meaning automatic. */
     struct Address {
         /** @brief The port used when nothing names another, as the client uses. */
         static constexpr quint16 kDefaultPort = 1644;
@@ -97,7 +94,7 @@ namespace synapsys::services::plexus {
      *
      * A service record that points a name at one of these is refused: it
      * would make this server dial into its own network on the word of
-     * whoever runs the domain (17g-7: the domain's owner too, since they set
+     * whoever runs the domain (the domain's owner too, since they set
      * both records), unless the operator allows it (PLEXUS_ALLOW_PRIVATE=1).
      * The operator may still type such an address, or a name that resolves to
      * one, themselves.

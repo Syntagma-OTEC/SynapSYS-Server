@@ -1,6 +1,6 @@
 /**
  * @file PlexusHubsLink.cpp
- * @brief Plexus Hubs (17g-5): the item kinds, the hub lane, the host's checks and events, and the link hooks.
+ * @brief Plexus Hubs: the item kinds, the hub lane, the host's checks and events, and the link hooks.
  *
  * Everything that arrives from another server is read as if hostile
  * (PlexusHubRules.h parses it), and checked against what this server holds:
@@ -86,7 +86,7 @@ PlexusHubs::Handled PlexusHubs::onWithdraw(const Item& item) {
     const auto w = WithdrawItem::parse(item.body);
     const auto route = routeByFp(hexOf(item.link));
     if (!w || !route) return Handled::Dropped;
-    // A hub copied in here, not open yet: taken once it opens (17g-7, 6d.1: a server that withdrew as it moved).
+    // A hub copied in here, not open yet: taken once it opens.
     if (stagedHere(w->hub)) return holdAtSwitch(w->hub, route->fp, kind::Withdraw, item.body);
     const auto row = hostStore_.server(w->hub, route->fp);
     if (!row || row->state == QLatin1String("host")) return Handled::Dropped;
@@ -143,7 +143,7 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
         if (members >= config_.maxMembers) return refuse(QStringLiteral("HUB_FULL"));
     }
 
-    // A new member document: the server's documents, left members' too, stay under a cap (17g-7), so joining and leaving with
+    // A new member document: the server's documents, left members' too, stay under a cap, so joining and leaving with
     // ever new accounts cannot fill this server's disk. Left members who left no trace make way first.
     if (!existing) {
         const int cap = memberDocsCap(config_.maxMembers);
@@ -158,13 +158,13 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     Member m;
     m.hub = j->hub;
     m.card = j->card;
-    // Kept with the card: once the server leaves the hub, its members' posts still verify for every other server (17g-6d).
+    // Kept with the card: once the server leaves the hub, its members' posts still verify for every other server.
     m.card.serverKey = route->key;
     QString avatar = rebuilt(j->avatar);
     if (avatar.isEmpty() || model::User::avatarHashOf(avatar) != m.card.avatarHash) avatar.clear();
     m.joinedAt = existing && !existing->left ? existing->joinedAt : wallNowMs();
     if (!hostStore_.putMember(m, avatar.toLatin1())) return Handled::Retry;
-    // A card under a new key is kept beside the older ones; beyond a few, those that sign nothing kept go (17g-7).
+    // A card under a new key is kept beside the older ones; beyond a few, those that sign nothing kept go.
     if (existing && existing->card.signPub != m.card.signPub && !hostStore_.trimCards(j->hub, route->fp, m.card.userId, m.card.signPub, kMaxCardsPerMember))
         qWarning() << "plexus hub: a member's superseded cards could not be trimmed";
     lock.unlock();
@@ -184,7 +184,7 @@ PlexusHubs::Handled PlexusHubs::onLeave(const Item& item) {
     const auto l = LeaveItem::parse(item.body);
     const auto route = routeByFp(hexOf(item.link));
     if (!l || !route) return Handled::Dropped;
-    // A hub copied in here, not open yet: taken once it opens (17g-7, 6d.1: a member who left as it moved).
+    // A hub copied in here, not open yet: taken once it opens.
     if (stagedHere(l->hub)) return holdAtSwitch(l->hub, route->fp, kind::Leave, item.body);
     if (!hostStore_.server(l->hub, route->fp)) return Handled::Dropped;
     const auto m = hostStore_.member(l->hub, route->fp, l->userId);
@@ -250,7 +250,7 @@ PlexusHubs::Handled PlexusHubs::onOp(const Item& item) {
     if (!a.error.isEmpty()) {
         // Forged only when it fails under the key the home server says it checked too: one signed under the member's
         // newer key (its new card still on the way) is refused without a strike. Only a few times, and never under the key
-        // held already (17g-7): a server naming a key of its own choosing for every forged act is struck all the same.
+        // held already: a server naming a key of its own choosing for every forged act is struck all the same.
         if (a.error == QLatin1String("BAD_SIGNATURE")) {
             const auto held = hostStore_.member(o->hub, route->fp, o->userId);
             const bool newerKey = !o->signPub.isEmpty() && (!held || held->card.signPub != o->signPub)
@@ -418,7 +418,7 @@ PlexusHubs::Handled PlexusHubs::onInvite(const Item& item) {
         const int waiting = localStore_.countInvites(route->linkId);
         if (taking < 0 || waiting < 0) return Handled::Retry;
         // A hub id this server knows under another host already (hosted here, copied in, or taken part in over another link) is
-        // another host's (17g-7): one hub id is one hub here, so a server cannot pass its own off as a third host's.
+        // another host's: one hub id is one hub here, so a server cannot pass its own off as a third host's.
         bool known = false;
         const bool hosted = hostStore_.hub(i->hub, &known, true).has_value();
         if (!known && hostStore_.ready()) return Handled::Retry;
@@ -1305,7 +1305,7 @@ PlexusHubs::Applied PlexusHubs::apply(const QString& hubId, const QString& fp, u
     if (before && act.time <= before->time) return fail("NOT_ALLOWED");
 
     // Taking back what was never there writes nothing (there is nothing to replay); a member keeps a bounded number of reaction
-    // documents per post, taken back ones too (17g-7).
+    // documents per post, taken back ones too.
     if (!on && !before) return out;
     if (!before) {
         const int docs = hostStore_.reactionDocsOf(*target, fp, userId);
@@ -1362,7 +1362,7 @@ void PlexusHubs::applyOnHub(const Hub& hub, const Member& actor, Rank actorRank,
     const uint64_t auditActor = actor.card.fp == ownFp_ ? actor.card.userId : model::kAuditConsole;
     if (act.op == QLatin1String("channel")) {
         // Admins keep the channels, as the host's operator does in Settings. Removing one that holds posts takes everyone's with
-        // it, the owner's too: the owner's alone (17g-7), as the operator's in Settings.
+        // it, the owner's too: the owner's alone, as the operator's in Settings.
         if (!rights(act.op, actorRank, Rank::Member).isEmpty()) return fail(QStringLiteral("NOT_ALLOWED"));
         if (act.sub == QLatin1String("remove") && actorRank < Rank::Owner) {
             const auto holds = hostStore_.channelHoldsPosts(hub.id, act.targetChannel);
@@ -1462,7 +1462,7 @@ void PlexusHubs::memberChange(const Hub& hub, const QString& op, const QString& 
         const auto ban = hostStore_.ban(hub.id, fp, userId, &read);
         if (!read) return fail("SERVER_ERROR");
         if (!ban) return fail("NOT_FOUND");
-        // The operator's word sticks, and the owner's: only who set a ban, or one above them, lifts it (17g-7).
+        // The operator's word sticks, and the owner's: only who set a ban, or one above them, lifts it.
         const bool byOperator = byFp.isEmpty();
         const bool setByOperator = ban->byFp.isEmpty();
         const bool actorSetIt = !byOperator && !setByOperator && ban->byFp == byFp && ban->byUserId == byUserId;
@@ -1827,7 +1827,7 @@ QJsonObject PlexusHubs::membersAnswer(const QString& hub, int offset, int limit,
     QJsonArray cards;
     for (const Member& m : hostStore_.members(hub, offset, std::clamp(limit, 1, kMaxMembersPage))) cards.append(m.card.json());
 
-    // Roles on every page: the owner, admins and moderators; admins names the owner and the admins (as in 17g-5).
+    // Roles on every page: the owner, admins and moderators; admins names the owner and the admins.
     const QJsonArray roles = rolesJson(*h);
     QJsonArray admins;
     for (const QJsonValue& v : roles) {
@@ -1913,7 +1913,7 @@ void PlexusHubs::sendInfo(const QString& hubId) {
     for (const ServerRow& r : rows)
         if (r.state != QLatin1String("invited")) ++info.servers;
     info.moving = movingJson(hubId, 0);   // Protocol 68.
-    // The target's own name (17g-6d), for the servers that have no link to it.
+    // The target's own name, for the servers that have no link to it.
     if (!info.moving.isEmpty())
         if (const auto to = routeByFp(info.moving.value(QLatin1String("to")).toString())) info.moving.insert(QStringLiteral("name"), to->name);
 
@@ -1963,7 +1963,7 @@ void PlexusHubs::memberGone(const QString& hub, const QString& fp, uint64_t user
             search_.drop(hub);
         }
 
-        // The picture goes with any leave (17g-7: a left member's picture is kept for nobody); with the posts gone, so does
+        // The picture goes with any leave; with the posts gone, so does
         // the card nothing needs any more.
         if (removePosts) hostStore_.deleteMember(hub, fp, userId);
         else hostStore_.deleteAvatar(hub, fp, userId);
@@ -2060,7 +2060,7 @@ void PlexusHubs::takenGone(quint64 linkId, const QString& hub) {
     for (const LocalMember& m : localStore_.members(linkId, hub)) dropWaiting(linkId, m.userId, hub);
     if (PlexusHubCalls* calls = calls_.load()) calls->homeGone(linkId, hub, 0, QStringLiteral("channel"));
     if (!localStore_.dropTaken(linkId, hub)) qWarning() << "plexus hub: a hub taken part in could not be dropped";
-    // A move the host announced for it goes with it (17g-7): taken part in again later, its members are not told MOVING.
+    // A move the host announced for it goes with it: taken part in again later, its members are not told MOVING.
     {
         std::lock_guard<std::mutex> lock(moveMutex_);
         takenMoving_.erase({ linkId, hub });
@@ -2174,7 +2174,7 @@ void PlexusHubs::tick() {
     }
 
     // Ids of acts on hubs past their nine days: no act that old is taken any more. So are reactions taken back past the act age
-    // (17g-7): a react older than that is refused by its time, so they guard nothing.
+    // : a react older than that is refused by its time, so they guard nothing.
     if (hostStore_.ready()) {
         hostStore_.sweepModActs(wallNowMs() - kModActLifeMs);
         hostStore_.sweepTakenBack(wallNowMs() - kMaxActAgeMs - kMaxActAheadMs);

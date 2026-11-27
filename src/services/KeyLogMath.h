@@ -1,6 +1,6 @@
 /**
  * @file KeyLogMath.h
- * @brief The key log's Merkle tree: leaf bytes, hashing, roots, and inclusion and consistency proofs (17b-2).
+ * @brief The key log's Merkle tree: leaf bytes, hashing, roots, and inclusion and consistency proofs.
  *
  * The shape is RFC 6962's (and RFC 9162's), with BLAKE2b-256 in place of
  * SHA-256: a leaf hashes as 0x00 || its bytes, a node as 0x01 || left ||
@@ -355,7 +355,6 @@ namespace synapsys::services::keylog {
     // --- The right edge, as appends grow it ---------------------------------
 
     /**
-     * @struct Frontier
      * @brief The tree's right edge: its size and the roots of its perfect subtrees, largest first.
      *
      * One peak per set bit of the size. Enough to append a leaf and to work

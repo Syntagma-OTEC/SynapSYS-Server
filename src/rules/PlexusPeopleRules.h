@@ -1,6 +1,6 @@
 /**
  * @file PlexusPeopleRules.h
- * @brief Files, profiles, blocks and forgetting across links (17g-3a): the item kinds of "dm/v2", read strictly, and
+ * @brief Files, profiles, blocks and forgetting across links: the item kinds of "dm/v2", read strictly, and
  *        the decisions that need no database.
  *
  * Header-only and free of server state, so each rule is tested on its own
@@ -273,7 +273,7 @@ namespace synapsys::services::plexusdm {
 
     /**
      * @brief A server's name from another server: one line, nothing invisible, 2..40 characters, and never one that
-     *        mixes look-alike scripts (17g-7); empty otherwise.
+     *        mixes look-alike scripts; empty otherwise.
      */
     inline QString cleanServerName(const QString& raw) {
         QString out;
@@ -293,7 +293,7 @@ namespace synapsys::services::plexusdm {
 
     /**
      * @return Whether a linked server's name for itself, @p name (cleaned), reads as one of @p others: this server's own
-     *         name, another linked server's name for itself, or an alias the operator gave a link (17g-7). Such a name
+     *         name, another linked server's name for itself, or an alias the operator gave a link. Such a name
      *         is not kept: members would see that server's badges under a name that is not its own.
      */
     inline bool imitatesServerName(const QString& name, const QStringList& others) {
