@@ -808,6 +808,12 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
         out.insert(QStringLiteral("error"), error);
         p.reply(1, out);
     };
+    const auto pass = [&](const char* listKey) {
+        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
+        hideBlocked(out, listKey);
+        out.insert(QStringLiteral("status"), QStringLiteral("success"));
+        p.reply(0, out);
+    };
     // The hub's former hosts (protocol 68), passed on as the host sent them when they read; the client checks them.
     if (const QJsonValue hosts = frame.value(QLatin1String("hosts")); hosts.isArray() && move::chainIn(hosts))
         out.insert(QStringLiteral("hosts"), hosts);
@@ -852,11 +858,7 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
         out.insert(QStringLiteral("total"), static_cast<double>(*total));
         out.insert(QStringLiteral("posts"), posts);
         out.insert(QStringLiteral("cards"), cards);
-        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
-        hideBlocked(out, "posts");
-        out.insert(QStringLiteral("status"), QStringLiteral("success"));
-        p.reply(0, out);
-        return;
+        return pass("posts");
     }
 
     if (p.op == QLatin1String("history")) {
@@ -869,12 +871,8 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
             if (!v.isObject()) return fail(QStringLiteral("SERVER_ERROR"));
         out.insert(QStringLiteral("posts"), posts);
         out.insert(QStringLiteral("cards"), cards);
-        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
         if (!p.thread.isEmpty()) out.insert(QStringLiteral("thread"), p.thread);
-        hideBlocked(out, "posts");
-        out.insert(QStringLiteral("status"), QStringLiteral("success"));
-        p.reply(0, out);
-        return;
+        return pass("posts");
     }
 
     if (p.op == QLatin1String("pins") || p.op == QLatin1String("threads")) {
@@ -889,11 +887,7 @@ void PlexusHubs::takeAnswer(const Route& route, const QJsonObject& frame) {
             if (!v.isObject()) return fail(QStringLiteral("SERVER_ERROR"));
         out.insert(listKey, posts);
         out.insert(QStringLiteral("cards"), cards);
-        out.insert(QStringLiteral("more"), frame.value(QLatin1String("more")).toBool(false));
-        hideBlocked(out, qPrintable(listKey));
-        out.insert(QStringLiteral("status"), QStringLiteral("success"));
-        p.reply(0, out);
-        return;
+        return pass(qPrintable(listKey));
     }
 
     if (p.op == QLatin1String("roles")) {
@@ -1520,9 +1514,11 @@ void PlexusHubs::hideBlocked(QJsonObject& page, const char* listKey) const {
         const auto userId = plexusdm::userIdIn(who.value(QLatin1String("userId")));
         return userId && hidden(who.value(QLatin1String("fp")).toString(), *userId);
     };
+    const QJsonArray all = page.value(QLatin1String(listKey)).toArray();
     QJsonArray posts;
-    for (const QJsonValue& v : page.value(QLatin1String(listKey)).toArray())
+    for (const QJsonValue& v : all)
         if (!blocked(v.toObject().value(QLatin1String("author")).toObject())) posts.append(v);
+    if (posts.size() < all.size()) page.insert(QStringLiteral("oldest"), all.last().toObject().value(QLatin1String("seq")));
     QJsonArray cards;
     for (const QJsonValue& v : page.value(QLatin1String("cards")).toArray())
         if (!blocked(v.toObject())) cards.append(v);

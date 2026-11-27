@@ -495,7 +495,7 @@
 #define MAGIC_HUB_LEAVE                   0x001D0003  // client -> server | hostFp, hub
 #define MAGIC_HUB_LEAVE_RESPONSE          0x101D0003  // server -> client | status, hostFp, hub
 #define MAGIC_HUB_HISTORY                 0x001D0004  // client -> server | hostFp, hub, channel, before?: seq, limit ≤50
-#define MAGIC_HUB_HISTORY_RESPONSE        0x101D0004  // server -> client | status, hostFp, hub, channel, posts:[...], cards:[...], more
+#define MAGIC_HUB_HISTORY_RESPONSE        0x101D0004  // server -> client | status, hostFp, hub, channel, posts:[...], cards:[...], more, oldest?
 #define MAGIC_HUB_MEMBERS                 0x001D0005  // client -> server | hostFp, hub, offset, limit ≤200
 #define MAGIC_HUB_MEMBERS_RESPONSE        0x101D0005  // server -> client | status, hostFp, hub, total, admins:[...], servers:[{...}], members:[card]
 #define MAGIC_HUB_OP                      0x001D0006  // client -> server | hostFp, hub, opId, op: post|edit|delete|react|unreact, channel, postId, time, text?, emoji?, sig
