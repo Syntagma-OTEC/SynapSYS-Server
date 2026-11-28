@@ -657,8 +657,8 @@ A remote person is (their server's identity key, their userId) as binds it into 
 - `MAGIC_PLEXUS_DM_LOOKUP` `0x001C0021` client -> server, {server, name, knownSize}: a person by name on a linked server
 - `MAGIC_PLEXUS_DM_LOOKUP_RESPONSE` `0x101C0021` server -> client, {server, alias, name, status: found|notFound|notLinked|unreachable|notSupported| rateLimited|logForked, ...found: PREKEY_BUNDLE_RESPONSE's fields (userId, keys, list, devices, log proofs; no one-time prekeys for strangers), witness:{sth} (the peer's head as the home server holds it), consistency:{from, to, proof} (from knownSize), witnessConsistency:{proof}}
 - `MAGIC_PLEXUS_DM_STATUS` `0x201C0022` server -> client, {toServer, toUserId, sendId, state: delivered|expired|refused, error?}; kept in the sender's control mailbox until acked, like other controls
-- `MAGIC_PLEXUS_REQUESTS_SET` `0x001C0023` client -> server, {mode: linked|off}: User Settings › Privacy › Requests from other servers
-- `MAGIC_PLEXUS_REQUESTS_SET_RESPONSE` `0x101C0023` server -> client, {status, mode} or {error}; the login profile carries plexusRequests
+- `MAGIC_PLEXUS_REQUESTS_SET` `0x001C0023` client -> server, {mode?: linked|off, profile?: everyone|nobody} (at least one): User Settings › Privacy › Requests from other servers, and who on linked servers sees the banner, bio and custom status (everyone, the default, or nobody; name and picture always)
+- `MAGIC_PLEXUS_REQUESTS_SET_RESPONSE` `0x101C0023` server -> client, {status, mode, profile} or {error}; the login profile carries plexusRequests and plexusProfile
 
 #### Files, profiles, blocks and forgetting across links (link feature dm/v2)
 

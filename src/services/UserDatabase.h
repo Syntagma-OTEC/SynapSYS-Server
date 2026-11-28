@@ -1179,20 +1179,17 @@ namespace synapsys::services {
         /** @brief Whether a user accepts messages while offline. @return true if messages should be held. */
         bool getDmMailboxPreference(uint64_t userId);
 
-        /**
-         * @brief Whether a user takes requests from people on linked servers: "linked" (the default) or "off".
-         * @param userId The account.
-         * @return true for linked; false for off, and for a row that fails its seal or is not there.
-         */
+        /** @brief Whether a user takes requests from people on linked servers: linked (the default) or off. */
         bool plexusRequestsOn(uint64_t userId);
 
-        /**
-         * @brief Sets whether a user takes requests from people on linked servers.
-         * @param userId The account.
-         * @param on true for linked, false for off.
-         * @return false on a write error.
-         */
+        /** @brief Sets whether a user takes requests from people on linked servers. @return false on a write error. */
         bool setPlexusRequests(uint64_t userId, bool on);
+
+        /** @brief Whether people on linked servers see the user's banner, bio and status: everyone (the default) or nobody. */
+        bool plexusProfileShared(uint64_t userId);
+
+        /** @brief Sets who on linked servers sees the user's banner, bio and status. @return false on a write error. */
+        bool setPlexusProfile(uint64_t userId, bool everyone);
 
         /** @brief What queueDmMessageMailbox() did. */
         enum class MailboxResult { Queued, Full, Failed };
@@ -1341,6 +1338,12 @@ namespace synapsys::services {
         uint64_t membersGeneration();
 
     private:
+        /** @brief One column of an account's row, checked against its seal; invalid when the row is missing or fails it. */
+        QVariant userColumn(uint64_t userId, const char* column);
+
+        /** @brief Writes one column of an account's row with its seal. @return Rows changed, or -1 on a write error. */
+        int setUserColumn(uint64_t userId, const char* column, const QVariant& value, const char* operation);
+
         /**
          * @brief What getUser() and getUserWithoutAvatar() read.
          * @param userId The account, or 0 to look up @p username.

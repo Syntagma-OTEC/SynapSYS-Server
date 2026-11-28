@@ -608,18 +608,25 @@ void PlexusDmHandler::handleRequestsSet(const std::string& message, SocketType c
                        secureLayer, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE))
         return;
 
-    // "Only friends" comes with Friends: until then, linked or off.
-    const QString mode = parse(message).value(QLatin1String("mode")).toString();
-    if (mode != QLatin1String("linked") && mode != QLatin1String("off")) {
+    // Requests linked or off; banner, bio and status for everyone or nobody there. Either or both, each one of its words.
+    const QJsonObject o = parse(message);
+    const QString mode = o.value(QLatin1String("mode")).toString(), profile = o.value(QLatin1String("profile")).toString();
+    const bool modeOk = mode == QLatin1String("linked") || mode == QLatin1String("off");
+    const bool profileOk = profile == QLatin1String("everyone") || profile == QLatin1String("nobody");
+    if ((!modeOk && o.contains(QLatin1String("mode"))) || (!profileOk && o.contains(QLatin1String("profile"))) || (!modeOk && !profileOk)) {
         secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
         return;
     }
 
-    if (!ctx.userDatabase.setPlexusRequests(static_cast<uint64_t>(client.user.userId()), mode == QLatin1String("linked"))) {
+    const uint64_t userId = static_cast<uint64_t>(client.user.userId());
+    if ((modeOk && !ctx.userDatabase.setPlexusRequests(userId, mode == QLatin1String("linked")))
+        || (profileOk && !ctx.userDatabase.setPlexusProfile(userId, profile == QLatin1String("everyone")))) {
         secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
-    secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 0, {{"status", "success"}, {"mode", mode}});
+    secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 0,
+        {{"status", "success"}, {"mode", ctx.userDatabase.plexusRequestsOn(userId) ? "linked" : "off"},
+         {"profile", ctx.userDatabase.plexusProfileShared(userId) ? "everyone" : "nobody"}});
 }
 
 void PlexusDmHandler::handleTestTtl(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {

@@ -470,8 +470,8 @@
 #define MAGIC_PLEXUS_DM_LOOKUP            0x001C0021  // client -> server | server, name, knownSize
 #define MAGIC_PLEXUS_DM_LOOKUP_RESPONSE   0x101C0021  // server -> client | server, alias, name, status; when found the bundle fields, witness, consistency
 #define MAGIC_PLEXUS_DM_STATUS            0x201C0022  // server -> client | toServer, toUserId, sendId, state: delivered|expired|refused, error?
-#define MAGIC_PLEXUS_REQUESTS_SET         0x001C0023  // client -> server | mode: linked|off
-#define MAGIC_PLEXUS_REQUESTS_SET_RESPONSE 0x101C0023 // server -> client | status, mode; the login profile carries plexusRequests
+#define MAGIC_PLEXUS_REQUESTS_SET         0x001C0023  // client -> server | mode?: linked|off, profile?: everyone|nobody
+#define MAGIC_PLEXUS_REQUESTS_SET_RESPONSE 0x101C0023 // server -> client | status, mode, profile; the login profile carries plexusRequests, plexusProfile
 #define MAGIC_PLEXUS_PROFILES_FETCH       0x001C0024  // client -> server | server, userIds:[≤100]
 #define MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE 0x101C0024 // server -> client | status, server, alias, profiles:[{...}]
 #define MAGIC_PLEXUS_PROFILE_CHANGED      0x201C0024  // server -> members with a conversation | server, alias, userId, username, displayName, avatarHash

@@ -1497,6 +1497,17 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                51,
+                "who on linked servers sees banner, bio and status",
+                {
+                    R"SQL(
+                        ALTER TABLE users
+                        ADD COLUMN IF NOT EXISTS plexus_profile VARCHAR(8) CHARACTER SET ascii NOT NULL DEFAULT 'everyone'
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

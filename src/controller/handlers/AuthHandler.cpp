@@ -728,6 +728,7 @@ bool AuthHandler::completeLogin(User storedUser, uint64_t epoch, const Resuming&
     payload["presence"] = model::presenceName(storedUser.presence());
     // Requests from people on linked servers: linked or off.
     payload["plexusRequests"] = ctx.userDatabase.plexusRequestsOn(userId) ? QStringLiteral("linked") : QStringLiteral("off");
+    payload["plexusProfile"] = ctx.userDatabase.plexusProfileShared(userId) ? QStringLiteral("everyone") : QStringLiteral("nobody");
     // How this server takes part in DM calls across links: hosting them, relaying its members into others'.
     payload["calls"] = ctx.plexusCalls ? ctx.plexusCalls->ownCallsJson() : QJsonObject{ {"host", false}, {"relay", false} };
     // What this account may do, and every role there is; the tree carries

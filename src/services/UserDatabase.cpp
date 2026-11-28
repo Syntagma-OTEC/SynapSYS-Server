@@ -2771,6 +2771,7 @@ bool UserDatabase::eraseAccountData(uint64_t userId, const ErasedProfile& profil
             dm_sign_public_key = NULL,
             dm_mailbox_on = 1,
             plexus_requests = 'linked',
+            plexus_profile = 'everyone',
             codes_writer = NULL,
             %1
             wipe_mark = :mark
@@ -4441,83 +4442,52 @@ bool UserDatabase::setPresence(uint64_t userId, model::Presence presence) {
     return writeUserRow(guard.db(), query, userId, "setPresence") >= 0;
 }
 
-bool UserDatabase::setDmMailboxPreference(
-    uint64_t userId,
-    bool enabled) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(R"SQL(
-        UPDATE users
-        SET dm_mailbox_on = :val
-        WHERE user_id = :user_id
-    )SQL");
-
-    query.bindValue(":val", enabled ? 1 : 0);
-    query.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(userId)
-    );
-
-    return writeUserRow(guard.db(), query, userId, "setDmMailboxPreference") > 0;
+bool UserDatabase::setDmMailboxPreference(uint64_t userId, bool enabled) {
+    return setUserColumn(userId, "dm_mailbox_on", enabled ? 1 : 0, "setDmMailboxPreference") > 0;
 }
 
 bool UserDatabase::getDmMailboxPreference(uint64_t userId) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE user_id = :user_id
-        LIMIT 1
-    )SQL").arg(userColumns()));
-
-    query.bindValue(
-        ":user_id",
-        QVariant::fromValue<quint64>(userId)
-    );
-
-    // A row without its seal answers as a missing one.
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
-        return true;
-
-    return query.value("dm_mailbox_on").toInt() != 0;
+    const QVariant on = userColumn(userId, "dm_mailbox_on");
+    return !on.isValid() || on.toInt() != 0;
 }
 
 bool UserDatabase::plexusRequestsOn(uint64_t userId) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(QStringLiteral(R"SQL(
-        SELECT %1
-        FROM users
-        WHERE user_id = :user_id
-        LIMIT 1
-    )SQL").arg(userColumns()));
-    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
-
     // A row without its seal takes no requests: never more open than it was written.
-    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record()))
-        return false;
-
-    return query.value("plexus_requests").toString() != QLatin1String("off");
+    return userColumn(userId, "plexus_requests").toString() == QLatin1String("linked");
 }
 
 bool UserDatabase::setPlexusRequests(uint64_t userId, bool on) {
+    // The same value again changes no row, and is no failure.
+    return setUserColumn(userId, "plexus_requests", on ? QStringLiteral("linked") : QStringLiteral("off"), "setPlexusRequests") >= 0;
+}
+
+bool UserDatabase::plexusProfileShared(uint64_t userId) {
+    // A row without its seal shows nothing more than name and picture.
+    return userColumn(userId, "plexus_profile").toString() == QLatin1String("everyone");
+}
+
+bool UserDatabase::setPlexusProfile(uint64_t userId, bool everyone) {
+    return setUserColumn(userId, "plexus_profile", everyone ? QStringLiteral("everyone") : QStringLiteral("nobody"), "setPlexusProfile") >= 0;
+}
+
+QVariant UserDatabase::userColumn(uint64_t userId, const char* column) {
     auto guard = acquire();
     QSqlQuery query(guard.db());
-
-    query.prepare(R"SQL(
-        UPDATE users
-        SET plexus_requests = :val
-        WHERE user_id = :user_id
-    )SQL");
-    query.bindValue(":val", on ? QStringLiteral("linked") : QStringLiteral("off"));
+    query.prepare(QStringLiteral("SELECT %1 FROM users WHERE user_id = :user_id LIMIT 1").arg(userColumns()));
     query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    // The same value again changes no row, and is no failure.
-    return writeUserRow(guard.db(), query, userId, "setPlexusRequests") >= 0;
+    // A row without its seal answers as a missing one.
+    if (!query.exec() || !query.next() || !rowseal::verify(QStringLiteral("users"), query.record())) return {};
+    return query.value(QLatin1String(column));
+}
+
+int UserDatabase::setUserColumn(uint64_t userId, const char* column, const QVariant& value, const char* operation) {
+    auto guard = acquire();
+    QSqlQuery query(guard.db());
+    query.prepare(QStringLiteral("UPDATE users SET %1 = :val WHERE user_id = :user_id").arg(QLatin1String(column)));
+    query.bindValue(":val", value);
+    query.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+    return writeUserRow(guard.db(), query, userId, operation);
 }
 
 // ---------------------------------------------------------------------------
