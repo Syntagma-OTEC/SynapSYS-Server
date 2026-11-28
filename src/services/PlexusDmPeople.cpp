@@ -81,6 +81,15 @@ namespace {
         return picture;
     }
 
+    /** @return A kept profile as members see it: who, and what they show; profile/v1 fields only when there are any. */
+    QJsonObject shownProfile(const Store::Profile& p) {
+        QJsonObject o{ {"userId", QString::number(p.remoteUserId)}, {"username", p.username}, {"displayName", p.displayName},
+                       {"avatarHash", p.avatarHash} };
+        for (const auto& [key, value] : { std::pair{ "bio", &p.bio }, std::pair{ "customStatus", &p.customStatus }, std::pair{ "bannerHash", &p.bannerHash } })
+            if (!value->isEmpty()) o.insert(QLatin1String(key), *value);
+        return o;
+    }
+
     /** @brief Undoes a counter when it goes out of scope. */
     struct Release {
         std::atomic<int>& counter;
@@ -373,7 +382,14 @@ void PlexusDm::sendProfile(const Route& route, uint64_t userId, const QList<uint
     const model::User user = db_.getUser(userId);
     if (user.userId() == 0) return;
     const QString avatar = user.profilePicture();
-    const QByteArray hash = ProfileItem::hashOf(user.username(), user.displayName(), model::User::avatarHashOf(avatar));
+
+    // Banner, bio and status: only on a profile/v1 link, only for one who shares them, the banner only within a picture's bound.
+    const bool extras = route.profiles && db_.plexusProfileShared(userId);
+    QString banner = extras && !user.bannerHash().isEmpty() ? db_.getAvatarsByHash({ user.bannerHash() }).value(user.bannerHash()) : QString();
+    if (banner.size() > kMaxPictureBase64) banner.clear();
+    const QString bio = extras ? user.bio() : QString(), status = extras ? user.customStatus() : QString();
+    const QByteArray hash = ProfileItem::hashOf(user.username(), user.displayName(), model::User::avatarHashOf(avatar),
+                                                extras ? bio + QLatin1Char('\n') + status + QLatin1Char('\n') + model::User::avatarHashOf(banner) : QString());
 
     // A change goes once; one with a request or an acceptance goes whatever was sent, within its own budget.
     if (!always && store_.profileSent(route.linkId, userId) == hash) return;
@@ -388,6 +404,9 @@ void PlexusDm::sendProfile(const Route& route, uint64_t userId, const QList<uint
         p.username = user.username();
         p.displayName = user.displayName();
         p.avatar = avatar.size() <= kMaxPictureBase64 ? avatar : QString();
+        p.bio = bio;
+        p.customStatus = status;
+        p.banner = banner;
         if (enqueue(route, kind::Profile, p.toBody(), 0, userId) == PlexusLinks::Enqueued::Ok) sent = true;
     }
     if (!sent) return;
@@ -521,15 +540,26 @@ PlexusDm::Handled PlexusDm::onProfile(const Item& item) {
     const QString avatar = rebuiltPicture(p->avatar, false);
     kept.avatarHash = model::User::avatarHashOf(avatar);
 
-    const auto before = store_.profile(r->linkId, p->fromUserId);
-    if (before && before->username == kept.username && before->displayName == kept.displayName && before->avatarHash == kept.avatarHash)
-        return Handled::Taken;
-    if (!store_.saveProfile(r->linkId, kept, avatar.toLatin1())) return Handled::Retry;
+    // Banner, bio and status only over profile/v1, cleaned and rebuilt as this server keeps its own.
+    QString banner = r->profiles ? p->banner : QString();
+    if (!banner.isEmpty() && controller::picture::normalize(banner, controller::picture::banner()) != controller::picture::Result::Ok) banner.clear();
+    if (r->profiles) {
+        kept.bio = model::User::cleanBio(p->bio).left(model::User::kBioMaxLength);
+        kept.customStatus = model::User::cleanStatus(p->customStatus).left(model::User::kStatusMaxLength);
+        kept.bannerHash = model::User::avatarHashOf(banner);
+    }
 
-    if (host_.toAccounts)
-        host_.toAccounts(members, MAGIC_PLEXUS_PROFILE_CHANGED,
-                         QJsonObject{ {"server", r->server}, {"alias", r->alias}, {"userId", QString::number(p->fromUserId)},
-                                      {"username", kept.username}, {"displayName", kept.displayName}, {"avatarHash", kept.avatarHash} });
+    const auto shown = [](const Store::Profile& x) { return std::tie(x.username, x.displayName, x.avatarHash, x.bio, x.customStatus, x.bannerHash); };
+    const auto before = store_.profile(r->linkId, p->fromUserId);
+    if (before && shown(*before) == shown(kept)) return Handled::Taken;
+    if (!store_.saveProfile(r->linkId, kept, avatar.toLatin1(), banner.toLatin1())) return Handled::Retry;
+
+    if (host_.toAccounts) {
+        QJsonObject changed = shownProfile(kept);
+        changed.insert(QStringLiteral("server"), r->server);
+        changed.insert(QStringLiteral("alias"), r->alias);
+        host_.toAccounts(members, MAGIC_PLEXUS_PROFILE_CHANGED, changed);
+    }
     return Handled::Taken;
 }
 
@@ -556,9 +586,7 @@ PlexusDm::Handled PlexusDm::onServerProfile(const Item& item) {
 QJsonArray PlexusDm::profilesJson(uint64_t requester, const Route& route, const QList<uint64_t>& remoteUserIds) {
     QJsonArray out;
     for (const Store::Profile& p : store_.profilesFor(requester, route.linkId, remoteUserIds)) {
-        if (operatorBlockedRoute(route, p.remoteUserId)) continue;
-        out.append(QJsonObject{ {"userId", QString::number(p.remoteUserId)}, {"username", p.username}, {"displayName", p.displayName},
-                                {"avatarHash", p.avatarHash} });
+        if (!operatorBlockedRoute(route, p.remoteUserId)) out.append(shownProfile(p));
     }
     return out;
 }

@@ -124,6 +124,7 @@ namespace synapsys::services {
             bool calls = false;       ///< The link agreed on call/v1.
             plexuscall::Media media;  ///< What it announced of its calls.
             bool friends = false;     ///< The link agreed on friend/v1: its people understand friend requests.
+            bool profiles = false;    ///< The link agreed on profile/v1: banner, bio and status go with a profile.
         };
 
         /** @brief A key question from a member's device. */

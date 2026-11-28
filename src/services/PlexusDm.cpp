@@ -190,6 +190,7 @@ std::optional<PlexusDm::Route> PlexusDm::route(const QByteArray& fingerprint) co
         r.dm = p.features.contains(plexus::kFeatureDm);
         r.dm2 = r.dm && p.features.contains(plexus::kFeatureDm2);
         r.friends = r.dm && p.features.contains(plexus::kFeatureFriend);
+        r.profiles = r.dm2 && p.features.contains(plexus::kFeatureProfile);
         r.peerMaxFileMb = p.peerMaxFileMb;
         r.calls = p.calls;
         r.media = p.media;

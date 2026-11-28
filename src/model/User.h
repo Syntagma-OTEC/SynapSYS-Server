@@ -15,10 +15,25 @@
 #include <QJsonArray>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QRegularExpression>
 #include <QString>
 #include <QVector>
 
 namespace synapsys::model {
+
+    /** @brief Removes the format characters and blank fillers that make text read as what it is not; line breaks stay. */
+    inline QString stripFormatChars(const QString& text) {
+        QString out;
+        out.reserve(text.size());
+        for (const char32_t c : text.toUcs4()) {
+            if (QChar::category(c) == QChar::Other_Format) continue;
+            // Blank on screen though not format characters: the Hangul and Mongolian fillers and the combining grapheme joiner.
+            if (c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0 || c == 0x034F || c == 0x180E) continue;
+            out += QString::fromUcs4(&c, 1);
+        }
+        return out;
+    }
+
     /**
      * @brief One account, as the database holds it and as it crosses the wire.
      *
@@ -63,6 +78,18 @@ namespace synapsys::model {
 
         /** @brief Longest custom status accepted, in characters. */
         static constexpr int kStatusMaxLength = 128;
+
+        /** @return A bio as it is kept: no control characters but line breaks, nothing invisible, trimmed (the length is the caller's). */
+        static QString cleanBio(QString bio) {
+            static const QRegularExpression control(QStringLiteral("[\\x00-\\x09\\x0B-\\x1F\\x7F]"));
+            return stripFormatChars(bio.remove(control)).trimmed();
+        }
+
+        /** @return A custom status as it is kept: one line, nothing invisible, spaces simplified (the length is the caller's). */
+        static QString cleanStatus(QString status) {
+            static const QRegularExpression control(QStringLiteral("[\\x00-\\x1F\\x7F]"));
+            return stripFormatChars(status.replace(control, QStringLiteral(" "))).simplified();
+        }
 
         /** @brief Longest display name accepted, in characters. */
         static constexpr int kDisplayNameMaxLength = 32;

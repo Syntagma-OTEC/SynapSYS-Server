@@ -474,7 +474,7 @@
 #define MAGIC_PLEXUS_REQUESTS_SET_RESPONSE 0x101C0023 // server -> client | status, mode, profile; the login profile carries plexusRequests, plexusProfile
 #define MAGIC_PLEXUS_PROFILES_FETCH       0x001C0024  // client -> server | server, userIds:[≤100]
 #define MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE 0x101C0024 // server -> client | status, server, alias, profiles:[{...}]
-#define MAGIC_PLEXUS_PROFILE_CHANGED      0x201C0024  // server -> members with a conversation | server, alias, userId, username, displayName, avatarHash
+#define MAGIC_PLEXUS_PROFILE_CHANGED      0x201C0024  // server -> members with a conversation | server, alias, userId, username, displayName, avatarHash, bio?, customStatus?, bannerHash?
 #define MAGIC_PLEXUS_CALL_TUNNEL          0x001C0025  // either way | callId, conn: 1-4, op: open|data|close, data?: base64 ≤48 KiB
 #define MAGIC_PLEXUS_CALL_ENDED           0x201C0025  // server -> client | server, callId, reason: link|host|blocked|time|relay
 #define MAGIC_PLEXUS_LINK_HELLO           0x001C0010  // dialer -> answerer | serverKey, nonce, epoch, signature, linkVersions, features, maxAttachmentMb, limits

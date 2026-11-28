@@ -115,6 +115,9 @@ namespace synapsys::services::plexus {
      */
     inline const QString kFeatureFriend = QStringLiteral("friend/v1");
 
+    /** @brief Profiles carry banner, bio and custom status too (for people who share them): see services/PlexusPeopleRules.h. */
+    inline const QString kFeatureProfile = QStringLiteral("profile/v1");
+
     /** @brief Frames a second and bytes a minute of the hub live lane, each way, apart from the call lane's. */
     inline constexpr int kHubLiveFramesPerSecond = 100;
     inline constexpr qint64 kHubLiveBytesPerMinute = 16 * 1024 * 1024;
@@ -144,12 +147,12 @@ namespace synapsys::services::plexus {
 
     /**
      * @return Every feature this server announces in its hello, in its order; call/v1 only with a way to take part in
-     *         calls; hub/v1 always; friend/v1 always.
+     *         calls; hub/v1, friend/v1 and profile/v1 always.
      */
     inline QStringList ownFeatures(bool calls = false) {
         QStringList out{ kFeatureLink, kFeatureDm, kFeatureDm2 };
         if (calls) out << kFeatureCall;
-        out << kFeatureHub << kFeatureFriend;
+        out << kFeatureHub << kFeatureFriend << kFeatureProfile;
         return out;
     }
 

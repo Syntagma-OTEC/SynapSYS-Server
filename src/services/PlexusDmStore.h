@@ -270,6 +270,9 @@ namespace synapsys::services {
                 QString username;
                 QString displayName;
                 QString avatarHash;
+                QString bio;           ///< profile/v1, as cleaned here; empty for none.
+                QString customStatus;  ///< profile/v1, as cleaned here.
+                QString bannerHash;    ///< profile/v1: the banner as rebuilt here, by its hash.
             };
 
             /** @return The profile kept for @p remoteUserId over @p linkId; nothing when none holds its seal. */
@@ -290,8 +293,8 @@ namespace synapsys::services {
             /** @return (link, person there) of every conversation @p localUserId began or accepted; at most a few thousand. */
             std::vector<std::pair<quint64, uint64_t>> pairsOfMember(uint64_t localUserId);
 
-            /** @brief Keeps a profile (the avatar as this server rebuilt it, its hash as members ask for it). */
-            bool saveProfile(quint64 linkId, const Profile& profile, const QByteArray& avatarBase64);
+            /** @brief Keeps a profile (avatar and banner as this server rebuilt them, their hashes as members ask for them). */
+            bool saveProfile(quint64 linkId, const Profile& profile, const QByteArray& avatarBase64, const QByteArray& bannerBase64);
 
             /** @brief Forgets a kept profile. */
             bool dropProfile(quint64 linkId, uint64_t remoteUserId);

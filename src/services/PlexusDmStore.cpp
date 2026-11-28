@@ -868,6 +868,9 @@ namespace {
         p.username = q.value(QStringLiteral("username")).toString();
         p.displayName = q.value(QStringLiteral("display_name")).toString();
         p.avatarHash = q.value(QStringLiteral("avatar_hash")).toString();
+        p.bio = q.value(QStringLiteral("bio")).toString();
+        p.customStatus = q.value(QStringLiteral("custom_status")).toString();
+        p.bannerHash = q.value(QStringLiteral("banner_hash")).toString();
         return p;
     }
 }
@@ -921,19 +924,26 @@ uint64_t Store::remoteUserNamed(quint64 linkId, const QString& username, int* ma
     return found;
 }
 
-bool Store::saveProfile(quint64 linkId, const Profile& p, const QByteArray& avatarBase64) {
+bool Store::saveProfile(quint64 linkId, const Profile& p, const QByteArray& avatarBase64, const QByteArray& bannerBase64) {
     return inTransaction(db_, "keeping a profile", [&](QSqlDatabase& db) {
         QSqlQuery q(db);
-        q.prepare(QStringLiteral("INSERT INTO plexus_remote_profiles (link_id, remote_user_id, username, display_name, avatar, avatar_hash, updated_at) "
-                                 "VALUES (:k, :r, :name, :shown, :avatar, :hash, :at) "
+        q.prepare(QStringLiteral("INSERT INTO plexus_remote_profiles (link_id, remote_user_id, username, display_name, avatar, avatar_hash, bio, "
+                                 "custom_status, banner, banner_hash, updated_at) "
+                                 "VALUES (:k, :r, :name, :shown, :avatar, :hash, :bio, :status, :banner, :bannerHash, :at) "
                                  "ON DUPLICATE KEY UPDATE username = VALUES(username), display_name = VALUES(display_name), "
-                                 "avatar = VALUES(avatar), avatar_hash = VALUES(avatar_hash), updated_at = VALUES(updated_at)"));
+                                 "avatar = VALUES(avatar), avatar_hash = VALUES(avatar_hash), bio = VALUES(bio), custom_status = VALUES(custom_status), "
+                                 "banner = VALUES(banner), banner_hash = VALUES(banner_hash), updated_at = VALUES(updated_at)"));
+        const auto orNull = [](const auto& v) { return v.isEmpty() ? QVariant(QMetaType::fromType<std::decay_t<decltype(v)>>()) : QVariant(v); };
         q.bindValue(QStringLiteral(":k"), u64(linkId));
         q.bindValue(QStringLiteral(":r"), u64(p.remoteUserId));
         q.bindValue(QStringLiteral(":name"), p.username.left(32));
-        q.bindValue(QStringLiteral(":shown"), p.displayName.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(p.displayName.left(32)));
-        q.bindValue(QStringLiteral(":avatar"), avatarBase64.isEmpty() ? QVariant(QMetaType::fromType<QByteArray>()) : QVariant(avatarBase64));
-        q.bindValue(QStringLiteral(":hash"), p.avatarHash.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(p.avatarHash));
+        q.bindValue(QStringLiteral(":shown"), orNull(p.displayName.left(32)));
+        q.bindValue(QStringLiteral(":avatar"), orNull(avatarBase64));
+        q.bindValue(QStringLiteral(":hash"), orNull(p.avatarHash));
+        q.bindValue(QStringLiteral(":bio"), orNull(p.bio));
+        q.bindValue(QStringLiteral(":status"), orNull(p.customStatus));
+        q.bindValue(QStringLiteral(":banner"), orNull(bannerBase64));
+        q.bindValue(QStringLiteral(":bannerHash"), orNull(p.bannerHash));
         q.bindValue(QStringLiteral(":at"), u64(static_cast<quint64>(nowMs())));
         if (!exec(q, "keeping a profile")) return false;
         return rowseal::reseal(db, kProfiles, QStringLiteral("link_id = :seal_k AND remote_user_id = :seal_r"),
@@ -972,19 +982,26 @@ QHash<QString, QString> Store::avatarsFor(uint64_t requester, const QSet<QString
         int i = 0;
         for (auto it = hashes.cbegin(); it != hashes.cend() && i < 64; ++it, ++i) marks << QStringLiteral(":h%1").arg(i);
         QSqlQuery q(db);
-        q.prepare(QStringLiteral("SELECT %1, avatar FROM plexus_remote_profiles WHERE avatar_hash IN (%2) LIMIT 256")
-                      .arg(rowseal::selectList(kProfiles), marks.join(QLatin1Char(','))));
+        // Pictures and banners alike: each served by the hash it is sealed under, and only when it still hashes so.
+        const QString in = marks.join(QLatin1Char(','));
+        q.prepare(QStringLiteral("SELECT %1, avatar, banner FROM plexus_remote_profiles WHERE avatar_hash IN (%2) OR banner_hash IN (%3) LIMIT 256")
+                      .arg(rowseal::selectList(kProfiles), in, QString(in).replace(QLatin1String(":h"), QLatin1String(":b"))));
         i = 0;
-        for (auto it = hashes.cbegin(); it != hashes.cend() && i < 64; ++it, ++i) q.bindValue(QStringLiteral(":h%1").arg(i), *it);
+        for (auto it = hashes.cbegin(); it != hashes.cend() && i < 64; ++it, ++i) {
+            q.bindValue(QStringLiteral(":h%1").arg(i), *it);
+            q.bindValue(QStringLiteral(":b%1").arg(i), *it);
+        }
         if (!exec(q, "reading avatars of people there")) return false;
 
         std::vector<std::tuple<quint64, uint64_t, QString, QByteArray>> rows;
         while (q.next()) {
             if (!rowseal::verify(kProfiles, q.record())) continue;
-            const QByteArray avatar = q.value(QStringLiteral("avatar")).toByteArray();
-            const QString hash = q.value(QStringLiteral("avatar_hash")).toString();
-            if (avatar.isEmpty() || avatarHashOf(avatar) != hash) continue;
-            rows.emplace_back(q.value(QStringLiteral("link_id")).toULongLong(), q.value(QStringLiteral("remote_user_id")).toULongLong(), hash, avatar);
+            for (const auto& [column, hashColumn] : { std::pair{ "avatar", "avatar_hash" }, std::pair{ "banner", "banner_hash" } }) {
+                const QByteArray picture = q.value(QLatin1String(column)).toByteArray();
+                const QString hash = q.value(QLatin1String(hashColumn)).toString();
+                if (picture.isEmpty() || !hashes.contains(hash) || avatarHashOf(picture) != hash) continue;
+                rows.emplace_back(q.value(QStringLiteral("link_id")).toULongLong(), q.value(QStringLiteral("remote_user_id")).toULongLong(), hash, picture);
+            }
         }
         q.finish();
 

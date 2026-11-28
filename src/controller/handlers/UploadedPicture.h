@@ -68,4 +68,11 @@ namespace synapsys::controller::picture {
                                     &normalizeAvatarBase64 };
         return limits;
     }
+
+    /** @return The bounds of a banner: a still PNG of 768 KB base64, or a GIF of 2 MB, at its stored size. */
+    inline const Limits& banner() {
+        static const Limits limits{ kMaxStillBannerBase64, kMaxAnimatedBannerBytes, kBannerStoredWidth, kBannerStoredHeight,
+                                    &normalizeBannerBase64 };
+        return limits;
+    }
 }

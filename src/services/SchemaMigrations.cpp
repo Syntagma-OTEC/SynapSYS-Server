@@ -1508,6 +1508,22 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                52,
+                "banner, bio and status of people on linked servers",
+                {
+                    // profile/v1: what a person there shares with their profile; the banner fetched by its hash, as the avatar is.
+                    R"SQL(
+                        ALTER TABLE plexus_remote_profiles
+                        ADD COLUMN IF NOT EXISTS bio           VARCHAR(190) NULL,
+                        ADD COLUMN IF NOT EXISTS custom_status VARCHAR(128) NULL,
+                        ADD COLUMN IF NOT EXISTS banner        MEDIUMBLOB   NULL,
+                        ADD COLUMN IF NOT EXISTS banner_hash   VARCHAR(64)  CHARACTER SET ascii NULL,
+                        ADD INDEX IF NOT EXISTS idx_plexus_remote_profiles_banner (banner_hash)
+                    )SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

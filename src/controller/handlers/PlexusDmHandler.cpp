@@ -624,6 +624,8 @@ void PlexusDmHandler::handleRequestsSet(const std::string& message, SocketType c
         secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
+    // Who sees the banner, bio and status changed: the people there who talk with them get the profile again.
+    if (profileOk && ctx.plexusDm) ctx.plexusDm->profileChanged(userId);
     secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 0,
         {{"status", "success"}, {"mode", ctx.userDatabase.plexusRequestsOn(userId) ? "linked" : "off"},
          {"profile", ctx.userDatabase.plexusProfileShared(userId) ? "everyone" : "nobody"}});

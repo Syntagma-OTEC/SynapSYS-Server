@@ -27,6 +27,7 @@
 #pragma once
 
 #include "PlexusDmRules.h"
+#include "../model/User.h"
 
 #include <sodium.h>
 
@@ -312,13 +313,18 @@ namespace synapsys::services::plexusdm {
         QString username;
         QString displayName;   ///< As sent; cleanRemoteDisplayName() before it is kept.
         QString avatar;        ///< Base64, as sent; rebuilt before it is kept. Empty for none.
+        QString bio;           ///< profile/v1 only, for one who shares it: as sent, cleaned as a bio before it is kept.
+        QString customStatus;  ///< profile/v1 only, likewise: cleaned as a status before it is kept.
+        QString banner;        ///< profile/v1 only, likewise: base64, rebuilt as a banner before it is kept.
 
         QByteArray toBody() const {
             QJsonArray to;
             for (const uint64_t u : toUserIds) to.append(QString::number(u));
             QJsonObject o{ {"id", b64(id)}, {"fromUserId", QString::number(fromUserId)}, {"toUserIds", to}, {"username", username},
                            {"displayName", displayName} };
-            if (!avatar.isEmpty()) o.insert(QStringLiteral("avatar"), avatar);
+            for (const auto& [key, value] : { std::pair{ "avatar", &avatar }, std::pair{ "bio", &bio }, std::pair{ "customStatus", &customStatus },
+                                              std::pair{ "banner", &banner } })
+                if (!value->isEmpty()) o.insert(QLatin1String(key), *value);
             return bodyOf(o);
         }
 
@@ -347,19 +353,25 @@ namespace synapsys::services::plexusdm {
                 seen.insert(*u);
             }
 
-            const QJsonValue avatar = o->value(QLatin1String("avatar"));
-            if (!avatar.isUndefined()) {
-                if (!avatar.isString() || avatar.toString().isEmpty() || avatar.toString().size() > kMaxPictureBase64) return std::nullopt;
-                p.avatar = avatar.toString();
-            }
+            const auto take = [&o](const char* key, qsizetype most, QString& into) {
+                const QJsonValue v = o->value(QLatin1String(key));
+                if (v.isUndefined()) return true;
+                if (!v.isString() || v.toString().isEmpty() || v.toString().size() > most) return false;
+                into = v.toString();
+                return true;
+            };
+            if (!take("avatar", kMaxPictureBase64, p.avatar) || !take("bio", model::User::kBioMaxLength, p.bio)
+                || !take("customStatus", model::User::kStatusMaxLength, p.customStatus) || !take("banner", kMaxPictureBase64, p.banner))
+                return std::nullopt;
             p.id = *id;
             p.fromUserId = *from;
             return p;
         }
 
-        /** @return What the sending server compares to tell an unchanged profile: BLAKE2b-256 of the three fields. */
-        static QByteArray hashOf(const QString& username, const QString& displayName, const QString& avatarHash) {
-            const QByteArray input = username.toUtf8() + '\n' + displayName.toUtf8() + '\n' + avatarHash.toLatin1();
+        /** @return What the sending server compares to tell an unchanged profile: BLAKE2b-256 of its fields (@p extras: bio, status, banner). */
+        static QByteArray hashOf(const QString& username, const QString& displayName, const QString& avatarHash, const QString& extras = {}) {
+            QByteArray input = username.toUtf8() + '\n' + displayName.toUtf8() + '\n' + avatarHash.toLatin1();
+            if (!extras.isEmpty()) input += '\n' + extras.toUtf8();
             QByteArray out(crypto_generichash_BYTES, '\0');
             crypto_generichash(reinterpret_cast<unsigned char*>(out.data()), static_cast<size_t>(out.size()),
                                reinterpret_cast<const unsigned char*>(input.constData()), static_cast<unsigned long long>(input.size()),

@@ -339,26 +339,7 @@ namespace synapsys::controller {
         return true;
     }
 
-    /**
-     * @brief Removes the characters that change how text reads without showing.
-     *
-     * Every format character (bidirectional marks and overrides, zero-width
-     * joiners, tag characters, the Arabic letter mark), and the fillers that
-     * draw nothing, let a name or a status display as something it is not;
-     * none of them belongs in one. Line breaks are left: a bio may have them.
-     */
-    inline QString stripFormatChars(const QString& text) {
-        QString out;
-        out.reserve(text.size());
-        for (const char32_t c : text.toUcs4()) {
-            if (QChar::category(c) == QChar::Other_Format) continue;
-            // Blank on screen though not format characters: the Hangul and
-            // Mongolian fillers and the combining grapheme joiner.
-            if (c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0 || c == 0x034F || c == 0x180E) continue;
-            out += QString::fromUcs4(&c, 1);
-        }
-        return out;
-    }
+    using model::stripFormatChars;
 
     /**
      * @brief A name as it may be stored: one line, nothing invisible in it.

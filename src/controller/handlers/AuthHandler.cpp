@@ -1271,11 +1271,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     // like the avatar.
     UserDatabase::ProfileExtras extras;
     if (obj.contains("bio")) {
-        QString bio = obj.value("bio").toString();
-        // Control characters other than a line break.
-        static const QRegularExpression control(QStringLiteral("[\\x00-\\x09\\x0B-\\x1F\\x7F]"));
-        bio.remove(control);
-        bio = stripFormatChars(bio).trimmed();
+        const QString bio = User::cleanBio(obj.value("bio").toString());
         if (bio.size() > User::kBioMaxLength) {
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "BIO_TOO_LONG"}});
             return false;
@@ -1284,11 +1280,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     }
 
     if (obj.contains("customStatus")) {
-        // One line under a name: no control characters at all, line breaks included.
-        QString status = obj.value("customStatus").toString();
-        static const QRegularExpression anyControl(QStringLiteral("[\\x00-\\x1F\\x7F]"));
-        status.replace(anyControl, QStringLiteral(" "));
-        status = stripFormatChars(status).simplified();
+        const QString status = User::cleanStatus(obj.value("customStatus").toString());
         if (status.size() > User::kStatusMaxLength) {
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1, {{"error", "STATUS_TOO_LONG"}});
             return false;
@@ -1331,9 +1323,7 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
     extras.clearBanner = obj.value("clearBanner").toBool(false);
     QString banner = obj.value("banner").toString();
     if (!banner.isEmpty() && !extras.clearBanner) {
-        static const picture::Limits kBanner{ kMaxStillBannerBase64, kMaxAnimatedBannerBytes,
-                                              kBannerStoredWidth, kBannerStoredHeight, &normalizeBannerBase64 };
-        const picture::Result result = picture::normalize(banner, kBanner);
+        const picture::Result result = picture::normalize(banner, picture::banner());
         if (result != picture::Result::Ok) {
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 1,
                 {{"error", result == picture::Result::TooLarge ? "BANNER_TOO_LARGE" : "BANNER_INVALID"}});
