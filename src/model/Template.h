@@ -66,6 +66,7 @@ namespace synapsys::model::tmpl {
         QString role;       ///< A role's reference, or everyoneRef().
         quint64 allow = 0;  ///< Channel permissions granted.
         quint64 deny = 0;   ///< Channel permissions taken away.
+        bool required = false; ///< Members must hold the role to have any permission there; never @everyone.
     };
 
     /** @brief A role to make. */
@@ -122,8 +123,11 @@ namespace synapsys::model::tmpl {
         QJsonObject toJson() const {
             const auto overwritesJson = [](const QVector<PlanOverwrite>& list) {
                 QJsonArray out;
-                for (const PlanOverwrite& w : list)
-                    out.append(QJsonObject{ {"role", w.role}, {"allow", QString::number(w.allow)}, {"deny", QString::number(w.deny)} });
+                for (const PlanOverwrite& w : list) {
+                    QJsonObject o{ {"role", w.role}, {"allow", QString::number(w.allow)}, {"deny", QString::number(w.deny)} };
+                    if (w.required) o["required"] = true;
+                    out.append(o);
+                }
                 return out;
             };
 
@@ -214,10 +218,12 @@ namespace synapsys::model::tmpl {
                     if (!w["role"].isString() || (pw.role != everyoneRef() && !roleRefs.contains(pw.role)) || named.contains(pw.role))
                         return false;
                     if (!bitsOf(w["allow"], pw.allow) || !bitsOf(w["deny"], pw.deny)) return false;
+                    if (w.contains("required") && (!w["required"].isBool() || pw.role == everyoneRef())) return false;
+                    pw.required = w["required"].toBool();
 
                     // Only what an overwrite can say, never both ways at once, and something.
                     if ((pw.allow | pw.deny) & ~kChannelPermissions) return false;
-                    if ((pw.allow & pw.deny) != 0 || (pw.allow | pw.deny) == 0) return false;
+                    if ((pw.allow & pw.deny) != 0 || ((pw.allow | pw.deny) == 0 && !pw.required)) return false;
 
                     named.insert(pw.role);
                     out.append(pw);

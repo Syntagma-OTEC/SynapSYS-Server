@@ -129,11 +129,14 @@ namespace {
             const quint64 roleId = w.role == tmpl::everyoneRef() ? kEveryoneRoleId : roleIds.value(w.role);
             const quint64 allow = w.allow & meaningful;
             const quint64 deny = w.deny & meaningful;
-            if (allow == 0 && deny == 0) continue;
+            const Overwrite entry{ roleId, allow, deny, false, w.required && roleId != kEveryoneRoleId };
+            if (entry.empty()) continue;
 
-            ops.append(QJsonObject{ {"type", "set_permissions"}, {"kind", category ? "category" : "channel"},
-                                    {"client_id", clientId(ref)}, {"roleId", QString::number(roleId)},
-                                    {"allow", QString::number(allow)}, {"deny", QString::number(deny)} });
+            QJsonObject op = entry.toJson();
+            op["type"] = "set_permissions";
+            op["kind"] = category ? "category" : "channel";
+            op["client_id"] = clientId(ref);
+            ops.append(op);
         }
     }
 

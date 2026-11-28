@@ -1524,6 +1524,15 @@ namespace synapsys::services {
                 }
             },
 
+            {
+                53,
+                "roles a member must hold all of to have any permission in a channel",
+                {
+                    R"SQL(ALTER TABLE permission_overwrites ADD COLUMN IF NOT EXISTS required TINYINT(1) NOT NULL DEFAULT 0)SQL",
+                    R"SQL(ALTER TABLE member_overwrites ADD COLUMN IF NOT EXISTS required TINYINT(1) NOT NULL DEFAULT 0)SQL",
+                }
+            },
+
             // Template for the next one. ADD COLUMN IF NOT EXISTS is what
             // makes a re-run after a partial failure safe.
             //

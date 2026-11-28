@@ -189,6 +189,8 @@ namespace {
                 if (!bitsOf(op["allow"], allow) || !bitsOf(op["deny"], deny)) return invalid;
                 out["allow"] = QString::number(allow & kChannelPermissions);
                 out["deny"] = QString::number(deny & kChannelPermissions);
+                if (op.contains("required") && (!op["required"].isBool() || op.contains("userId") || subjectId == kEveryoneRoleId)) return invalid;
+                if (op["required"].toBool()) out["required"] = true;
             }
         } else if (type == QLatin1String("sync_permissions") || type == QLatin1String("detach_permissions")) {
             // Only a channel follows a category or stops following it.
@@ -296,7 +298,7 @@ namespace {
             }
 
             Channel& c = channel(key);
-            const bool clearing = entry.allow == 0 && entry.deny == 0;
+            const bool clearing = entry.empty();
             if (c.synced) {
                 // A clear of nothing leaves a synced channel synced.
                 const QVector<Overwrite> from = categorySet(c.category);
@@ -1050,6 +1052,7 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         if (type == QLatin1String("set_permissions")) {
             entry.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
             entry.deny  = op["deny"].toString().toULongLong() & kChannelPermissions & ~entry.allow;
+            entry.required = op["required"].toBool();
         }
 
         // What the actor may hand out is bounded by what they hold where the
@@ -1063,6 +1066,8 @@ void ChatHandler::handleChannelUpdates(const std::string& message, SocketType cl
         // A target says something about a bounded number of members.
         if (entry.member && (entry.allow != 0 || entry.deny != 0)
             && std::count_if(will.cbegin(), will.cend(), [](const Overwrite& w) { return w.member; }) > kMaxMemberOverwrites)
+            return refuse(QStringLiteral("TOO_MANY_OVERWRITES"));
+        if (entry.required && std::count_if(will.cbegin(), will.cend(), [](const Overwrite& w) { return w.required; }) > kMaxRequiredRoles)
             return refuse(QStringLiteral("TOO_MANY_OVERWRITES"));
 
         draft.setEntry(key, category, entry);

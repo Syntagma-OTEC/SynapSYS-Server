@@ -135,6 +135,7 @@ void RoleService::load() {
         w.id    = q.value("role_id").toULongLong();
         w.allow = q.value("allow_bits").toULongLong() & kChannelPermissions;
         w.deny  = q.value("deny_bits").toULongLong() & kChannelPermissions & ~w.allow;
+        w.required = q.value("required").toInt() != 0 && !w.isEveryone();
         if (!roles_.contains(w.id) || roles_.value(w.id).divider) continue;
         overwrites_[targetKey(q.value("target_id").toULongLong(), q.value("target_kind").toInt() == 1)].append(w);
     }
@@ -1016,16 +1017,17 @@ bool RoleService::writeEntry(QSqlDatabase& db, uint64_t targetId, bool category,
     const QString where = QStringLiteral("target_id = :t AND target_kind = :k AND %1 = :s").arg(subject);
     const QVariantMap key{ { QStringLiteral(":t"), u64(targetId) }, { QStringLiteral(":k"), category ? 1 : 0 },
                            { QStringLiteral(":s"), u64(entry.id) } };
-    const bool removing = entry.allow == 0 && entry.deny == 0;
-    if (removing) return rowseal::deleteRows(db, table, where, key);
+    if (entry.empty()) return rowseal::deleteRows(db, table, where, key);
 
     QSqlQuery q(db);
-    q.prepare(QStringLiteral("INSERT INTO %1 (target_id, target_kind, %2, allow_bits, deny_bits) VALUES (:t, :k, :s, :a, :d) "
-                             "ON DUPLICATE KEY UPDATE allow_bits = :a2, deny_bits = :d2").arg(table, subject));
+    q.prepare(QStringLiteral("INSERT INTO %1 (target_id, target_kind, %2, allow_bits, deny_bits, required) VALUES (:t, :k, :s, :a, :d, :r) "
+                             "ON DUPLICATE KEY UPDATE allow_bits = :a2, deny_bits = :d2, required = :r2").arg(table, subject));
     q.bindValue(":a", u64(entry.allow));
     q.bindValue(":d", u64(entry.deny));
     q.bindValue(":a2", u64(entry.allow));
     q.bindValue(":d2", u64(entry.deny));
+    q.bindValue(":r", entry.required ? 1 : 0);
+    q.bindValue(":r2", entry.required ? 1 : 0);
     q.bindValue(":t", u64(targetId));
     q.bindValue(":k", category ? 1 : 0);
     q.bindValue(":s", u64(entry.id));
@@ -1072,8 +1074,9 @@ QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool c
     w.allow &= kChannelPermissions;
     w.deny  &= kChannelPermissions;
     w.deny  &= ~w.allow;   // one or the other, never both
+    w.required = w.required && !w.member && !w.isEveryone();
 
-    if (w.allow == 0 && w.deny == 0) return clearOverwrite(targetId, categoryId, category, w);
+    if (w.empty()) return clearOverwrite(targetId, categoryId, category, w);
 
     WriteLock lock(*this);
     if (w.member) {
@@ -1095,6 +1098,9 @@ QString RoleService::setOverwrite(uint64_t targetId, uint64_t categoryId, bool c
             if (other.member && !other.sameSubject(w)) ++members;
         if (members >= kMaxMemberOverwrites) return QStringLiteral("TOO_MANY_OVERWRITES");
     }
+    if (w.required && std::count_if(before.cbegin(), before.cend(), [&](const Overwrite& o) { return o.required && !o.sameSubject(w); })
+                          >= kMaxRequiredRoles)
+        return QStringLiteral("TOO_MANY_OVERWRITES");
 
     // A role members may pick, allowed more here than everyday things: they may pick it no more.
     const bool dropPick = !w.member && roles_.value(w.id).selfAssignable && !everydayOnly(w.allow);

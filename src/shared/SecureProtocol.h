@@ -730,7 +730,7 @@ enum LayerFlags : quint8 {
 namespace synapsys::network {
 
     /** @brief Version of the handshake and framing both sides implement. */
-    constexpr quint8 kProtocolVersion = 70;
+    constexpr quint8 kProtocolVersion = 71;
 
     /**
      * @brief Largest body a frame may declare: a size near the top of 32 bits is an attack on the parser, not a frame.

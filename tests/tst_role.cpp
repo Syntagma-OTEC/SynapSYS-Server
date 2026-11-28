@@ -89,6 +89,34 @@ private slots:
         QVERIFY(hasPermission(channelPermissions(roster(), {12}, false, 0, channel), SendMessages));
     }
 
+    void everyRequiredRoleMustBeHeld() {
+        // A role members pick (11) and one a moderator gives (12): only both together open the channel.
+        Overwrite pick{ 11, 0, 0 }, given{ 12, 0, 0 };
+        pick.required = given.required = true;
+        const QVector<Overwrite> channel = { pick, given };
+        QVERIFY(!hasPermission(channelPermissions(roster(), {11}, false, 0, channel), ViewChannel));
+        QVERIFY(!hasPermission(channelPermissions(roster(), {12}, false, 0, channel), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {11, 12}, false, 0, channel), ViewChannel));
+        QCOMPARE(channelPermissions(roster(), {11}, false, 0, channel), serverPermissions(roster(), {11}, false) & ~kChannelPermissions);
+        QVERIFY(hasPermission(channelPermissions(roster(), {10}, false, 0, channel), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {}, true, 0, channel), ViewChannel));
+
+        // A clash: a required role whose own entry denies View. Holding every role passes the gate, then the deny applies,
+        // unless another held role allows it.
+        Overwrite clash = pick, allows = given;
+        clash.deny = ViewChannel;
+        allows.allow = ViewChannel;
+        QVERIFY(!hasPermission(channelPermissions(roster(), {11, 12}, false, 0, { clash, given }), ViewChannel));
+        QVERIFY(hasPermission(channelPermissions(roster(), {11, 12}, false, 0, { clash, allows }), ViewChannel));
+
+        // Said on the wire only for a role, never for @everyone; an entry that only requires is not empty.
+        QVERIFY(Overwrite::fromJson(pick.toJson()).required);
+        QJsonObject everyone = Overwrite{ kEveryoneRoleId, 0, 0 }.toJson();
+        everyone["required"] = true;
+        QVERIFY(!Overwrite::fromJson(everyone).required);
+        QVERIFY(!pick.empty() && (Overwrite{ 11, 0, 0 }).empty());
+    }
+
     void aRoleAllowBeatsAnEveryoneDeny_andRoleDenyBeatsRoleAllow() {
         const QVector<Overwrite> channel = {
             { kEveryoneRoleId, 0, SendMessages },

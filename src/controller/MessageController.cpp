@@ -630,6 +630,7 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
     } else {
         after.allow = op["allow"].toString().toULongLong() & kChannelPermissions;
         after.deny  = op["deny"].toString().toULongLong() & kChannelPermissions & ~after.allow;
+        after.required = op["required"].toBool();
         // The account was there when the batch was checked; the database's key holds it to that.
         result = roles_->setOverwrite(id, categoryId, category, after, subject.member, &pickDropped);
     }
@@ -639,7 +640,7 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
     if (pickDropped) broadcastToChannel(QJsonObject{ {"roles", roles_->rolesJson()} }, MAGIC_ROLE_LIST, 0);
 
     // A clear of nothing on a synced channel leaves it synced and is not an entry.
-    if (clear && before.allow == 0 && before.deny == 0) return true;
+    if (clear && before.empty()) return true;
 
     QJsonObject details{
         {"name", msgDb.itemName(id, category)},
@@ -647,6 +648,7 @@ bool MessageController::applyPermissionOp(const QJsonObject& op, const QHash<QSt
         {"allow", QString::number(after.allow)}, {"deny", QString::number(after.deny)},
     };
     if (pickDropped) details["pickDropped"] = true;
+    if (before.required != after.required) details["required"] = after.required;
     if (subject.member) {
         // Ids only: an account's name is sealed where it is kept, and the log is not to hold it in the clear.
         details["member"] = QJsonObject{ {"id", QString::number(subject.id)} };
