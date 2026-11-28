@@ -402,6 +402,7 @@ namespace synapsys::services {
             int peerMaxFileMb = 0;   ///< The largest file it takes, as its hello said.
             bool up = false;
             bool hub = false;        ///< The link agreed on hub/v1.
+            bool cards2 = false;     ///< And profile/v1: it takes version 2 cards.
             bool blocked = false;
         };
 
@@ -775,8 +776,8 @@ namespace synapsys::services {
         void infoChanged(const QString& hub);
         void sendInfo(const QString& hub);
 
-        /** @return A joining member's card, signed by this server for @p hub on the host with @p hostKey; nothing without DM keys. */
-        std::optional<plexushub::Card> cardFor(uint64_t userId, const QString& hub, const QByteArray& hostKey, QString* avatar);
+        /** @return A joining member's card, signed by this server for @p hub on the host with @p hostKey (version 2 when @p about); nothing without DM keys. */
+        std::optional<plexushub::Card> cardFor(uint64_t userId, const QString& hub, const QByteArray& hostKey, bool about, plexushub::Pictures* pictures);
 
         /** @brief The answers to a history, members or avatar request for a member of a hosted hub. */
         QJsonObject historyAnswer(const QString& hub, const QString& fp, uint64_t userId, const QString& channel, qint64 before, int limit,

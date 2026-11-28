@@ -168,6 +168,7 @@ std::vector<PlexusHubs::Route> PlexusHubs::routes() const {
         r.peerMaxFileMb = p.peerMaxFileMb;
         r.blocked = p.blocked;
         r.hub = p.features.contains(plexus::kFeatureHub);
+        r.cards2 = r.hub && p.features.contains(plexus::kFeatureProfile);
         r.up = p.up && !r.key.isEmpty();
         out.push_back(std::move(r));
     }
@@ -325,7 +326,7 @@ QJsonArray PlexusHubs::listFor(uint64_t userId) {
     return out;
 }
 
-std::optional<Card> PlexusHubs::cardFor(uint64_t userId, const QString& hub, const QByteArray& hostKey, QString* avatar) {
+std::optional<Card> PlexusHubs::cardFor(uint64_t userId, const QString& hub, const QByteArray& hostKey, bool about, Pictures* pictures) {
     const model::User user = db_.getUser(userId);
     if (user.userId() == 0 || !user.isActive()) return std::nullopt;
 
@@ -334,22 +335,25 @@ std::optional<Card> PlexusHubs::cardFor(uint64_t userId, const QString& hub, con
     const QByteArray signPub = QByteArray::fromBase64(keys.signPublicKey.toLatin1());
     if (!keys.found || signPub.size() != crypto_sign_PUBLICKEYBYTES) return std::nullopt;
 
-    // The picture rebuilt as the host will rebuild it, so the hash the card is signed over is the one the host serves.
-    QString picture = user.profilePicture();
-    if (!picture.isEmpty()) {
-        bool animated = false;
-        if (picture.size() > plexusdm::kMaxPictureBase64
-            || controller::picture::normalize(picture, controller::picture::avatar(), &animated) != controller::picture::Result::Ok)
-            picture.clear();
-    }
-    *avatar = picture;
+    // The pictures rebuilt as the host will rebuild them, so the hashes the card is signed over are the ones the host serves.
+    const auto rebuilt = [](const QString& picture, const controller::picture::Limits& limits) {
+        return picture.size() > plexusdm::kMaxPictureBase64 ? QString() : controller::picture::rebuilt(picture, limits);
+    };
+    about = about && db_.plexusProfileShared(userId);
+    *pictures = { rebuilt(user.profilePicture(), controller::picture::avatar()),
+                  about ? rebuilt(db_.bannerOf(user), controller::picture::banner()) : QString() };
 
     Card card;
     card.fp = ownFp_;
     card.userId = userId;
     card.username = user.username();
     card.displayName = plexusdm::cleanRemoteDisplayName(user.displayName());
-    card.avatarHash = model::User::avatarHashOf(picture);
+    card.avatarHash = model::User::avatarHashOf(pictures->avatar);
+    if (about) {
+        card.bannerHash = model::User::avatarHashOf(pictures->banner);
+        card.bio = model::User::cleanBio(user.bio()).left(model::User::kBioMaxLength);
+        card.customStatus = model::User::cleanStatus(user.customStatus()).left(model::User::kStatusMaxLength);
+    }
     card.signPub = signPub;
     card.issuedAt = wallNowMs();
     card.cardSig = identity_.sign(card.message(hostKey, hub, ownKey_));
@@ -384,11 +388,11 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
         if (members < 0) return QStringLiteral("SERVER_ERROR");
         if (members >= config_.maxMembers) return QStringLiteral("HUB_FULL");
 
-        QString avatar;
-        const auto card = cardFor(userId, hub, ownKey_, &avatar);
+        Pictures pictures;
+        const auto card = cardFor(userId, hub, ownKey_, true, &pictures);
         if (!card) return QStringLiteral("NOT_ALLOWED");
         Member m{ hub, *card, wallNowMs(), false };
-        if (!hostStore_.putMember(m, avatar.toLatin1())) return QStringLiteral("SERVER_ERROR");
+        if (!hostStore_.putMember(m, pictures)) return QStringLiteral("SERVER_ERROR");
         lock.unlock();
         memberJoined(hub, *card);
         infoChanged(hub);
@@ -421,10 +425,10 @@ QString PlexusHubs::join(uint64_t userId, const QString& hostFp, const QString& 
         return QString();
     }
 
-    QString avatar;
-    const auto card = cardFor(userId, hub, route->key, &avatar);
+    Pictures pictures;
+    const auto card = cardFor(userId, hub, route->key, route->cards2, &pictures);
     if (!card) return QStringLiteral("NOT_ALLOWED");
-    const QString error = enqueue(*route, kind::Join, JoinItem{ hub, *card, avatar }.body(), userId);
+    const QString error = enqueue(*route, kind::Join, JoinItem{ hub, *card, pictures }.body(), userId);
     if (!error.isEmpty()) return error;
     LocalMember m{ route->linkId, hub, userId, QStringLiteral("joining"), wallNowMs(), card->signPub };
     if (!localStore_.putMember(m)) return QStringLiteral("SERVER_ERROR");
@@ -1792,11 +1796,11 @@ QString PlexusHubs::cardKeysFor(const Route& route) const {
 
 QString PlexusHubs::reissue(const Route& route, const LocalMember& member) {
     if (route.key.isEmpty()) return QStringLiteral("HOST_OFFLINE");
-    QString avatar;
-    const auto card = cardFor(member.userId, member.hub, route.key, &avatar);
+    Pictures pictures;
+    const auto card = cardFor(member.userId, member.hub, route.key, route.cards2, &pictures);
     if (!card) return QStringLiteral("NOT_ALLOWED");
     dropWaitingFor(route.linkId, member.userId, kind::Join, member.hub);
-    const QString error = enqueue(route, kind::Join, JoinItem{ member.hub, *card, avatar }.body(), member.userId);
+    const QString error = enqueue(route, kind::Join, JoinItem{ member.hub, *card, pictures }.body(), member.userId);
     if (!error.isEmpty()) return error;
     LocalMember updated = member;
     updated.signPub = card->signPub;
@@ -1810,11 +1814,11 @@ void PlexusHubs::reissueHosted(const QString& hub, uint64_t onlyUserId) {
     for (const uint64_t userId : who) {
         auto m = hostStore_.member(hub, ownFp_, userId);
         if (!m || m->left) continue;
-        QString avatar;
-        const auto card = cardFor(userId, hub, ownKey_, &avatar);
+        Pictures pictures;
+        const auto card = cardFor(userId, hub, ownKey_, true, &pictures);
         if (!card) continue;
         m->card = *card;
-        if (!hostStore_.putMember(*m, avatar.toLatin1())) qWarning() << "plexus hub: a member's card could not be replaced";
+        if (!hostStore_.putMember(*m, pictures)) qWarning() << "plexus hub: a member's card could not be replaced";
         else memberJoined(hub, *card);
     }
 }

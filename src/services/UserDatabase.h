@@ -325,6 +325,11 @@ namespace synapsys::services {
          */
         QHash<QString, QString> getAvatarsByHash(const QSet<QString>& hashes);
 
+        /** @return @p user's banner (base64); empty for none. */
+        QString bannerOf(const model::User& user) {
+            return user.bannerHash().isEmpty() ? QString() : getAvatarsByHash({ user.bannerHash() }).value(user.bannerHash());
+        }
+
         /**
          * @brief Seals words kept outside the user tables with the same data key, such as a reflex's.
          * @param plain The words; empty seals to empty.

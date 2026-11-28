@@ -98,6 +98,11 @@ void TestTranscripts::vectors_data() {
                                  fill(32, 6), 1700000000004)
         << QByteArray("SynapSYS/plexus/hub/member/v1") << 254
         << QByteArray("aa11b190206c8f55a529892760388afdf349c80eadbb6064376913bd05ef8303");
+    QTest::newRow("hub member v2")
+        << net::hubMemberMessage(fill(32, 18), kHub, fill(32, 19), 42, "user1", "User \xC5\x8Cne", fill(32, 20),
+                                 fill(32, 6), 1700000000004, QByteArray(64, 'b'), "Makes\nbenches", "At the workshop")
+        << QByteArray("SynapSYS/plexus/hub/member/v2") << 358
+        << QByteArray("7945127b2c37e4068ea9e668038403257570b1d3387b07a0fa32cc54e72b0a43");
     QTest::newRow("hub post")
         << net::hubPostMessage(fill(32, 18), kHub, kChannel, fill(32, 19), 18446744073709551615ULL, "post", kDevice1,
                                1700000000005, fill(32, 21))

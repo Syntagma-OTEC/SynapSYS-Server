@@ -206,7 +206,7 @@ namespace synapsys::services {
 
         /** @brief A member's picture as a host keeps it. */
         struct AvatarDoc {
-            QString id;              ///< hub:fp:userId.
+            QString id;              ///< hub:fp:userId, ":banner" after it for the banner.
             QString fp;
             uint64_t userId = 0;
             QString hash;
@@ -292,14 +292,14 @@ namespace synapsys::services {
             std::vector<Member> cardsOf(const QString& hub, const QSet<std::pair<QString, uint64_t>>& who);
             /** @return The cards that named these keys of these members, current or superseded. */
             std::vector<Card> cardsByKey(const QString& hub, const std::vector<CardKey>& keys);
-            /** @brief Writes a member (a join, or a rejoin over a left one) with the picture @p avatar (empty for none). */
-            bool putMember(const Member& member, const QByteArray& avatar);
+            /** @brief Writes a member (a join, or a rejoin over a left one) with their picture and banner (empty for none). */
+            bool putMember(const Member& member, const Pictures& pictures);
             bool setLeft(const QString& hub, const QString& fp, uint64_t userId);
             /** @return The joined member of server @p fp whose card names @p username; nothing for none. */
             std::optional<Member> memberNamed(const QString& hub, const QString& fp, const QString& username);
             /** @brief Deletes a member's document (an account deleted at home with its posts) and its picture. */
             bool deleteMember(const QString& hub, const QString& fp, uint64_t userId);
-            /** @brief Deletes a member's picture. */
+            /** @brief Deletes a member's picture and banner. */
             bool deleteAvatar(const QString& hub, const QString& fp, uint64_t userId);
             /** @return How many member documents server @p fp has in @p hub, left ones too; -1 on failure. */
             int memberDocsOf(const QString& hub, const QString& fp);
@@ -314,7 +314,7 @@ namespace synapsys::services {
              *        still kept go; the card with key @p keep always stays. A card that signed one is never dropped.
              */
             bool trimCards(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& keep, int max);
-            /** @return A member's picture if @p hash is the one kept; nothing otherwise. */
+            /** @return A member's picture or banner, the one kept under @p hash; nothing otherwise. */
             std::optional<QByteArray> avatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash);
             /** @return The accounts of server @p fp joined to @p hub (not left). */
             std::vector<uint64_t> memberIdsOf(const QString& hub, const QString& fp);
@@ -469,7 +469,7 @@ namespace synapsys::services {
             bool importMember(const Member& member);
             /** @brief Writes a copied post whole: words, edit, deletion or removal, thread, replies, pin, files, hosts. */
             bool importPost(const Post& post);
-            bool importAvatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash, const QByteArray& data);
+            bool importAvatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash, const QByteArray& data, bool banner);
 
         private:
             void ensureIndexes();

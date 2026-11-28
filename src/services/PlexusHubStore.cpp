@@ -106,6 +106,19 @@ namespace {
         return s(hub) + ":" + s(fp) + ":" + std::to_string(userId);
     }
 
+    bsoncxx::document::value pictureIds(const QString& hub, const QString& fp, uint64_t userId) {
+        const std::string id = memberId(hub, fp, userId);
+        return make_document(kvp("_id", make_document(kvp("$in", make_array(id, id + ":banner")))));
+    }
+
+    bool putPicture(mongocxx::collection& coll, const std::string& id, const QString& hub, const QString& fp, const QString& hash,
+                    const QByteArray& data) {
+        if (!docseal::deleteMany(coll, make_document(kvp("_id", id)).view()).ok) return false;
+        return data.isEmpty() || hash.isEmpty()
+            || docseal::insertOne(coll, make_document(kvp("_id", id), kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("hash", s(hash)),
+                                                      kvp("data", binary(data))).view());
+    }
+
     std::string postDocId(const QString& hub, const QString& postId) { return s(hub) + s(postId); }
 
     std::string cardDocId(const QString& hub, const QString& fp, uint64_t userId, const QByteArray& signPub) {
@@ -152,6 +165,9 @@ namespace {
         card.cardSig = bin(c, "cardSig");
         card.host = str(c, "host");
         card.serverKey = bin(c, "serverKey");
+        card.bannerHash = str(c, "bannerHash");
+        card.bio = str(c, "bio");
+        card.customStatus = str(c, "customStatus");
         return card;
     }
 
@@ -164,6 +180,8 @@ namespace {
         if (!c.host.isEmpty()) d.append(kvp("host", s(c.host)));
         // The home server's key, so the card still verifies once that server left the hub.
         if (!c.serverKey.isEmpty()) d.append(kvp("serverKey", binary(c.serverKey)));
+        for (const auto& [key, value] : { std::pair{ "bannerHash", &c.bannerHash }, std::pair{ "bio", &c.bio }, std::pair{ "customStatus", &c.customStatus } })
+            if (!value->isEmpty()) d.append(kvp(std::string(key), s(*value)));
         return d.extract();
     }
 
@@ -764,7 +782,7 @@ std::vector<Card> HostStore::cardsByKey(const QString& hub, const std::vector<Ca
     return out;
 }
 
-bool HostStore::putMember(const Member& member, const QByteArray& avatar) {
+bool HostStore::putMember(const Member& member, const Pictures& pictures) {
     const std::string id = memberId(member.hub, member.card.fp, member.card.userId);
     const bool written = withDb(pool_.get(), dbName_, "writing a hub member", [&](mongocxx::database& db) {
         auto coll = db[kMembers];
@@ -803,13 +821,11 @@ bool HostStore::putMember(const Member& member, const QByteArray& avatar) {
     });
     if (!kept) return false;
 
-    // The picture as the host rebuilt it, by its hash; none drops the one before.
+    // The picture and banner as the host rebuilt them, by their hashes; none drops the one before.
     return withDb(pool_.get(), dbName_, "writing a hub member's picture", [&](mongocxx::database& db) {
         auto coll = db[kAvatars];
-        if (!docseal::deleteMany(coll, make_document(kvp("_id", id)).view()).ok) return false;
-        if (avatar.isEmpty() || member.card.avatarHash.isEmpty()) return true;
-        return docseal::insertOne(coll, make_document(kvp("_id", id), kvp("hub", s(member.hub)), kvp("fp", s(member.card.fp)),
-                                                      kvp("hash", s(member.card.avatarHash)), kvp("data", binary(avatar))).view());
+        return putPicture(coll, id, member.hub, member.card.fp, member.card.avatarHash, pictures.avatar.toLatin1())
+            && putPicture(coll, id + ":banner", member.hub, member.card.fp, member.card.bannerHash, pictures.banner.toLatin1());
     });
 }
 
@@ -850,7 +866,7 @@ bool HostStore::deleteMember(const QString& hub, const QString& fp, uint64_t use
 bool HostStore::deleteAvatar(const QString& hub, const QString& fp, uint64_t userId) {
     return withDb(pool_.get(), dbName_, "deleting a hub member's picture", [&](mongocxx::database& db) {
         auto coll = db[kAvatars];
-        return docseal::deleteMany(coll, make_document(kvp("_id", memberId(hub, fp, userId))).view()).ok;
+        return docseal::deleteMany(coll, pictureIds(hub, fp, userId).view()).ok;
     });
 }
 
@@ -940,9 +956,8 @@ HUB_MONGO_OPTIONS_END
 std::optional<QByteArray> HostStore::avatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash) {
     std::optional<QByteArray> out;
     withDb(pool_.get(), dbName_, "reading a hub member's picture", [&](mongocxx::database& db) {
-        const auto v = db[kAvatars].find_one(make_document(kvp("_id", memberId(hub, fp, userId))).view());
-        if (!v || !docseal::verify(kAvatars, v->view()) || str(v->view(), "hash") != hash) return true;
-        out = bin(v->view(), "data");
+        for (const auto& v : db[kAvatars].find(pictureIds(hub, fp, userId).view()))
+            if (docseal::verify(kAvatars, v) && str(v, "hash") == hash) out = bin(v, "data");
         return true;
     });
     return out;
@@ -1842,7 +1857,7 @@ HUB_MONGO_OPTIONS_END
             a.id = QString::fromStdString(std::string(v["_id"].get_string().value));
             a.fp = str(v, "fp");
             const QStringList parts = a.id.split(QLatin1Char(':'));
-            a.userId = parts.size() == 3 ? parts.at(2).toULongLong() : 0;
+            a.userId = parts.size() >= 3 ? parts.at(2).toULongLong() : 0;
             a.hash = str(v, "hash");
             a.data = bin(v, "data");
             if (a.userId == 0 || a.data.isEmpty()) continue;
@@ -2014,13 +2029,10 @@ bool HostStore::importPost(const Post& p) {
     });
 }
 
-bool HostStore::importAvatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash, const QByteArray& data) {
-    const std::string id = memberId(hub, fp, userId);
+bool HostStore::importAvatar(const QString& hub, const QString& fp, uint64_t userId, const QString& hash, const QByteArray& data, bool banner) {
     return withDb(pool_.get(), dbName_, "copying a hub member's picture", [&](mongocxx::database& db) {
         auto coll = db[kAvatars];
-        if (!docseal::deleteMany(coll, make_document(kvp("_id", id)).view()).ok) return false;
-        return docseal::insertOne(coll, make_document(kvp("_id", id), kvp("hub", s(hub)), kvp("fp", s(fp)), kvp("hash", s(hash)),
-                                                      kvp("data", binary(data))).view());
+        return putPicture(coll, memberId(hub, fp, userId) + (banner ? ":banner" : ""), hub, fp, hash, data);
     });
 }
 

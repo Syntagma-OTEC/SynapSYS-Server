@@ -115,7 +115,7 @@ namespace synapsys::services::plexus {
      */
     inline const QString kFeatureFriend = QStringLiteral("friend/v1");
 
-    /** @brief Profiles carry banner, bio and custom status too (for people who share them): see services/PlexusPeopleRules.h. */
+    /** @brief Profiles carry banner, bio and custom status too (for people who share them; PlexusPeopleRules.h), as version 2 hub cards do. */
     inline const QString kFeatureProfile = QStringLiteral("profile/v1");
 
     /** @brief Frames a second and bytes a minute of the hub live lane, each way, apart from the call lane's. */

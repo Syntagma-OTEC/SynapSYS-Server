@@ -523,13 +523,10 @@ namespace synapsys::services::plexushub {
     /**
      * @brief A member's card: their home server's word that this account joined this hub with this signing key.
      *
-     * Signed fields (hubMemberMessage()): the host's key, the hub, the home
-     * server's key, userId, username, displayName, avatarHash, signPub,
-     * issuedAt; so a host cannot show one member's posts under another's name
-     * or picture. displayName is cleaned by the home server as every server
-     * cleans a remote one (a card whose name would read otherwise is refused);
-     * avatarHash is the hash of the picture the home server rebuilt, which the
-     * host rebuilds again and serves only when it hashes the same.
+     * Signed (hubMemberMessage()): host key, hub, home server key, userId, username, displayName, avatarHash, signPub,
+     * issuedAt (version 2: bannerHash, bio, customStatus too), so a host cannot show one member's posts under another's
+     * name or picture. Each is cleaned as the home server keeps it (else refused); the host serves the pictures only
+     * when they rebuild to the signed hashes.
      */
     struct Card {
         QString fp;            ///< The home server, 64 lower-case hex digits.
@@ -542,6 +539,7 @@ namespace synapsys::services::plexushub {
         QByteArray cardSig;    ///< 64 bytes.
         QString host;          ///< Protocol 68: the fingerprint of the former host whose key the card was signed for; empty = the current host.
         QByteArray serverKey;  ///< the home server's key (its fingerprint's), kept so the card verifies once that server left.
+        QString bannerHash, bio, customStatus;  ///< Version 2, for one who shares them: cleaned as the home server keeps its own.
 
         QJsonObject json() const {
             QJsonObject o{ {"fp", fp}, {"userId", QString::number(userId)}, {"username", username}, {"displayName", displayName},
@@ -549,13 +547,15 @@ namespace synapsys::services::plexushub {
                            {"cardSig", b64(cardSig)} };
             if (!host.isEmpty()) o.insert(QStringLiteral("host"), host);
             if (!serverKey.isEmpty()) o.insert(QStringLiteral("serverKey"), b64(serverKey));
+            for (const auto& [key, value] : { std::pair{ "bannerHash", &bannerHash }, std::pair{ "bio", &bio }, std::pair{ "customStatus", &customStatus } })
+                if (!value->isEmpty()) o.insert(QLatin1String(key), *value);
             return o;
         }
 
         /** @brief The bytes the home server signs. */
         QByteArray message(const QByteArray& hostKey, const QString& hubId, const QByteArray& serverKey) const {
             return network::hubMemberMessage(hostKey, hubId.toLatin1(), serverKey, userId, username.toUtf8(), displayName.toUtf8(),
-                                             avatarHash.toLatin1(), signPub, issuedAt);
+                                             avatarHash.toLatin1(), signPub, issuedAt, bannerHash.toLatin1(), bio.toUtf8(), customStatus.toUtf8());
         }
 
         /** @brief Whether the card is signed by @p serverKey for this hub on the host with @p hostKey. */
@@ -590,6 +590,20 @@ namespace synapsys::services::plexushub {
             c.signPub = *signPub;
             c.issuedAt = *issuedAt;
             c.cardSig = *cardSig;
+
+            const auto optional = [&o](const char* key, int most) {
+                const QJsonValue v = o.value(QLatin1String(key));
+                return v.isUndefined() ? std::optional<QString>(QString()) : stringIn(v, most);
+            };
+            const auto bannerHash = optional("bannerHash", 64);
+            const auto bio = optional("bio", model::User::kBioMaxLength);
+            const auto customStatus = optional("customStatus", model::User::kStatusMaxLength);
+            if (!bannerHash || (!bannerHash->isEmpty() && !isFp(*bannerHash)) || !bio || model::User::cleanBio(*bio) != *bio
+                || !customStatus || model::User::cleanStatus(*customStatus) != *customStatus)
+                return std::nullopt;
+            c.bannerHash = *bannerHash;
+            c.bio = *bio;
+            c.customStatus = *customStatus;
 
             // The home server's key: only the one its fingerprint names.
             if (o.contains(QLatin1String("serverKey"))) {
@@ -1061,15 +1075,21 @@ namespace synapsys::services::plexushub {
         }
     };
 
-    /** @brief hub/join {hub, card, avatar?}: home -> host. */
+    /** @brief A member's picture and banner, base64 as the home server keeps them; the host rebuilds them. Empty for none. */
+    struct Pictures {
+        QString avatar, banner;
+    };
+
+    /** @brief hub/join {hub, card, avatar?, banner?}: home -> host. */
     struct JoinItem {
         QString hub;
         Card card;
-        QString avatar;   ///< Base64 of the member's picture as the home server keeps it; the host rebuilds it. Empty for none.
+        Pictures pictures;
 
         QByteArray body() const {
             QJsonObject o{ {"hub", hub}, {"card", card.json()} };
-            if (!avatar.isEmpty()) o.insert(QStringLiteral("avatar"), avatar);
+            if (!pictures.avatar.isEmpty()) o.insert(QStringLiteral("avatar"), pictures.avatar);
+            if (!pictures.banner.isEmpty()) o.insert(QStringLiteral("banner"), pictures.banner);
             return bodyOf(o);
         }
 
@@ -1081,10 +1101,11 @@ namespace synapsys::services::plexushub {
             const auto card = Card::parse(o->value(QLatin1String("card")));
             if (!isId(j.hub) || !card) return std::nullopt;
             j.card = *card;
-            if (o->contains(QLatin1String("avatar"))) {
-                const QJsonValue a = o->value(QLatin1String("avatar"));
+            for (const auto& [key, into] : { std::pair{ "avatar", &j.pictures.avatar }, std::pair{ "banner", &j.pictures.banner } }) {
+                if (!o->contains(QLatin1String(key))) continue;
+                const QJsonValue a = o->value(QLatin1String(key));
                 if (!a.isString() || a.toString().size() > plexusdm::kMaxPictureBase64) return std::nullopt;
-                j.avatar = a.toString();
+                *into = a.toString();
             }
             return j;
         }

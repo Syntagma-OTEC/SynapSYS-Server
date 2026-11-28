@@ -1447,7 +1447,8 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             else
                 fresh = ctx.userDatabase.getUser(userId);
             const bool cardChanged = fresh.username() != client.user.username() || fresh.displayName() != client.user.displayName()
-                                     || fresh.profilePictureHash() != client.user.profilePictureHash();
+                                     || fresh.profilePictureHash() != client.user.profilePictureHash() || fresh.bannerHash() != client.user.bannerHash()
+                                     || fresh.bio() != client.user.bio() || fresh.customStatus() != client.user.customStatus();
 
             client.user = fresh;
             client.user.setPresence(presence);

@@ -40,15 +40,6 @@ namespace {
     int jsonSize(const QJsonObject& o) { return static_cast<int>(QJsonDocument(o).toJson(QJsonDocument::Compact).size()); }
 
     QString hexOf(const QByteArray& raw) { return QString::fromLatin1(raw.toHex()); }
-
-    /** @brief A picture from another server as this one would keep it; empty when it is none or not one. */
-    QString rebuilt(const QString& sent) {
-        if (sent.isEmpty()) return {};
-        QString picture = sent;
-        bool animated = false;
-        if (controller::picture::normalize(picture, controller::picture::avatar(), &animated) != controller::picture::Result::Ok) return {};
-        return picture;
-    }
 }
 
 // --- Items: the host's side ---------------------------------------------------------------------------------
@@ -160,10 +151,11 @@ PlexusHubs::Handled PlexusHubs::onJoin(const Item& item) {
     m.card = j->card;
     // Kept with the card: once the server leaves the hub, its members' posts still verify for every other server.
     m.card.serverKey = route->key;
-    QString avatar = rebuilt(j->avatar);
-    if (avatar.isEmpty() || model::User::avatarHashOf(avatar) != m.card.avatarHash) avatar.clear();
+    Pictures kept{ controller::picture::rebuilt(j->pictures.avatar), controller::picture::rebuilt(j->pictures.banner, controller::picture::banner()) };
+    if (model::User::avatarHashOf(kept.avatar) != m.card.avatarHash) kept.avatar.clear();
+    if (model::User::avatarHashOf(kept.banner) != m.card.bannerHash) kept.banner.clear();
     m.joinedAt = existing && !existing->left ? existing->joinedAt : wallNowMs();
-    if (!hostStore_.putMember(m, avatar.toLatin1())) return Handled::Retry;
+    if (!hostStore_.putMember(m, kept)) return Handled::Retry;
     // A card under a new key is kept beside the older ones; beyond a few, those that sign nothing kept go.
     if (existing && existing->card.signPub != m.card.signPub && !hostStore_.trimCards(j->hub, route->fp, m.card.userId, m.card.signPub, kMaxCardsPerMember))
         qWarning() << "plexus hub: a member's superseded cards could not be trimmed";

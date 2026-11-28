@@ -1624,15 +1624,13 @@ QString PlexusHubs::stagePage(const QString& hub, Pull& p, const QString& sectio
             p.avatarData += a->data;
             if (++p.avatarNext < p.avatarParts) continue;
 
-            // Whole: kept only when it rebuilds to the hash the member's card signs (else the member shows none).
+            // Whole: kept only when it rebuilds to the hash the member's card signs for its picture or banner (else none shows).
             if (over(++p.got.avatars, p.want.avatars)) return QStringLiteral("invalid");
-            QString picture = p.avatarData;
-            bool animated = false;
             const auto m = hostStore_.member(hub, p.avatarFp, p.avatarUser);
-            if (m && m->card.avatarHash == p.avatarHash
-                && controller::picture::normalize(picture, controller::picture::avatar(), &animated) == controller::picture::Result::Ok
-                && model::User::avatarHashOf(picture) == p.avatarHash)
-                hostStore_.importAvatar(hub, p.avatarFp, p.avatarUser, p.avatarHash, picture.toLatin1());
+            const bool banner = m && !p.avatarHash.isEmpty() && m->card.bannerHash == p.avatarHash;
+            const QString picture = controller::picture::rebuilt(p.avatarData, banner ? controller::picture::banner() : controller::picture::avatar());
+            if (m && (banner || m->card.avatarHash == p.avatarHash) && model::User::avatarHashOf(picture) == p.avatarHash)
+                hostStore_.importAvatar(hub, p.avatarFp, p.avatarUser, p.avatarHash, picture.toLatin1(), banner);
             p.avatarParts = 0;
             p.avatarData.clear();
         } else if (section == QLatin1String("files")) {

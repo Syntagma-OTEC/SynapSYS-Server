@@ -6,6 +6,7 @@
 #include "../../shared/SecureProtocol.h"
 #include "../../rules/PlexusDmRules.h"
 #include "../../rules/PlexusPeopleRules.h"
+#include "../../services/PlexusHubs.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -624,8 +625,9 @@ void PlexusDmHandler::handleRequestsSet(const std::string& message, SocketType c
         secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 1, {{"error", "SERVER_ERROR"}});
         return;
     }
-    // Who sees the banner, bio and status changed: the people there who talk with them get the profile again.
+    // Who sees the banner, bio and status changed: the people there who talk with them get the profile again, hubs a new card.
     if (profileOk && ctx.plexusDm) ctx.plexusDm->profileChanged(userId);
+    if (profileOk && ctx.plexusHubs) ctx.plexusHubs->cardChanged(userId);
     secureLayer->sendSecure(clientSocket, MAGIC_PLEXUS_REQUESTS_SET_RESPONSE, 0,
         {{"status", "success"}, {"mode", ctx.userDatabase.plexusRequestsOn(userId) ? "linked" : "off"},
          {"profile", ctx.userDatabase.plexusProfileShared(userId) ? "everyone" : "nobody"}});

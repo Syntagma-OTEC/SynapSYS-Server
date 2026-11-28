@@ -868,13 +868,15 @@ namespace synapsys::network {
 
     /**
      * @brief "SynapSYS/plexus/hub/member/v1", then framed: host key, hub, server key, userId, username, display name,
-     * avatar hash, signing key, issue time. The member's home server signs it.
+     * avatar hash, signing key, issue time; "/v2" when any of banner hash, bio, status is set, which then follow. The member's home server signs it.
      */
     inline QByteArray hubMemberMessage(const QByteArray& hostKey, const QByteArray& hubId, const QByteArray& serverKey,
                                        quint64 userId, const QByteArray& username, const QByteArray& displayName,
                                        const QByteArray& avatarHash, const QByteArray& signPublicKey,
-                                       qint64 issuedAtMs) {
-        QByteArray out = QByteArrayLiteral("SynapSYS/plexus/hub/member/v1");
+                                       qint64 issuedAtMs, const QByteArray& bannerHash = {}, const QByteArray& bio = {},
+                                       const QByteArray& customStatus = {}) {
+        const bool about = !bannerHash.isEmpty() || !bio.isEmpty() || !customStatus.isEmpty();
+        QByteArray out = about ? QByteArrayLiteral("SynapSYS/plexus/hub/member/v2") : QByteArrayLiteral("SynapSYS/plexus/hub/member/v1");
         appendFramed(out, hostKey);
         appendFramed(out, hubId);
         appendFramed(out, serverKey);
@@ -884,6 +886,8 @@ namespace synapsys::network {
         appendFramed(out, avatarHash);
         appendFramed(out, signPublicKey);
         appendFramed(out, QByteArray::number(issuedAtMs));
+        if (about)
+            for (const QByteArray* field : { &bannerHash, &bio, &customStatus }) appendFramed(out, *field);
         return out;
     }
 

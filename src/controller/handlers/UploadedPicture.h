@@ -75,4 +75,12 @@ namespace synapsys::controller::picture {
                                     &normalizeBannerBase64 };
         return limits;
     }
+
+    /** @return A picture from another server as this one would keep it under @p limits; empty when it is none or not one (or a GIF, @p stillOnly). */
+    inline QString rebuilt(const QString& sent, const Limits& limits = avatar(), bool stillOnly = false) {
+        QString picture = sent;
+        bool animated = false;
+        if (sent.isEmpty() || normalize(picture, limits, &animated) != Result::Ok || (stillOnly && animated)) return {};
+        return picture;
+    }
 }

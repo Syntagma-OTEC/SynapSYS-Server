@@ -71,16 +71,6 @@ namespace {
         return payload;
     }
 
-    /** @brief A picture from another server as this one would keep it; empty when it is none or not one. */
-    QString rebuiltPicture(const QString& sent, bool stillOnly) {
-        if (sent.isEmpty()) return {};
-        QString picture = sent;
-        bool animated = false;
-        if (controller::picture::normalize(picture, controller::picture::avatar(), &animated) != controller::picture::Result::Ok) return {};
-        if (stillOnly && animated) return {};
-        return picture;
-    }
-
     /** @return A kept profile as members see it: who, and what they show; profile/v1 fields only when there are any. */
     QJsonObject shownProfile(const Store::Profile& p) {
         QJsonObject o{ {"userId", QString::number(p.remoteUserId)}, {"username", p.username}, {"displayName", p.displayName},
@@ -385,7 +375,7 @@ void PlexusDm::sendProfile(const Route& route, uint64_t userId, const QList<uint
 
     // Banner, bio and status: only on a profile/v1 link, only for one who shares them, the banner only within a picture's bound.
     const bool extras = route.profiles && db_.plexusProfileShared(userId);
-    QString banner = extras && !user.bannerHash().isEmpty() ? db_.getAvatarsByHash({ user.bannerHash() }).value(user.bannerHash()) : QString();
+    QString banner = extras ? db_.bannerOf(user) : QString();
     if (banner.size() > kMaxPictureBase64) banner.clear();
     const QString bio = extras ? user.bio() : QString(), status = extras ? user.customStatus() : QString();
     const QByteArray hash = ProfileItem::hashOf(user.username(), user.displayName(), model::User::avatarHashOf(avatar),
@@ -537,12 +527,11 @@ PlexusDm::Handled PlexusDm::onProfile(const Item& item) {
     kept.remoteUserId = p->fromUserId;
     kept.username = p->username;
     kept.displayName = cleanRemoteDisplayName(p->displayName);
-    const QString avatar = rebuiltPicture(p->avatar, false);
+    const QString avatar = controller::picture::rebuilt(p->avatar);
     kept.avatarHash = model::User::avatarHashOf(avatar);
 
     // Banner, bio and status only over profile/v1, cleaned and rebuilt as this server keeps its own.
-    QString banner = r->profiles ? p->banner : QString();
-    if (!banner.isEmpty() && controller::picture::normalize(banner, controller::picture::banner()) != controller::picture::Result::Ok) banner.clear();
+    const QString banner = r->profiles ? controller::picture::rebuilt(p->banner, controller::picture::banner()) : QString();
     if (r->profiles) {
         kept.bio = model::User::cleanBio(p->bio).left(model::User::kBioMaxLength);
         kept.customStatus = model::User::cleanStatus(p->customStatus).left(model::User::kStatusMaxLength);
@@ -571,7 +560,7 @@ PlexusDm::Handled PlexusDm::onServerProfile(const Item& item) {
 
     // A still icon only, rebuilt here; a name as this server keeps its own, and none that reads as this server's or
     // another link's.
-    const QString icon = rebuiltPicture(s->icon, true);
+    const QString icon = controller::picture::rebuilt(s->icon, controller::picture::avatar(), true);
     QString name = cleanServerName(s->name);
     QStringList others;
     if (serverProfile_)

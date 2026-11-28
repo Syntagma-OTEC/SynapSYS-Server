@@ -138,6 +138,22 @@ private slots:
         QVERIFY(!c.signedBy(host_.pub, kHub, host_.pub));
         QVERIFY(!c.signedBy(host_.pub, QString(32, QLatin1Char('1')), home_.pub));
         QVERIFY(!c.signedBy(home_.pub, kHub, home_.pub));
+
+        // Version 2: the v1 bytes under "/v2" with banner hash, bio and status after them; a v1 signature does not cover them.
+        Card v2 = c;
+        v2.bannerHash = QString(64, QLatin1Char('b'));
+        v2.bio = QStringLiteral("Makes\nbenches");
+        v2.customStatus = QStringLiteral("At the workshop");
+        QByteArray expected = message;
+        expected.replace(QByteArrayLiteral("/member/v1"), QByteArrayLiteral("/member/v2"));
+        for (const QByteArray& field : { QByteArray(64, 'b'), QByteArray("Makes\nbenches"), QByteArray("At the workshop") })
+            expected += QByteArray::fromHex(QByteArray::number(field.size(), 16).rightJustified(8, '0')) + field;
+        QCOMPARE(v2.message(host_.pub, kHub, home_.pub), expected);
+        QVERIFY(!v2.signedBy(host_.pub, kHub, home_.pub));
+        v2.cardSig = sign(home_, expected);
+        QVERIFY(v2.signedBy(host_.pub, kHub, home_.pub));
+        v2.customStatus = QStringLiteral("At the market");
+        QVERIFY(!v2.signedBy(host_.pub, kHub, home_.pub));
         Card other = c;
         other.fp = fpOf(host_.pub);
         QVERIFY(!other.signedBy(host_.pub, kHub, home_.pub));
@@ -628,6 +644,19 @@ private slots:
         QCOMPARE(Card::parse(odd)->displayName, QStringLiteral("Clean Name"));
         odd.insert("avatarHash", QStringLiteral("not a hash"));
         QVERIFY(!Card::parse(odd));
+
+        // Version 2 fields: read back as kept, refused when the cleaning would change them or they are not text.
+        Card v2 = c;
+        v2.bannerHash = QString(64, QLatin1Char('c'));
+        v2.bio = QStringLiteral("Makes\nbenches");
+        v2.customStatus = QStringLiteral("At the workshop");
+        const auto v2Back = Card::parse(v2.json());
+        QVERIFY(v2Back && v2Back->bannerHash == v2.bannerHash && v2Back->bio == v2.bio && v2Back->customStatus == v2.customStatus);
+        QVERIFY(!c.json().contains("bio"));
+        QVERIFY(broken("bannerHash", QStringLiteral("not a hash")));
+        QVERIFY(broken("bio", QString::fromUtf8("a\xe2\x80\xae" "b")));
+        QVERIFY(broken("customStatus", QStringLiteral("two\nlines")));
+        QVERIFY(broken("customStatus", 7));
     }
 
     void actsReadStrictly() {
@@ -1006,8 +1035,8 @@ private slots:
         card.signPub = author_.pub;
         card.issuedAt = 9;
         card.cardSig = QByteArray(64, '\x03');
-        const auto join = JoinItem::parse(JoinItem{ kHub, card, QStringLiteral("aGk=") }.body());
-        QVERIFY(join && join->card.userId == 42 && join->avatar == QLatin1String("aGk="));
+        const auto join = JoinItem::parse(JoinItem{ kHub, card, { QStringLiteral("aGk="), QStringLiteral("YmFu") } }.body());
+        QVERIFY(join && join->card.userId == 42 && join->pictures.avatar == QLatin1String("aGk=") && join->pictures.banner == QLatin1String("YmFu"));
         const auto joined = JoinedItem::parse(JoinedItem{ kHub, 42, false, QStringLiteral("HUB_FULL") }.body());
         QVERIFY(joined && !joined->ok && joined->error == QLatin1String("HUB_FULL"));
 
