@@ -988,13 +988,6 @@ void PlexusLinks::onExpired(ExpiryHook hook) {
     expiryHooks_.push_back(std::move(hook));
 }
 
-bool PlexusLinks::isUp(const QByteArray& fingerprint) const {
-    const auto link = byFingerprint(fingerprint);
-    if (!link) return false;
-    std::lock_guard<std::mutex> lock(mutex_);
-    return link->active && link->active->phase() == Session::Phase::Up;
-}
-
 std::vector<PlexusLinks::Peer> PlexusLinks::peers() const {
     std::vector<Peer> out;
     std::lock_guard<std::mutex> lock(mutex_);

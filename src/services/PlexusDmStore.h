@@ -296,9 +296,6 @@ namespace synapsys::services {
             /** @brief Keeps a profile (avatar and banner as this server rebuilt them, their hashes as members ask for them). */
             bool saveProfile(quint64 linkId, const Profile& profile, const QByteArray& avatarBase64, const QByteArray& bannerBase64);
 
-            /** @brief Forgets a kept profile. */
-            bool dropProfile(quint64 linkId, uint64_t remoteUserId);
-
             /** @brief Forgets the profile of a person nobody here has a conversation with any more. */
             bool dropProfileIfUnused(quint64 linkId, uint64_t remoteUserId);
 

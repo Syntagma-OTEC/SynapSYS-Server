@@ -38,6 +38,17 @@ namespace {
     bool keepsSecret(const QString& hash) {
         return synapsys::auth::isKeyedVerifier(hash) || synapsys::auth::isLegacyHash(hash);
     }
+
+    /** @brief Runs @p once up to three times while it gives @p failed: a lost deadlock rolls its transaction back whole. */
+    template <typename Result, typename Once>
+    Result triedThrice(Result failed, Once once) {
+        Result result = failed;
+        for (int attempt = 0; attempt < 3 && result == failed; ++attempt) {
+            if (attempt > 0) QThread::msleep(static_cast<unsigned long>(10 + randombytes_uniform(40)));
+            result = once();
+        }
+        return result;
+    }
 }
 
 namespace {
@@ -871,22 +882,6 @@ User UserDatabase::getUserByAccountId(const QString &accountId) {
 
     user.setBannerHash(query.value("banner_hash").toString());
     return user;
-}
-
-int UserDatabase::countDmMessageMailbox(uint64_t toUserId) {
-    auto guard = acquire();
-    QSqlQuery query(guard.db());
-
-    query.prepare(R"SQL(
-        SELECT COUNT(*)
-        FROM dm_message_mailbox
-        WHERE to_user_id = :to
-    )SQL");
-    query.bindValue(":to", QVariant::fromValue<quint64>(toUserId));
-
-    if (!query.exec() || !query.next())
-        return 0;
-    return query.value(0).toInt();
 }
 
 std::vector<User> UserDatabase::getUsers() {
@@ -2110,55 +2105,58 @@ UserDatabase::CodesWrite UserDatabase::replaceBackupCodes(uint64_t userId, const
     const std::optional<QStringList> digests = digestsOf(verifiers);
     if (!digests || !wrapsFit(wraps, keyring)) return CodesWrite::Failed;
 
-    auto guard = acquire();
-    QSqlDatabase &db = guard.db();
-    if (!beginTransaction(db, "replaceBackupCodes"))
-        return CodesWrite::Failed;
+    // Two accounts setting codes up at once can lose a deadlock on the wraps' gap; the whole write is tried again.
+    return triedThrice(CodesWrite::Failed, [&] {
+        auto guard = acquire();
+        QSqlDatabase &db = guard.db();
+        if (!beginTransaction(db, "replaceBackupCodes"))
+            return CodesWrite::Failed;
 
-    rowseal::Hold hold;
-    if (!holdUser(hold, db, userId)) {
-        db.rollback();
-        return CodesWrite::Failed;
-    }
+        rowseal::Hold hold;
+        if (!holdUser(hold, db, userId)) {
+            db.rollback();
+            return CodesWrite::Failed;
+        }
 
-    // Asked on the locked row: the set, its wraps and the keyring wrap change together or not at all.
-    const CodesWrite verdict = checkNewSet(db, userId, codeset::Writer::Regenerate, author, wraps, keyring, requireWraps);
-    if (verdict != CodesWrite::Stored) {
-        db.rollback();
-        return verdict;
-    }
+        // Asked on the locked row: the set, its wraps and the keyring wrap change together or not at all.
+        const CodesWrite verdict = checkNewSet(db, userId, codeset::Writer::Regenerate, author, wraps, keyring, requireWraps);
+        if (verdict != CodesWrite::Stored) {
+            db.rollback();
+            return verdict;
+        }
 
-    QSqlQuery update(db);
-    update.prepare(R"SQL(
-        UPDATE users
-        SET backup_codes = :codes,
-            codes_writer = :writer
-        WHERE user_id = :user_id
-          AND is_active = 1
-    )SQL");
-    update.bindValue(":codes", codesJson(*digests));
-    update.bindValue(":writer", writerValue(author));
-    update.bindValue(":user_id", QVariant::fromValue(userId));
+        QSqlQuery update(db);
+        update.prepare(R"SQL(
+            UPDATE users
+            SET backup_codes = :codes,
+                codes_writer = :writer
+            WHERE user_id = :user_id
+              AND is_active = 1
+        )SQL");
+        update.bindValue(":codes", codesJson(*digests));
+        update.bindValue(":writer", writerValue(author));
+        update.bindValue(":user_id", QVariant::fromValue(userId));
 
-    if (!update.exec()) {
-        qWarning() << "replaceBackupCodes: update failed:" << update.lastError().text();
-        db.rollback();
-        return CodesWrite::Failed;
-    }
+        if (!update.exec()) {
+            qWarning() << "replaceBackupCodes: update failed:" << update.lastError().text();
+            db.rollback();
+            return CodesWrite::Failed;
+        }
 
-    // 0 means the user id matched nothing active: fresh codes are never the
-    // same JSON as the stored ones.
-    if (update.numRowsAffected() != 1) {
-        qWarning() << "replaceBackupCodes: no active user with id" << userId;
-        db.rollback();
-        return CodesWrite::Failed;
-    }
+        // 0 means the user id matched nothing active: fresh codes are never the
+        // same JSON as the stored ones.
+        if (update.numRowsAffected() != 1) {
+            qWarning() << "replaceBackupCodes: no active user with id" << userId;
+            db.rollback();
+            return CodesWrite::Failed;
+        }
 
-    if (!hold.reseal(db) || !storeNewSet(db, userId, *digests, wraps, keyring)) {
-        db.rollback();
-        return CodesWrite::Failed;
-    }
-    return commitTransaction(db, "replaceBackupCodes") ? CodesWrite::Stored : CodesWrite::Failed;
+        if (!hold.reseal(db) || !storeNewSet(db, userId, *digests, wraps, keyring)) {
+            db.rollback();
+            return CodesWrite::Failed;
+        }
+        return commitTransaction(db, "replaceBackupCodes") ? CodesWrite::Stored : CodesWrite::Failed;
+    });
 }
 
 UserDatabase::CodesWrite UserDatabase::provisionRecovery(uint64_t userId, const QString &publicKeyHex, const QString &saltHex,
@@ -2167,47 +2165,50 @@ UserDatabase::CodesWrite UserDatabase::provisionRecovery(uint64_t userId, const 
     const std::optional<QStringList> digests = digestsOf(verifiers);
     if (!digests || !wrapsFit(wraps, keyring)) return CodesWrite::Failed;
 
-    auto guard = acquire();
-    QSqlDatabase &db = guard.db();
-    if (!beginTransaction(db, "provisionRecovery"))
-        return CodesWrite::Failed;
+    // Two accounts setting codes up at once can lose a deadlock on the wraps' gap; the whole write is tried again.
+    return triedThrice(CodesWrite::Failed, [&] {
+        auto guard = acquire();
+        QSqlDatabase &db = guard.db();
+        if (!beginTransaction(db, "provisionRecovery"))
+            return CodesWrite::Failed;
 
-    QSqlQuery update(db);
-    update.prepare(R"SQL(
-        UPDATE users
-        SET recovery_public_key = :pubkey,
-            recovery_salt = :salt,
-            backup_codes = :codes,
-            codes_writer = :writer
-        WHERE user_id = :user_id
-          AND is_active = 1
-    )SQL");
-    update.bindValue(":pubkey", publicKeyHex);
-    update.bindValue(":salt", cipher_->seal(saltHex, "recovery_salt", static_cast<quint64>(userId)));
-    update.bindValue(":codes", codesJson(*digests));
-    update.bindValue(":writer", writerValue(author));
-    update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
+        QSqlQuery update(db);
+        update.prepare(R"SQL(
+            UPDATE users
+            SET recovery_public_key = :pubkey,
+                recovery_salt = :salt,
+                backup_codes = :codes,
+                codes_writer = :writer
+            WHERE user_id = :user_id
+              AND is_active = 1
+        )SQL");
+        update.bindValue(":pubkey", publicKeyHex);
+        update.bindValue(":salt", cipher_->seal(saltHex, "recovery_salt", static_cast<quint64>(userId)));
+        update.bindValue(":codes", codesJson(*digests));
+        update.bindValue(":writer", writerValue(author));
+        update.bindValue(":user_id", QVariant::fromValue<quint64>(userId));
 
-    rowseal::Hold hold;
-    if (!holdUser(hold, db, userId)) {
-        db.rollback();
-        return CodesWrite::Failed;
-    }
+        rowseal::Hold hold;
+        if (!holdUser(hold, db, userId)) {
+            db.rollback();
+            return CodesWrite::Failed;
+        }
 
-    // Wraps are never required here: see the declaration. Its author may be a recovering device not linked yet.
-    if (const CodesWrite verdict = checkNewSet(db, userId, codeset::Writer::Provision, author, wraps, keyring, false);
-        verdict != CodesWrite::Stored) {
-        db.rollback();
-        return verdict;
-    }
+        // Wraps are never required here: see the declaration. Its author may be a recovering device not linked yet.
+        if (const CodesWrite verdict = checkNewSet(db, userId, codeset::Writer::Provision, author, wraps, keyring, false);
+            verdict != CodesWrite::Stored) {
+            db.rollback();
+            return verdict;
+        }
 
-    if (!update.exec() || update.numRowsAffected() != 1 || !hold.reseal(db) || !storeNewSet(db, userId, *digests, wraps, keyring)) {
-        qWarning() << "provisionRecovery: update failed:" << update.lastError().text();
-        db.rollback();
-        return CodesWrite::Failed;
-    }
+        if (!update.exec() || update.numRowsAffected() != 1 || !hold.reseal(db) || !storeNewSet(db, userId, *digests, wraps, keyring)) {
+            qWarning() << "provisionRecovery: update failed:" << update.lastError().text();
+            db.rollback();
+            return CodesWrite::Failed;
+        }
 
-    return commitTransaction(db, "provisionRecovery") ? CodesWrite::Stored : CodesWrite::Failed;
+        return commitTransaction(db, "provisionRecovery") ? CodesWrite::Stored : CodesWrite::Failed;
+    });
 }
 
 UserDatabase::WrapsWrite UserDatabase::setCodeWraps(uint64_t userId, const QByteArray& setId, const QVector<CodeWrap>& wraps,
@@ -3356,15 +3357,10 @@ UserDatabase::ListWrite UserDatabase::storeDeviceList(uint64_t userId, quint32 e
                                                       const QStringList &devices, const QString &signatureB64,
                                                       const QStringList &removed, const QByteArray *admitHash,
                                                       bool *codesCleared) {
-    // Tried three times: first lists of several accounts at once can lose a deadlock on the gap their
-    // locking reads take, and every failure rolls back whole, so trying again is safe.
-    ListWrite result = ListWrite::Failed;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (attempt > 0) QThread::msleep(static_cast<unsigned long>(10 + randombytes_uniform(40)));
-        result = storeDeviceListOnce(userId, expectedVersion, version, devices, signatureB64, removed, admitHash, codesCleared);
-        if (result != ListWrite::Failed) break;
-    }
-    return result;
+    // First lists of several accounts at once can lose a deadlock on the gap their locking reads take.
+    return triedThrice(ListWrite::Failed, [&] {
+        return storeDeviceListOnce(userId, expectedVersion, version, devices, signatureB64, removed, admitHash, codesCleared);
+    });
 }
 
 UserDatabase::ListWrite UserDatabase::storeDeviceListOnce(uint64_t userId, quint32 expectedVersion, quint32 version,

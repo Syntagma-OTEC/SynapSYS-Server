@@ -367,9 +367,6 @@ namespace synapsys::services {
         /** @return How many chunks of @p id are stored. */
         int storedChunkCount(const QString& id);
 
-        /** @return How many files from @p remoteUser over @p linkId are parked for @p recipient and not expired. */
-        int parkedCountFromRemote(uint64_t recipient, uint64_t linkId, uint64_t remoteUser);
-
 
         /**
          * @brief Deletes what was pushed over @p linkId: parked files and chunks of unfinished ones; with @p remoteUser

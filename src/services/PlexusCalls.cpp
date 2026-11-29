@@ -1400,15 +1400,6 @@ PlexusCalls::Home* PlexusCalls::homeByCall(const CallKey& key) {
 
 // --- Hub calls (protocol 67) -------------------------------------------------------------------------------------
 
-bool PlexusCalls::callIdTaken(quint64 linkId, const QString& callId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const CallKey key{ linkId, callId };
-    if (home_.count(key) || pending_.count(key) || hubHosted_.count(key) || hubHome_.count(key)) return true;
-    for (const auto& [k, h] : hosted_)
-        if (h.linkId == linkId && h.callId == callId) return true;
-    return false;
-}
-
 bool PlexusCalls::openHubSlot(quint64 linkId, const QString& callId, const QString& room, const QString& identity, quint8 sources) {
     if (stopped_.load() || !isHex32(callId)) return false;
     {

@@ -281,11 +281,6 @@ quint64 RoleService::channelPermissions(uint64_t userId, uint64_t channelId, uin
                              channelId != 0 && lockedOutLocked(userId, channelId, now));
 }
 
-bool RoleService::hasMemberOverwrites(uint64_t userId) const {
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    return memberEntries_.contains(userId);
-}
-
 QString RoleService::memberOverwritesKey(uint64_t userId) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     const auto it = memberEntries_.constFind(userId);

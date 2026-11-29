@@ -203,9 +203,6 @@ namespace synapsys::services {
         /** @brief Home: a member's hub call hosted elsewhere is over: its tunnel connections closed, its relay sessions cut. */
         void closeHubHome(quint64 linkId, const QString& callId);
 
-        /** @return Whether a call (DM or hub, either side) holds @p callId on @p linkId. */
-        bool callIdTaken(quint64 linkId, const QString& callId) const;
-
     private:
         struct Relay;
 

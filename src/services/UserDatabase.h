@@ -979,9 +979,6 @@ namespace synapsys::services {
         /** @brief How many one-time prekeys one device has left. @return The remaining count, which the client uses to top up. */
         int  countOneTimePrekeys(uint64_t userId, const QString& deviceId);
 
-        /** @brief How many messages are queued for a recipient who is offline. @return The count, zero on error. */
-        int  countDmMessageMailbox(uint64_t toUserId);
-
         /**
          * @brief Holds a DM control message until the recipient device connects.
          *

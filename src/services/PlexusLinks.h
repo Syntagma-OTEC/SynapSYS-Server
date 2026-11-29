@@ -416,9 +416,6 @@ namespace synapsys::services {
         /** @brief Adds a hook told of every expired item; at start. */
         void onExpired(ExpiryHook hook);
 
-        /** @return Whether the link to @p link is up. */
-        bool isUp(const QByteArray& link) const;
-
         /** @return The largest file the server at @p link takes, as its last hello said; 0 before one. */
         int peerMaxAttachmentMb(const QByteArray& link) const;
 

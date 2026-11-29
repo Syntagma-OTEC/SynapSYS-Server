@@ -951,13 +951,6 @@ bool Store::saveProfile(quint64 linkId, const Profile& p, const QByteArray& avat
     });
 }
 
-bool Store::dropProfile(quint64 linkId, uint64_t remoteUserId) {
-    return inTransaction(db_, "forgetting a profile", [&](QSqlDatabase& db) {
-        return rowseal::deleteRows(db, kProfiles, QStringLiteral("link_id = :k AND remote_user_id = :r"),
-                                   { { QStringLiteral(":k"), u64(linkId) }, { QStringLiteral(":r"), u64(remoteUserId) } });
-    });
-}
-
 bool Store::dropProfileIfUnused(quint64 linkId, uint64_t remoteUserId) {
     return inTransaction(db_, "forgetting a profile nobody needs", [&](QSqlDatabase& db) {
         QSqlQuery q(db);

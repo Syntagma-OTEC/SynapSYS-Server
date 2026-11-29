@@ -149,16 +149,6 @@ namespace synapsys::services {
         quint64 channelPermissions(uint64_t userId, uint64_t channelId, uint64_t categoryId) const;
 
         /**
-         * @brief Whether any category or channel says something about an account as a member.
-         *
-         * Members with the same roles see the same channels unless this is
-         * true of one of them.
-         *
-         * @param userId The account.
-         */
-        bool hasMemberOverwrites(uint64_t userId) const;
-
-        /**
          * @brief Everything the categories and channels say about an account as a member, as one key.
          *
          * Two accounts with the same key, the same held roles and the same

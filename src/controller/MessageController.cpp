@@ -325,14 +325,6 @@ bool MessageController::canSendIn(uint64_t userId, uint64_t channelId) {
     return hasPermission(perms, ViewChannel) && hasPermission(perms, SendMessages);
 }
 
-// Broadcast a message to all connected clients (now encrypted)
-void MessageController::broadcastMessage(const std::string& message) {
-    QJsonObject payload;
-    payload["message"] = QString::fromStdString(message);
-
-    broadcastPayload(payload, MAGIC_SYSTEM_MESSAGE);
-}
-
 int MessageController::sweepDocFiles() {
     // A file is named by its id inside the page's words, which the server
     // opens with the channel's key; anything in them shaped like one counts.

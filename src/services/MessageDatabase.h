@@ -81,9 +81,6 @@ namespace synapsys::services {
         void registerWithAnchor();
         void initializeDefaultStructure();
 
-        /** @brief Inserts a new message into the database. */
-        void insertMessage(const Message &message);
-
         /**
          * @brief Stores a message under an id the caller has already chosen.
          * @param message The message to store.
@@ -1198,9 +1195,6 @@ namespace synapsys::services {
 
         /** @return The item with @p id, its words and activity too if @p full; nothing for none. */
         std::optional<ListItemRecord> listItem(uint64_t id, bool full);
-
-        /** @return The item whose comments are thread @p threadId; nothing for none. */
-        std::optional<ListItemRecord> listItemByThread(uint64_t threadId);
 
         /** @brief Keeps a new item, its first activity saying it was made. */
         void createListItem(const ListItemRecord& item);

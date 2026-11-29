@@ -1044,19 +1044,6 @@ int AttachmentDatabase::storedChunkCount(const QString& id) {
     }
 }
 
-int AttachmentDatabase::parkedCountFromRemote(uint64_t recipient, uint64_t linkId, uint64_t remoteUser) {
-    try {
-        auto entry = pool_->acquire();
-        auto filter = make_document(kvp("recipient", asB64(recipient)), kvp("fromLink", asB64(linkId)),
-                                    kvp("fromRemoteUser", asB64(remoteUser)),
-                                    kvp("expiresAt", make_document(kvp("$gt", asDate(QDateTime::currentDateTimeUtc())))));
-        return static_cast<int>((*entry)[dbName_][kFiles].count_documents(filter.view()));
-    } catch (const std::exception& e) {
-        qWarning() << "Counting parked files failed:" << e.what();
-        return std::numeric_limits<int>::max();
-    }
-}
-
 AttachmentDatabase::RemoteUsage AttachmentDatabase::remoteUsage(uint64_t linkId, uint64_t remoteUser, uint64_t recipient) {
     RemoteUsage usage;
     try {

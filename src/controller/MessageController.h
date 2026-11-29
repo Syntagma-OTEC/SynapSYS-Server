@@ -165,9 +165,6 @@ namespace synapsys::controller {
         /** @return The attachment store. */
         services::AttachmentDatabase& attachments() { return attachmentDb; }
 
-        /** @brief Broadcasts a plain message to all connected clients. */
-        void broadcastMessage(const std::string& message);
-
         /**
          * @brief Tells every client that parts of the stored data went read-only.
          *

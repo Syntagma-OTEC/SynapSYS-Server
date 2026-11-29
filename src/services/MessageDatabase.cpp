@@ -1104,11 +1104,6 @@ void MessageDatabase::initializeDefaultStructure() {
     });
 }
 
-// Save a message to the MongoDB database
-void MessageDatabase::insertMessage(const Message& message) {
-    insertMessageWithId(message, generateSnowflake());
-}
-
 bool MessageDatabase::insertMessageWithId(const Message& message, uint64_t msgId, bool inThread) {
     const bool stored = withCollection(*pool_, dbName(), collName(), [&](auto coll) {
         bsoncxx::builder::basic::document doc{};
@@ -4347,21 +4342,6 @@ SYNAPSYS_MONGO_OPTIONS_END
         if (!doc || !docseal::verify("list_items", doc->view(), full ? std::set<std::string>{} : std::set<std::string>{ "content", "activity" }))
             return std::nullopt;
         return listItemFromDoc(doc->view(), full);
-    });
-}
-
-std::optional<MessageDatabase::ListItemRecord> MessageDatabase::listItemByThread(uint64_t threadId) {
-    if (threadId == 0) return std::nullopt;
-
-    return withCollection(*pool_, dbName(), "list_items", [&](auto coll) -> std::optional<ListItemRecord> {
-        mongocxx::options::find opts{};
-SYNAPSYS_MONGO_OPTIONS_BEGIN
-        opts.projection(make_document(kvp("content", 0), kvp("activity", 0)));
-SYNAPSYS_MONGO_OPTIONS_END
-
-        const auto doc = coll.find_one(make_document(kvp("threadId", asB64(threadId))).view(), opts);
-        if (!doc || !docseal::verify("list_items", doc->view(), { "content", "activity" })) return std::nullopt;
-        return listItemFromDoc(doc->view(), false);
     });
 }
 
