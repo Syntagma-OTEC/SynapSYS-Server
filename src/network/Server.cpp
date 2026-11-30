@@ -114,6 +114,13 @@ int Server::run(QCoreApplication& app) {
 
     checkDescriptorLimit();
 
+    serverSocket_ = SocketUtils::createSocket();
+    if (serverSocket_ == -1) return -1;
+
+    if (!SocketUtils::setReuseAddr(serverSocket_)) return -1;
+    // Before anything is written, so a taken port leaves no unseen owner password; all interfaces unless BIND_ADDRESS.
+    if (!SocketUtils::bindSocket(serverSocket_, port_, dotenv::config.get<std::string>("BIND_ADDRESS", ""))) return -2;
+
     // Before either database is written to: every sealed write tells the anchor first.
     {
         QString why;
@@ -343,12 +350,6 @@ int Server::run(QCoreApplication& app) {
         *linkJoinLimiter_
     });
 
-    serverSocket_ = SocketUtils::createSocket();
-    if (serverSocket_ == -1) return -1;
-
-    if (!SocketUtils::setReuseAddr(serverSocket_)) return -1;
-    // Every interface unless the .env names one, such as the loopback behind a proxy.
-    if (!SocketUtils::bindSocket(serverSocket_, port_, dotenv::config.get<std::string>("BIND_ADDRESS", ""))) return -2;
     if (!SocketUtils::listenSocket(serverSocket_)) return -3;
 
     try {
