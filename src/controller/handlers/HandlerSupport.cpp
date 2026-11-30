@@ -200,7 +200,8 @@ namespace synapsys::controller {
         }
     }
 
-    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket) {
+    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket,
+                               const QString& keepHash) {
         // The session left alone keeps its chain of resume tokens too.
         QString keptChain;
         if (exceptSocket >= 0) {
@@ -214,8 +215,9 @@ namespace synapsys::controller {
         // comes to register; one that registered before it is ended below.
         ctx.userDatabase.endResumeChains(userId, keptChain);
 
-        return endSessions(ctx, reasonCode, [userId, exceptSocket](const model::Client& c) {
-            return static_cast<uint64_t>(c.user.userId()) == userId && c.socket != exceptSocket;
+        return endSessions(ctx, reasonCode, [userId, exceptSocket, &keepHash](const model::Client& c) {
+            return static_cast<uint64_t>(c.user.userId()) == userId && c.socket != exceptSocket
+                   && (keepHash.isEmpty() || c.user.hashedPassword() != keepHash);
         });
     }
 

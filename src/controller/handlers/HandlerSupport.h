@@ -162,9 +162,11 @@ namespace synapsys::controller {
      * @param userId Whose sessions to end.
      * @param reasonCode What each client is told.
      * @param exceptSocket A socket to leave alone, or -1 for none.
+     * @param keepHash Sessions logged in on this password hash are left alone; empty for none.
      * @return How many connections were ended.
      */
-    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket = -1);
+    int disconnectUserSessions(ServerContext& ctx, uint64_t userId, const QString& reasonCode, SocketType exceptSocket = -1,
+                               const QString& keepHash = {});
 
     /**
      * @brief Ends the sessions one chain of resume tokens opened, telling each why.

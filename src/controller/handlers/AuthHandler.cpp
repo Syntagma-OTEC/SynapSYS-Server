@@ -1435,6 +1435,13 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
 
     switch (result) {
         case UserDatabase::UpdateResult::Updated: {
+            // A new password ends the other sessions on the old one, before the sync below copies the new hash into them.
+            if (!newPwd.isEmpty()) {
+                ctx.services.loginLimiter.recordSuccess(limiterKey);
+                disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket,
+                                       QString::fromStdString(argon2NewPwd));
+            }
+
             const model::Presence presence = client.user.presence();
 
             // Read without the picture, which is megabytes and mostly
@@ -1458,12 +1465,6 @@ bool AuthHandler::handleUpdate(const std::string& message, SocketType clientSock
             syncUserToLiveClients(ctx, static_cast<uint64_t>(userId), client.user);
             secureLayer->sendSecure(clientSocket, MAGIC_UPDATE_RESPONSE, 0,
                 {{"status", "success"}, {"user", client.user.toJsonObject(User::AvatarField::Inline)}});
-            // A new password ends every other session: whoever else holds one
-            // holds it on the old one.
-            if (!newPwd.isEmpty()) {
-                ctx.services.loginLimiter.recordSuccess(limiterKey);
-                disconnectUserSessions(ctx, static_cast<uint64_t>(userId), QStringLiteral("PASSWORD_CHANGED"), clientSocket);
-            }
 
             // People on linked servers who talk with them see the new name or picture; unchanged, nothing goes.
             if (ctx.plexusDm) ctx.plexusDm->profileChanged(static_cast<uint64_t>(userId));
