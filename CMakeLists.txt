@@ -76,17 +76,19 @@ file(GLOB_RECURSE SERVER_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
 )
 
-add_executable(SynapSYS-Server ${SERVER_SOURCES})
+# Everything but the entry point, built once: the server and the tests link it.
+list(FILTER SERVER_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")
+add_library(synapsys_server_core STATIC ${SERVER_SOURCES})
 
-target_include_directories(SynapSYS-Server PRIVATE
+target_include_directories(synapsys_server_core PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CURSES_INCLUDE_DIRS}
 )
 
-target_compile_definitions(SynapSYS-Server PRIVATE
+target_compile_definitions(synapsys_server_core PUBLIC
         SYNAPSYS_VERSION="${PROJECT_VERSION}")
 
-target_link_libraries(SynapSYS-Server PRIVATE
+target_link_libraries(synapsys_server_core PUBLIC
         Qt6::Core
         Qt6::Network
         Qt6::Sql
@@ -97,6 +99,9 @@ target_link_libraries(SynapSYS-Server PRIVATE
         # res_nquery and dn_expand, for the Plexus dialer's service record lookups (libc on newer glibc, a stub then).
         resolv
 )
+
+add_executable(SynapSYS-Server src/main.cpp)
+target_link_libraries(SynapSYS-Server PRIVATE synapsys_server_core)
 
 # Note: MariaDB/MySQL access goes through Qt's QMYSQL SQL driver plugin
 # (QSqlDatabase::addDatabase("QMYSQL"), see UserDatabase.cpp) - there's no
