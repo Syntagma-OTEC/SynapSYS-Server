@@ -127,13 +127,13 @@ A forward (model/Forward.h) is MAGIC_CHAT_SEND with forward: {messageId} for a c
 MAGIC_CHANNEL_UPDATE carries {ops: [...]}, applied in order. Besides making, renaming and deleting, the permission operations are:
 
 ```text
-  set_permissions   {kind: channel|category, id|client_id, roleId|userId, allow, deny}
+  set_permissions   {kind: channel|category, id|client_id, roleId|userId, allow, deny, required?}
   clear_permissions {kind, id|client_id, roleId|userId}
   sync_permissions  {id|client_id}: a channel follows its category's set again
   detach_permissions {id|client_id}: a channel takes a copy of its category's set to hold as its own
 ```
 
-A synced channel that is changed takes that copy first. set_layout is {layout: [{category, channels}], sync?: [channel]}: a channel moved to another category keeps what applied to it unless sync names it. The tree gives managers each category's "overwrites" and each channel's "synced" and own "overwrites"; see Role.h. Moderation operations, Manage Channels in the channel:
+`required` (a role only, never a member or @everyone) is a role a member must hold to have any channel permission there; the owner and administrators pass, and a category or channel requires at most 10 (TOO_MANY_OVERWRITES). A synced channel that is changed takes that copy first. set_layout is {layout: [{category, channels}], sync?: [channel]}: a channel moved to another category keeps what applied to it unless sync names it. The tree gives managers each category's "overwrites" and each channel's "synced" and own "overwrites"; see Role.h. Moderation operations, Manage Channels in the channel:
 
 ```text
   set_slowmode {id, seconds}: 0 or one of model::isSlowModeChoice's lengths
@@ -1222,3 +1222,4 @@ The header keeps no history. This is when each part of the protocol appeared.
 | 68 | Moving a hub to another host |
 | 69 | The Plexus security pass |
 | 70 | Friends |
+| 71 | Required roles: a category or channel role entry can be `required` |
