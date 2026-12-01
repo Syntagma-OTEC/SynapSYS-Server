@@ -9,11 +9,11 @@
  */
 #pragma once
 
-#include "ServerState.h"
-#include "ServerServices.h"
-#include "../services/UserDatabase.h"
-#include "../services/RoleService.h"
-#include "../controller/MessageController.h"
+#include "src/model/ServerState.h"
+#include "src/model/ServerServices.h"
+#include "src/services/UserDatabase.h"
+#include "src/services/RoleService.h"
+#include "src/controller/MessageController.h"
 
 using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;

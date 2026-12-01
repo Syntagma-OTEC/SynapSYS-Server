@@ -12,8 +12,8 @@
  */
 #pragma once
 
-#include "../model/Media.h"
-#include "UserDatabase.h"
+#include "src/model/Media.h"
+#include "src/services/UserDatabase.h"
 
 #include <QHash>
 #include <QString>

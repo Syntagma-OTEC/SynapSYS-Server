@@ -27,13 +27,13 @@
  */
 #pragma once
 
-#include "ReflexMatcher.h"
-#include "ReflexValues.h"
-#include "../../model/Reflex.h"
-#include "../../model/User.h"
-#include "../../services/MessageDatabase.h"
-#include "../../services/RateLimiter.h"
-#include "../../utils/SecretBuffer.h"
+#include "src/controller/reflexes/ReflexMatcher.h"
+#include "src/controller/reflexes/ReflexValues.h"
+#include "src/model/Reflex.h"
+#include "src/model/User.h"
+#include "src/services/MessageDatabase.h"
+#include "src/services/RateLimiter.h"
+#include "src/utils/SecretBuffer.h"
 
 #include <QHash>
 #include <QJsonArray>

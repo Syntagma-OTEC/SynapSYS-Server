@@ -19,7 +19,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include "../console/ConsoleController.h"
+#include "src/console/ConsoleController.h"
 
 namespace synapsys::controller {
 

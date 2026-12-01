@@ -36,8 +36,8 @@
 
 #pragma once
 
-#include "../rules/PlexusHubRules.h"
-#include "SearchIndex.h"
+#include "src/rules/PlexusHubRules.h"
+#include "src/services/SearchIndex.h"
 
 #include <QString>
 

@@ -33,8 +33,8 @@
 
 #pragma once
 
-#include "PlexusAddress.h"
-#include "../shared/SecureLayer.h"
+#include "src/services/PlexusAddress.h"
+#include "src/shared/SecureLayer.h"
 
 #include <QByteArray>
 #include <QString>

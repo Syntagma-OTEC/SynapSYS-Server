@@ -1,10 +1,10 @@
-#include "KeyLog.h"
+#include "src/services/KeyLog.h"
 
-#include "IntegrityAnchor.h"
-#include "RowSeal.h"
-#include "UserDatabase.h"
-#include "../shared/SecureProtocol.h"
-#include "../network/ServerIdentity.h"
+#include "src/services/IntegrityAnchor.h"
+#include "src/services/RowSeal.h"
+#include "src/services/UserDatabase.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/network/ServerIdentity.h"
 
 #include <sodium.h>
 

@@ -1,6 +1,6 @@
-#include "MediaAlbums.h"
+#include "src/services/MediaAlbums.h"
 
-#include "RowSeal.h"
+#include "src/services/RowSeal.h"
 
 #include <QDateTime>
 #include <QDebug>

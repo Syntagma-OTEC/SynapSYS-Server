@@ -29,8 +29,8 @@
 
 #include <memory>
 
-#include "../../model/ServerContext.h"
-#include "../../shared/SecureLayer.h"
+#include "src/model/ServerContext.h"
+#include "src/shared/SecureLayer.h"
 
 #include <QByteArray>
 #include <QHash>

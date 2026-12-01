@@ -5,7 +5,7 @@
  */
 #pragma once
 
-#include "../../model/Reflex.h"
+#include "src/model/Reflex.h"
 
 #include <QDateTime>
 #include <QTimeZone>

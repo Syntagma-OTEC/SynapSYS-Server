@@ -14,17 +14,17 @@
  *    the member and the named roles get only what the kind needs, which the saver must hold themselves.
  *  - A run in a channel a reflex made can never make another: no chains, no loops.
  */
-#include "ReflexEngine.h"
-#include "ReflexRun.h"
-#include "ReflexSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/controller/reflexes/ReflexRun.h"
+#include "src/controller/reflexes/ReflexSupport.h"
 
-#include "../CallService.h"
-#include "../handlers/HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/ServerContext.h"
-#include "../../model/Template.h"
-#include "../../utils/CoreUtils.h"
+#include "src/controller/CallService.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/ServerContext.h"
+#include "src/model/Template.h"
+#include "src/utils/CoreUtils.h"
 
 #include <QJsonArray>
 

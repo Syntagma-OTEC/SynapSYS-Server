@@ -1,7 +1,7 @@
-#include "ServerProfile.h"
+#include "src/services/ServerProfile.h"
 
-#include "UserDatabase.h"
-#include "../utils/dotenv.h"
+#include "src/services/UserDatabase.h"
+#include "src/utils/dotenv.h"
 
 #include <QDebug>
 #include <QFile>

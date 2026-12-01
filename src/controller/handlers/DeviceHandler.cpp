@@ -1,13 +1,13 @@
-#include "DeviceHandler.h"
+#include "src/controller/handlers/DeviceHandler.h"
 
-#include "../../rules/CodeRules.h"
-#include "../../rules/DeviceRules.h"
-#include "HandlerSupport.h"
-#include "LinkHandler.h"
-#include "../../model/AuditEntry.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/KeyLog.h"
-#include "../../services/PlexusDm.h"
+#include "src/rules/CodeRules.h"
+#include "src/rules/DeviceRules.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/handlers/LinkHandler.h"
+#include "src/model/AuditEntry.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/KeyLog.h"
+#include "src/services/PlexusDm.h"
 
 #include <QDateTime>
 #include <QJsonArray>

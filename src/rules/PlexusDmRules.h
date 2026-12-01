@@ -33,11 +33,11 @@
 
 #pragma once
 
-#include "PlexusRules.h"
-#include "../services/PlexusWire.h"
-#include "../services/KeyLogMath.h"
-#include "../shared/SecureProtocol.h"
-#include "../shared/UsernamePolicy.h"
+#include "src/rules/PlexusRules.h"
+#include "src/services/PlexusWire.h"
+#include "src/services/KeyLogMath.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/shared/UsernamePolicy.h"
 
 #include <sodium.h>
 

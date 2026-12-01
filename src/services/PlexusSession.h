@@ -15,8 +15,8 @@
 
 #pragma once
 
-#include "../network/OutboundQueue.h"
-#include "../shared/SecureLayer.h"
+#include "src/network/OutboundQueue.h"
+#include "src/shared/SecureLayer.h"
 
 #include <QByteArray>
 #include <QDateTime>

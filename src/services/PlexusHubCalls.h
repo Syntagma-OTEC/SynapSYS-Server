@@ -51,9 +51,9 @@
 
 #pragma once
 
-#include "../rules/PlexusHubCallRules.h"
-#include "PlexusHubs.h"
-#include "RateLimiter.h"
+#include "src/rules/PlexusHubCallRules.h"
+#include "src/services/PlexusHubs.h"
+#include "src/services/RateLimiter.h"
 
 #include <QJsonObject>
 #include <QSet>

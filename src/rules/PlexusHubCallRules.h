@@ -21,9 +21,9 @@
 
 #pragma once
 
-#include "../services/LiveKit.h"
-#include "PlexusCallRules.h"
-#include "PlexusHubRules.h"
+#include "src/services/LiveKit.h"
+#include "src/rules/PlexusCallRules.h"
+#include "src/rules/PlexusHubRules.h"
 
 #include <sodium.h>
 

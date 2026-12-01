@@ -1,7 +1,7 @@
-#include "OutboundQueue.h"
+#include "src/network/OutboundQueue.h"
 
-#include "../shared/SecureProtocol.h"
-#include "../shared/SocketCompat.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/shared/SocketCompat.h"
 
 #include <QDebug>
 

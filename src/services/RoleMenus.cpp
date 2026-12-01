@@ -1,6 +1,6 @@
-#include "RoleMenus.h"
+#include "src/services/RoleMenus.h"
 
-#include "RowSeal.h"
+#include "src/services/RowSeal.h"
 
 #include <QDebug>
 #include <QSqlError>

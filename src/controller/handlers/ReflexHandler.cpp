@@ -1,12 +1,12 @@
-#include "ReflexHandler.h"
+#include "src/controller/handlers/ReflexHandler.h"
 
-#include "HandlerSupport.h"
-#include "../reflexes/ReflexEngine.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Events.h"
-#include "../../model/Reflex.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Events.h"
+#include "src/model/Reflex.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonArray>

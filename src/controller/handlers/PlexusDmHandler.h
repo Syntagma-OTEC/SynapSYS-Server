@@ -18,8 +18,8 @@
 
 #pragma once
 
-#include "../../model/ServerContext.h"
-#include "../../services/PlexusDm.h"
+#include "src/model/ServerContext.h"
+#include "src/services/PlexusDm.h"
 
 #include <QJsonObject>
 #include <string>

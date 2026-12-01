@@ -9,20 +9,20 @@
  * stopped, with the steps it had. A dry run takes the same path and writes
  * nothing: each step says what it would do instead.
  */
-#include "ReflexEngine.h"
-#include "ReflexRun.h"
-#include "ReflexSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/controller/reflexes/ReflexRun.h"
+#include "src/controller/reflexes/ReflexSupport.h"
 
-#include "../handlers/HandlerSupport.h"
-#include "../PresenceController.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/Message.h"
-#include "../../model/Role.h"
-#include "../../model/ServerContext.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../utils/CoreUtils.h"
-#include "../../shared/NCCrypt.h"
-#include "../../utils/dotenv.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/PresenceController.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/Message.h"
+#include "src/model/Role.h"
+#include "src/model/ServerContext.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/utils/CoreUtils.h"
+#include "src/shared/NCCrypt.h"
+#include "src/utils/dotenv.h"
 
 #include <QJsonDocument>
 #include <QRandomGenerator>

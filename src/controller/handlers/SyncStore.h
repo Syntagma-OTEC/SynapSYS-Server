@@ -19,8 +19,8 @@
 
 #pragma once
 
-#include "../../rules/SyncRules.h"
-#include "../../services/UserDatabase.h"
+#include "src/rules/SyncRules.h"
+#include "src/services/UserDatabase.h"
 
 #include <QByteArray>
 #include <QHash>

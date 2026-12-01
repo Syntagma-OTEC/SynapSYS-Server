@@ -12,25 +12,25 @@
  * saver's permissions as it is done, the way a member doing it by hand would be
  * checked, and ends on its own when it is meant to.
  */
-#include "ReflexEngine.h"
-#include "ReflexRun.h"
-#include "ReflexSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/controller/reflexes/ReflexRun.h"
+#include "src/controller/reflexes/ReflexSupport.h"
 
-#include "../handlers/HandlerSupport.h"
-#include "../PresenceController.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/Card.h"
-#include "../../model/Events.h"
-#include "../../model/Forum.h"
-#include "../../model/Lists.h"
-#include "../../model/Message.h"
-#include "../../model/Post.h"
-#include "../../model/Role.h"
-#include "../../model/ServerContext.h"
-#include "../../model/Thread.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../utils/CoreUtils.h"
-#include "../../shared/NCCrypt.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/PresenceController.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/Card.h"
+#include "src/model/Events.h"
+#include "src/model/Forum.h"
+#include "src/model/Lists.h"
+#include "src/model/Message.h"
+#include "src/model/Post.h"
+#include "src/model/Role.h"
+#include "src/model/ServerContext.h"
+#include "src/model/Thread.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/utils/CoreUtils.h"
+#include "src/shared/NCCrypt.h"
 
 #include <QJsonDocument>
 #include <QRegularExpression>

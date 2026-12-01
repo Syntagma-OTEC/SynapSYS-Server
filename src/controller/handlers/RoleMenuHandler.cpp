@@ -1,15 +1,15 @@
-#include "RoleMenuHandler.h"
+#include "src/controller/handlers/RoleMenuHandler.h"
 
-#include "HandlerSupport.h"
-#include "../PresenceController.h"
-#include "../reflexes/ReflexEngine.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Role.h"
-#include "../../model/RoleMenu.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/RoleMenus.h"
-#include "../../utils/CoreUtils.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/PresenceController.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Role.h"
+#include "src/model/RoleMenu.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/RoleMenus.h"
+#include "src/utils/CoreUtils.h"
 
 #include <QDateTime>
 #include <QJsonArray>

@@ -1,9 +1,9 @@
-#include "AuditHandler.h"
+#include "src/controller/handlers/AuditHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QHash>
 #include <QJsonArray>

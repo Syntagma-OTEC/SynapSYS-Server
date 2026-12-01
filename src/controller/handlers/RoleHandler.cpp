@@ -1,14 +1,14 @@
-#include "RoleHandler.h"
+#include "src/controller/handlers/RoleHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../services/PlexusDm.h"
-#include "../PresenceController.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../model/Expressions.h"
-#include "../../utils/CoreUtils.h"
-#include "../../utils/GifSanitizer.h"
-#include "../../utils/ImageUtils.h"
-#include "UploadedPicture.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/services/PlexusDm.h"
+#include "src/controller/PresenceController.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/model/Expressions.h"
+#include "src/utils/CoreUtils.h"
+#include "src/utils/GifSanitizer.h"
+#include "src/utils/ImageUtils.h"
+#include "src/controller/handlers/UploadedPicture.h"
 
 #include <QDateTime>
 #include <QJsonArray>

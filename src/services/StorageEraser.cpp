@@ -1,11 +1,11 @@
-#include "StorageEraser.h"
-#include "DocSeal.h"
-#include "IntegrityAnchor.h"
-#include "RowSeal.h"
-#include "MongoInstance.h"
-#include "ApoptosisSwitch.h"
-#include "ServerKey.h"
-#include "../utils/dotenv.h"
+#include "src/services/StorageEraser.h"
+#include "src/services/DocSeal.h"
+#include "src/services/IntegrityAnchor.h"
+#include "src/services/RowSeal.h"
+#include "src/services/MongoInstance.h"
+#include "src/services/ApoptosisSwitch.h"
+#include "src/services/ServerKey.h"
+#include "src/utils/dotenv.h"
 
 #include <QSqlDatabase>
 #include <QSqlQuery>

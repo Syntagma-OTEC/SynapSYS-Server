@@ -1,5 +1,5 @@
-#include "Server.h"
-#include "../controller/handlers/WatchHandler.h"
+#include "src/network/Server.h"
+#include "src/controller/handlers/WatchHandler.h"
 
 #include <unistd.h>
 
@@ -8,12 +8,12 @@
 #include "src/utils/ThreadCounts.h"
 #include "src/utils/CoreUtils.h"
 #include "src/utils/ImageUtils.h"
-#include "../shared/LoginCredential.h"
+#include "src/shared/LoginCredential.h"
 #include "src/services/CredentialVerifier.h"
 #include "src/services/DocSeal.h"
 #include "src/services/IntegrityAnchor.h"
 #include "src/services/RowSeal.h"
-#include "../shared/IdentityFingerprint.h"
+#include "src/shared/IdentityFingerprint.h"
 #include "src/controller/handlers/HandlerSupport.h"
 #include "src/controller/handlers/PostScheduleHandler.h"
 #include "src/controller/handlers/AttachmentHandler.h"

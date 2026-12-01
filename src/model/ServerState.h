@@ -14,9 +14,9 @@
 #include <mutex>
 #include <string>
 #include <unistd.h>
-#include "../shared/SecureLayer.h"
-#include "../model/User.h"
-#include "DeviceState.h"
+#include "src/shared/SecureLayer.h"
+#include "src/model/User.h"
+#include "src/model/DeviceState.h"
 
 using synapsys::model::User;
 using synapsys::network::SecureLayer;

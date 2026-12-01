@@ -1,14 +1,14 @@
-#include "ListsHandler.h"
+#include "src/controller/handlers/ListsHandler.h"
 
-#include "HandlerSupport.h"
-#include "../reflexes/ReflexEngine.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Lists.h"
-#include "../../model/Role.h"
-#include "../../model/Thread.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../utils/CoreUtils.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Lists.h"
+#include "src/model/Role.h"
+#include "src/model/Thread.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/utils/CoreUtils.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

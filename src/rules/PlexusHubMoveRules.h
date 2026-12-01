@@ -26,8 +26,8 @@
 
 #pragma once
 
-#include "PlexusHubRules.h"
-#include "../services/PlexusHubStore.h"
+#include "src/rules/PlexusHubRules.h"
+#include "src/services/PlexusHubStore.h"
 
 #include <QJsonArray>
 #include <QJsonObject>

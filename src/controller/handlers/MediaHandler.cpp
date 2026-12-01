@@ -1,13 +1,13 @@
-#include "MediaHandler.h"
+#include "src/controller/handlers/MediaHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Media.h"
-#include "../../model/Role.h"
-#include "../../model/AuditEntry.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/MediaAlbums.h"
-#include "AttachmentHandler.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Media.h"
+#include "src/model/Role.h"
+#include "src/model/AuditEntry.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/MediaAlbums.h"
+#include "src/controller/handlers/AttachmentHandler.h"
 
 #include <QHash>
 #include <QJsonArray>

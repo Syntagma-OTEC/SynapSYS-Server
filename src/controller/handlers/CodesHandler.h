@@ -13,8 +13,8 @@
 
 #pragma once
 
-#include "../../rules/CodeRules.h"
-#include "../../model/ServerContext.h"
+#include "src/rules/CodeRules.h"
+#include "src/model/ServerContext.h"
 
 #include <QString>
 #include <QVector>

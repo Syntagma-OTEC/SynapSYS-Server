@@ -1,15 +1,15 @@
-#include "WatchHandler.h"
+#include "src/controller/handlers/WatchHandler.h"
 
-#include "HandlerSupport.h"
-#include "../CallService.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Media.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/CallRegistry.h"
-#include "../../services/RateLimiter.h"
-#include "../../services/WatchSessions.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/CallService.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Media.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/CallRegistry.h"
+#include "src/services/RateLimiter.h"
+#include "src/services/WatchSessions.h"
 
 #include <QDateTime>
 #include <QJsonDocument>

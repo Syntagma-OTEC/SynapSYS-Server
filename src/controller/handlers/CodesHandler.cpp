@@ -1,8 +1,8 @@
-#include "CodesHandler.h"
+#include "src/controller/handlers/CodesHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>

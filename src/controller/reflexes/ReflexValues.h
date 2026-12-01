@@ -19,7 +19,7 @@
  */
 #pragma once
 
-#include "../../model/Reflex.h"
+#include "src/model/Reflex.h"
 
 #include <QHash>
 #include <QPair>

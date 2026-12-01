@@ -16,11 +16,11 @@
  */
 #pragma once
 
-#include "Card.h"
-#include "ChannelType.h"
-#include "Lists.h"
-#include "Role.h"
-#include "Thread.h"
+#include "src/model/Card.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Lists.h"
+#include "src/model/Role.h"
+#include "src/model/Thread.h"
 
 #include <QDate>
 #include <QJsonDocument>

@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "SecretBuffer.h"
+#include "src/utils/SecretBuffer.h"
 
 namespace synapsys::utils::passphrase {
 

@@ -27,11 +27,11 @@
 
 #pragma once
 
-#include "PlexusDmRules.h"
-#include "PlexusPeopleRules.h"
-#include "../services/PlexusWire.h"
-#include "../model/SearchText.h"
-#include "../shared/SecureProtocol.h"
+#include "src/rules/PlexusDmRules.h"
+#include "src/rules/PlexusPeopleRules.h"
+#include "src/services/PlexusWire.h"
+#include "src/model/SearchText.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <sodium.h>
 

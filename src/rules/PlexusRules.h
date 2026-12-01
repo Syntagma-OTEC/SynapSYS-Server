@@ -15,7 +15,7 @@
 
 #pragma once
 
-#include "../shared/IdentityFingerprint.h"
+#include "src/shared/IdentityFingerprint.h"
 
 #include <sodium.h>
 

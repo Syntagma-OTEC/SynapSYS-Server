@@ -27,7 +27,7 @@
 
 #pragma once
 
-#include "../rules/PlexusHubRules.h"
+#include "src/rules/PlexusHubRules.h"
 
 #include <mongocxx/pool.hpp>
 

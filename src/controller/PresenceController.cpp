@@ -1,6 +1,6 @@
-#include "PresenceController.h"
-#include "../model/Role.h"
-#include "../shared/SecureProtocol.h"
+#include "src/controller/PresenceController.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>

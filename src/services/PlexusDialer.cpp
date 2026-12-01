@@ -1,9 +1,9 @@
-#include "PlexusDialer.h"
+#include "src/services/PlexusDialer.h"
 
-#include "PlexusAddress.h"
-#include "PlexusWire.h"
-#include "../shared/SecureProtocol.h"
-#include "../network/ServerIdentity.h"
+#include "src/services/PlexusAddress.h"
+#include "src/services/PlexusWire.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/network/ServerIdentity.h"
 
 #include <QHostAddress>
 #include <QJsonDocument>

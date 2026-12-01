@@ -1,12 +1,12 @@
-#include "SearchIndex.h"
-#include "../model/Card.h"
-#include "../model/Post.h"
+#include "src/services/SearchIndex.h"
+#include "src/model/Card.h"
+#include "src/model/Post.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
 
-#include "../model/SearchText.h"
-#include "../shared/NCCrypt.h"
+#include "src/model/SearchText.h"
+#include "src/shared/NCCrypt.h"
 
 #include <QDebug>
 

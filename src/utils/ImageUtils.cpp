@@ -4,7 +4,7 @@
  * @author SashexSRB
  */
 
-#include "ImageUtils.h"
+#include "src/utils/ImageUtils.h"
 
 #include <png.h>
 

@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include "AuthUtils.h"
-#include "dotenv.h"
+#include "src/utils/AuthUtils.h"
+#include "src/utils/dotenv.h"
 
 #include <algorithm>
 

@@ -6,8 +6,8 @@
 
 #pragma once
 
-#include "../../utils/GifSanitizer.h"
-#include "../../utils/ImageUtils.h"
+#include "src/utils/GifSanitizer.h"
+#include "src/utils/ImageUtils.h"
 
 #include <QByteArray>
 #include <QString>

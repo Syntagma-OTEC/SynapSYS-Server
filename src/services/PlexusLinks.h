@@ -80,11 +80,11 @@
 
 #pragma once
 
-#include "../rules/PlexusCallRules.h"
-#include "PlexusDialer.h"
-#include "../rules/PlexusRules.h"
-#include "PlexusSession.h"
-#include "PlexusStore.h"
+#include "src/rules/PlexusCallRules.h"
+#include "src/services/PlexusDialer.h"
+#include "src/rules/PlexusRules.h"
+#include "src/services/PlexusSession.h"
+#include "src/services/PlexusStore.h"
 
 #include <QByteArray>
 #include <QHash>

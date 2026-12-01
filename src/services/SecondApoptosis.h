@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../utils/SecretBuffer.h"
+#include "src/utils/SecretBuffer.h"
 
 #include <string>
 

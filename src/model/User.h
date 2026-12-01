@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "Presence.h"
+#include "src/model/Presence.h"
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QJsonArray>

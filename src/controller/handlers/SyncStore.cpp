@@ -1,6 +1,6 @@
-#include "SyncStore.h"
+#include "src/controller/handlers/SyncStore.h"
 
-#include "../../services/RowSeal.h"
+#include "src/services/RowSeal.h"
 
 #include <QDebug>
 #include <QSet>

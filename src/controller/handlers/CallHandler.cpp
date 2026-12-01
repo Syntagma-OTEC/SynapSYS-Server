@@ -1,13 +1,13 @@
-#include "CallHandler.h"
+#include "src/controller/handlers/CallHandler.h"
 
-#include "HandlerSupport.h"
-#include "../CallService.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/PlexusCalls.h"
-#include "../../utils/CoreUtils.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/CallService.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/PlexusCalls.h"
+#include "src/utils/CoreUtils.h"
 
 #include <QDateTime>
 #include <QJsonArray>

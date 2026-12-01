@@ -1,12 +1,12 @@
-#include "PlexusDmHandler.h"
+#include "src/controller/handlers/PlexusDmHandler.h"
 
-#include "../../rules/DeviceRules.h"
-#include "HandlerSupport.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../rules/PlexusDmRules.h"
-#include "../../rules/PlexusPeopleRules.h"
-#include "../../services/PlexusHubs.h"
+#include "src/rules/DeviceRules.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/rules/PlexusDmRules.h"
+#include "src/rules/PlexusPeopleRules.h"
+#include "src/services/PlexusHubs.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

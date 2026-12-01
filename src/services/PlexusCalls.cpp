@@ -1,9 +1,9 @@
-#include "PlexusCalls.h"
+#include "src/services/PlexusCalls.h"
 
-#include "LiveKit.h"
-#include "../model/AuditEntry.h"
-#include "../shared/SecureProtocol.h"
-#include "../utils/dotenv.h"
+#include "src/services/LiveKit.h"
+#include "src/model/AuditEntry.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/utils/dotenv.h"
 
 #include <QDateTime>
 #include <QDebug>

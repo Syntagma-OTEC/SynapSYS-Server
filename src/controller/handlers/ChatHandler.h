@@ -16,8 +16,8 @@
 
 #pragma once
 
-#include "../../model/ServerContext.h"
-#include "../../services/SearchIndex.h"
+#include "src/model/ServerContext.h"
+#include "src/services/SearchIndex.h"
 
 #include <QJsonArray>
 

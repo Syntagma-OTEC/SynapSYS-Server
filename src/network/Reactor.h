@@ -46,10 +46,10 @@
 
 #pragma once
 
-#include "../controller/ClientController.h"
-#include "../controller/PresenceController.h"
-#include "../model/ServerContext.h"
-#include "OutboundQueue.h"
+#include "src/controller/ClientController.h"
+#include "src/controller/PresenceController.h"
+#include "src/model/ServerContext.h"
+#include "src/network/OutboundQueue.h"
 
 #include <QByteArray>
 #include <QThreadPool>

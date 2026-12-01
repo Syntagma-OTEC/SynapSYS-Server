@@ -1,10 +1,10 @@
-#include "PostAckHandler.h"
+#include "src/controller/handlers/PostAckHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Post.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Post.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonArray>

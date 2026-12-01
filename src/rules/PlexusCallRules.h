@@ -18,8 +18,8 @@
 
 #pragma once
 
-#include "PlexusRules.h"
-#include "../services/PlexusWire.h"
+#include "src/rules/PlexusRules.h"
+#include "src/services/PlexusWire.h"
 
 #include <sodium.h>
 

@@ -26,8 +26,8 @@
 
 #pragma once
 
-#include "PlexusDmRules.h"
-#include "../model/User.h"
+#include "src/rules/PlexusDmRules.h"
+#include "src/model/User.h"
 
 #include <sodium.h>
 

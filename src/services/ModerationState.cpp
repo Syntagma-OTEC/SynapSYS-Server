@@ -1,6 +1,6 @@
-#include "ModerationState.h"
+#include "src/services/ModerationState.h"
 
-#include "RowSeal.h"
+#include "src/services/RowSeal.h"
 
 #include <QDateTime>
 #include <QDebug>

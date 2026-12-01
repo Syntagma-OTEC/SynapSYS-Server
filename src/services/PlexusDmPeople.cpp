@@ -33,16 +33,16 @@
  * and their parked files after, and tells members the conversation ended.
  */
 
-#include "PlexusDm.h"
+#include "src/services/PlexusDm.h"
 
-#include "AttachmentDatabase.h"
-#include "BlockSet.h"
-#include "ServerProfile.h"
-#include "UserDatabase.h"
-#include "../controller/handlers/UploadedPicture.h"
-#include "../model/AuditEntry.h"
-#include "../model/User.h"
-#include "../shared/SecureProtocol.h"
+#include "src/services/AttachmentDatabase.h"
+#include "src/services/BlockSet.h"
+#include "src/services/ServerProfile.h"
+#include "src/services/UserDatabase.h"
+#include "src/controller/handlers/UploadedPicture.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/User.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QDebug>

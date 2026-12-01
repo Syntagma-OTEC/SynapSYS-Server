@@ -11,8 +11,8 @@
  */
 #pragma once
 
-#include "../model/RoleMenu.h"
-#include "UserDatabase.h"
+#include "src/model/RoleMenu.h"
+#include "src/services/UserDatabase.h"
 
 #include <QHash>
 #include <QString>

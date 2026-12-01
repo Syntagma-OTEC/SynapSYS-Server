@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "DeviceRules.h"
+#include "src/rules/DeviceRules.h"
 
 #include <QByteArray>
 #include <QJsonArray>

@@ -1,6 +1,6 @@
-#include "MessageController.h"
-#include "../model/Message.h"
-#include "../shared/SecureProtocol.h"
+#include "src/controller/MessageController.h"
+#include "src/model/Message.h"
+#include "src/shared/SecureProtocol.h"
 #include <array>
 #include <iostream>
 #include <iterator>
@@ -16,10 +16,10 @@
 #include "src/services/RoleService.h"
 #include "src/services/MediaAlbums.h"
 #include "src/services/RoleMenus.h"
-#include "handlers/HandlerSupport.h"
-#include "../shared/NCCrypt.h"
-#include "../model/Forward.h"
-#include "../model/Post.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/shared/NCCrypt.h"
+#include "src/model/Forward.h"
+#include "src/model/Post.h"
 #include <QRegularExpression>
 
 using synapsys::controller::MessageController;

@@ -21,8 +21,8 @@
 
 #pragma once
 
-#include "../model/Role.h"
-#include "UserDatabase.h"
+#include "src/model/Role.h"
+#include "src/services/UserDatabase.h"
 
 #include <QHash>
 #include <QJsonArray>

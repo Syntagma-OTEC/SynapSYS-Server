@@ -1,13 +1,13 @@
-#include "PlexusLinks.h"
+#include "src/services/PlexusLinks.h"
 
-#include "PlexusAddress.h"
-#include "PlexusWire.h"
-#include "UserDatabase.h"
-#include "../model/AuditEntry.h"
-#include "../shared/SecureProtocol.h"
-#include "../network/ServerIdentity.h"
-#include "../utils/CoreUtils.h"
-#include "../utils/dotenv.h"
+#include "src/services/PlexusAddress.h"
+#include "src/services/PlexusWire.h"
+#include "src/services/UserDatabase.h"
+#include "src/model/AuditEntry.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/network/ServerIdentity.h"
+#include "src/utils/CoreUtils.h"
+#include "src/utils/dotenv.h"
 
 #include <sodium.h>
 #include <unistd.h>

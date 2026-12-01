@@ -7,15 +7,15 @@
 
 #include <string>
 #include <QJsonObject>
-#include "../shared/SecureLayer.h"
-#include "../shared/SecureProtocol.h"
-#include "../model/ServerState.h"
-#include "../model/Message.h"
-#include "../services/MessageDatabase.h"
-#include "../services/AttachmentDatabase.h"
-#include "../model/Role.h"
-#include "../model/AuditEntry.h"
-#include "../utils/KeyedMutex.h"
+#include "src/shared/SecureLayer.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/model/ServerState.h"
+#include "src/model/Message.h"
+#include "src/services/MessageDatabase.h"
+#include "src/services/AttachmentDatabase.h"
+#include "src/model/Role.h"
+#include "src/model/AuditEntry.h"
+#include "src/utils/KeyedMutex.h"
 
 #include <QHash>
 #include <QSet>

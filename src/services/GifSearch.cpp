@@ -1,5 +1,5 @@
-#include "GifSearch.h"
-#include "../utils/dotenv.h"
+#include "src/services/GifSearch.h"
+#include "src/utils/dotenv.h"
 
 #include <QDebug>
 #include <QEventLoop>

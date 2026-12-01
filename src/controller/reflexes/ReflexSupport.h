@@ -7,9 +7,9 @@
  */
 #pragma once
 
-#include "../../model/Reflex.h"
-#include "../../model/SearchText.h"
-#include "../../model/User.h"
+#include "src/model/Reflex.h"
+#include "src/model/SearchText.h"
+#include "src/model/User.h"
 
 #include <QDateTime>
 #include <QDebug>

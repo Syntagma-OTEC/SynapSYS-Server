@@ -1,13 +1,13 @@
-#include "ModerationHandler.h"
+#include "src/controller/handlers/ModerationHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../services/PlexusCalls.h"
-#include "../../services/PlexusDm.h"
-#include "../../services/PlexusHubs.h"
-#include "../reflexes/ReflexEngine.h"
-#include "RoleHandler.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/services/PlexusCalls.h"
+#include "src/services/PlexusDm.h"
+#include "src/services/PlexusHubs.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/controller/handlers/RoleHandler.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <sys/socket.h>
 #include <mutex>

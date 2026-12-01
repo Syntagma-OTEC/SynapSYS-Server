@@ -1,9 +1,9 @@
-#include "SyncHandler.h"
+#include "src/controller/handlers/SyncHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/AttachmentDatabase.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/AttachmentDatabase.h"
 
 #include <QDateTime>
 #include <QHash>

@@ -1,16 +1,16 @@
-#include "EventsHandler.h"
+#include "src/controller/handlers/EventsHandler.h"
 
-#include "HandlerSupport.h"
-#include "../CallService.h"
-#include "../reflexes/ReflexEngine.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/Card.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Events.h"
-#include "../../model/Role.h"
-#include "../../model/Thread.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/VoiceRooms.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/CallService.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/Card.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Events.h"
+#include "src/model/Role.h"
+#include "src/model/Thread.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/VoiceRooms.h"
 
 #include <QDateTime>
 #include <QJsonArray>

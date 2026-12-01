@@ -1,12 +1,12 @@
-#include "TemplateHandler.h"
+#include "src/controller/handlers/TemplateHandler.h"
 
-#include "HandlerSupport.h"
-#include "RoleHandler.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Role.h"
-#include "../../model/Template.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/handlers/RoleHandler.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Role.h"
+#include "src/model/Template.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonArray>

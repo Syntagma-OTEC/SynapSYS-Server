@@ -1,8 +1,8 @@
-#include "DocSeal.h"
+#include "src/services/DocSeal.h"
 
-#include "FieldCipher.h"
-#include "IntegrityAnchor.h"
-#include "ServerKey.h"
+#include "src/services/FieldCipher.h"
+#include "src/services/IntegrityAnchor.h"
+#include "src/services/ServerKey.h"
 
 #include <sodium.h>
 

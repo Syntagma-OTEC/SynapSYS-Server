@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include "Forward.h"
+#include "src/model/Forward.h"
 
 #include <algorithm>
 #include <QJsonArray>

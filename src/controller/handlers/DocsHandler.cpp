@@ -1,13 +1,13 @@
-#include "DocsHandler.h"
+#include "src/controller/handlers/DocsHandler.h"
 
-#include "AttachmentHandler.h"
-#include "HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../utils/CoreUtils.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Docs.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/AttachmentHandler.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/utils/CoreUtils.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Docs.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

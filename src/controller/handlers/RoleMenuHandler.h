@@ -1,7 +1,7 @@
 #pragma once
 
-#include "../../model/ServerContext.h"
-#include "../../services/RateLimiter.h"
+#include "src/model/ServerContext.h"
+#include "src/services/RateLimiter.h"
 
 #include <string>
 

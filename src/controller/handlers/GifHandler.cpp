@@ -1,8 +1,8 @@
-#include "GifHandler.h"
+#include "src/controller/handlers/GifHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../network/OutboundQueue.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/network/OutboundQueue.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

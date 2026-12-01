@@ -19,8 +19,8 @@
 
 #pragma once
 
-#include "DeviceRules.h"
-#include "../utils/CodeSet.h"
+#include "src/rules/DeviceRules.h"
+#include "src/utils/CodeSet.h"
 
 #include <QByteArray>
 #include <QJsonArray>

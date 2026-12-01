@@ -1,8 +1,8 @@
-#include "Reactor.h"
-#include "../utils/AuthUtils.h"
+#include "src/network/Reactor.h"
+#include "src/utils/AuthUtils.h"
 
-#include "../utils/SocketUtils.h"
-#include "../services/PlexusLinks.h"
+#include "src/utils/SocketUtils.h"
+#include "src/services/PlexusLinks.h"
 
 #include <QDebug>
 

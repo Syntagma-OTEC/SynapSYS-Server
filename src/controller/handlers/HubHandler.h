@@ -39,8 +39,8 @@
 
 #pragma once
 
-#include "../../model/ServerContext.h"
-#include "../../services/PlexusHubs.h"
+#include "src/model/ServerContext.h"
+#include "src/services/PlexusHubs.h"
 
 #include <string>
 

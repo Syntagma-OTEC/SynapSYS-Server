@@ -10,8 +10,8 @@
  */
 #pragma once
 
-#include "BlockSet.h"
-#include "UserDatabase.h"
+#include "src/services/BlockSet.h"
+#include "src/services/UserDatabase.h"
 
 #include <QJsonArray>
 #include <QString>

@@ -1,10 +1,10 @@
 #include <QCoreApplication>
-#include "network/Server.h"
-#include "utils/dotenv.h"
-#include "utils/FileLogger.h"
-#include "services/ServerKeyStartup.h"
-#include "services/StorageEraser.h"
-#include "services/ApoptosisSwitch.h"
+#include "src/network/Server.h"
+#include "src/utils/dotenv.h"
+#include "src/utils/FileLogger.h"
+#include "src/services/ServerKeyStartup.h"
+#include "src/services/StorageEraser.h"
+#include "src/services/ApoptosisSwitch.h"
 
 #include <sodium.h>
 

@@ -1,11 +1,11 @@
-#include "HubHandler.h"
+#include "src/controller/handlers/HubHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/PlexusDm.h"
-#include "../../services/PlexusHubCalls.h"
-#include "../../rules/PlexusHubRules.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/PlexusDm.h"
+#include "src/services/PlexusHubCalls.h"
+#include "src/rules/PlexusHubRules.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

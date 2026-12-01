@@ -1,11 +1,11 @@
-#include "AttachmentHandler.h"
+#include "src/controller/handlers/AttachmentHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/MediaAlbums.h"
-#include "../../services/PlexusDm.h"
-#include "../../services/PlexusHubs.h"
-#include "../../utils/dotenv.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/MediaAlbums.h"
+#include "src/services/PlexusDm.h"
+#include "src/services/PlexusHubs.h"
+#include "src/utils/dotenv.h"
 
 #include <QDateTime>
 #include <QJsonDocument>

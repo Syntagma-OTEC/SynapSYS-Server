@@ -13,7 +13,7 @@
 
 #pragma once
 
-#include "../rules/PlexusRules.h"
+#include "src/rules/PlexusRules.h"
 
 #include <sodium.h>
 

@@ -1,8 +1,8 @@
-#include "LinkHandler.h"
+#include "src/controller/handlers/LinkHandler.h"
 
-#include "../../rules/DeviceRules.h"
-#include "HandlerSupport.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/rules/DeviceRules.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonDocument>

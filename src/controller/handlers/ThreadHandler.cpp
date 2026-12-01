@@ -1,12 +1,12 @@
-#include "ThreadHandler.h"
+#include "src/controller/handlers/ThreadHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Forum.h"
-#include "../../model/Role.h"
-#include "../../model/Thread.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Forum.h"
+#include "src/model/Role.h"
+#include "src/model/Thread.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

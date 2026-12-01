@@ -16,8 +16,8 @@
 
 #pragma once
 
-#include "FieldCipher.h"
-#include "../shared/SecureProtocol.h"
+#include "src/services/FieldCipher.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <sodium.h>
 

@@ -32,11 +32,11 @@
 #include <condition_variable>
 #include <memory>
 #include <unordered_map>
-#include "../model/AuditEntry.h"
-#include "../model/Expressions.h"
-#include "../model/User.h"
-#include "../utils/dotenv.h"
-#include "FieldCipher.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/Expressions.h"
+#include "src/model/User.h"
+#include "src/utils/dotenv.h"
+#include "src/services/FieldCipher.h"
 
 using synapsys::model::User;
 

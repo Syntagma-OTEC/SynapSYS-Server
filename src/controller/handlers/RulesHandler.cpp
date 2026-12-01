@@ -1,11 +1,11 @@
-#include "RulesHandler.h"
+#include "src/controller/handlers/RulesHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Role.h"
-#include "../../model/Rules.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Role.h"
+#include "src/model/Rules.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

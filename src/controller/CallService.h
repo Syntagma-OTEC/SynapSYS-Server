@@ -1,10 +1,10 @@
 #pragma once
 
-#include "../model/ServerContext.h"
-#include "../services/CallRegistry.h"
-#include "../services/LiveKit.h"
-#include "../services/RateLimiter.h"
-#include "../services/VoiceRooms.h"
+#include "src/model/ServerContext.h"
+#include "src/services/CallRegistry.h"
+#include "src/services/LiveKit.h"
+#include "src/services/RateLimiter.h"
+#include "src/services/VoiceRooms.h"
 
 #include <QJsonArray>
 #include <QJsonObject>

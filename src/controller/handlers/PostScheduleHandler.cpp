@@ -1,14 +1,14 @@
-#include "PostScheduleHandler.h"
+#include "src/controller/handlers/PostScheduleHandler.h"
 
-#include "AttachmentHandler.h"
-#include "HandlerSupport.h"
-#include "../reflexes/ReflexEngine.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Post.h"
-#include "../../model/Role.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../utils/CoreUtils.h"
+#include "src/controller/handlers/AttachmentHandler.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Post.h"
+#include "src/model/Role.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/utils/CoreUtils.h"
 
 #include <QDateTime>
 #include <QJsonArray>

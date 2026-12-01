@@ -50,11 +50,11 @@
 
 #pragma once
 
-#include "../rules/PlexusDmRules.h"
-#include "PlexusDmStore.h"
-#include "../rules/PlexusPeopleRules.h"
-#include "PlexusLinks.h"
-#include "RateLimiter.h"
+#include "src/rules/PlexusDmRules.h"
+#include "src/services/PlexusDmStore.h"
+#include "src/rules/PlexusPeopleRules.h"
+#include "src/services/PlexusLinks.h"
+#include "src/services/RateLimiter.h"
 
 #include <QByteArray>
 #include <QHash>

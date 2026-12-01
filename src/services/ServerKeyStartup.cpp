@@ -1,12 +1,12 @@
-#include "ServerKeyStartup.h"
-#include "ServerKey.h"
-#include "ApoptosisSwitch.h"
-#include "SecondApoptosis.h"
-#include "FieldCipher.h"
-#include "ContentCipher.h"
-#include "StorageEraser.h"
-#include "../utils/PassphraseInput.h"
-#include "../utils/dotenv.h"
+#include "src/services/ServerKeyStartup.h"
+#include "src/services/ServerKey.h"
+#include "src/services/ApoptosisSwitch.h"
+#include "src/services/SecondApoptosis.h"
+#include "src/services/FieldCipher.h"
+#include "src/services/ContentCipher.h"
+#include "src/services/StorageEraser.h"
+#include "src/utils/PassphraseInput.h"
+#include "src/utils/dotenv.h"
 
 #include <sodium.h>
 

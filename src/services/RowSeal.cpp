@@ -1,9 +1,9 @@
-#include "RowSeal.h"
+#include "src/services/RowSeal.h"
 
-#include "FieldCipher.h"
-#include "IntegrityAnchor.h"
-#include "ServerKey.h"
-#include "../shared/SecureProtocol.h"
+#include "src/services/FieldCipher.h"
+#include "src/services/IntegrityAnchor.h"
+#include "src/services/ServerKey.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <sodium.h>
 

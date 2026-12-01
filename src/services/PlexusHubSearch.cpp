@@ -1,4 +1,4 @@
-#include "PlexusHubSearch.h"
+#include "src/services/PlexusHubSearch.h"
 
 #include <QDebug>
 

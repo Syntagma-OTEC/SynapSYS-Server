@@ -1,12 +1,12 @@
-#include "PlexusDm.h"
+#include "src/services/PlexusDm.h"
 
-#include "AttachmentDatabase.h"
-#include "KeyLog.h"
-#include "UserDatabase.h"
-#include "../utils/dotenv.h"
-#include "../model/AuditEntry.h"
-#include "../shared/SecureProtocol.h"
-#include "../network/ServerIdentity.h"
+#include "src/services/AttachmentDatabase.h"
+#include "src/services/KeyLog.h"
+#include "src/services/UserDatabase.h"
+#include "src/utils/dotenv.h"
+#include "src/model/AuditEntry.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/network/ServerIdentity.h"
 
 #include <QDateTime>
 #include <QDebug>

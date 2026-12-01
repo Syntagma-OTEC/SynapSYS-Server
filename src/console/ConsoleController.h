@@ -12,7 +12,7 @@
 
 // Ahead of <ncurses.h>: it defines wtimeout as a macro, which breaks the
 // mongocxx headers ServerContext pulls in through MessageController.
-#include "../model/ServerContext.h"
+#include "src/model/ServerContext.h"
 
 #include <QCoreApplication>
 #include <QStringList>
@@ -28,8 +28,8 @@
 #include <ncurses.h>
 #include <QThreadPool>
 
-#include "../shared/SecureProtocol.h"
-#include "../utils/SecretBuffer.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/utils/SecretBuffer.h"
 
 #include <memory>
 

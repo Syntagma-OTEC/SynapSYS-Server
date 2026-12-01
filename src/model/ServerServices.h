@@ -7,15 +7,15 @@
  */
 #pragma once
 
-#include "../network/ServerIdentity.h"
-#include "../services/InviteCodeService.h"
-#include "../services/RateLimiter.h"
-#include "../services/ServerProfile.h"
-#include "../services/GifSearch.h"
-#include "../services/ServerSettings.h"
-#include "../services/ModerationState.h"
-#include "../services/Scheduler.h"
-#include "../services/BlockList.h"
+#include "src/network/ServerIdentity.h"
+#include "src/services/InviteCodeService.h"
+#include "src/services/RateLimiter.h"
+#include "src/services/ServerProfile.h"
+#include "src/services/GifSearch.h"
+#include "src/services/ServerSettings.h"
+#include "src/services/ModerationState.h"
+#include "src/services/Scheduler.h"
+#include "src/services/BlockList.h"
 
 using synapsys::network::ServerIdentity;
 using synapsys::services::InviteCodeService;

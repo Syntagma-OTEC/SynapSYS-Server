@@ -1,11 +1,11 @@
-#include "RecoveryHandler.h"
+#include "src/controller/handlers/RecoveryHandler.h"
 
-#include "CodesHandler.h"
-#include "HandlerSupport.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../utils/AuthUtils.h"
-#include "../../shared/LoginCredential.h"
-#include "../../services/CredentialVerifier.h"
+#include "src/controller/handlers/CodesHandler.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/utils/AuthUtils.h"
+#include "src/shared/LoginCredential.h"
+#include "src/services/CredentialVerifier.h"
 
 #include <sodium.h>
 #include <QJsonDocument>

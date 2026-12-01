@@ -3,17 +3,17 @@
  * @brief What the engine answers the managers: test runs, history, schedules, versions and saved values.
  * @author SashexSRB
  */
-#include "ReflexEngine.h"
-#include "ReflexRun.h"
-#include "ReflexSchedule.h"
-#include "ReflexSupport.h"
+#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/controller/reflexes/ReflexRun.h"
+#include "src/controller/reflexes/ReflexSchedule.h"
+#include "src/controller/reflexes/ReflexSupport.h"
 
-#include "../handlers/HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/Post.h"
-#include "../../model/ServerContext.h"
-#include "../../utils/CoreUtils.h"
-#include "../../utils/SecretBuffer.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/Post.h"
+#include "src/model/ServerContext.h"
+#include "src/utils/CoreUtils.h"
+#include "src/utils/SecretBuffer.h"
 
 #include <QJsonDocument>
 #include <QTimeZone>

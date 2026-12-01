@@ -1,12 +1,12 @@
-#include "SchedulingHandler.h"
+#include "src/controller/handlers/SchedulingHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../model/AuditEntry.h"
-#include "../../model/ChannelType.h"
-#include "../../model/Events.h"
-#include "../../model/Role.h"
-#include "../../model/Scheduling.h"
-#include "../../shared/SecureProtocol.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/model/AuditEntry.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Events.h"
+#include "src/model/Role.h"
+#include "src/model/Scheduling.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QDateTime>
 #include <QJsonArray>

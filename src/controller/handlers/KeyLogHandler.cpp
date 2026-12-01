@@ -1,8 +1,8 @@
-#include "KeyLogHandler.h"
+#include "src/controller/handlers/KeyLogHandler.h"
 
-#include "HandlerSupport.h"
-#include "../../shared/SecureProtocol.h"
-#include "../../services/KeyLog.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/shared/SecureProtocol.h"
+#include "src/services/KeyLog.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

@@ -1,5 +1,5 @@
-#include "LiveKit.h"
-#include "../utils/dotenv.h"
+#include "src/services/LiveKit.h"
+#include "src/utils/dotenv.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>

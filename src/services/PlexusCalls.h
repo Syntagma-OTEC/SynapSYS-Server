@@ -55,10 +55,10 @@
 
 #pragma once
 
-#include "../rules/PlexusCallRules.h"
-#include "PlexusDm.h"
-#include "PlexusLinks.h"
-#include "RateLimiter.h"
+#include "src/rules/PlexusCallRules.h"
+#include "src/services/PlexusDm.h"
+#include "src/services/PlexusLinks.h"
+#include "src/services/RateLimiter.h"
 
 #include <QByteArray>
 #include <QJsonObject>

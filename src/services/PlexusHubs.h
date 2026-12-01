@@ -79,13 +79,13 @@
 
 #pragma once
 
-#include "AttachmentDatabase.h"
-#include "../rules/PlexusHubMoveRules.h"
-#include "../rules/PlexusHubRules.h"
-#include "PlexusHubSearch.h"
-#include "PlexusHubStore.h"
-#include "PlexusLinks.h"
-#include "RateLimiter.h"
+#include "src/services/AttachmentDatabase.h"
+#include "src/rules/PlexusHubMoveRules.h"
+#include "src/rules/PlexusHubRules.h"
+#include "src/services/PlexusHubSearch.h"
+#include "src/services/PlexusHubStore.h"
+#include "src/services/PlexusLinks.h"
+#include "src/services/RateLimiter.h"
 
 #include <QByteArray>
 #include <QHash>

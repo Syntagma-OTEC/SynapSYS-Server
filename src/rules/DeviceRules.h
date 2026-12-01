@@ -16,8 +16,8 @@
 
 #pragma once
 
-#include "../model/DeviceState.h"
-#include "../shared/SecureProtocol.h"
+#include "src/model/DeviceState.h"
+#include "src/shared/SecureProtocol.h"
 
 #include <QByteArray>
 #include <QJsonArray>

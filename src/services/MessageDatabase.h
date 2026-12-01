@@ -22,17 +22,17 @@
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
-#include "../model/ChannelType.h"
-#include "../model/Docs.h"
-#include "../model/Post.h"
-#include "../model/Events.h"
-#include "../model/Lists.h"
-#include "../model/Forum.h"
-#include "../model/Message.h"
-#include "../model/Scheduling.h"
-#include "../model/Thread.h"
+#include "src/model/ChannelType.h"
+#include "src/model/Docs.h"
+#include "src/model/Post.h"
+#include "src/model/Events.h"
+#include "src/model/Lists.h"
+#include "src/model/Forum.h"
+#include "src/model/Message.h"
+#include "src/model/Scheduling.h"
+#include "src/model/Thread.h"
 #include <optional>
-#include "SearchIndex.h"
+#include "src/services/SearchIndex.h"
 
 using synapsys::model::Message;
 

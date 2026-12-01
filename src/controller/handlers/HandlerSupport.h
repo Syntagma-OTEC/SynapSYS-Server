@@ -11,11 +11,11 @@
 
 #pragma once
 
-#include "../../services/RateLimiter.h"
+#include "src/services/RateLimiter.h"
 
 #include <QRegularExpression>
 
-#include "../../model/ServerContext.h"
+#include "src/model/ServerContext.h"
 #include "src/model/Role.h"
 
 #include <QJsonArray>

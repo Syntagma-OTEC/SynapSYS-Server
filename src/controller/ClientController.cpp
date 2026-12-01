@@ -1,13 +1,13 @@
-#include "ClientController.h"
-#include "CallService.h"
-#include "../shared/SecureProtocol.h"
+#include "src/controller/ClientController.h"
+#include "src/controller/CallService.h"
+#include "src/shared/SecureProtocol.h"
 
-#include "../utils/AuthUtils.h"
-#include "../utils/SocketUtils.h"
-#include "../rules/DeviceRules.h"
-#include "handlers/HandlerSupport.h"
-#include "../services/ApoptosisSwitch.h"
-#include "../services/PlexusLinks.h"
+#include "src/utils/AuthUtils.h"
+#include "src/utils/SocketUtils.h"
+#include "src/rules/DeviceRules.h"
+#include "src/controller/handlers/HandlerSupport.h"
+#include "src/services/ApoptosisSwitch.h"
+#include "src/services/PlexusLinks.h"
 
 #include <QByteArray>
 #include <QJsonDocument>

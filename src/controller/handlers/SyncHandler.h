@@ -24,8 +24,8 @@
 
 #pragma once
 
-#include "SyncStore.h"
-#include "../../model/ServerContext.h"
+#include "src/controller/handlers/SyncStore.h"
+#include "src/model/ServerContext.h"
 
 #include <QStringList>
 

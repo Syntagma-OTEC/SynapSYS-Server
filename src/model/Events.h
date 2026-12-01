@@ -19,8 +19,8 @@
 
 #pragma once
 
-#include "Card.h"
-#include "Lists.h"
+#include "src/model/Card.h"
+#include "src/model/Lists.h"
 
 #include <QDateTime>
 #include <QJsonArray>

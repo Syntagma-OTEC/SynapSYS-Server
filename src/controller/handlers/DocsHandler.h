@@ -13,9 +13,9 @@
 
 #pragma once
 
-#include "../../model/ServerContext.h"
+#include "src/model/ServerContext.h"
 
-#include "../../model/Docs.h"
+#include "src/model/Docs.h"
 
 #include <string>
 #include <vector>
