@@ -16,7 +16,6 @@
 #include <optional>
 
 #include <QSqlDatabase>
-#include <exception>
 #include <stdexcept>
 #include <QSqlQuery>
 #include <QSqlError>
@@ -95,19 +94,13 @@ namespace synapsys::services {
 
         class ConnectionGuard {
         public:
-            ConnectionGuard(UserDatabase* pool, QSqlDatabase* conn)
-                : pool_(pool), conn_(conn), unwinding_(std::uncaught_exceptions()) {}
+            ConnectionGuard(UserDatabase* pool, QSqlDatabase* conn) : pool_(pool), conn_(conn) {}
 
             ~ConnectionGuard() {
                 if (!pool_ || !conn_) return;
 
-                // Given back while an exception unwinds past it, the
-                // connection may still be inside a transaction its holder
-                // never ended: rolled back here, or the next borrower would
-                // write into it (and wait on its row locks) unknowingly. A
-                // rollback with none open does nothing.
-                if (std::uncaught_exceptions() > unwinding_)
-                    conn_->rollback();
+                // Ends what the holder left open, which would lock rows for the next borrower; closed if that fails.
+                if (conn_->isOpen() && !conn_->rollback()) conn_->close();
                 pool_->release(conn_);
             }
 
@@ -116,8 +109,7 @@ namespace synapsys::services {
             ConnectionGuard& operator=(const ConnectionGuard&) = delete;
 
             // Movable
-            ConnectionGuard(ConnectionGuard&& o) noexcept
-                : pool_(o.pool_), conn_(o.conn_), unwinding_(o.unwinding_) {
+            ConnectionGuard(ConnectionGuard&& o) noexcept : pool_(o.pool_), conn_(o.conn_) {
                 o.pool_ = nullptr;
                 o.conn_ = nullptr;
             }
@@ -131,7 +123,6 @@ namespace synapsys::services {
         private:
             UserDatabase* pool_ = nullptr;
             QSqlDatabase* conn_ = nullptr;
-            int unwinding_ = 0;   ///< Exceptions in flight when it was taken.
         };
 
         /**

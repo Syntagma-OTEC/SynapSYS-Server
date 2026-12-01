@@ -354,6 +354,7 @@ void UserDatabase::release(QSqlDatabase *conn) {
         std::lock_guard<std::mutex> lock(mutex_);
         available_.push_back(conn);
         idle_[conn].since = std::chrono::steady_clock::now();
+        if (!conn->isOpen()) idle_[conn].suspect = true;
     }
 
     cv_.notify_one();

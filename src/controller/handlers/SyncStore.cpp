@@ -98,7 +98,6 @@ namespace {
             open_ = guard_.db().transaction();
             if (!open_) qWarning() << "sync log:" << what_ << "could not start a transaction:" << guard_.db().lastError().text();
         }
-        ~Tx() { if (open_) guard_.db().rollback(); }
         Tx(const Tx&) = delete;
         Tx& operator=(const Tx&) = delete;
 
