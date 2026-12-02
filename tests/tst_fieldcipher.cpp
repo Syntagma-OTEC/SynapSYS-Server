@@ -105,7 +105,14 @@ void TestFieldCipher::wipeAllEndsEveryCipher() {
     const FieldCipher copy = kept;
     const QString sealed = kept.seal(QStringLiteral("alice"), "username", 7);
 
+    // A data key still kept, as before the start forgets it, goes with the ciphers.
+    unsigned char derived[FieldCipher::kKeyBytes];
+    FieldCipher::installDataKey(reinterpret_cast<const unsigned char*>(key('c').constData()));
+    QVERIFY(FieldCipher::deriveFromDataKey("TestKey_", 1, derived));
+
     FieldCipher::wipeAll();
+
+    QVERIFY(!FieldCipher::deriveFromDataKey("TestKey_", 1, derived));
 
     QVERIFY(!kept.open(sealed, "username", 7).has_value());
     QVERIFY(!copy.open(sealed, "username", 7).has_value());

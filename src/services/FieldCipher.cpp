@@ -20,10 +20,10 @@ namespace {
     constexpr uint64_t kIndexSubkey = 2;
     constexpr uint64_t kTagSubkey   = 3;
 
-    /** @brief The unlocked data key, in a locked read-only page, from installDataKey() until forgetDataKey(). */
+    /** @brief The unlocked data key in a locked read-only page, from installDataKey() to forgetDataKey() or wipeAll(). */
     unsigned char* g_dataKey = nullptr;
 
-    /** @brief Held shared while a cipher uses its keys, alone while ciphers come, go or are wiped. */
+    /** @brief Shared while a cipher or the data key is used, alone while they change; never held across a cipher copy. */
     std::shared_mutex g_ciphersMutex;
 
     /** @brief Set by wipeAll(); read under g_ciphersMutex. */
@@ -33,6 +33,12 @@ namespace {
     std::unordered_set<FieldCipher*>& liveCiphers() {
         static std::unordered_set<FieldCipher*> live;
         return live;
+    }
+
+    /** @brief Zeroes and frees the data key page (sodium_free zeroes it); the caller holds g_ciphersMutex alone. */
+    void freeDataKey() {
+        sodium_free(g_dataKey);
+        g_dataKey = nullptr;
     }
 
     /** @brief What the seal binds besides the text: which column of which row. */
@@ -63,7 +69,8 @@ void FieldCipher::derive(const unsigned char* master) {
 }
 
 void FieldCipher::installDataKey(const unsigned char* key) {
-    forgetDataKey();
+    std::unique_lock<std::shared_mutex> lock(g_ciphersMutex);
+    freeDataKey();
     g_dataKey = static_cast<unsigned char*>(sodium_malloc(kKeyBytes));
     if (!g_dataKey) throw std::bad_alloc();
     std::memcpy(g_dataKey, key, kKeyBytes);
@@ -71,22 +78,24 @@ void FieldCipher::installDataKey(const unsigned char* key) {
 }
 
 bool FieldCipher::deriveFromDataKey(const char* context, uint64_t subkey, unsigned char* out) {
+    std::shared_lock<std::shared_mutex> lock(g_ciphersMutex);
     if (!g_dataKey) return false;
     return crypto_kdf_derive_from_key(out, kKeyBytes, subkey, context, g_dataKey) == 0;
 }
 
 void FieldCipher::forgetDataKey() {
-    if (!g_dataKey) return;
-    // sodium_free zeroes the page before it lets it go.
-    sodium_free(g_dataKey);
-    g_dataKey = nullptr;
+    std::unique_lock<std::shared_mutex> lock(g_ciphersMutex);
+    freeDataKey();
 }
 
 FieldCipher FieldCipher::fromServerKey() {
-    if (!g_dataKey)
-        throw std::runtime_error("the server key is not unlocked: nothing stored encrypted can be read");
     FieldCipher cipher;
-    cipher.derive(g_dataKey);
+    {
+        std::shared_lock<std::shared_mutex> lock(g_ciphersMutex);
+        if (!g_dataKey)
+            throw std::runtime_error("the server key is not unlocked: nothing stored encrypted can be read");
+        cipher.derive(g_dataKey);
+    }
     return cipher;
 }
 
@@ -124,6 +133,7 @@ void FieldCipher::wipeAll() {
         sodium_memzero(cipher->indexKey_, sizeof(cipher->indexKey_));
         sodium_memzero(cipher->tagKey_, sizeof(cipher->tagKey_));
     }
+    freeDataKey();
 }
 
 void FieldCipher::requireKeys() {
