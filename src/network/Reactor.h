@@ -46,7 +46,7 @@
 
 #pragma once
 
-#include "src/network/ClientController.h"
+#include "src/network/ClientConnection.h"
 #include "src/services/PresenceController.h"
 #include "src/app/ServerContext.h"
 #include "src/network/OutboundQueue.h"
@@ -111,7 +111,7 @@ namespace synapsys::network {
          *
          * Safe to call from any thread; the loop picks it up when it next
          * wakes. It counts as a connection like an accepted one, and is a link
-         * from the start (ClientController::beginOutbound()).
+         * from the start (ClientConnection::beginOutbound()).
          *
          * @param socket The connected socket.
          * @param layer Its session crypto, client role.
@@ -163,7 +163,7 @@ namespace synapsys::network {
         /** @brief One client, plus the bookkeeping that keeps a single worker on it. */
         struct Connection {
             model::SocketType socket = -1;
-            std::unique_ptr<controller::ClientController> controller;
+            std::unique_ptr<controller::ClientConnection> controller;
 
             /** @brief The controller's outbound queue, held here so the loop can flush it. */
             std::shared_ptr<OutboundQueue> outbound;
@@ -202,7 +202,7 @@ namespace synapsys::network {
             bool closing = false;
 
             /**
-             * @brief The controller stopped early, ahead of its peer (ClientController::heldBack()),
+             * @brief The controller stopped early, ahead of its peer (ClientConnection::heldBack()),
              *        and has requests or the rest of an answer to go on with once it catches up.
              */
             bool heldBack = false;

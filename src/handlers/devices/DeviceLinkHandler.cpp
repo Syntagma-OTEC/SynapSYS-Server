@@ -1,4 +1,4 @@
-#include "src/handlers/devices/LinkHandler.h"
+#include "src/handlers/devices/DeviceLinkHandler.h"
 
 #include "src/rules/DeviceRules.h"
 #include "src/handlers/base/HandlerSupport.h"
@@ -259,10 +259,10 @@ namespace {
     }
 }
 
-LinkHandler::LinkHandler(ServerContext& context)
+DeviceLinkHandler::DeviceLinkHandler(ServerContext& context)
     : ctx(context) {}
 
-void LinkHandler::handleWait(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+void DeviceLinkHandler::handleWait(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LINK_WAIT_RESPONSE)) return;
 
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
@@ -294,7 +294,7 @@ void LinkHandler::handleWait(const std::string& message, SocketType clientSocket
     Relay::send(out);
 }
 
-void LinkHandler::handleJoin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+void DeviceLinkHandler::handleJoin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     Q_UNUSED(message);
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_LINK_JOIN_RESPONSE)) return;
 
@@ -325,7 +325,7 @@ void LinkHandler::handleJoin(const std::string& message, SocketType clientSocket
     Relay::send(out);
 }
 
-void LinkHandler::handleMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+void DeviceLinkHandler::handleMessage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
@@ -371,7 +371,7 @@ void LinkHandler::handleMessage(const std::string& message, SocketType clientSoc
     Relay::send(out);
 }
 
-void LinkHandler::handleEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
+void DeviceLinkHandler::handleEnd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
 
     // Quietly over budget: an ending nobody answers, which the next one repeats.

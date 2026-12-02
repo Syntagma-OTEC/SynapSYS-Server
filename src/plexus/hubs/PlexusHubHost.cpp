@@ -1,5 +1,5 @@
 /**
- * @file PlexusHubsLink.cpp
+ * @file PlexusHubHost.cpp
  * @brief Plexus Hubs: the item kinds, the hub lane, the host's checks and events, and the link hooks.
  *
  * Everything that arrives from another server is read as if hostile

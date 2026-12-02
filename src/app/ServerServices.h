@@ -13,7 +13,8 @@
 #include "src/services/ServerProfile.h"
 #include "src/services/GifSearch.h"
 #include "src/services/ServerSettings.h"
-#include "src/services/ModerationState.h"
+#include "src/services/InvitePause.h"
+#include "src/services/SlowMode.h"
 #include "src/services/Scheduler.h"
 #include "src/services/BlockList.h"
 

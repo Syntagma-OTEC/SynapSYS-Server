@@ -1475,7 +1475,7 @@ namespace synapsys::services {
          * connection does not mean the server is busy, it means the database
          * has stopped answering, and continuing to wait only converts that
          * into a hang with no explanation. Throwing instead costs the one
-         * request; ClientController catches it, logs it and keeps the rest of
+         * request; ClientConnection catches it, logs it and keeps the rest of
          * the server running.
          */
         static constexpr int kAcquireTimeoutSeconds = 30;

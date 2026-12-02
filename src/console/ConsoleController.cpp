@@ -42,6 +42,8 @@
 #include <cstring>
 #include <csignal>
 
+synapsys::controller::ConsoleController* synapsys::controller::g_console = nullptr;
+
 namespace synapsys::controller {
 
 // ---------------------------------------------------------------------------

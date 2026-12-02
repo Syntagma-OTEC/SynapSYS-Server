@@ -17,7 +17,7 @@
 #include <cerrno>
 #include <cstring>
 
-using synapsys::controller::ClientController;
+using synapsys::controller::ClientConnection;
 using synapsys::model::SocketType;
 
 namespace synapsys::network {
@@ -273,7 +273,7 @@ void Reactor::adoptNow(SocketType socket, const std::string& peerAddress) {
     conn->socket     = socket;
     conn->address    = peerAddress;
     conn->adoptedAt  = std::chrono::steady_clock::now();
-    conn->controller = std::make_unique<ClientController>(socket, context_, presence_, peerAddress);
+    conn->controller = std::make_unique<ClientConnection>(socket, context_, presence_, peerAddress);
     conn->controller->begin([this, socket](OutboundQueue* queue) { requestWrite(socket, queue); });
     conn->outbound   = conn->controller->outbound();
 
@@ -299,7 +299,7 @@ void Reactor::adoptOutboundNow(Outbound o) {
     conn->socket     = socket;
     conn->address    = "plexus";
     conn->adoptedAt  = std::chrono::steady_clock::now();
-    conn->controller = std::make_unique<ClientController>(socket, context_, presence_, conn->address);
+    conn->controller = std::make_unique<ClientConnection>(socket, context_, presence_, conn->address);
     conn->controller->beginOutbound([this, socket](OutboundQueue* queue) { requestWrite(socket, queue); },
                                     std::move(o.layer), session);
     conn->outbound   = conn->controller->outbound();
@@ -576,7 +576,7 @@ void Reactor::teardown(SocketType socket) {
     // of the connection explicitly, because callers up the stack may still
     // hold the connection itself, and whichever reference went last would
     // otherwise decide where this runs.
-    std::shared_ptr<ClientController> controller(std::move(conn->controller));
+    std::shared_ptr<ClientConnection> controller(std::move(conn->controller));
     workers_.start(QRunnable::create([controller]() mutable { controller.reset(); }));
 }
 

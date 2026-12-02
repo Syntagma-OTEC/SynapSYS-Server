@@ -3,7 +3,7 @@
  * @brief Every long-lived server-wide dependency, as one reference.
  * @author SashexSRB
  *
- * Passed down through the reactor, ClientController, the command handlers and
+ * Passed down through the reactor, ClientConnection, the command handlers and
  * PresenceController so none of them needs a parameter list that grows every
  * time something new is added.
  */

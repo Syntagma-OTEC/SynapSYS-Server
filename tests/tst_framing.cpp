@@ -2,7 +2,7 @@
  * @file tst_framing.cpp
  * @brief Frame reassembly across arbitrary read boundaries.
  *
- * ClientController no longer owns the read loop: bytes arrive in whatever
+ * ClientConnection no longer owns the read loop: bytes arrive in whatever
  * sized pieces the driver happened to get, and everything downstream depends
  * on deserializeAt() putting them back together identically. This drives the
  * same extraction loop consumeFrames() runs, over every pathological chunking

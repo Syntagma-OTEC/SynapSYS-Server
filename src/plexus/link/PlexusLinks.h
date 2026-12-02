@@ -419,7 +419,7 @@ namespace synapsys::services {
         /** @return The largest file the server at @p link takes, as its last hello said; 0 before one. */
         int peerMaxAttachmentMb(const QByteArray& link) const;
 
-        // --- Connections: ClientController in link mode, the reactor. --------------------------------
+        // --- Connections: ClientConnection in link mode, the reactor. --------------------------------
 
         /**
          * @brief A connection that arrived like a client's sent LINK_HELLO: checks it and answers.

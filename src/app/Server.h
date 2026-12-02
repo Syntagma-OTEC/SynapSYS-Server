@@ -186,7 +186,7 @@ private:
     std::unique_ptr<RateLimiter> profileLimiter_;
 
     // Built once, after the members above exist: bundles everything
-    // long-lived so downstream constructors (ClientTask, ClientController,
+    // long-lived so downstream constructors (ClientTask, ClientConnection,
     // the command handlers, PresenceController...) take one reference instead
     // of threading four+ separate ones through by hand. std::optional
     // because neither ServerServices nor ServerContext is default-

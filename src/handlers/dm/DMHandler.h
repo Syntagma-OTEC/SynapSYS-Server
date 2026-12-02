@@ -185,7 +185,7 @@ namespace synapsys::controller {
          *        device's remaining one-time-prekey count and drains its two
          *        offline mailboxes.
          *
-         * Invoked directly by ClientController after a linked
+         * Invoked directly by ClientConnection after a linked
          * MAGIC_DEVICE_HELLO, or the first list, rather than dispatched from a
          * magic value of its own.
          *

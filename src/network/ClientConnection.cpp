@@ -1,4 +1,4 @@
-#include "src/network/ClientController.h"
+#include "src/network/ClientConnection.h"
 #include "src/voice/CallService.h"
 #include "src/shared/SecureProtocol.h"
 
@@ -98,7 +98,7 @@ namespace {
     }
 }
 
-ClientController::ClientController(
+ClientConnection::ClientConnection(
     SocketType clientSocket,
     ServerContext& context,
     PresenceController* presenceController,
@@ -144,12 +144,12 @@ ClientController::ClientController(
     peerIp(QString::fromStdString(peerAddress))
 {}
 
-void ClientController::begin(network::OutboundQueue::WantWrite wantWrite) {
+void ClientConnection::begin(network::OutboundQueue::WantWrite wantWrite) {
     handle_ = std::make_shared<model::SocketHandle>(socket);
     outbound_ = std::make_shared<network::OutboundQueue>(handle_, std::move(wantWrite));
 }
 
-void ClientController::beginOutbound(network::OutboundQueue::WantWrite wantWrite, std::shared_ptr<SecureLayer> layer,
+void ClientConnection::beginOutbound(network::OutboundQueue::WantWrite wantWrite, std::shared_ptr<SecureLayer> layer,
                                      std::shared_ptr<services::plexus::Session> session) {
     begin(std::move(wantWrite));
 
@@ -164,7 +164,7 @@ void ClientController::beginOutbound(network::OutboundQueue::WantWrite wantWrite
     plexus_->attach(socket, secureLayer, outbound_);
 }
 
-bool ClientController::onBytes(QByteArray chunk) {
+bool ClientConnection::onBytes(QByteArray chunk) {
     heldBack_ = false;
     if (context.state.shuttingDown) return false;
 
@@ -195,7 +195,7 @@ bool ClientController::onBytes(QByteArray chunk) {
     return consumeFrames();
 }
 
-bool ClientController::consumeHandshake() {
+bool ClientConnection::consumeHandshake() {
     QJsonDocument doc = QJsonDocument::fromJson(dataBuffer);
     if (!doc.isObject()) return true;   // incomplete or not JSON yet
 
@@ -285,7 +285,7 @@ bool ClientController::consumeHandshake() {
     return true;
 }
 
-quint32 ClientController::responseMagicFor(quint32 requestMagic) {
+quint32 ClientConnection::responseMagicFor(quint32 requestMagic) {
     switch (requestMagic) {
         case MAGIC_LOGIN:                   return MAGIC_LOGIN_RESPONSE;
         case MAGIC_LOGIN_RESUME:            return MAGIC_LOGIN_RESPONSE;
@@ -509,7 +509,7 @@ quint32 ClientController::responseMagicFor(quint32 requestMagic) {
     }
 }
 
-void ClientController::replyFailed(quint32 requestMagic, const char* code, const QByteArray& body) {
+void ClientConnection::replyFailed(quint32 requestMagic, const char* code, const QByteArray& body) {
     // Only where the client is actually waiting for an answer. A fire-and-forget
     // request such as typing has nothing to answer, and MAGIC_ERROR is not a
     // substitute: the client reads that as being disconnected.
@@ -521,7 +521,7 @@ void ClientController::replyFailed(quint32 requestMagic, const char* code, const
     secureLayer->sendSecure(socket, responseMagic, 1, refusal);
 }
 
-bool ClientController::allowedBeforeLogin(quint32 magic) {
+bool ClientConnection::allowedBeforeLogin(quint32 magic) {
     switch (magic) {
         // Another server's hello and confirm: a link begins as a connection that has not logged in.
         case MAGIC_PLEXUS_LINK_HELLO:
@@ -540,7 +540,7 @@ bool ClientController::allowedBeforeLogin(quint32 magic) {
     }
 }
 
-quint32 ClientController::maxBodyFor(quint32 magic) {
+quint32 ClientConnection::maxBodyFor(quint32 magic) {
     // What a header declares is the ciphertext: the request as the client
     // sealed it, plus an eight-byte sequence number and the tag. The margins
     // are wide on purpose. A cap that refuses a real request breaks a client;
@@ -978,7 +978,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
     }
 }
 
-bool ClientController::admitHeader(quint32 bodySize) {
+bool ClientConnection::admitHeader(quint32 bodySize) {
     // Refused by its declared length before the body is buffered, which is
     // the only point at which refusing it saves anything. What it is, is
     // inside it: checked once it is open, in admitFrame().
@@ -992,7 +992,7 @@ bool ClientController::admitHeader(quint32 bodySize) {
     return true;
 }
 
-bool ClientController::admitFrame(quint32 magic, qsizetype bodySize) {
+bool ClientConnection::admitFrame(quint32 magic, qsizetype bodySize) {
     // A link carries the link's frames and nothing else.
     if (isLink() && !isLinkMagic(magic)) {
         if (mayWarn())
@@ -1024,7 +1024,7 @@ bool ClientController::admitFrame(quint32 magic, qsizetype bodySize) {
     return true;
 }
 
-bool ClientController::mayWarn() {
+bool ClientConnection::mayWarn() {
     const auto now = std::chrono::steady_clock::now();
     if (now - warnWindowStart_ >= kWarningWindow) {
         if (warningsSuppressed_ > 0)
@@ -1042,7 +1042,7 @@ bool ClientController::mayWarn() {
     return false;
 }
 
-bool ClientController::consumeFrames() {
+bool ClientConnection::consumeFrames() {
     // Ended from elsewhere (a ban, a kick, a password changed) and only
     // waiting for its last notice to leave: nothing it sends is handled now.
     if (outbound_ && outbound_->ending()) {
@@ -1157,7 +1157,7 @@ bool ClientController::consumeFrames() {
     return true;
 }
 
-bool ClientController::isLinkMagic(quint32 magic) {
+bool ClientConnection::isLinkMagic(quint32 magic) {
     switch (magic) {
         case MAGIC_PLEXUS_LINK_HELLO:
         case MAGIC_PLEXUS_LINK_HELLO_RESPONSE:
@@ -1173,7 +1173,7 @@ bool ClientController::isLinkMagic(quint32 magic) {
     }
 }
 
-bool ClientController::handlePlexusFrame(quint32 magic, const QByteArray& body) {
+bool ClientConnection::handlePlexusFrame(quint32 magic, const QByteArray& body) {
     if (!context.plexus) return false;
 
     // Only a connection that has not logged in may become a link, and only by its hello.
@@ -1194,7 +1194,7 @@ bool ClientController::handlePlexusFrame(quint32 magic, const QByteArray& body) 
     return true;
 }
 
-void ClientController::becomeLink() {
+void ClientConnection::becomeLink() {
     link_.store(true, std::memory_order_relaxed);
     outbound_->setLoggedIn(true);
 
@@ -1203,7 +1203,7 @@ void ClientController::becomeLink() {
     context.state.channels.erase(socket);
 }
 
-void ClientController::answerServerInfo() {
+void ClientConnection::answerServerInfo() {
     // The icon is up to a quarter megabyte, base64: sent once, to a client that
     // asks for the first time. Asking again, which a client never needs,
     // answers with the rest, so a few bytes cannot be turned into megabytes.
@@ -1218,7 +1218,7 @@ void ClientController::answerServerInfo() {
     secureLayer->sendSecure(socket, MAGIC_SERVER_INFO, 0, serverInfo_);
 }
 
-bool ClientController::aheadOfPeer() {
+bool ClientConnection::aheadOfPeer() {
     // A link's output is bounded by its window (rules/plexus/PlexusRules.h), and
     // both ends holding back for each other would stall it for good.
     if (!outbound_ || isLink()) return false;
@@ -1245,7 +1245,7 @@ bool ClientController::aheadOfPeer() {
     }
 }
 
-bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
+bool ClientConnection::dispatch(quint32 magic, const std::string& messageStr) {
     // What a refusal names the request by, for as long as its handler runs.
     const RequestScope naming(messageStr);
 
@@ -1580,7 +1580,7 @@ bool ClientController::dispatch(quint32 magic, const std::string& messageStr) {
     return true;
 }
 
-void ClientController::handleLoginCommand(const std::string& messageStr, bool resume) {
+void ClientConnection::handleLoginCommand(const std::string& messageStr, bool resume) {
     // The answer to a login that succeeds carries the account, the channel
     // tree and what follows it from the same handler, which is more than the
     // pre-login cap allows. So the attempt runs under the logged-in one, and
@@ -1589,7 +1589,7 @@ void ClientController::handleLoginCommand(const std::string& messageStr, bool re
     // that failed by exception would leave the connection with a logged-in
     // connection's room to fill.
     struct PutBack {
-        ClientController& controller;
+        ClientConnection& controller;
         ~PutBack() { controller.outbound_->setLoggedIn(controller.loggedIn_.load(std::memory_order_relaxed)); }
     } putBack{ *this };
 
@@ -1603,7 +1603,7 @@ void ClientController::handleLoginCommand(const std::string& messageStr, bool re
     if (loggedIn && presenceController) presenceController->userConnected(client.user, socket);
 }
 
-void ClientController::handleUpdateCommand(const std::string& messageStr) {
+void ClientConnection::handleUpdateCommand(const std::string& messageStr) {
     const bool changed = auth_.handleUpdate(messageStr, socket, client, secureLayer.get());
 
     // Only when something changed: a rebuild reads every account, and a
@@ -1613,7 +1613,7 @@ void ClientController::handleUpdateCommand(const std::string& messageStr) {
     }
 }
 
-void ClientController::handlePresenceSet(const std::string& messageStr) {
+void ClientConnection::handlePresenceSet(const std::string& messageStr) {
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (userId == 0) return;
 
@@ -1668,7 +1668,7 @@ void ClientController::handlePresenceSet(const std::string& messageStr) {
     if (presenceController) presenceController->refreshUserList();
 }
 
-void ClientController::handleViewing(const std::string& messageStr) {
+void ClientConnection::handleViewing(const std::string& messageStr) {
     const uint64_t userId = static_cast<uint64_t>(client.user.userId());
     if (userId == 0) return;
 
@@ -1690,7 +1690,7 @@ void ClientController::handleViewing(const std::string& messageStr) {
         if (c.socket == socket) c.viewing = ok ? viewing : 0;
 }
 
-bool ClientController::handleAccountDeleteCommand(const std::string& messageStr) {
+bool ClientConnection::handleAccountDeleteCommand(const std::string& messageStr) {
     const bool hadAccount = client.user.userId() != 0;
     auth_.handleAccountDelete(messageStr, socket, client, secureLayer.get());
     const bool deleted = hadAccount && client.user.userId() == 0;
@@ -1709,7 +1709,7 @@ bool ClientController::handleAccountDeleteCommand(const std::string& messageStr)
     return false;
 }
 
-bool ClientController::handleLogoutCommand() {
+bool ClientConnection::handleLogoutCommand() {
     if (client.user.userId() == 0) return false;
 
     // Only this connection's thread writes it, so it reads without the lock.
@@ -1719,7 +1719,7 @@ bool ClientController::handleLogoutCommand() {
     return false;
 }
 
-void ClientController::handleUserManagementCommand(const std::string& messageStr) {
+void ClientConnection::handleUserManagementCommand(const std::string& messageStr) {
     const bool changed = moderation_.handleUserManagementAction(messageStr, socket, client, secureLayer.get());
 
     if (changed && presenceController) {
@@ -1727,7 +1727,7 @@ void ClientController::handleUserManagementCommand(const std::string& messageStr
     }
 }
 
-void ClientController::finish() {
+void ClientConnection::finish() {
     if (finished_) return;
     finished_ = true;
 

@@ -1,5 +1,5 @@
 /**
- * @file LinkHandler.h
+ * @file DeviceLinkHandler.h
  * @brief Linking a new device: a live relay between it and one of the account's linked devices.
  * @author SashexSRB
  *
@@ -29,9 +29,9 @@ using synapsys::model::Client;
 namespace synapsys::controller {
 
     /** @brief MAGIC_LINK_WAIT, _JOIN, _MSG and _END. */
-    class LinkHandler {
+    class DeviceLinkHandler {
     public:
-        explicit LinkHandler(ServerContext& context);
+        explicit DeviceLinkHandler(ServerContext& context);
 
         /**
          * @brief Opens the account's pending link from a device its list does not hold; ends an older one.

@@ -4,7 +4,7 @@
  *
  * Made by the dialer once its hello went through, or by PlexusLinks when a
  * connection that arrived like a client's sends a valid LINK_HELLO. The
- * connection itself stays the reactor's (a ClientController in link mode):
+ * connection itself stays the reactor's (a ClientConnection in link mode):
  * this is what PlexusLinks holds of it to send on it, to tell it apart from
  * the link's other connection, and to cut it.
  *

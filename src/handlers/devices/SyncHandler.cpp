@@ -216,7 +216,7 @@ namespace {
      * @brief Every catch-up running, by pair id; several per account, one per two devices.
      *
      * Its lock covers only its own tables; frames are sent after it is let
-     * go, as LinkHandler's relay does. Lock order: offer() takes
+     * go, as DeviceLinkHandler's relay does. Lock order: offer() takes
      * ctx.state.mutex inside it, briefly, to see that both connections are
      * still registered; nothing takes this lock while holding that one.
      *

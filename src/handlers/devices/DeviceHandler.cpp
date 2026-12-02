@@ -3,7 +3,7 @@
 #include "src/rules/CodeRules.h"
 #include "src/rules/DeviceRules.h"
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/handlers/devices/LinkHandler.h"
+#include "src/handlers/devices/DeviceLinkHandler.h"
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/security/integrity/KeyLog.h"

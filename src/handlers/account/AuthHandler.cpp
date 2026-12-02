@@ -1191,7 +1191,7 @@ void AuthHandler::handleRegister(const std::string& message, SocketType clientSo
         if (ctx.reflexes) ctx.reflexes->memberJoined(static_cast<uint64_t>(userId));
     } else {
         secureLayer->sendSecure(clientSocket, MAGIC_REGISTER_RESPONSE, 1, {{"error", "USER_EXISTS"}});
-        // No close() here: ClientController owns this socket and closes it once
+        // No close() here: ClientConnection owns this socket and closes it once
         // its loop ends. Closing it from under itself risks a double close, and
         // with it a close() on a descriptor another thread has since reused.
     }

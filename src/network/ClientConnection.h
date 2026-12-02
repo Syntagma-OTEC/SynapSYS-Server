@@ -1,5 +1,5 @@
 /**
- * @file ClientController.h
+ * @file ClientConnection.h
  * @author SashexSRB
  *
  * @brief Owns one client connection: the handshake, the decrypt/dispatch
@@ -37,7 +37,7 @@
 #include "src/handlers/dm/DMHandler.h"
 #include "src/handlers/devices/DeviceHandler.h"
 #include "src/handlers/account/KeyLogHandler.h"
-#include "src/handlers/devices/LinkHandler.h"
+#include "src/handlers/devices/DeviceLinkHandler.h"
 #include "src/handlers/devices/SyncHandler.h"
 #include "src/handlers/chat/GifHandler.h"
 #include "src/handlers/admin/ModerationHandler.h"
@@ -77,7 +77,7 @@ using synapsys::controller::PresenceController;
 
 namespace synapsys::controller {
 
-class ClientController {
+class ClientConnection {
 public:
     /**
      * @param clientSocket The accepted socket.
@@ -86,7 +86,7 @@ public:
      * @param peerAddress The peer's address as accept() saw it, which is
      *        also the key its connection is counted under.
      */
-    ClientController(
+    ClientConnection(
         SocketType clientSocket,
         ServerContext& context,
         PresenceController* manager,
@@ -94,8 +94,8 @@ public:
     );
 
     // Non-copyable: owns a live socket and per-connection crypto state.
-    ClientController(const ClientController&) = delete;
-    ClientController& operator=(const ClientController&) = delete;
+    ClientConnection(const ClientConnection&) = delete;
+    ClientConnection& operator=(const ClientConnection&) = delete;
 
     /**
      * @brief Prepares the connection. Call once, before any bytes.
@@ -402,7 +402,7 @@ private:
     DMHandler dm_;
     DeviceHandler devices_;
     KeyLogHandler keyLogs_;
-    LinkHandler links_;
+    DeviceLinkHandler links_;
     SyncHandler sync_;
     GifHandler gifs_;
     ModerationHandler moderation_;

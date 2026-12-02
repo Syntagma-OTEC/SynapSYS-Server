@@ -4,7 +4,7 @@
 #include "src/handlers/devices/DeviceHandler.h"
 #include "src/rules/DeviceRules.h"
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/handlers/devices/LinkHandler.h"
+#include "src/handlers/devices/DeviceLinkHandler.h"
 #include "src/handlers/devices/SyncHandler.h"
 #include "src/model/AuditEntry.h"
 #include "src/network/OutboundQueue.h"

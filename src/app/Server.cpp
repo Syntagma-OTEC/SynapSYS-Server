@@ -37,8 +37,6 @@
 #include <optional>
 #include <vector>
 
-synapsys::controller::ConsoleController* synapsys::controller::g_console = nullptr;
-
 Server::Server(int port)
     : port_(port),
       serverSocket_(-1),
@@ -396,7 +394,7 @@ int Server::run(QCoreApplication& app) {
 
     // messageController_ and services_ are both ready now - build the shared
     // context bundle before anything downstream (PresenceController,
-    // ClientTask, ClientController, the command handlers) needs it.
+    // ClientTask, ClientConnection, the command handlers) needs it.
     serverContext_.emplace(ServerContext{
         context_,
         userDatabase_,
@@ -807,7 +805,7 @@ void Server::acceptClients() {
         bool overAddressCap = false;
         {
             std::lock_guard<std::mutex> lock(context_.mutex);
-            // Counted in here and out in ClientController::finish(), under
+            // Counted in here and out in ClientConnection::finish(), under
             // the same key, so the count cannot drift.
             int& fromThisAddress = context_.connectionsPerAddress[peerAddress];
             if (fromThisAddress >= maxPerAddress_) {
