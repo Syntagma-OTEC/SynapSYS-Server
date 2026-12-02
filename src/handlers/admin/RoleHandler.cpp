@@ -2,7 +2,7 @@
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/services/PlexusDm.h"
-#include "src/controller/PresenceController.h"
+#include "src/services/PresenceController.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/model/Expressions.h"
 #include "src/utils/CoreUtils.h"

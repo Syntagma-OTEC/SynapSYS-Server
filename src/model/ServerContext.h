@@ -13,7 +13,7 @@
 #include "src/model/ServerServices.h"
 #include "src/services/UserDatabase.h"
 #include "src/services/RoleService.h"
-#include "src/controller/MessageController.h"
+#include "src/channels/MessageController.h"
 
 using synapsys::services::UserDatabase;
 using synapsys::controller::MessageController;

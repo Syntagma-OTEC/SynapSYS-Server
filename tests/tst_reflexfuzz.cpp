@@ -16,7 +16,7 @@
 #include <QElapsedTimer>
 #include <QRandomGenerator>
 #include "src/model/Reflex.h"
-#include "src/controller/reflexes/ReflexMatcher.h"
+#include "src/reflexes/ReflexMatcher.h"
 
 using namespace synapsys::model::reflex;
 

@@ -3,7 +3,7 @@
 #include "src/handlers/chat/AttachmentHandler.h"
 #include "src/handlers/account/CodesHandler.h"
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexEngine.h"
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/services/ApoptosisSwitch.h"

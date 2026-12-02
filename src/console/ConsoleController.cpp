@@ -11,7 +11,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/handlers/plexus/PlexusHandler.h"
 #include "src/handlers/admin/RoleHandler.h"
-#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexEngine.h"
 #include "src/model/Role.h"
 #include "src/shared/IdentityFingerprint.h"
 #include "src/utils/FileLogger.h"

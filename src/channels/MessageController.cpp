@@ -1,4 +1,4 @@
-#include "src/controller/MessageController.h"
+#include "src/channels/MessageController.h"
 #include "src/model/Message.h"
 #include "src/shared/SecureProtocol.h"
 #include <array>

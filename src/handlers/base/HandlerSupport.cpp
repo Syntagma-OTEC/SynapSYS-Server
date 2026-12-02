@@ -7,9 +7,9 @@
 #include "src/rules/SyncRules.h"
 
 #include <unordered_set>
-#include "src/controller/CallService.h"
-#include "src/controller/PresenceController.h"
-#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/voice/CallService.h"
+#include "src/services/PresenceController.h"
+#include "src/reflexes/ReflexEngine.h"
 
 #include "src/model/Card.h"
 #include "src/model/ChannelType.h"

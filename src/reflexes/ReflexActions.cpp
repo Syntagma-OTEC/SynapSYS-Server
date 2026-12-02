@@ -12,12 +12,12 @@
  * saver's permissions as it is done, the way a member doing it by hand would be
  * checked, and ends on its own when it is meant to.
  */
-#include "src/controller/reflexes/ReflexEngine.h"
-#include "src/controller/reflexes/ReflexRun.h"
-#include "src/controller/reflexes/ReflexSupport.h"
+#include "src/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexRun.h"
+#include "src/reflexes/ReflexSupport.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/controller/PresenceController.h"
+#include "src/services/PresenceController.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Card.h"
 #include "src/model/Events.h"

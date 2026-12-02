@@ -6,7 +6,7 @@
 #include <QtTest>
 #include <sodium.h>
 
-#include "src/services/ReflexControl.h"
+#include "src/reflexes/ReflexControl.h"
 
 namespace rc = synapsys::services::reflexcontrol;
 namespace content = synapsys::services::content;

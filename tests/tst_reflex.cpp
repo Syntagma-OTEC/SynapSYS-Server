@@ -9,9 +9,9 @@
 
 #include <QtTest>
 #include "src/model/Reflex.h"
-#include "src/controller/reflexes/ReflexMatcher.h"
-#include "src/controller/reflexes/ReflexSchedule.h"
-#include "src/controller/reflexes/ReflexValues.h"
+#include "src/reflexes/ReflexMatcher.h"
+#include "src/reflexes/ReflexSchedule.h"
+#include "src/reflexes/ReflexValues.h"
 
 using namespace synapsys::model::reflex;
 

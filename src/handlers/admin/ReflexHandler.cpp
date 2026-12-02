@@ -1,7 +1,7 @@
 #include "src/handlers/admin/ReflexHandler.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexEngine.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Events.h"
 #include "src/model/Reflex.h"

@@ -1,4 +1,4 @@
-#include "src/controller/reflexes/ReflexMatcher.h"
+#include "src/reflexes/ReflexMatcher.h"
 
 #include <QSet>
 

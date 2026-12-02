@@ -26,7 +26,7 @@
 #pragma once
 
 #include "src/model/ServerContext.h"
-#include "src/controller/PresenceController.h"
+#include "src/services/PresenceController.h"
 #include "src/model/User.h"
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureLayer.h"

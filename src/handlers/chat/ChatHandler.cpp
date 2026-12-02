@@ -7,7 +7,7 @@
 #include "src/handlers/chat/AttachmentHandler.h"
 #include "src/shared/NCCrypt.h"
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexEngine.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Forward.h"
 #include "src/model/Role.h"

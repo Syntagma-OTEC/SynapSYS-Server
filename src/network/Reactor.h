@@ -46,8 +46,8 @@
 
 #pragma once
 
-#include "src/controller/ClientController.h"
-#include "src/controller/PresenceController.h"
+#include "src/network/ClientController.h"
+#include "src/services/PresenceController.h"
 #include "src/model/ServerContext.h"
 #include "src/network/OutboundQueue.h"
 

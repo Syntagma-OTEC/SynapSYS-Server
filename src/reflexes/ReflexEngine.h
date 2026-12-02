@@ -27,8 +27,8 @@
  */
 #pragma once
 
-#include "src/controller/reflexes/ReflexMatcher.h"
-#include "src/controller/reflexes/ReflexValues.h"
+#include "src/reflexes/ReflexMatcher.h"
+#include "src/reflexes/ReflexValues.h"
 #include "src/model/Reflex.h"
 #include "src/model/User.h"
 #include "src/services/MessageDatabase.h"

@@ -1,5 +1,5 @@
-#include "src/controller/ClientController.h"
-#include "src/controller/CallService.h"
+#include "src/network/ClientController.h"
+#include "src/voice/CallService.h"
 #include "src/shared/SecureProtocol.h"
 
 #include "src/utils/AuthUtils.h"

@@ -9,12 +9,12 @@
  * stopped, with the steps it had. A dry run takes the same path and writes
  * nothing: each step says what it would do instead.
  */
-#include "src/controller/reflexes/ReflexEngine.h"
-#include "src/controller/reflexes/ReflexRun.h"
-#include "src/controller/reflexes/ReflexSupport.h"
+#include "src/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexRun.h"
+#include "src/reflexes/ReflexSupport.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/controller/PresenceController.h"
+#include "src/services/PresenceController.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Message.h"
 #include "src/model/Role.h"

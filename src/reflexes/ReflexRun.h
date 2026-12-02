@@ -5,7 +5,7 @@
  */
 #pragma once
 
-#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexEngine.h"
 
 #include <QHash>
 #include <QJsonArray>

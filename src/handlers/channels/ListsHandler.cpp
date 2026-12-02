@@ -1,7 +1,7 @@
 #include "src/handlers/channels/ListsHandler.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/controller/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexEngine.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Lists.h"

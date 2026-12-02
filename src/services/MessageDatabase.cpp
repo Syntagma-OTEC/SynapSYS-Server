@@ -29,7 +29,7 @@
 #include "src/services/ContentCipher.h"
 #include "src/services/DocSeal.h"
 #include "src/services/IntegrityAnchor.h"
-#include "src/services/ReflexControl.h"
+#include "src/reflexes/ReflexControl.h"
 #include "src/services/ServerKey.h"
 #include <cerrno>
 #include <fcntl.h>

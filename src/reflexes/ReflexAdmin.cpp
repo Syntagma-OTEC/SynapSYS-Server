@@ -3,10 +3,10 @@
  * @brief What the engine answers the managers: test runs, history, schedules, versions and saved values.
  * @author SashexSRB
  */
-#include "src/controller/reflexes/ReflexEngine.h"
-#include "src/controller/reflexes/ReflexRun.h"
-#include "src/controller/reflexes/ReflexSchedule.h"
-#include "src/controller/reflexes/ReflexSupport.h"
+#include "src/reflexes/ReflexEngine.h"
+#include "src/reflexes/ReflexRun.h"
+#include "src/reflexes/ReflexSchedule.h"
+#include "src/reflexes/ReflexSupport.h"
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
