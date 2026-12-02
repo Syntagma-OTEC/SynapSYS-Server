@@ -11,7 +11,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Post.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/utils/CoreUtils.h"
 #include "src/utils/SecretBuffer.h"
 

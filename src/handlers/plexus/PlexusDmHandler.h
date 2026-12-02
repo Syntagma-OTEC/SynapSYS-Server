@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/plexus/dm/PlexusDm.h"
 
 #include <QJsonObject>

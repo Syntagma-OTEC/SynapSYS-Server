@@ -18,7 +18,7 @@ private:
 };
 
 void TestConsoleLimiters::everyLimiterIsListed() {
-    const QString services = source(QStringLiteral("../src/model/ServerServices.h"));
+    const QString services = source(QStringLiteral("../src/app/ServerServices.h"));
     const QString console = source(QStringLiteral("../src/console/ConsoleController.cpp"));
     QVERIFY(!services.isEmpty() && !console.isEmpty());
 

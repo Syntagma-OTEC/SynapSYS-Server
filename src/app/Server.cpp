@@ -1,9 +1,9 @@
-#include "src/network/Server.h"
+#include "src/app/Server.h"
 #include "src/handlers/voice/WatchHandler.h"
 
 #include <unistd.h>
 
-#include "src/utils/LogStreamBuf.h"
+#include "src/console/LogStreamBuf.h"
 #include "src/utils/AuthUtils.h"
 #include "src/utils/ThreadCounts.h"
 #include "src/utils/CoreUtils.h"

@@ -29,7 +29,7 @@
 
 #include <memory>
 
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/shared/SecureLayer.h"
 
 #include <QByteArray>

@@ -6,7 +6,7 @@
 #include "src/utils/dotenv.h"
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/network/ServerIdentity.h"
+#include "src/security/ServerIdentity.h"
 
 #include <QDateTime>
 #include <QDebug>

@@ -51,7 +51,7 @@
 #pragma once
 
 #include "src/shared/SecureLayer.h"
-#include "src/model/ServerState.h"
+#include "src/app/ServerState.h"
 
 #include <QByteArray>
 

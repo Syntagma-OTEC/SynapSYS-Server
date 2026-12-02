@@ -10,7 +10,7 @@
 #include <QThread>
 #include <mutex>
 #include <set>
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/model/User.h"
 
 using synapsys::model::ServerContext;

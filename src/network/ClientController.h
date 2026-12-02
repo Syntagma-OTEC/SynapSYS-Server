@@ -25,7 +25,7 @@
 
 #pragma once
 
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/services/PresenceController.h"
 #include "src/model/User.h"
 #include "src/network/OutboundQueue.h"

@@ -9,7 +9,7 @@
 #include <QJsonObject>
 #include "src/shared/SecureLayer.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/model/ServerState.h"
+#include "src/app/ServerState.h"
 #include "src/model/Message.h"
 #include "src/store/mongo/MessageDatabase.h"
 #include "src/store/mongo/AttachmentDatabase.h"

@@ -22,7 +22,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/ChannelType.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/model/Template.h"
 #include "src/utils/CoreUtils.h"
 

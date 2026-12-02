@@ -3,7 +3,7 @@
 #include "src/plexus/link/PlexusAddress.h"
 #include "src/plexus/link/PlexusWire.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/network/ServerIdentity.h"
+#include "src/security/ServerIdentity.h"
 
 #include <QHostAddress>
 #include <QJsonDocument>

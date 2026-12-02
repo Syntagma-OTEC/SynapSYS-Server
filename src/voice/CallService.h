@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/voice/CallRegistry.h"
 #include "src/voice/LiveKit.h"
 #include "src/services/RateLimiter.h"

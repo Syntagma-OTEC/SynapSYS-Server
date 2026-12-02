@@ -18,7 +18,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/model/Message.h"
 #include "src/model/Role.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/CoreUtils.h"
 #include "src/shared/NCCrypt.h"

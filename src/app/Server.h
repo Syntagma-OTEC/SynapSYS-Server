@@ -5,9 +5,9 @@
  */
 
 #pragma once
-#include "src/model/ServerState.h"
-#include "src/model/ServerServices.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerState.h"
+#include "src/app/ServerServices.h"
+#include "src/app/ServerContext.h"
 #include "src/store/sql/UserDatabase.h"
 #include "src/services/InviteCodeService.h"
 #include "src/security/integrity/KeyLog.h"
@@ -25,7 +25,7 @@
 #include "src/console/ConsoleController.h"
 #include "src/services/PresenceController.h"
 #include "src/utils/SocketUtils.h"
-#include "src/network/ServerIdentity.h"
+#include "src/security/ServerIdentity.h"
 #include "src/network/Reactor.h"
 
 #include <QCoreApplication>

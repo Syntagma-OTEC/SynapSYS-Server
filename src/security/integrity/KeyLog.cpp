@@ -4,7 +4,7 @@
 #include "src/security/integrity/RowSeal.h"
 #include "src/store/sql/UserDatabase.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/network/ServerIdentity.h"
+#include "src/security/ServerIdentity.h"
 
 #include <sodium.h>
 

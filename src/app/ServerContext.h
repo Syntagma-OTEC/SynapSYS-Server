@@ -9,8 +9,8 @@
  */
 #pragma once
 
-#include "src/model/ServerState.h"
-#include "src/model/ServerServices.h"
+#include "src/app/ServerState.h"
+#include "src/app/ServerServices.h"
 #include "src/store/sql/UserDatabase.h"
 #include "src/services/RoleService.h"
 #include "src/channels/MessageController.h"

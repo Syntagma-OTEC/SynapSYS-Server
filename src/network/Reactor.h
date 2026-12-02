@@ -48,7 +48,7 @@
 
 #include "src/network/ClientController.h"
 #include "src/services/PresenceController.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/network/OutboundQueue.h"
 
 #include <QByteArray>

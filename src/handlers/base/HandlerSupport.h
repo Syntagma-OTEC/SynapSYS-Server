@@ -15,7 +15,7 @@
 
 #include <QRegularExpression>
 
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/model/Role.h"
 
 #include <QJsonArray>

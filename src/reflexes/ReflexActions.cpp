@@ -26,7 +26,7 @@
 #include "src/model/Message.h"
 #include "src/model/Post.h"
 #include "src/model/Role.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/model/Thread.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/CoreUtils.h"

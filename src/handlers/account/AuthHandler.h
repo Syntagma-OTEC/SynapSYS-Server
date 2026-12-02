@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 
 #include <QJsonObject>
 #include <QString>

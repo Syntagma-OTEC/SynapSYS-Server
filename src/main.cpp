@@ -1,5 +1,5 @@
 #include <QCoreApplication>
-#include "src/network/Server.h"
+#include "src/app/Server.h"
 #include "src/utils/dotenv.h"
 #include "src/utils/FileLogger.h"
 #include "src/security/ServerKeyStartup.h"

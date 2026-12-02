@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include "src/network/ServerIdentity.h"
+#include "src/security/ServerIdentity.h"
 #include "src/services/InviteCodeService.h"
 #include "src/services/RateLimiter.h"
 #include "src/services/ServerProfile.h"

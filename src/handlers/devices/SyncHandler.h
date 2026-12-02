@@ -25,7 +25,7 @@
 #pragma once
 
 #include "src/store/sql/SyncStore.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 
 #include <QStringList>
 

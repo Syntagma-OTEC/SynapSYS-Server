@@ -9,7 +9,7 @@
 #include "src/model/Post.h"
 #include "src/model/Message.h"
 #include "src/model/SearchText.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 #include "src/model/User.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/CoreUtils.h"

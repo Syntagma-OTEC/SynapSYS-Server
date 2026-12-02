@@ -14,7 +14,7 @@
 #pragma once
 
 #include "src/rules/CodeRules.h"
-#include "src/model/ServerContext.h"
+#include "src/app/ServerContext.h"
 
 #include <QString>
 #include <QVector>
