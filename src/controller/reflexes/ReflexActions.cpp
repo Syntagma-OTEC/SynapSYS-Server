@@ -16,7 +16,7 @@
 #include "src/controller/reflexes/ReflexRun.h"
 #include "src/controller/reflexes/ReflexSupport.h"
 
-#include "src/controller/handlers/HandlerSupport.h"
+#include "src/handlers/base/HandlerSupport.h"
 #include "src/controller/PresenceController.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Card.h"

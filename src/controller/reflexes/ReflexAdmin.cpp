@@ -8,7 +8,7 @@
 #include "src/controller/reflexes/ReflexSchedule.h"
 #include "src/controller/reflexes/ReflexSupport.h"
 
-#include "src/controller/handlers/HandlerSupport.h"
+#include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/Post.h"
 #include "src/model/ServerContext.h"

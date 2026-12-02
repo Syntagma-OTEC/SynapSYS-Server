@@ -4,7 +4,7 @@
 
 #include "src/services/ServerProfile.h"
 #include "src/services/UserDatabase.h"
-#include "src/controller/handlers/UploadedPicture.h"
+#include "src/utils/UploadedPicture.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/User.h"
 #include "src/shared/SecureProtocol.h"

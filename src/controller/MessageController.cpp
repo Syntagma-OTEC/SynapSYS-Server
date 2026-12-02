@@ -16,7 +16,7 @@
 #include "src/services/RoleService.h"
 #include "src/services/MediaAlbums.h"
 #include "src/services/RoleMenus.h"
-#include "src/controller/handlers/HandlerSupport.h"
+#include "src/handlers/base/HandlerSupport.h"
 #include "src/shared/NCCrypt.h"
 #include "src/model/Forward.h"
 #include "src/model/Post.h"

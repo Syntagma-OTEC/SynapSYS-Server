@@ -19,7 +19,7 @@
 #include "src/controller/reflexes/ReflexSupport.h"
 
 #include "src/controller/CallService.h"
-#include "src/controller/handlers/HandlerSupport.h"
+#include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/ChannelType.h"
 #include "src/model/ServerContext.h"

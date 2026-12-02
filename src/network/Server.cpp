@@ -1,5 +1,5 @@
 #include "src/network/Server.h"
-#include "src/controller/handlers/WatchHandler.h"
+#include "src/handlers/voice/WatchHandler.h"
 
 #include <unistd.h>
 
@@ -14,12 +14,12 @@
 #include "src/services/IntegrityAnchor.h"
 #include "src/services/RowSeal.h"
 #include "src/shared/IdentityFingerprint.h"
-#include "src/controller/handlers/HandlerSupport.h"
-#include "src/controller/handlers/PostScheduleHandler.h"
-#include "src/controller/handlers/AttachmentHandler.h"
-#include "src/controller/handlers/PlexusHandler.h"
-#include "src/controller/handlers/PlexusDmHandler.h"
-#include "src/controller/handlers/HubHandler.h"
+#include "src/handlers/base/HandlerSupport.h"
+#include "src/handlers/channels/PostScheduleHandler.h"
+#include "src/handlers/chat/AttachmentHandler.h"
+#include "src/handlers/plexus/PlexusHandler.h"
+#include "src/handlers/plexus/PlexusDmHandler.h"
+#include "src/handlers/plexus/HubHandler.h"
 #include "src/controller/reflexes/ReflexEngine.h"
 #include "src/controller/CallService.h"
 #include "src/services/ApoptosisSwitch.h"

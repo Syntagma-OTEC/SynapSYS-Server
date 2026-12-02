@@ -5,7 +5,7 @@
 #include "src/utils/AuthUtils.h"
 #include "src/utils/SocketUtils.h"
 #include "src/rules/DeviceRules.h"
-#include "src/controller/handlers/HandlerSupport.h"
+#include "src/handlers/base/HandlerSupport.h"
 #include "src/services/ApoptosisSwitch.h"
 #include "src/services/PlexusLinks.h"
 

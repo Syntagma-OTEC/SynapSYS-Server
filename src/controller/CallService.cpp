@@ -1,7 +1,7 @@
 #include "src/controller/CallService.h"
-#include "src/controller/handlers/WatchHandler.h"
+#include "src/handlers/voice/WatchHandler.h"
 
-#include "src/controller/handlers/HandlerSupport.h"
+#include "src/handlers/base/HandlerSupport.h"
 #include "src/model/ChannelType.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
