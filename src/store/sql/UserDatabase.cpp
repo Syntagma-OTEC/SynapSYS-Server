@@ -7,7 +7,7 @@
 #include "src/utils/ThreadCounts.h"
 #include "src/utils/AuthUtils.h"
 #include "src/shared/LoginCredential.h"
-#include "src/utils/CodeSet.h"
+#include "src/rules/CodeSet.h"
 #include "src/shared/UsernamePolicy.h"
 #include "src/utils/ImageUtils.h"
 

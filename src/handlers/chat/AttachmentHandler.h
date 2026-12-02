@@ -116,7 +116,7 @@ namespace synapsys::controller {
          * already, or for a DM file, if the pair has no accepted session or
          * the recipient could not collect it: offline with the mailbox off,
          * or with too much parked for them. Scope "hub": a file for a
-         * post in a Plexus Hub, as services/PlexusHubs.h uploadAllowed() says.
+         * post in a Plexus Hub, as plexus/hubs/PlexusHubs.h uploadAllowed() says.
          */
         void handleBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 

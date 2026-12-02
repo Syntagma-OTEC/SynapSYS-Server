@@ -1,6 +1,6 @@
 /**
  * @file PlexusDmHandler.h
- * @brief Cross-server DMs: the client frames, read strictly, and handed to services/PlexusDm.
+ * @brief Cross-server DMs: the client frames, read strictly, and handed to plexus/dm/PlexusDm.
  *
  * The existing DM frames (0xEE) take an optional `toServer` (sends, requests,
  * answers, endings), or `server` (key, list and key log fetches): a frame
@@ -19,7 +19,7 @@
 #pragma once
 
 #include "src/model/ServerContext.h"
-#include "src/services/PlexusDm.h"
+#include "src/plexus/dm/PlexusDm.h"
 
 #include <QJsonObject>
 #include <string>
@@ -88,7 +88,7 @@ namespace synapsys::controller {
         ServerContext& ctx;
     };
 
-    /** @brief What services/PlexusDm needs of the connections and the audit log: the server's wiring passes it in. */
+    /** @brief What plexus/dm/PlexusDm needs of the connections and the audit log: the server's wiring passes it in. */
     services::PlexusDm::Host plexusDmHost(ServerContext& ctx);
 
     /** @brief PLEXUS_PEERS_CHANGED to every member online. */

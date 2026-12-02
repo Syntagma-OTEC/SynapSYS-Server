@@ -7,7 +7,7 @@
 #include "src/rules/DeviceRules.h"
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/security/ApoptosisSwitch.h"
-#include "src/services/PlexusLinks.h"
+#include "src/plexus/link/PlexusLinks.h"
 
 #include <QByteArray>
 #include <QJsonDocument>
@@ -560,7 +560,7 @@ quint32 ClientController::maxBodyFor(quint32 magic) {
         case MAGIC_PLEXUS_LINK_PONG:
             return 4 * KiB;
 
-        // One queued item, its body as base64: up to the largest frame (rules/PlexusRules.h kMaxItemBodyBytes).
+        // One queued item, its body as base64: up to the largest frame (rules/plexus/PlexusRules.h kMaxItemBodyBytes).
         case MAGIC_PLEXUS_LINK_FRAME:
             return kLargestRequestBody;
 
@@ -1219,7 +1219,7 @@ void ClientController::answerServerInfo() {
 }
 
 bool ClientController::aheadOfPeer() {
-    // A link's output is bounded by its window (rules/PlexusRules.h), and
+    // A link's output is bounded by its window (rules/plexus/PlexusRules.h), and
     // both ends holding back for each other would stall it for good.
     if (!outbound_ || isLink()) return false;
 

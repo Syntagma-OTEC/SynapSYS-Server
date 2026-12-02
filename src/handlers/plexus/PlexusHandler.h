@@ -4,7 +4,7 @@
  *
  * Every request is the Administrator's or the owner's alone (anyone else is
  * told NO_PERMISSION), counted against the query budget, and every change is
- * audited under the account that made it (services/PlexusLinks.h records it)
+ * audited under the account that made it (plexus/link/PlexusLinks.h records it)
  * and followed by MAGIC_PLEXUS_LINKS_CHANGED to everyone online who may see
  * the page. Errors: INVALID_FORMAT, NO_PERMISSION, ALIAS_TAKEN, ALIAS_INVALID,
  * ADDRESS_INVALID, FINGERPRINT_INVALID, OWN_SERVER, ALREADY_LINKED,

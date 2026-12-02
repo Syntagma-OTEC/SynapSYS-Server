@@ -77,7 +77,7 @@ namespace synapsys::controller {
     ListStanding listStanding(ServerContext& ctx, const Client& client);
 
     /**
-     * @brief Whether @p client may write its account's codes with @p writer (utils/CodeSet.h writerRefusal()).
+     * @brief Whether @p client may write its account's codes with @p writer (rules/CodeSet.h writerRefusal()).
      *
      * Asked before the password, so a device that may not write learns
      * nothing of it; the write asks again in its transaction, on the

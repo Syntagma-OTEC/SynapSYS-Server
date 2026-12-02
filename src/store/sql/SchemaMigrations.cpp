@@ -996,7 +996,7 @@ namespace synapsys::services {
                     // Each backup code's wrap of the account's code key, made on a
                     // device under a key only that code gives: opaque to the server.
                     // slot is the code's place in users.backup_codes; set_id the
-                    // hash of the set it belongs to (utils/CodeSet.h setIdOf()), so
+                    // hash of the set it belongs to (rules/CodeSet.h setIdOf()), so
                     // wraps of an earlier set never pass for the current one. Sealed.
                     R"SQL(
                         CREATE TABLE IF NOT EXISTS dm_code_wraps (
@@ -1062,7 +1062,7 @@ namespace synapsys::services {
                 "key log",
                 {
                     // Every DM identity key and device list the server stored, one
-                    // leaf each, never removed (services/KeyLog.h): its index in the
+                    // leaf each, never removed (security/integrity/KeyLog.h): its index in the
                     // log, its hash, its kind (1 identity, 2 device list), the account,
                     // its bytes (public keys and lists only) and its time in ms. No
                     // foreign key: a leaf outlives its account. Filled at the first
@@ -1119,7 +1119,7 @@ namespace synapsys::services {
                 47,
                 "plexus links",
                 {
-                    // The servers this one is linked with (services/PlexusLinks.h):
+                    // The servers this one is linked with (plexus/link/PlexusLinks.h):
                     // the alias its operator gave it, the address as typed, its
                     // identity fingerprint (raw, 32 bytes) and, once seen, its key.
                     // state is the last one recorded (up, connecting, unreachable,
@@ -1200,7 +1200,7 @@ namespace synapsys::services {
                 "cross-server direct messages",
                 {
                     // Conversations of this server's members with people on linked
-                    // servers (services/PlexusDm.h): the member, the link, the other
+                    // servers (plexus/dm/PlexusDm.h): the member, the link, the other
                     // person's id on that server; state requested or accepted, and
                     // whether the member asked (wrote first). A link removed, or its
                     // key replaced, takes its rows with it. Sealed.
@@ -1443,7 +1443,7 @@ namespace synapsys::services {
                 "plexus hubs taken part in",
                 {
                     // Hubs hosted on a linked server that this server takes part in, or is
-                    // invited to (services/PlexusHubs.h): the hub's id there, its name,
+                    // invited to (plexus/hubs/PlexusHubs.h): the hub's id there, its name,
                     // description, counts and channels as the host last told them, and
                     // whether this server's members may join. Nothing of its posts. A link
                     // removed takes its rows with it. card_keys: under which own and host

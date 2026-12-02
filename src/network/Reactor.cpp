@@ -2,7 +2,7 @@
 #include "src/utils/AuthUtils.h"
 
 #include "src/utils/SocketUtils.h"
-#include "src/services/PlexusLinks.h"
+#include "src/plexus/link/PlexusLinks.h"
 
 #include <QDebug>
 

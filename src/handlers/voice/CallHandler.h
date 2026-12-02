@@ -48,7 +48,7 @@ namespace synapsys::controller {
         /**
          * @brief One signal connection of a DM call hosted on a linked server, from the member's device.
          *
-         * Nothing is answered: what goes wrong closes the tunnel connection on the device (services/PlexusCalls.h).
+         * Nothing is answered: what goes wrong closes the tunnel connection on the device (plexus/calls/PlexusCalls.h).
          */
         void handleCallTunnel(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer);
 

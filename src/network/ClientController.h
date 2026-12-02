@@ -63,7 +63,7 @@
 #include "src/handlers/plexus/PlexusHandler.h"
 #include "src/handlers/plexus/PlexusDmHandler.h"
 #include "src/handlers/plexus/HubHandler.h"
-#include "src/services/PlexusSession.h"
+#include "src/plexus/link/PlexusSession.h"
 
 #include <QByteArray>
 #include <QString>
@@ -108,7 +108,7 @@ public:
      * @brief Prepares a connection this server dialed to a linked server, in link mode from the start. Call once, before any bytes.
      *
      * The handshake and the hello are done already, on a dial thread
-     * (services/PlexusDialer.h): every frame is the link's from here on.
+     * (plexus/link/PlexusDialer.h): every frame is the link's from here on.
      *
      * @param wantWrite As for begin().
      * @param layer The session crypto, client role, its handshake done.

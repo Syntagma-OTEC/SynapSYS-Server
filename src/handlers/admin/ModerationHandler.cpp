@@ -1,9 +1,9 @@
 #include "src/handlers/admin/ModerationHandler.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/services/PlexusCalls.h"
-#include "src/services/PlexusDm.h"
-#include "src/services/PlexusHubs.h"
+#include "src/plexus/calls/PlexusCalls.h"
+#include "src/plexus/dm/PlexusDm.h"
+#include "src/plexus/hubs/PlexusHubs.h"
 #include "src/reflexes/ReflexEngine.h"
 #include "src/handlers/admin/RoleHandler.h"
 #include "src/model/Role.h"

@@ -368,7 +368,7 @@ namespace synapsys::services {
         //
         // Each backup code may come with its wrap of the account's code key,
         // made on a device and opaque here (dm_code_wraps, one row per slot,
-        // tied to the verifier set by its id: utils/CodeSet.h setIdOf()), and
+        // tied to the verifier set by its id: rules/CodeSet.h setIdOf()), and
         // the account with its keyring wrap (dm_keyring_wrap). A code that
         // opens its wrap hands out an admit token, kept here by its hash
         // (dm_admit_tokens), for one device list publish.
@@ -837,7 +837,7 @@ namespace synapsys::services {
          * @param signatureB64 The identity key's signature, base64.
          * @param removed The devices that leave, sorted.
          * @param admitHash For a publish a backup code admitted: the hash of its
-         *        token (utils/CodeSet.h admitHashOf()), spent in the same
+         *        token (rules/CodeSet.h admitHashOf()), spent in the same
          *        transaction; nullptr for any other publish.
          * @param codesCleared Set to whether the set of backup codes and their
          *        wraps went with it: a removed device wrote the set

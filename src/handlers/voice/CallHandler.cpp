@@ -6,7 +6,7 @@
 #include "src/model/ChannelType.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/PlexusCalls.h"
+#include "src/plexus/calls/PlexusCalls.h"
 #include "src/utils/CoreUtils.h"
 
 #include <QDateTime>

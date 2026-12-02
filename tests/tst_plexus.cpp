@@ -9,10 +9,10 @@
  * and the bytes each end signs in the hello, with the hello's own reading.
  */
 
-#include "src/services/PlexusAddress.h"
-#include "src/services/PlexusDialer.h"
-#include "src/rules/PlexusRules.h"
-#include "src/services/PlexusWire.h"
+#include "src/plexus/link/PlexusAddress.h"
+#include "src/plexus/link/PlexusDialer.h"
+#include "src/rules/plexus/PlexusRules.h"
+#include "src/plexus/link/PlexusWire.h"
 #include "src/shared/IdentityFingerprint.h"
 #include "src/shared/SecureProtocol.h"
 

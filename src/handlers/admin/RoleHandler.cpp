@@ -1,7 +1,7 @@
 #include "src/handlers/admin/RoleHandler.h"
 
 #include "src/handlers/base/HandlerSupport.h"
-#include "src/services/PlexusDm.h"
+#include "src/plexus/dm/PlexusDm.h"
 #include "src/services/PresenceController.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/model/Expressions.h"

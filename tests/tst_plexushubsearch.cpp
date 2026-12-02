@@ -1,6 +1,6 @@
 /**
  * @file tst_plexushubsearch.cpp
- * @brief The search indexes of hosted Plexus Hubs (17g-6b, services/PlexusHubSearch.h), against a store played in memory.
+ * @brief The search indexes of hosted Plexus Hubs (17g-6b, plexus/hubs/PlexusHubSearch.h), against a store played in memory.
  *
  * What is checked: an index is built on the builder thread, never on the asker's (the first search is answered "building"
  * with a time to ask again); results newest first with paging, channel, author and has; posts added, edited and removed
@@ -8,7 +8,7 @@
  * the least recently searched going first.
  */
 
-#include "src/services/PlexusHubSearch.h"
+#include "src/plexus/hubs/PlexusHubSearch.h"
 
 #include <QElapsedTimer>
 #include <QTest>

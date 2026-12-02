@@ -5,7 +5,7 @@
  * Members: HUB_LIST, HUB_JOIN, HUB_LEAVE, HUB_HISTORY, HUB_MEMBERS, HUB_OP,
  * HUB_UNSEND, HUB_AVATAR. A frame names a hub by (hostFp, hub): hostFp empty
  * for a hub hosted here (served from the host store at once), else the
- * host's fingerprint (forwarded over the link, services/PlexusHubs.h). A
+ * host's fingerprint (forwarded over the link, plexus/hubs/PlexusHubs.h). A
  * member sees only hubs this server hosts or takes part in. Acts, joins and
  * leaves are held to the chat limiter as messages are; reads to the query
  * budget.
@@ -19,7 +19,7 @@
  * ATTACH_FETCH with hostFp and hub).
  *
  * Protocol 67: HUB_CALL_TICKET, HUB_CALL_JOINED, HUB_CALL_LEAVE,
- * HUB_CALL_SET, HUB_CALL_MODERATE, HUB_CALL_LIST (services/PlexusHubCalls.h);
+ * HUB_CALL_SET, HUB_CALL_MODERATE, HUB_CALL_LIST (plexus/calls/PlexusHubCalls.h);
  * a ticket and a join need a linked device (LiveKit knows each device as
  * itself), tickets are held to the chat limiter, the rest to the query budget.
  * HUB_CHANNEL takes op settings {channel, maxStreams} for a streaming channel.
@@ -40,7 +40,7 @@
 #pragma once
 
 #include "src/model/ServerContext.h"
-#include "src/services/PlexusHubs.h"
+#include "src/plexus/hubs/PlexusHubs.h"
 
 #include <string>
 
@@ -109,7 +109,7 @@ namespace synapsys::controller {
         ServerContext& ctx;
     };
 
-    /** @brief The wiring of services/PlexusHubs.h: connections, HUB_CHANGED, HUB_ADMIN_CHANGED, the audit log. */
+    /** @brief The wiring of plexus/hubs/PlexusHubs.h: connections, HUB_CHANGED, HUB_ADMIN_CHANGED, the audit log. */
     services::PlexusHubs::Host plexusHubsHost(ServerContext& ctx);
 
 }

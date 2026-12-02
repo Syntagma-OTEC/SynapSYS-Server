@@ -3,9 +3,9 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/PlexusDm.h"
-#include "src/services/PlexusHubCalls.h"
-#include "src/rules/PlexusHubRules.h"
+#include "src/plexus/dm/PlexusDm.h"
+#include "src/plexus/calls/PlexusHubCalls.h"
+#include "src/rules/plexus/PlexusHubRules.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

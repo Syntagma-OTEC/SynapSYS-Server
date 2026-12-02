@@ -1,6 +1,6 @@
 /**
  * @file tst_coderules.cpp
- * @brief The rules of recovery on any device that need no database (CodeRules.h, utils/CodeSet.h).
+ * @brief The rules of recovery on any device that need no database (CodeRules.h, rules/CodeSet.h).
  *
  * How a set of code wraps and a keyring wrap are read, when a keyring wrap
  * may replace the one on file and how new it may be, what a verifier set's

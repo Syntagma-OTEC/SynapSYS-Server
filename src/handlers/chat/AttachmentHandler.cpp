@@ -3,8 +3,8 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/services/MediaAlbums.h"
-#include "src/services/PlexusDm.h"
-#include "src/services/PlexusHubs.h"
+#include "src/plexus/dm/PlexusDm.h"
+#include "src/plexus/hubs/PlexusHubs.h"
 #include "src/utils/dotenv.h"
 
 #include <QDateTime>
