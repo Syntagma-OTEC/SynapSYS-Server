@@ -11,7 +11,7 @@
 #pragma once
 
 #include "src/services/BlockSet.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 
 #include <QJsonArray>
 #include <QString>

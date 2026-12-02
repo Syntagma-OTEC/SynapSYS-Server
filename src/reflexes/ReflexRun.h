@@ -1,6 +1,6 @@
 /**
  * @file ReflexRun.h
- * @brief A run under way, as the runner and the test run share it. Private to controller/reflexes.
+ * @brief A run under way, as the runner and the test run share it. Private to reflexes/.
  * @author SashexSRB
  */
 #pragma once

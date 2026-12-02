@@ -35,7 +35,7 @@
 
 #pragma once
 
-#include "src/services/KeyLogMath.h"
+#include "src/security/integrity/KeyLogMath.h"
 
 #include <QByteArray>
 #include <QHash>

@@ -5,7 +5,7 @@
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/AuthUtils.h"
 #include "src/shared/LoginCredential.h"
-#include "src/services/CredentialVerifier.h"
+#include "src/security/CredentialVerifier.h"
 
 #include <sodium.h>
 #include <QJsonDocument>

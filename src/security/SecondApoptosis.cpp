@@ -1,5 +1,5 @@
-#include "src/services/SecondApoptosis.h"
-#include "src/services/ServerKey.h"
+#include "src/security/SecondApoptosis.h"
+#include "src/security/ServerKey.h"
 #include "src/utils/dotenv.h"
 
 #include <sodium.h>

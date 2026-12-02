@@ -1,6 +1,6 @@
 #include "src/store/sql/SyncStore.h"
 
-#include "src/services/RowSeal.h"
+#include "src/security/integrity/RowSeal.h"
 
 #include <QDebug>
 #include <QSet>

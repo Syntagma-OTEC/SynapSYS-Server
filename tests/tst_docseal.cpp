@@ -17,8 +17,8 @@
 #include <bsoncxx/builder/basic/document.hpp>
 #include <bsoncxx/types.hpp>
 
-#include "src/services/DocSeal.h"
-#include "src/services/FieldCipher.h"
+#include "src/security/integrity/DocSeal.h"
+#include "src/security/FieldCipher.h"
 
 using namespace synapsys::services;
 using bsoncxx::builder::basic::kvp;

@@ -2,7 +2,7 @@
 
 #include "src/services/PlexusAddress.h"
 #include "src/services/PlexusWire.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/network/ServerIdentity.h"

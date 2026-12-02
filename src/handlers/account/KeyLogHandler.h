@@ -3,7 +3,7 @@
  * @brief The key log's heads and consistency proofs, for clients checking that it only grows.
  *
  * Every answer that hands out an identity key or a device list carries its
- * own inclusion proof (services/KeyLog.h). These two frames are for the rest:
+ * own inclusion proof (security/integrity/KeyLog.h). These two frames are for the rest:
  * the latest signed head (MAGIC_KEYLOG_HEAD), and the proof that the log at
  * one head's size is the start of the log at a later one
  * (MAGIC_KEYLOG_CONSISTENCY), which a client asks for whenever it sees a

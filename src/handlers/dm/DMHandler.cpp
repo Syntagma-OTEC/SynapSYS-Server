@@ -9,7 +9,7 @@
 #include "src/model/AuditEntry.h"
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/KeyLog.h"
+#include "src/security/integrity/KeyLog.h"
 #include "src/services/PlexusDm.h"
 #include "src/rules/PlexusDmRules.h"
 

@@ -1,6 +1,6 @@
 #include "src/services/BlockList.h"
 
-#include "src/services/RowSeal.h"
+#include "src/security/integrity/RowSeal.h"
 
 #include <QDateTime>
 #include <QDebug>

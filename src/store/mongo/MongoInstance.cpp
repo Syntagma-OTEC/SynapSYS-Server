@@ -1,4 +1,4 @@
-#include "src/services/MongoInstance.h"
+#include "src/store/mongo/MongoInstance.h"
 
 namespace synapsys::services {
 

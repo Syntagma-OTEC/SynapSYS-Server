@@ -2,9 +2,9 @@
 #include "src/network/Server.h"
 #include "src/utils/dotenv.h"
 #include "src/utils/FileLogger.h"
-#include "src/services/ServerKeyStartup.h"
-#include "src/services/StorageEraser.h"
-#include "src/services/ApoptosisSwitch.h"
+#include "src/security/ServerKeyStartup.h"
+#include "src/security/StorageEraser.h"
+#include "src/security/ApoptosisSwitch.h"
 
 #include <sodium.h>
 

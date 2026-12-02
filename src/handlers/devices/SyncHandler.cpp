@@ -3,7 +3,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/AttachmentDatabase.h"
+#include "src/store/mongo/AttachmentDatabase.h"
 
 #include <QDateTime>
 #include <QHash>

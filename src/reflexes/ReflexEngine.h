@@ -31,7 +31,7 @@
 #include "src/reflexes/ReflexValues.h"
 #include "src/model/Reflex.h"
 #include "src/model/User.h"
-#include "src/services/MessageDatabase.h"
+#include "src/store/mongo/MessageDatabase.h"
 #include "src/services/RateLimiter.h"
 #include "src/utils/SecretBuffer.h"
 

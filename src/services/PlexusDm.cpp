@@ -1,8 +1,8 @@
 #include "src/services/PlexusDm.h"
 
-#include "src/services/AttachmentDatabase.h"
-#include "src/services/KeyLog.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/mongo/AttachmentDatabase.h"
+#include "src/security/integrity/KeyLog.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/utils/dotenv.h"
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"

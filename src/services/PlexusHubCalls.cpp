@@ -1,6 +1,6 @@
 #include "src/services/PlexusHubCalls.h"
 
-#include "src/services/LiveKit.h"
+#include "src/voice/LiveKit.h"
 #include "src/services/PlexusCalls.h"
 #include "src/model/AuditEntry.h"
 #include "src/shared/SecureProtocol.h"

@@ -9,8 +9,8 @@
 
 #include <memory>
 
-#include "src/services/FieldCipher.h"
-#include "src/services/UserDatabase.h"
+#include "src/security/FieldCipher.h"
+#include "src/store/sql/UserDatabase.h"
 
 using synapsys::services::FieldCipher;
 using synapsys::services::UserDatabase;

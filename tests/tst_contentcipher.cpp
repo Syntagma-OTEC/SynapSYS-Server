@@ -6,7 +6,7 @@
 #include <QtTest>
 #include <sodium.h>
 
-#include "src/services/ContentCipher.h"
+#include "src/security/ContentCipher.h"
 
 namespace content = synapsys::services::content;
 

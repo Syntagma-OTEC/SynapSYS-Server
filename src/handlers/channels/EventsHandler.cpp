@@ -10,7 +10,7 @@
 #include "src/model/Role.h"
 #include "src/model/Thread.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/VoiceRooms.h"
+#include "src/voice/VoiceRooms.h"
 
 #include <QDateTime>
 #include <QJsonArray>

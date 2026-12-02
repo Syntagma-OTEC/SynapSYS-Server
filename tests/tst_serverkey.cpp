@@ -8,8 +8,8 @@
 #include <QFile>
 #include <sodium.h>
 
-#include "src/services/ServerKey.h"
-#include "src/services/ApoptosisSwitch.h"
+#include "src/security/ServerKey.h"
+#include "src/security/ApoptosisSwitch.h"
 #include "src/utils/SecretBuffer.h"
 
 #include <sys/stat.h>

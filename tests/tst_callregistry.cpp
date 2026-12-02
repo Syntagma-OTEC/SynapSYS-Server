@@ -16,10 +16,10 @@
 #include <atomic>
 #include <thread>
 
-#include "src/services/CallRegistry.h"
-#include "src/services/LiveKit.h"
-#include "src/services/VoiceRooms.h"
-#include "src/services/WatchSessions.h"
+#include "src/voice/CallRegistry.h"
+#include "src/voice/LiveKit.h"
+#include "src/voice/VoiceRooms.h"
+#include "src/voice/WatchSessions.h"
 
 using synapsys::services::CallRegistry;
 using synapsys::services::LiveKit;

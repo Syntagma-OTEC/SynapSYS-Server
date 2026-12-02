@@ -35,10 +35,10 @@
 
 #include "src/services/PlexusDm.h"
 
-#include "src/services/AttachmentDatabase.h"
+#include "src/store/mongo/AttachmentDatabase.h"
 #include "src/services/BlockSet.h"
 #include "src/services/ServerProfile.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/utils/UploadedPicture.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/User.h"

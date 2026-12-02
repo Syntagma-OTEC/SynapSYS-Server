@@ -1,9 +1,9 @@
 #include "src/services/PlexusHubStore.h"
 
-#include "src/services/ContentCipher.h"
-#include "src/services/DocSeal.h"
-#include "src/services/RowSeal.h"
-#include "src/services/UserDatabase.h"
+#include "src/security/ContentCipher.h"
+#include "src/security/integrity/DocSeal.h"
+#include "src/security/integrity/RowSeal.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/utils/dotenv.h"
 
 #include <bsoncxx/builder/basic/array.hpp>

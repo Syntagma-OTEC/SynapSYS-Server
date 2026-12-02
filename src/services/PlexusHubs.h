@@ -79,7 +79,7 @@
 
 #pragma once
 
-#include "src/services/AttachmentDatabase.h"
+#include "src/store/mongo/AttachmentDatabase.h"
 #include "src/rules/PlexusHubMoveRules.h"
 #include "src/rules/PlexusHubRules.h"
 #include "src/services/PlexusHubSearch.h"

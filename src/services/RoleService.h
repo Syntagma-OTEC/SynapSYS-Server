@@ -22,7 +22,7 @@
 #pragma once
 
 #include "src/model/Role.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 
 #include <QHash>
 #include <QJsonArray>

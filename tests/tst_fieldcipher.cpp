@@ -9,7 +9,7 @@
 
 #include <QtTest>
 #include <sodium.h>
-#include "src/services/FieldCipher.h"
+#include "src/security/FieldCipher.h"
 
 using synapsys::services::FieldCipher;
 

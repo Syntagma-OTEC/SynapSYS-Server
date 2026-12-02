@@ -20,7 +20,7 @@
 #pragma once
 
 #include "src/rules/SyncRules.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 
 #include <QByteArray>
 #include <QHash>

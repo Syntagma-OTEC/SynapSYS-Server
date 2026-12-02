@@ -61,7 +61,7 @@ namespace synapsys::services::plexusdm {
     /** @brief Bytes of one pushed chunk on a link; the last chunk of a file is shorter. Fits kMaxItemBodyBytes with its header. */
     inline constexpr int kLinkChunkBytes = static_cast<int>(kFileChunkBytes);
 
-    /** @brief Bytes of one stored chunk (the attachment store's, controller/handlers/AttachmentHandler.h). */
+    /** @brief Bytes of one stored chunk (the attachment store's, handlers/chat/AttachmentHandler.h). */
     inline constexpr int kLocalChunkBytes = 256 * 1024;
 
     /** @brief Stored chunks per pushed chunk. */

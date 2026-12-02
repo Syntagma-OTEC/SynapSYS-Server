@@ -1,5 +1,5 @@
-#include "src/services/MessageDatabase.h"
-#include "src/services/MongoInstance.h"
+#include "src/store/mongo/MessageDatabase.h"
+#include "src/store/mongo/MongoInstance.h"
 #include "src/utils/ThreadCounts.h"
 #include "src/utils/dotenv.h"
 #include <bsoncxx/builder/basic/array.hpp>
@@ -26,11 +26,11 @@
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <sodium.h>
-#include "src/services/ContentCipher.h"
-#include "src/services/DocSeal.h"
-#include "src/services/IntegrityAnchor.h"
+#include "src/security/ContentCipher.h"
+#include "src/security/integrity/DocSeal.h"
+#include "src/security/integrity/IntegrityAnchor.h"
 #include "src/reflexes/ReflexControl.h"
-#include "src/services/ServerKey.h"
+#include "src/security/ServerKey.h"
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>

@@ -14,8 +14,8 @@
 #include <QSqlRecord>
 #include <sodium.h>
 
-#include "src/services/FieldCipher.h"
-#include "src/services/RowSeal.h"
+#include "src/security/FieldCipher.h"
+#include "src/security/integrity/RowSeal.h"
 
 using namespace synapsys::services;
 

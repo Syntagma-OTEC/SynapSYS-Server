@@ -1,8 +1,8 @@
-#include "src/services/KeyLog.h"
+#include "src/security/integrity/KeyLog.h"
 
-#include "src/services/IntegrityAnchor.h"
-#include "src/services/RowSeal.h"
-#include "src/services/UserDatabase.h"
+#include "src/security/integrity/IntegrityAnchor.h"
+#include "src/security/integrity/RowSeal.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/network/ServerIdentity.h"
 

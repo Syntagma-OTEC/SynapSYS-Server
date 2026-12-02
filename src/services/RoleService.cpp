@@ -1,5 +1,5 @@
 #include "src/services/RoleService.h"
-#include "src/services/RowSeal.h"
+#include "src/security/integrity/RowSeal.h"
 #include "src/utils/CoreUtils.h"
 #include "src/shared/UsernamePolicy.h"
 

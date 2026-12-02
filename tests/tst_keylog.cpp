@@ -11,7 +11,7 @@
 
 #include <QtTest>
 
-#include "src/services/KeyLogMath.h"
+#include "src/security/integrity/KeyLogMath.h"
 #include "src/shared/SecureProtocol.h"
 
 #include <sodium.h>

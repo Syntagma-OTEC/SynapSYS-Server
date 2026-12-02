@@ -2,7 +2,7 @@
 
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/KeyLog.h"
+#include "src/security/integrity/KeyLog.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

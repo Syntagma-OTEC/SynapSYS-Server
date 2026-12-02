@@ -5,7 +5,7 @@
 #include "src/model/ChannelType.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/RowSeal.h"
+#include "src/security/integrity/RowSeal.h"
 
 #include <QDateTime>
 #include <QDebug>

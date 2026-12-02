@@ -3,7 +3,7 @@
 #include "src/services/PlexusHubCalls.h"
 
 #include "src/services/ServerProfile.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/utils/UploadedPicture.h"
 #include "src/model/AuditEntry.h"
 #include "src/model/User.h"

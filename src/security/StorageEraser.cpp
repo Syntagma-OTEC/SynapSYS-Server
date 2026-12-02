@@ -1,10 +1,10 @@
-#include "src/services/StorageEraser.h"
-#include "src/services/DocSeal.h"
-#include "src/services/IntegrityAnchor.h"
-#include "src/services/RowSeal.h"
-#include "src/services/MongoInstance.h"
-#include "src/services/ApoptosisSwitch.h"
-#include "src/services/ServerKey.h"
+#include "src/security/StorageEraser.h"
+#include "src/security/integrity/DocSeal.h"
+#include "src/security/integrity/IntegrityAnchor.h"
+#include "src/security/integrity/RowSeal.h"
+#include "src/store/mongo/MongoInstance.h"
+#include "src/security/ApoptosisSwitch.h"
+#include "src/security/ServerKey.h"
 #include "src/utils/dotenv.h"
 
 #include <QSqlDatabase>

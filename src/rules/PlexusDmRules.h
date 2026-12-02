@@ -35,7 +35,7 @@
 
 #include "src/rules/PlexusRules.h"
 #include "src/services/PlexusWire.h"
-#include "src/services/KeyLogMath.h"
+#include "src/security/integrity/KeyLogMath.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/shared/UsernamePolicy.h"
 

@@ -1,6 +1,6 @@
 #include "src/services/ServerProfile.h"
 
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/utils/dotenv.h"
 
 #include <QDebug>

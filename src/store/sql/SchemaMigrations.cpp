@@ -1,4 +1,4 @@
-#include "src/services/SchemaMigrations.h"
+#include "src/store/sql/SchemaMigrations.h"
 
 namespace synapsys::services {
 

@@ -35,7 +35,7 @@
 #include "src/model/Expressions.h"
 #include "src/model/User.h"
 #include "src/utils/dotenv.h"
-#include "src/services/FieldCipher.h"
+#include "src/security/FieldCipher.h"
 
 using synapsys::model::User;
 

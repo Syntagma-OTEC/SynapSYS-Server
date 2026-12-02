@@ -9,7 +9,7 @@
 
 #include <QtTest>
 
-#include "src/services/StorageEraser.h"
+#include "src/security/StorageEraser.h"
 
 using synapsys::services::storageeraser::grantAllowsDrop;
 

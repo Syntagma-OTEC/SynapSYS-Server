@@ -7,9 +7,9 @@
 #include "src/model/Media.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
-#include "src/services/CallRegistry.h"
+#include "src/voice/CallRegistry.h"
 #include "src/services/RateLimiter.h"
-#include "src/services/WatchSessions.h"
+#include "src/voice/WatchSessions.h"
 
 #include <QDateTime>
 #include <QJsonDocument>

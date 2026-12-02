@@ -1,8 +1,8 @@
 #include "src/services/PlexusDmStore.h"
 #include "src/rules/PlexusPeopleRules.h"
 
-#include "src/services/RowSeal.h"
-#include "src/services/UserDatabase.h"
+#include "src/security/integrity/RowSeal.h"
+#include "src/store/sql/UserDatabase.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>

@@ -11,7 +11,7 @@
 
 #include "src/model/ServerState.h"
 #include "src/model/ServerServices.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 #include "src/services/RoleService.h"
 #include "src/channels/MessageController.h"
 

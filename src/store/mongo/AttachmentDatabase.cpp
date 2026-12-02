@@ -1,5 +1,5 @@
-#include "src/services/AttachmentDatabase.h"
-#include "src/services/DocSeal.h"
+#include "src/store/mongo/AttachmentDatabase.h"
+#include "src/security/integrity/DocSeal.h"
 #include "src/utils/ThreadCounts.h"
 #include "src/utils/dotenv.h"
 

@@ -1,7 +1,7 @@
-#include "src/services/IntegrityAnchor.h"
+#include "src/security/integrity/IntegrityAnchor.h"
 
-#include "src/services/FieldCipher.h"
-#include "src/services/ServerKey.h"
+#include "src/security/FieldCipher.h"
+#include "src/security/ServerKey.h"
 
 #include <sodium.h>
 

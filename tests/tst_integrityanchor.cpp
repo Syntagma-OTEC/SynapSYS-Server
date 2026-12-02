@@ -11,8 +11,8 @@
 #include <QtTest>
 #include <sodium.h>
 
-#include "src/services/FieldCipher.h"
-#include "src/services/IntegrityAnchor.h"
+#include "src/security/FieldCipher.h"
+#include "src/security/integrity/IntegrityAnchor.h"
 
 using namespace synapsys::services;
 

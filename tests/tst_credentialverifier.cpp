@@ -11,7 +11,7 @@
 #include <QtTest>
 #include <sodium.h>
 
-#include "src/services/CredentialVerifier.h"
+#include "src/security/CredentialVerifier.h"
 #include "src/utils/NetworkKeys.h"
 
 using namespace synapsys::auth;

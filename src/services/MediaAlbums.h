@@ -13,7 +13,7 @@
 #pragma once
 
 #include "src/model/Media.h"
-#include "src/services/UserDatabase.h"
+#include "src/store/sql/UserDatabase.h"
 
 #include <QHash>
 #include <QString>

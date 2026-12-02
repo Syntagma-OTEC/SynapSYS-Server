@@ -3,7 +3,7 @@
  * @brief What the engine's three files share: the names its sealed columns go by, and small helpers.
  * @author SashexSRB
  *
- * Private to controller/reflexes.
+ * Private to reflexes/.
  */
 #pragma once
 

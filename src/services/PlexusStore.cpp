@@ -1,9 +1,9 @@
 #include "src/services/PlexusStore.h"
 
-#include "src/services/ContentCipher.h"
+#include "src/security/ContentCipher.h"
 #include "src/services/PlexusWire.h"
-#include "src/services/RowSeal.h"
-#include "src/services/UserDatabase.h"
+#include "src/security/integrity/RowSeal.h"
+#include "src/store/sql/UserDatabase.h"
 
 #include <sodium.h>
 
