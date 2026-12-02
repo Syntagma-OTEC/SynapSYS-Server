@@ -2320,6 +2320,7 @@ namespace {
             { "login-attempt-net", &s.loginAttemptNetLimiter },
             { "accept",    &s.acceptLimiter },
             { "login-name", &s.loginNameLimiter },
+            { "profile",   &s.profileLimiter },
             { "link-join", &s.linkJoinLimiter },
         };
     }
