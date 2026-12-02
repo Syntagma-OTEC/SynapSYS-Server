@@ -13,8 +13,16 @@ using namespace std::chrono;
 namespace synapsys::network {
 
 namespace {
-    /** @brief Why a queue ends when a write fails outright. Not worth a warning: peers leave. */
-    constexpr char kPeerGone[] = "the peer has gone";
+    const char* textOf(OutboundQueue::FailReason why) {
+        switch (why) {
+            case OutboundQueue::FailReason::PeerGone:     return "the peer has gone";
+            case OutboundQueue::FailReason::FarBehind:    return "its peer is too far behind";
+            case OutboundQueue::FailReason::NotReading:   return "its peer is not reading";
+            case OutboundQueue::FailReason::NoticeLate:   return "its last notice was not taken in time";
+            case OutboundQueue::FailReason::FrameTooSlow: return "one frame took longer than the frame budget";
+        }
+        return "";
+    }
 }
 
 OutboundQueue::OutboundQueue(std::shared_ptr<model::SocketHandle> handle, WantWrite wantWrite)
@@ -48,7 +56,7 @@ bool OutboundQueue::pushLocked(QByteArray&& bytes, bool& notify) {
     // that is keeping up. What it bounds is a peer falling behind, and one
     // over the cap with more on the way has.
     if (pending_ >= capBytes()) {
-        failLocked("its peer is too far behind");
+        failLocked(FailReason::FarBehind);
         return false;
     }
 
@@ -67,7 +75,7 @@ bool OutboundQueue::pushLocked(QByteArray&& bytes, bool& notify) {
     // always: most frames to most peers never wait at all. Behind a backlog it
     // waits its turn, and the reactor writes it when there is room.
     if (frames_.size() == 1 && writeLocked() == WriteResult::Failed) {
-        failLocked(kPeerGone);
+        failLocked(FailReason::PeerGone);
         return false;
     }
 
@@ -156,7 +164,7 @@ bool OutboundQueue::waitUntilAtMost(std::size_t atMost, milliseconds budget, int
             if (closed_) return false;
             if (pending_ <= atMost) return true;
             if (writeLocked() == WriteResult::Failed) {
-                failLocked(kPeerGone);
+                failLocked(FailReason::PeerGone);
                 return false;
             }
             if (pending_ <= atMost) return true;
@@ -167,7 +175,7 @@ bool OutboundQueue::waitUntilAtMost(std::size_t atMost, milliseconds budget, int
         const auto until = std::min(deadline, stallAt);
         if (now >= until) {
             if (!failOnTimeout) return true;
-            fail("its peer is not reading");
+            fail(FailReason::NotReading);
             return false;
         }
 
@@ -189,7 +197,7 @@ bool OutboundQueue::flush() {
         case WriteResult::Blocked:
             return true;
         case WriteResult::Failed:
-            failLocked(kPeerGone);
+            failLocked(FailReason::PeerGone);
             break;
         case WriteResult::Drained:
             endIfDoneLocked();
@@ -206,38 +214,38 @@ bool OutboundQueue::expireIfStalled(steady_clock::time_point now, int stallSecon
 
     // Its last notice had its chance.
     if (ending_ && now >= endBy_) {
-        failLocked("its last notice was not taken in time");
+        failLocked(FailReason::NoticeLate);
         return true;
     }
 
     if (now - lastProgress_ >= seconds(stallSeconds)) {
-        failLocked("its peer is not reading");
+        failLocked(FailReason::NotReading);
         return true;
     }
 
     // A peer taking a byte now and then keeps the stall clock from running
     // out; this is what stops it holding one frame open indefinitely.
     if (now - headSince_ >= seconds(SecureLayer::kSendDeadlineSeconds)) {
-        failLocked("one frame took longer than the frame budget");
+        failLocked(FailReason::FrameTooSlow);
         return true;
     }
     return false;
 }
 
-void OutboundQueue::fail(const char* why) {
+void OutboundQueue::fail(FailReason why) {
     std::lock_guard<std::mutex> lock(mutex_);
     failLocked(why);
 }
 
-void OutboundQueue::failLocked(const char* why) {
+void OutboundQueue::failLocked(FailReason why) {
     if (closed_) return;
     closed_ = true;
 
     const SocketType fd = handle_ ? handle_->fd : -1;
-    if (why == kPeerGone) {
+    if (why == FailReason::PeerGone) {
         qDebug() << "Send to socket" << fd << "failed (recipient likely disconnected)";
     } else {
-        qWarning().nospace() << "Dropping socket " << fd << ": " << why << ", with "
+        qWarning().nospace() << "Dropping socket " << fd << ": " << textOf(why) << ", with "
                              << pending_ << " bytes still waiting";
     }
 

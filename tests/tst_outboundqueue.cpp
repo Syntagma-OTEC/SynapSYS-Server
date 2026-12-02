@@ -176,6 +176,25 @@ private slots:
         QVERIFY(pair->queue->expireIfStalled(std::chrono::steady_clock::now(), 60));
         QCOMPARE(pair->queue->pendingBytes(), std::size_t(0));
     }
+
+    void aPeerThatLeftEndsWithoutAWarning() {
+        auto pair = makePair();
+        QVERIFY(pair);
+        ::close(pair->peer);
+        pair->peer = -1;
+
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("Dropping socket")));
+        QVERIFY(!pair->queue->enqueue(0, QByteArray(64, 'x')));
+    }
+
+    void aPeerThatStoppedReadingEndsWithAWarning() {
+        auto pair = makePair();
+        QVERIFY(pair);
+        fillPastTheMark(*pair->queue);
+
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("^Dropping socket \\d+: its peer is not reading")));
+        QVERIFY(pair->queue->expireIfStalled(std::chrono::steady_clock::now() + std::chrono::hours(1), 1));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestOutboundQueue)

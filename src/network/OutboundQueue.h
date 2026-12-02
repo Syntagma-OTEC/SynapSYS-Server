@@ -76,6 +76,9 @@ namespace synapsys::network {
          */
         using WantWrite = std::function<void(OutboundQueue*)>;
 
+        /** @brief Why a queue ends: a peer gone is expected, the others are warned about. */
+        enum class FailReason { PeerGone, FarBehind, NotReading, NoticeLate, FrameTooSlow };
+
         /** @brief Most a logged-in connection may have waiting before it is dropped. */
         static constexpr std::size_t kLoggedInCapBytes = 8u * 1024u * 1024u;
 
@@ -208,7 +211,7 @@ namespace synapsys::network {
         bool expireIfStalled(std::chrono::steady_clock::time_point now, int stallSeconds);
 
         /** @brief Drops everything waiting and shuts the socket down both ways. */
-        void fail(const char* why);
+        void fail(FailReason why);
 
         /**
          * @brief Discards what is waiting and refuses anything later.
@@ -301,7 +304,7 @@ namespace synapsys::network {
         bool pushLocked(QByteArray&& bytes, bool& notify);
 
         /** @brief fail() with the lock already held. */
-        void failLocked(const char* why);
+        void failLocked(FailReason why);
 
         /**
          * @brief Waits for the queue to be down to @p atMost bytes, writing as room appears.
