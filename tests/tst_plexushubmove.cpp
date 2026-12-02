@@ -124,17 +124,17 @@ private slots:
         const QByteArray sig = sign(a_, message);
         QCOMPARE(sig.toHex(), QByteArray("ba64f521e812a6f5287b4d2dcce3c0730dad8c17b6fc2f817d518ded048df4b166cad5ba2a7cd7c6cbf999aea99bed07b5"
                                          "6e081147549c73d6b9f99fc18ec200"));
-        QVERIFY(verified(a_.pub, sig, message));
+        QVERIFY(synapsys::services::plexus::verifySignature(a_.pub, sig, message));
 
         // The second move of the vector's chain: B hands the hub to C a second later.
         QCOMPARE(link(b_, c_, kTime + 1000).sig.toHex(),
                  QByteArray("2738f378f52c8e6cfd2bf494cc78aab9db9140764c527cd19783e9a77f9152f831c89a314345c98cf89808eaaac7f7c6efaa967987f34fe679366435fe58a80c"));
 
         // Failing: another hub, another new key, another time, the new host's key signing.
-        QVERIFY(!verified(a_.pub, sig, hm::movedMessage(a_.pub, kChannel, b_.pub, kTime)));
-        QVERIFY(!verified(a_.pub, sig, hm::movedMessage(a_.pub, kHub, c_.pub, kTime)));
-        QVERIFY(!verified(a_.pub, sig, hm::movedMessage(a_.pub, kHub, b_.pub, kTime + 1)));
-        QVERIFY(!verified(b_.pub, sig, message));
+        QVERIFY(!synapsys::services::plexus::verifySignature(a_.pub, sig, hm::movedMessage(a_.pub, kChannel, b_.pub, kTime)));
+        QVERIFY(!synapsys::services::plexus::verifySignature(a_.pub, sig, hm::movedMessage(a_.pub, kHub, c_.pub, kTime)));
+        QVERIFY(!synapsys::services::plexus::verifySignature(a_.pub, sig, hm::movedMessage(a_.pub, kHub, b_.pub, kTime + 1)));
+        QVERIFY(!synapsys::services::plexus::verifySignature(b_.pub, sig, message));
     }
 
     // --- The chain -----------------------------------------------------------------------------------------

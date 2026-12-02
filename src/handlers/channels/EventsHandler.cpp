@@ -11,6 +11,7 @@
 #include "src/model/Thread.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/voice/VoiceRooms.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -42,20 +43,10 @@ namespace {
     /** @brief How far into an occurrence's answers a page may start. */
     constexpr int kMaxOffset = 100000;
 
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     /** @return An instant given as a whole number of milliseconds since 1970, before 2200; nothing for anything else. */
-    std::optional<qint64> msFrom(const QJsonValue& v) {
-        if (!v.isDouble()) return std::nullopt;
-        const double d = v.toDouble();
-        if (!std::isfinite(d) || d != std::floor(d) || d < 0 || d > double(kLatestMs)) return std::nullopt;
-        return static_cast<qint64>(d);
-    }
+    std::optional<qint64> msFrom(const QJsonValue& v) { return synapsys::json::wholeNumber(v, 0, kLatestMs); }
 
     /** @return Whether @p channel is a calendar: a channel of that kind, not a thread. */
     bool isCalendar(ServerContext& ctx, uint64_t channel) {

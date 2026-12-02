@@ -6,6 +6,7 @@
 #include "src/model/ChannelType.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <cmath>
@@ -19,12 +20,7 @@ namespace cards = synapsys::model::cards;
 using services::MessageDatabase;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     /** @brief How many responses a page of a form's answers holds. */
     constexpr int kResponsePage = 100;

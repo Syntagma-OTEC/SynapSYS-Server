@@ -186,7 +186,7 @@ namespace synapsys::services::plexushubcall {
     /** @brief Whether @p keySig is the host's (@p hostKey) signature over a sealed key for this call, session and index. */
     inline bool keySigned(const QByteArray& hostKey, const QString& hub, const QString& channel, const QString& callId, int keyIndex,
                           const QByteArray& sealed, const QByteArray& keySig) {
-        return plexushub::verified(hostKey, keySig, keyMessage(hostKey, hub, channel, callId, keyIndex, sealed));
+        return plexus::verifySignature(hostKey, keySig, keyMessage(hostKey, hub, channel, callId, keyIndex, sealed));
     }
 
     // --- Participants ----------------------------------------------------------------------------------

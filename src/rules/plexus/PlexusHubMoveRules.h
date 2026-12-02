@@ -251,7 +251,7 @@ namespace synapsys::services::plexushub::move {
             const HostLink& h = chain[i];
             const QByteArray& nextKey = i + 1 < chain.size() ? chain[i + 1].key : currentKey;
             if (fpOf(h.key) != h.fp || fpOf(nextKey) != h.next || h.time < last) return false;
-            if (!verified(h.key, h.sig, movedMessage(h.key, hub, nextKey, h.time))) return false;
+            if (!plexus::verifySignature(h.key, h.sig, movedMessage(h.key, hub, nextKey, h.time))) return false;
             last = h.time;
         }
         return true;
@@ -387,7 +387,7 @@ namespace synapsys::services::plexushub::move {
         bool signedBy(const QByteArray& oldKey) const {
             if (hosts.empty()) return false;
             const HostLink& last = hosts.back();
-            return verified(oldKey, sig, movedMessage(oldKey, hub, newKey, time)) && last.key == oldKey && last.next == newFp
+            return plexus::verifySignature(oldKey, sig, movedMessage(oldKey, hub, newKey, time)) && last.key == oldKey && last.next == newFp
                 && last.time == time && last.sig == sig;
         }
 

@@ -5,6 +5,7 @@
 #include "src/store/sql/UserDatabase.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/security/ServerIdentity.h"
+#include "src/rules/BoundedJson.h"
 
 #include <sodium.h>
 
@@ -33,12 +34,7 @@ namespace {
     constexpr int kLeafCandidates = 8;
 
     /** @brief Whether @p id is a device id: 32 lower-case hex digits. */
-    bool isDeviceId(const QString& id) {
-        if (id.size() != 32) return false;
-        for (const QChar c : id)
-            if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')))) return false;
-        return true;
-    }
+    bool isDeviceId(const QString& id) { return synapsys::json::hexIn(id, 32); }
 
     /** @brief Whether @p ids are device ids, sorted, each once. */
     bool isSortedIdList(const QStringList& ids) {

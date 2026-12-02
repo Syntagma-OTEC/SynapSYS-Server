@@ -1639,7 +1639,7 @@ std::optional<std::pair<QString, uint64_t>> PlexusHubs::memberFor(const QString&
     for (const QChar c : person)
         if (!c.isDigit()) digits = false;
     if (digits) {
-        const auto id = plexusdm::userIdIn(QJsonValue(person));
+        const auto id = synapsys::json::userIdIn(QJsonValue(person));
         if (!id) return std::nullopt;
         return std::make_pair(fp, *id);
     }

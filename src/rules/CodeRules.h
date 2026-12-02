@@ -95,7 +95,7 @@ namespace synapsys::controller::codes {
         if (!v.isObject()) return QStringLiteral("INVALID_FORMAT");
         const QJsonObject o = v.toObject();
 
-        const auto version = devices::unsignedIn(o.value("version"));
+        const auto version = devices::unsignedInCastFirst(o.value("version"));
         if (!version || *version == 0) return QStringLiteral("INVALID_FORMAT");
 
         const QString blob = o.value("blob").toString();

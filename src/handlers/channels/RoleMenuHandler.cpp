@@ -10,6 +10,7 @@
 #include "src/shared/SecureProtocol.h"
 #include "src/services/RoleMenus.h"
 #include "src/utils/CoreUtils.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -25,12 +26,7 @@ namespace synapsys::controller {
 using namespace synapsys::model;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     /** @return Whether @p channel is a Roles channel @p userId may see. */
     bool seesRolesChannel(ServerContext& ctx, uint64_t userId, uint64_t channel) {

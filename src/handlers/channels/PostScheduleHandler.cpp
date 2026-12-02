@@ -9,6 +9,7 @@
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/CoreUtils.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -25,11 +26,7 @@ using namespace synapsys::model;
 namespace posts = synapsys::model::posts;
 
 namespace {
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 

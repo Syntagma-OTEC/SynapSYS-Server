@@ -7,6 +7,7 @@
 #include "src/model/Role.h"
 #include "src/model/Thread.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -17,24 +18,9 @@ namespace synapsys::controller {
 using namespace synapsys::model;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
-    /** @return Distinct positive ids as given, at most @p most; none when the value is not such a list. */
-    std::optional<QVector<quint64>> idsFrom(const QJsonValue& v, int most) {
-        if (!v.isArray() || v.toArray().size() > most) return std::nullopt;
-        QVector<quint64> ids;
-        for (const QJsonValue& one : v.toArray()) {
-            const uint64_t id = idFrom(one);
-            if (id == 0) return std::nullopt;
-            if (!ids.contains(id)) ids.append(id);
-        }
-        return ids;
-    }
+    using synapsys::json::idListIn;
 
     /** @brief Private threads one member keeps going in one channel: past it a new one is refused, so none crowds out the rest. */
     constexpr int kMaxActivePrivateThreads = 20;
@@ -90,9 +76,9 @@ void ThreadHandler::handleCreate(const std::string& message, SocketType clientSo
 
     // Private: only its starter, the roles and people named, and whoever manages private threads there.
     const bool isPrivate = obj.value("private").toBool();
-    const auto roles = isPrivate ? idsFrom(obj.value("roles").isUndefined() ? QJsonArray() : obj.value("roles"), kMaxPrivateThreadRoles)
+    const auto roles = isPrivate ? idListIn(obj.value("roles").isUndefined() ? QJsonArray() : obj.value("roles"), kMaxPrivateThreadRoles)
                                  : QVector<quint64>();
-    const auto members = isPrivate ? idsFrom(obj.value("members").isUndefined() ? QJsonArray() : obj.value("members"),
+    const auto members = isPrivate ? idListIn(obj.value("members").isUndefined() ? QJsonArray() : obj.value("members"),
                                              kMaxPrivateThreadMembers)
                                    : QVector<quint64>();
     if ((obj.contains("private") && !obj.value("private").isBool()) || !roles || !members) { fail("INVALID_FORMAT"); return; }
@@ -450,8 +436,8 @@ void ThreadHandler::handleAudience(const std::string& message, SocketType client
 
     // Either leaving it, or who is in it as a whole.
     const bool leave = obj.value("leave").toBool();
-    const auto roles = leave ? QVector<quint64>() : idsFrom(obj.value("roles"), kMaxPrivateThreadRoles);
-    const auto members = leave ? QVector<quint64>() : idsFrom(obj.value("members"), kMaxPrivateThreadMembers);
+    const auto roles = leave ? QVector<quint64>() : idListIn(obj.value("roles"), kMaxPrivateThreadRoles);
+    const auto members = leave ? QVector<quint64>() : idListIn(obj.value("members"), kMaxPrivateThreadMembers);
     if (id == 0 || (obj.contains("leave") && !obj.value("leave").isBool()) || !roles || !members) { fail("INVALID_FORMAT"); return; }
 
     const uint64_t actorId = static_cast<uint64_t>(client.user.userId());

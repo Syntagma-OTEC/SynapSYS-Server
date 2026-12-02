@@ -12,6 +12,7 @@
 #include "src/security/integrity/KeyLog.h"
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/rules/plexus/PlexusDmRules.h"
+#include "src/rules/BoundedJson.h"
 
 #include <algorithm>
 #include <exception>
@@ -266,13 +267,7 @@ namespace {
 
     using devices::isBase64Of;
 
-    /** @brief Whether a string is lowercase or uppercase hex of exactly @p bytes bytes. */
-    bool isHexOf(const QString& s, int bytes) {
-        if (s.size() != 2 * bytes) return false;
-        for (const QChar c : s)
-            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F'))) return false;
-        return true;
-    }
+    using synapsys::json::isHexOf;
 
     /** @brief A key id as clients send them: decimal, non-zero, and no wider than the column. */
     bool isKeyId(const QString& s) {
@@ -280,13 +275,7 @@ namespace {
         return !s.isEmpty() && s.size() <= 20 && s.toLongLong(&ok) > 0 && ok;
     }
 
-    /** @brief A decimal account id of at most twenty digits, or 0. */
-    uint64_t accountIn(const QJsonValue& v) {
-        const QString s = v.toString().trimmed();
-        bool ok = false;
-        const uint64_t id = s.size() <= 20 ? s.toULongLong(&ok) : 0;
-        return ok ? id : 0;
-    }
+    using synapsys::json::accountIn;
 
     /**
      * @brief Whether this account may send another session control message now.

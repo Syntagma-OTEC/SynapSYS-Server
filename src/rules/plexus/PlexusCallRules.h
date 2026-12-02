@@ -20,6 +20,7 @@
 
 #include "src/rules/plexus/PlexusRules.h"
 #include "src/plexus/link/PlexusWire.h"
+#include "src/rules/BoundedJson.h"
 
 #include <sodium.h>
 
@@ -150,12 +151,7 @@ namespace synapsys::services::plexuscall {
     // --- Fields -----------------------------------------------------------------------------------------
 
     /** @brief Whether @p text is 32 lower-case hex digits: a call id or a slot. */
-    inline bool isHex32(const QString& text) {
-        if (text.size() != 32) return false;
-        for (const QChar c : text)
-            if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')))) return false;
-        return true;
-    }
+    inline bool isHex32(const QString& text) { return synapsys::json::hexIn(text, 32); }
 
     /** @return @p v when it is a call id or a slot (isHex32()); nothing for anything else. */
     inline std::optional<QString> hex32In(const QJsonValue& v) {

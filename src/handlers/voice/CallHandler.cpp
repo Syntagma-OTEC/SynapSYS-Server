@@ -8,6 +8,7 @@
 #include "src/shared/SecureProtocol.h"
 #include "src/plexus/calls/PlexusCalls.h"
 #include "src/utils/CoreUtils.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -25,12 +26,7 @@ using services::LiveKit;
 using services::VoiceRooms;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     /** @return Whether @p channel holds calls: a voice or streaming channel, not a thread. */
     bool isCallChannel(ServerContext& ctx, uint64_t channel) {
@@ -55,15 +51,7 @@ namespace {
         return id == 0 ? std::nullopt : std::optional<uint64_t>(id);
     }
 
-    /** @return A whole number given as one, within [@p low, @p high]; nothing otherwise. */
-    std::optional<int> intIn(const QJsonValue& v, int low, int high) {
-        if (!v.isDouble()) return std::nullopt;
-        const double d = v.toDouble();
-
-        // The range first: a number past int's is not converted at all.
-        if (!(d >= low && d <= high) || d != static_cast<double>(static_cast<int>(d))) return std::nullopt;
-        return static_cast<int>(d);
-    }
+    using synapsys::json::intIn;
 
     /** @return Distinct ids from an array of at most @p most texts; nothing when it is not that. */
     std::optional<std::vector<uint64_t>> idList(const QJsonValue& v, int most, bool zeroAllowed) {

@@ -7,6 +7,7 @@
 #include "src/model/Role.h"
 #include "src/model/Scheduling.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -27,20 +28,9 @@ namespace {
     constexpr int kEarliestDay = -1;
     constexpr int kLatestDay = 366;
 
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
-    /** @return A whole number given as one, within [@p low, @p high]; nothing for anything else. */
-    std::optional<int> intFrom(const QJsonValue& v, int low, int high) {
-        if (!v.isDouble()) return std::nullopt;
-        const double d = v.toDouble();
-        if (!std::isfinite(d) || d != std::floor(d) || d < low || d > high) return std::nullopt;
-        return static_cast<int>(d);
-    }
+    using synapsys::json::intIn;
 
     /** @return Whether @p channel is a scheduling channel: a channel of that kind, not a thread. */
     bool isScheduling(ServerContext& ctx, uint64_t channel) {
@@ -174,9 +164,9 @@ void SchedulingHandler::handleCreate(const std::string& message, SocketType clie
     const QString dayText = obj["firstDay"].toString();
     const QDate firstDay = dayText.size() == 10 ? QDate::fromString(dayText, Qt::ISODate) : QDate();
     const QDate today = QDateTime::currentDateTimeUtc().date();
-    const auto days = intFrom(obj["days"], 1, sc::kMaxDays);
-    const auto from = intFrom(obj["from"], 0, 24 * 60);
-    const auto to = intFrom(obj["to"], 0, 24 * 60);
+    const auto days = intIn(obj["days"], 1, sc::kMaxDays);
+    const auto from = intIn(obj["from"], 0, 24 * 60);
+    const auto to = intIn(obj["to"], 0, 24 * 60);
     if (!events::isZone(zone) || !firstDay.isValid() || firstDay < today.addDays(kEarliestDay) || firstDay > today.addDays(kLatestDay)
         || !days || !from || !to) {
         fail("INVALID_FORMAT");

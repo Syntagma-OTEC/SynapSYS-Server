@@ -7,6 +7,7 @@
 #include "src/plexus/hubs/PlexusHubs.h"
 #include "src/plexus/link/PlexusLinks.h"
 #include "src/rules/plexus/PlexusRules.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -29,10 +30,7 @@ namespace {
     constexpr int kMaxAddressText = 300;
     constexpr int kMaxFingerprintText = 200;
 
-    /** @brief The request as an object; empty for anything else. */
-    QJsonObject parse(const std::string& message) {
-        return QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    }
+    using synapsys::json::parseObject;
 
     /** @brief A string field of at most @p maxChars, or nothing. */
     std::optional<QString> text(const QJsonObject& o, const char* key, int maxChars) {
@@ -101,7 +99,7 @@ void PlexusHandler::handleFetch(const std::string&, SocketType clientSocket, Cli
 }
 
 void PlexusHandler::handleAdd(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     const QJsonObject naming{ {"alias", namedAlias(o)} };
 
     const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_ADD_RESPONSE, naming);
@@ -120,7 +118,7 @@ void PlexusHandler::handleAdd(const std::string& message, SocketType clientSocke
 }
 
 void PlexusHandler::handleRemove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     const QJsonObject naming{ {"alias", namedAlias(o)} };
 
     const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_REMOVE_RESPONSE, naming);
@@ -136,7 +134,7 @@ void PlexusHandler::handleRemove(const std::string& message, SocketType clientSo
 }
 
 void PlexusHandler::handlePause(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     QJsonObject naming{ {"alias", namedAlias(o)} };
 
     const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_PAUSE_RESPONSE, naming);
@@ -154,7 +152,7 @@ void PlexusHandler::handlePause(const std::string& message, SocketType clientSoc
 }
 
 void PlexusHandler::handleApprove(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     const QJsonObject naming{ {"alias", namedAlias(o)} };
 
     const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_LINK_APPROVE_RESPONSE, naming);
@@ -171,7 +169,7 @@ void PlexusHandler::handleApprove(const std::string& message, SocketType clientS
 }
 
 void PlexusHandler::handleBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     QJsonObject naming{ {"fingerprint", o.value(QStringLiteral("fingerprint")).toString().left(kMaxFingerprintText)} };
 
     const uint64_t actorId = admit(clientSocket, client, secureLayer, MAGIC_PLEXUS_SERVER_BLOCK_RESPONSE, naming);
@@ -193,7 +191,7 @@ void PlexusHandler::handleBlock(const std::string& message, SocketType clientSoc
 }
 
 void PlexusHandler::handleUserBlock(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     QJsonObject naming;
     if (o.value(QStringLiteral("fingerprint")).isString())
         naming.insert(QStringLiteral("fingerprint"), o.value(QStringLiteral("fingerprint")).toString().left(kMaxFingerprintText));
@@ -238,7 +236,7 @@ void PlexusHandler::handleTest(quint32 magic, const std::string& message, Socket
         return;
     }
 
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     const auto alias = text(o, "alias", kMaxAliasText);
     const auto kind = text(o, "kind", services::plexus::kMaxKindLength);
     const auto body = QByteArray::fromBase64Encoding(o.value(QStringLiteral("body")).toString().toLatin1(),

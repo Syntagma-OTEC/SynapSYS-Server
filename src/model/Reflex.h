@@ -21,6 +21,7 @@
 #include "src/model/Lists.h"
 #include "src/model/Role.h"
 #include "src/model/Thread.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDate>
 #include <QJsonDocument>
@@ -981,15 +982,7 @@ namespace synapsys::model::reflex {
             return ok ? id : 0;
         }
 
-        /** @return A whole number in range, or nullopt. */
-        inline std::optional<qint64> intIn(const QJsonValue& v, qint64 lo, qint64 hi) {
-            if (!v.isDouble()) return std::nullopt;
-            // In range before it is cast: a double past what a qint64 holds has no defined conversion.
-            const double d = v.toDouble();
-            if (!std::isfinite(d) || d < static_cast<double>(lo) || d > static_cast<double>(hi) || d != std::floor(d))
-                return std::nullopt;
-            return static_cast<qint64>(d);
-        }
+        using synapsys::json::wholeNumber;
 
         /** @return A list of ids, each once, at most @p max; nullopt when it is not one. */
         inline std::optional<QVector<quint64>> idsOf(const QJsonValue& v, int max) {
@@ -1095,7 +1088,7 @@ namespace synapsys::model::reflex {
                     const auto op = opFromKey(o["op"].toString());
                     if (!op || (*op != Op::AtLeast && *op != Op::AtMost)) return r.refuse("INVALID_CONDITION", at + QStringLiteral(".op"));
                     c.op = *op;
-                    const auto seconds = intIn(o["seconds"], 0, kMaxAgeSeconds);
+                    const auto seconds = wholeNumber(o["seconds"], 0, kMaxAgeSeconds);
                     if (!seconds) return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
                     c.seconds = static_cast<int>(*seconds);
                     return true;
@@ -1247,8 +1240,8 @@ namespace synapsys::model::reflex {
             }
 
             // As large as a picture is ever made, and not absurdly thin; a video may not know its size.
-            const auto width = intIn(o["w"], 0, 16384);
-            const auto height = intIn(o["h"], 0, 16384);
+            const auto width = wholeNumber(o["w"], 0, 16384);
+            const auto height = wholeNumber(o["h"], 0, 16384);
             if (!width || !height) return r.refuse("INVALID_MEDIA", at + QStringLiteral(".w"));
             f.width = static_cast<int>(*width);
             f.height = static_cast<int>(*height);
@@ -1256,7 +1249,7 @@ namespace synapsys::model::reflex {
             if (!unknown && (f.width == 0 || f.height == 0 || f.width > 20 * f.height || f.height > 20 * f.width))
                 return r.refuse("INVALID_MEDIA", at + QStringLiteral(".w"));
 
-            const auto bytes = intIn(o["bytes"], video ? 0 : 1, video ? 9999999999999ll : 999999999ll);
+            const auto bytes = wholeNumber(o["bytes"], video ? 0 : 1, video ? 9999999999999ll : 999999999ll);
             if (!bytes) return r.refuse("INVALID_MEDIA", at + QStringLiteral(".bytes"));
             f.bytes = *bytes;
 
@@ -1289,7 +1282,7 @@ namespace synapsys::model::reflex {
 
                 if (m.video) {
                     if (!onlyKeys(o, { "kind", "id", "key", "w", "h", "ms", "bytes", "name", "poster" })) return r.refuse("UNKNOWN_FIELD", here);
-                    const auto ms = intIn(o["ms"], 0, 9999999999ll);
+                    const auto ms = wholeNumber(o["ms"], 0, 9999999999ll);
                     if (!ms) return r.refuse("INVALID_MEDIA", here + QStringLiteral(".ms"));
                     m.durationMs = *ms;
                     if (o.contains("poster")) {
@@ -1423,7 +1416,7 @@ namespace synapsys::model::reflex {
 
         /** @return Minutes in range, from the step's "minutes". */
         inline bool readMinutes(const QJsonObject& s, Step& step, int lo, int hi, Reader& r, const QString& at) {
-            const auto minutes = intIn(s["minutes"], lo, hi);
+            const auto minutes = wholeNumber(s["minutes"], lo, hi);
             if (!minutes) return r.refuse("INVALID_DURATION", at + QStringLiteral(".minutes"));
             step.minutes = static_cast<int>(*minutes);
             return true;
@@ -1459,7 +1452,7 @@ namespace synapsys::model::reflex {
 
                 case StepKind::SlowMode: {
                     if (!onlyKeys(s, { "kind", "seconds", "channels", "minutes" })) return r.refuse("UNKNOWN_FIELD", at);
-                    const auto seconds = intIn(s["seconds"], 0, 6 * 3600);
+                    const auto seconds = wholeNumber(s["seconds"], 0, 6 * 3600);
                     if (!seconds || !model::isSlowModeChoice(static_cast<int>(*seconds)))
                         return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
                     step.seconds = static_cast<int>(*seconds);
@@ -1510,7 +1503,7 @@ namespace synapsys::model::reflex {
                     if (step.what != QLatin1String("recent") || !hasPlace(d.trigger)) return r.refuse("INVALID_STEP", at + QStringLiteral(".what"));
                     step.target = s["target"].toString(QStringLiteral("member"));
                     if (!r.isSubject(step.target, d)) return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
-                    const auto count = intIn(s["count"], 1, kMaxDeleteRecent);
+                    const auto count = wholeNumber(s["count"], 1, kMaxDeleteRecent);
                     if (!count) return r.refuse("INVALID_AMOUNT", at + QStringLiteral(".count"));
                     step.count = static_cast<int>(*count);
                     return true;
@@ -1559,7 +1552,7 @@ namespace synapsys::model::reflex {
 
                     if (s.contains("multiple") && !s["multiple"].isBool()) return r.refuse("INVALID_STEP", at + QStringLiteral(".multiple"));
                     step.on = s["multiple"].toBool(false);
-                    const auto closes = intIn(s["closesIn"], 0, 7 * 24 * 3600);
+                    const auto closes = wholeNumber(s["closesIn"], 0, 7 * 24 * 3600);
                     if (!closes || !cards::closingChoices().contains(*closes)) return r.refuse("INVALID_DURATION", at + QStringLiteral(".closesIn"));
                     step.duration = static_cast<int>(*closes);
                     return true;
@@ -1571,7 +1564,7 @@ namespace synapsys::model::reflex {
                     if (step.channel == 0) return r.refuse("INVALID_CHANNEL", at + QStringLiteral(".channel"));
                     if (!readTemplate(s["title"], step.title, 150, false, d, r, at + QStringLiteral(".title"))) return false;
                     if (!readMinutes(s, step, 0, kMaxEventStartMinutes, r, at)) return false;
-                    const auto duration = intIn(s["duration"], kMinEventMinutes, kMaxEventMinutes);
+                    const auto duration = wholeNumber(s["duration"], kMinEventMinutes, kMaxEventMinutes);
                     if (!duration) return r.refuse("INVALID_DURATION", at + QStringLiteral(".duration"));
                     step.duration = static_cast<int>(*duration);
                     return true;
@@ -1608,8 +1601,8 @@ namespace synapsys::model::reflex {
                     const auto roles = s.contains("roles") ? idsOf(s["roles"], kMaxChannelRoles) : QVector<quint64>();
                     if (!roles) return r.refuse("INVALID_ROLE", at + QStringLiteral(".roles"));
                     step.roles = *roles;
-                    const auto each = intIn(s.contains("perMember") ? s["perMember"] : QJsonValue(1), 1, kMaxOpenPerMember);
-                    const auto idle = intIn(s.contains("idleDays") ? s["idleDays"] : QJsonValue(0), 0, kMaxIdleDays);
+                    const auto each = wholeNumber(s.contains("perMember") ? s["perMember"] : QJsonValue(1), 1, kMaxOpenPerMember);
+                    const auto idle = wholeNumber(s.contains("idleDays") ? s["idleDays"] : QJsonValue(0), 0, kMaxIdleDays);
                     if (!each) return r.refuse("INVALID_AMOUNT", at + QStringLiteral(".perMember"));
                     if (!idle) return r.refuse("INVALID_DURATION", at + QStringLiteral(".idleDays"));
                     step.perMember = static_cast<int>(*each);
@@ -1700,7 +1693,7 @@ namespace synapsys::model::reflex {
                     step.target = s["target"].toString(QStringLiteral("member"));
                     if (!r.isSubject(step.target, d)) return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
                     if (give && s.contains("seconds") && s["seconds"].toDouble(-1) != 0) {
-                        const auto seconds = intIn(s["seconds"], kMinRoleSeconds, kMaxRoleSeconds);
+                        const auto seconds = wholeNumber(s["seconds"], kMinRoleSeconds, kMaxRoleSeconds);
                         if (!seconds) return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
                         step.seconds = static_cast<int>(*seconds);
                     }
@@ -1734,7 +1727,7 @@ namespace synapsys::model::reflex {
                     }
 
                     if (s.contains("unit")) return r.refuse("UNKNOWN_FIELD", at);
-                    const auto seconds = intIn(s["seconds"], kMinWaitSeconds, kMaxWaitSeconds);
+                    const auto seconds = wholeNumber(s["seconds"], kMinWaitSeconds, kMaxWaitSeconds);
                     if (!seconds) return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
                     step.seconds = static_cast<int>(*seconds);
                     return true;
@@ -1764,7 +1757,7 @@ namespace synapsys::model::reflex {
                         const QString op = s["op"].toString(QStringLiteral("add"));
                         if (op != QLatin1String("add") && op != QLatin1String("set")) return r.refuse("INVALID_STEP", at + QStringLiteral(".op"));
                         step.setTo = op == QLatin1String("set");
-                        const auto amount = intIn(s["amount"], -kMaxOptionNumber, kMaxOptionNumber);
+                        const auto amount = wholeNumber(s["amount"], -kMaxOptionNumber, kMaxOptionNumber);
                         if (!amount) return r.refuse("INVALID_AMOUNT", at + QStringLiteral(".amount"));
                         step.amount = *amount;
                         return true;
@@ -1784,7 +1777,7 @@ namespace synapsys::model::reflex {
                     if (!onlyKeys(s, { "kind", "target", "seconds" })) return r.refuse("UNKNOWN_FIELD", at);
                     step.target = s["target"].toString(QStringLiteral("member"));
                     if (!r.isSubject(step.target, d)) return r.refuse("INVALID_SUBJECT", at + QStringLiteral(".target"));
-                    const auto seconds = intIn(s["seconds"], kMinTimeoutSeconds, kMaxTimeoutSeconds);
+                    const auto seconds = wholeNumber(s["seconds"], kMinTimeoutSeconds, kMaxTimeoutSeconds);
                     if (!seconds) return r.refuse("INVALID_DURATION", at + QStringLiteral(".seconds"));
                     step.seconds = static_cast<int>(*seconds);
                     return true;
@@ -1836,7 +1829,7 @@ namespace synapsys::model::reflex {
                 case OptionType::Text: {
                     if (!only({ "maxLength" })) return r.refuse("UNKNOWN_FIELD", at);
                     if (j.contains("maxLength")) {
-                        const auto max = intIn(j["maxLength"], 1, kMaxOptionText);
+                        const auto max = wholeNumber(j["maxLength"], 1, kMaxOptionText);
                         if (!max) return r.refuse("INVALID_OPTION", at + QStringLiteral(".maxLength"));
                         o.maxLength = static_cast<int>(*max);
                     }
@@ -1846,11 +1839,11 @@ namespace synapsys::model::reflex {
                 case OptionType::Number: {
                     if (!only({ "min", "max" })) return r.refuse("UNKNOWN_FIELD", at);
                     if (j.contains("min")) {
-                        o.min = intIn(j["min"], -kMaxOptionNumber, kMaxOptionNumber);
+                        o.min = wholeNumber(j["min"], -kMaxOptionNumber, kMaxOptionNumber);
                         if (!o.min) return r.refuse("INVALID_OPTION", at + QStringLiteral(".min"));
                     }
                     if (j.contains("max")) {
-                        o.max = intIn(j["max"], -kMaxOptionNumber, kMaxOptionNumber);
+                        o.max = wholeNumber(j["max"], -kMaxOptionNumber, kMaxOptionNumber);
                         if (!o.max) return r.refuse("INVALID_OPTION", at + QStringLiteral(".max"));
                     }
                     if (o.min && o.max && *o.min > *o.max) return r.refuse("INVALID_OPTION", at + QStringLiteral(".max"));
@@ -1896,7 +1889,7 @@ namespace synapsys::model::reflex {
             if (!per) return r.refuse("INVALID_COOLDOWN", QStringLiteral("trigger.cooldown.per"));
             d.cooldown = *per;
             if (d.cooldown != Cooldown::None) {
-                const auto seconds = intIn(c["seconds"], kMinCooldownSeconds, kMaxCooldownSeconds);
+                const auto seconds = wholeNumber(c["seconds"], kMinCooldownSeconds, kMaxCooldownSeconds);
                 if (!seconds) return r.refuse("INVALID_COOLDOWN", QStringLiteral("trigger.cooldown.seconds"));
                 d.cooldownSeconds = static_cast<int>(*seconds);
             }
@@ -2058,13 +2051,13 @@ namespace synapsys::model::reflex {
                         return fail();
                     }
                     for (const QJsonValue& v : t["days"].toArray()) {
-                        const auto day = intIn(v, 1, 7);
+                        const auto day = wholeNumber(v, 1, 7);
                         if (!day) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.days")); return fail(); }
                         if (!sc.weekdays.contains(static_cast<int>(*day))) sc.weekdays.append(static_cast<int>(*day));
                     }
                     std::sort(sc.weekdays.begin(), sc.weekdays.end());
                 } else if (sc.every == QLatin1String("month")) {
-                    const auto day = intIn(t["day"], 1, 31);
+                    const auto day = wholeNumber(t["day"], 1, 31);
                     if (refuseOthers({ "days", "date" }) || !day) { r.refuse("INVALID_SCHEDULE", QStringLiteral("trigger.day")); return fail(); }
                     sc.day = static_cast<int>(*day);
                 } else if (sc.every == QLatin1String("once")) {
@@ -2155,13 +2148,13 @@ namespace synapsys::model::reflex {
                 d.channels = *channels;
 
                 if (d.trigger != Trigger::NewLinks) {
-                    const auto count = intIn(t["count"], kMinFloodCount, kMaxFloodCount);
+                    const auto count = wholeNumber(t["count"], kMinFloodCount, kMaxFloodCount);
                     if (!count) { r.refuse("INVALID_AMOUNT", QStringLiteral("trigger.count")); return fail(); }
                     d.count = static_cast<int>(*count);
                 }
 
                 if (d.trigger == Trigger::Flood) {
-                    const auto seconds = intIn(t["seconds"], kMinFloodSeconds, kMaxFloodSeconds);
+                    const auto seconds = wholeNumber(t["seconds"], kMinFloodSeconds, kMaxFloodSeconds);
                     if (!seconds) { r.refuse("INVALID_DURATION", QStringLiteral("trigger.seconds")); return fail(); }
                     d.windowSeconds = static_cast<int>(*seconds);
                     const QString scope = t["scope"].toString(QStringLiteral("channel"));
@@ -2172,7 +2165,7 @@ namespace synapsys::model::reflex {
                     d.wholeServer = scope == QLatin1String("all");
                 }
                 if (d.trigger == Trigger::NewLinks) {
-                    const auto seconds = intIn(t["seconds"], kMinNewAccountSeconds, kMaxNewAccountSeconds);
+                    const auto seconds = wholeNumber(t["seconds"], kMinNewAccountSeconds, kMaxNewAccountSeconds);
                     if (!seconds) { r.refuse("INVALID_DURATION", QStringLiteral("trigger.seconds")); return fail(); }
                     d.windowSeconds = static_cast<int>(*seconds);
                 }
@@ -2181,8 +2174,8 @@ namespace synapsys::model::reflex {
 
             case Trigger::JoinWave: {
                 if (!onlyKeys(t, { "kind", "count", "seconds", "cooldown" })) { r.refuse("UNKNOWN_FIELD", QStringLiteral("trigger")); return fail(); }
-                const auto count = intIn(t["count"], kMinFloodCount, kMaxJoinWaveCount);
-                const auto seconds = intIn(t["seconds"], kMinJoinWaveSeconds, kMaxJoinWaveSeconds);
+                const auto count = wholeNumber(t["count"], kMinFloodCount, kMaxJoinWaveCount);
+                const auto seconds = wholeNumber(t["seconds"], kMinJoinWaveSeconds, kMaxJoinWaveSeconds);
                 if (!count) { r.refuse("INVALID_AMOUNT", QStringLiteral("trigger.count")); return fail(); }
                 if (!seconds) { r.refuse("INVALID_DURATION", QStringLiteral("trigger.seconds")); return fail(); }
                 d.count = static_cast<int>(*count);
@@ -2202,7 +2195,7 @@ namespace synapsys::model::reflex {
                 if (!picked) { r.refuse("INVALID_EVENT", QStringLiteral("trigger.events")); return fail(); }
                 d.eventIds = *picked;
 
-                const auto minutes = intIn(t["minutes"], kMinEventLead, kMaxEventLead);
+                const auto minutes = wholeNumber(t["minutes"], kMinEventLead, kMaxEventLead);
                 if (!minutes) { r.refuse("INVALID_DURATION", QStringLiteral("trigger.minutes")); return fail(); }
                 d.leadMinutes = static_cast<int>(*minutes);
                 break;

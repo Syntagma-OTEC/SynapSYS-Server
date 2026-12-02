@@ -576,7 +576,7 @@ void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
     const QString op = frame.value(QLatin1String("op")).toString();
     const QString hub = frame.value(QLatin1String("hub")).toString();
     const QString req = frame.value(QLatin1String("req")).toString();
-    const auto userId = plexusdm::userIdIn(frame.value(QLatin1String("userId")));
+    const auto userId = synapsys::json::userIdIn(frame.value(QLatin1String("userId")));
     if (!isId(hub) || !isId(req) || !userId) return;
 
     QJsonObject answer{ {"hub", hub}, {"op", op + QStringLiteral("Answer")}, {"req", req} };
@@ -703,7 +703,7 @@ void PlexusHubs::answerLive(const Route& route, const QJsonObject& frame) {
 
     // avatar: the picture in pieces, each under the lane's frame cap.
     const QString fp = frame.value(QLatin1String("fp")).toString();
-    const auto memberId = plexusdm::userIdIn(frame.value(QLatin1String("memberId")));
+    const auto memberId = synapsys::json::userIdIn(frame.value(QLatin1String("memberId")));
     const QString hash = frame.value(QLatin1String("hash")).toString();
     if (!isFp(fp) || !memberId || hash.isEmpty() || hash.size() > 128) return send(QStringLiteral("INVALID_FORMAT"));
     const auto data = hostStore_.avatar(hub, fp, *memberId, hash);
@@ -979,7 +979,7 @@ void PlexusHubs::forwardEvent(const Route& route, const QJsonObject& frame) {
         // Whole-hub news (reload, protocol 69: content went in bulk) names nobody.
         if (kindName != QLatin1String("channels") && kindName != QLatin1String("members") && kindName != QLatin1String("reload")) {
             const QJsonObject target = frame.value(QLatin1String("target")).toObject();
-            if (!isFp(target.value(QLatin1String("fp")).toString()) || !plexusdm::userIdIn(target.value(QLatin1String("userId")))) return;
+            if (!isFp(target.value(QLatin1String("fp")).toString()) || !synapsys::json::userIdIn(target.value(QLatin1String("userId")))) return;
             event.insert(QStringLiteral("target"), target);
         }
         if (kindName == QLatin1String("role")) {
@@ -1003,7 +1003,7 @@ void PlexusHubs::forwardEvent(const Route& route, const QJsonObject& frame) {
 
     // Nothing by or about the posts of a person this server's operator blocked reaches its members (E5).
     const auto blocked = [&](const QJsonObject& who) {
-        const auto userId = plexusdm::userIdIn(who.value(QLatin1String("userId")));
+        const auto userId = synapsys::json::userIdIn(who.value(QLatin1String("userId")));
         return userId && hidden(who.value(QLatin1String("fp")).toString(), *userId);
     };
     if (blocked(author) || blocked(actor)) return;
@@ -1503,7 +1503,7 @@ bool PlexusHubs::hidden(const QString& fp, uint64_t userId) const {
 void PlexusHubs::hideBlocked(QJsonObject& page, const char* listKey) const {
     if (!host_.operatorBlocked) return;
     const auto blocked = [&](const QJsonObject& who) {
-        const auto userId = plexusdm::userIdIn(who.value(QLatin1String("userId")));
+        const auto userId = synapsys::json::userIdIn(who.value(QLatin1String("userId")));
         return userId && hidden(who.value(QLatin1String("fp")).toString(), *userId);
     };
     const QJsonArray all = page.value(QLatin1String(listKey)).toArray();

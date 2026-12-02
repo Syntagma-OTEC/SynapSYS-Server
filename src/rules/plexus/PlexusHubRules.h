@@ -32,6 +32,7 @@
 #include "src/plexus/link/PlexusWire.h"
 #include "src/model/SearchText.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <sodium.h>
 
@@ -247,20 +248,10 @@ namespace synapsys::services::plexushub {
     // --- Fields ---------------------------------------------------------------------------------------
 
     /** @brief Whether @p s is 32 lower-case hex digits: a hub, channel, post or op id. */
-    inline bool isId(const QString& s) {
-        if (s.size() != 32) return false;
-        for (const QChar c : s)
-            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
-        return true;
-    }
+    inline bool isId(const QString& s) { return synapsys::json::hexIn(s, 32); }
 
     /** @brief Whether @p s is 64 lower-case hex digits: a server's fingerprint as hubs name it. */
-    inline bool isFp(const QString& s) {
-        if (s.size() != 64) return false;
-        for (const QChar c : s)
-            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
-        return true;
-    }
+    inline bool isFp(const QString& s) { return synapsys::json::hexIn(s, 64); }
 
     /** @return A fresh id: 32 lower-case hex digits. */
     inline QString newId() { return QString::fromLatin1(plexus::randomBytes(16).toHex()); }
@@ -446,23 +437,13 @@ namespace synapsys::services::plexushub {
         return v.toString();
     }
 
-    /** @brief Parses @p body as a JSON object; nothing for anything else. */
-    inline std::optional<QJsonObject> objectIn(const QByteArray& body) { return plexusdm::objectIn(body); }
+    using synapsys::json::objectIn;
 
     /** @return @p o as an item body. */
     inline QByteArray bodyOf(const QJsonObject& o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); }
 
     /** @return @p raw as base64 text. */
     inline QString b64(const QByteArray& raw) { return QString::fromLatin1(raw.toBase64()); }
-
-    /** @brief An Ed25519 signature check; false for any key or signature of the wrong size. */
-    inline bool verified(const QByteArray& key, const QByteArray& signature, const QByteArray& message) {
-        return key.size() == crypto_sign_PUBLICKEYBYTES && signature.size() == crypto_sign_BYTES
-            && crypto_sign_verify_detached(reinterpret_cast<const unsigned char*>(signature.constData()),
-                                           reinterpret_cast<const unsigned char*>(message.constData()),
-                                           static_cast<unsigned long long>(message.size()),
-                                           reinterpret_cast<const unsigned char*>(key.constData())) == 0;
-    }
 
     // --- Channels -------------------------------------------------------------------------------------
 
@@ -560,7 +541,7 @@ namespace synapsys::services::plexushub {
 
         /** @brief Whether the card is signed by @p serverKey for this hub on the host with @p hostKey. */
         bool signedBy(const QByteArray& hostKey, const QString& hubId, const QByteArray& serverKey) const {
-            return fp == fpOf(serverKey) && verified(serverKey, cardSig, message(hostKey, hubId, serverKey));
+            return fp == fpOf(serverKey) && plexus::verifySignature(serverKey, cardSig, message(hostKey, hubId, serverKey));
         }
 
         /** @brief A card as a server sent it: every field there and in bounds, the username one this server would take. */
@@ -569,7 +550,7 @@ namespace synapsys::services::plexushub {
             const QJsonObject o = v.toObject();
             Card c;
             c.fp = o.value(QLatin1String("fp")).toString();
-            const auto userId = plexusdm::userIdIn(o.value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o.value(QLatin1String("userId")));
             const auto username = stringIn(o.value(QLatin1String("username")), 64);
             const auto displayName = stringIn(o.value(QLatin1String("displayName")), 64);
             const auto avatarHash = stringIn(o.value(QLatin1String("avatarHash")), 64);
@@ -705,7 +686,7 @@ namespace synapsys::services::plexushub {
             if (!o) return false;
             *hub = o->value(QLatin1String("hub")).toString();
             *fileId = o->value(QLatin1String("fileId")).toString();
-            const auto u = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto u = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             if (!isId(*hub) || !isId(*fileId) || !u) return false;
             *userId = *u;
             return true;
@@ -726,7 +707,7 @@ namespace synapsys::services::plexushub {
             FileChunk c;
             c.hub = o->value(QLatin1String("hub")).toString();
             c.fileId = o->value(QLatin1String("fileId")).toString();
-            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             const auto size = plexus::wholeNumber(o->value(QLatin1String("size")), 1, plexusdm::kLargestSize);
             const auto count = plexus::wholeNumber(o->value(QLatin1String("count")), 1, 1 << 20);
             const auto index = plexus::wholeNumber(o->value(QLatin1String("index")), 0, 1 << 20);
@@ -811,7 +792,7 @@ namespace synapsys::services::plexushub {
         /** @brief Whether @p signPub signed this act. */
         bool signedBy(const QByteArray& signPub, const QByteArray& hostKey, const QString& hubId, const QByteArray& authorServerKey,
                       uint64_t authorUserId) const {
-            return verified(signPub, sig, message(hostKey, hubId, authorServerKey, authorUserId));
+            return plexus::verifySignature(signPub, sig, message(hostKey, hubId, authorServerKey, authorUserId));
         }
 
         /**
@@ -874,7 +855,7 @@ namespace synapsys::services::plexushub {
                 const QJsonValue target = o.value(QLatin1String("target"));
                 if (!target.isObject()) return std::nullopt;
                 a.targetFp = target.toObject().value(QLatin1String("fp")).toString();
-                const auto userId = plexusdm::userIdIn(target.toObject().value(QLatin1String("userId")));
+                const auto userId = synapsys::json::userIdIn(target.toObject().value(QLatin1String("userId")));
                 if (!isFp(a.targetFp) || !userId) return std::nullopt;
                 a.targetUserId = *userId;
                 if (a.op == QLatin1String("role")) {
@@ -1129,7 +1110,7 @@ namespace synapsys::services::plexushub {
             if (!o || !o->value(QLatin1String("ok")).isBool()) return std::nullopt;
             JoinedItem j;
             j.hub = o->value(QLatin1String("hub")).toString();
-            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             if (!isId(j.hub) || !userId) return std::nullopt;
             j.userId = *userId;
             j.ok = o->value(QLatin1String("ok")).toBool();
@@ -1166,7 +1147,7 @@ namespace synapsys::services::plexushub {
             if (!o) return std::nullopt;
             LeaveItem l;
             l.hub = o->value(QLatin1String("hub")).toString();
-            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             if (!isId(l.hub) || !userId) return std::nullopt;
             l.userId = *userId;
             if (o->contains(QLatin1String("reason"))) {
@@ -1208,7 +1189,7 @@ namespace synapsys::services::plexushub {
             if (!o) return std::nullopt;
             OpItem i;
             i.hub = o->value(QLatin1String("hub")).toString();
-            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             const auto act = Act::parse(*o, &why);
             if (error) *error = why;
             if (!isId(i.hub) || !userId || !act) return std::nullopt;
@@ -1228,7 +1209,7 @@ namespace synapsys::services::plexushub {
             if (!o) return false;
             *hub = o->value(QLatin1String("hub")).toString();
             *opId = o->value(QLatin1String("opId")).toString();
-            const auto u = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto u = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             if (!isId(*hub) || !isId(*opId) || !u) return false;
             *userId = *u;
             return true;
@@ -1261,7 +1242,7 @@ namespace synapsys::services::plexushub {
             OpStateItem s;
             s.hub = o->value(QLatin1String("hub")).toString();
             s.opId = o->value(QLatin1String("opId")).toString();
-            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             s.state = o->value(QLatin1String("state")).toString();
             if (!isId(s.hub) || !isId(s.opId) || !userId || (s.state != QLatin1String("stored") && s.state != QLatin1String("refused")))
                 return std::nullopt;
@@ -1297,7 +1278,7 @@ namespace synapsys::services::plexushub {
             OutItem i;
             i.hub = o->value(QLatin1String("hub")).toString();
             i.reason = o->value(QLatin1String("reason")).toString();
-            const auto userId = plexusdm::userIdIn(o->value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o->value(QLatin1String("userId")));
             if (!isId(i.hub) || !userId || (i.reason != QLatin1String("removed") && i.reason != QLatin1String("banned"))) return std::nullopt;
             i.userId = *userId;
             return i;
@@ -1375,7 +1356,7 @@ namespace synapsys::services::plexushub {
             if (present("author")) {
                 const QJsonObject a = o.value(QLatin1String("author")).toObject();
                 q.authorFp = a.value(QLatin1String("fp")).toString();
-                const auto userId = plexusdm::userIdIn(a.value(QLatin1String("userId")));
+                const auto userId = synapsys::json::userIdIn(a.value(QLatin1String("userId")));
                 if (!isFp(q.authorFp) || !userId) return std::nullopt;
                 q.authorUserId = *userId;
             }

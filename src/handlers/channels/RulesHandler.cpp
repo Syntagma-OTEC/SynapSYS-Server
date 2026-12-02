@@ -6,6 +6,7 @@
 #include "src/model/Role.h"
 #include "src/model/Rules.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -16,12 +17,7 @@ namespace synapsys::controller {
 using namespace synapsys::model;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 }
 
 RulesHandler::RulesHandler(ServerContext& context) : ctx(context) {}

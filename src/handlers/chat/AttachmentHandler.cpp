@@ -6,6 +6,7 @@
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/plexus/hubs/PlexusHubs.h"
 #include "src/utils/dotenv.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -63,10 +64,7 @@ namespace {
      */
     constexpr qint64 kIncompleteLifetimeSecs = 24ll * 60 * 60;
 
-    QJsonObject parse(const std::string& message) {
-        const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-        return doc.isObject() ? doc.object() : QJsonObject();
-    }
+    using synapsys::json::parseObject;
 
     QString randomId() {
         unsigned char raw[16];
@@ -168,7 +166,7 @@ void AttachmentHandler::abandon(const QString& id) {
 void AttachmentHandler::handleBegin(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ATTACH_BEGIN_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const QString ref = obj["ref"].toString().left(64);
     auto refuse = [&](const char* code) {
         secureLayer->sendSecure(clientSocket, MAGIC_ATTACH_BEGIN_RESPONSE, 1, {{"ref", ref}, {"error", code}});
@@ -345,7 +343,7 @@ bool AttachmentHandler::beginRemote(const QJsonObject& obj, Client& client, Uplo
 void AttachmentHandler::handleChunk(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ATTACH_CHUNK_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const QString id = obj["attachmentId"].toString();
     const int index = obj["index"].toInt(-1);
     auto refuse = [&](const char* code) {
@@ -433,7 +431,7 @@ void AttachmentHandler::handleChunk(const std::string& message, SocketType clien
 void AttachmentHandler::handleFetch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ATTACH_FETCH_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const QString id = obj["attachmentId"].toString();
     const int index = obj["index"].toInt(-1);
     // One answer for missing and forbidden alike, so an id cannot be probed.
@@ -534,7 +532,7 @@ void AttachmentHandler::handleFetch(const std::string& message, SocketType clien
 void AttachmentHandler::handleRelease(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer)) return;
 
-    const QString id = parse(message)["attachmentId"].toString();
+    const QString id = parseObject(message)["attachmentId"].toString();
     if (!isAttachmentId(id)) return;
 
     if (uploads_.contains(id)) {

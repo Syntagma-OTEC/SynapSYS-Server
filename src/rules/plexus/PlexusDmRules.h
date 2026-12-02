@@ -38,6 +38,7 @@
 #include "src/security/integrity/KeyLogMath.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/shared/UsernamePolicy.h"
+#include "src/rules/BoundedJson.h"
 
 #include <sodium.h>
 
@@ -257,18 +258,7 @@ namespace synapsys::services::plexusdm {
         return o.contains(QLatin1String("toServer")) || o.contains(QLatin1String("fromServer")) || o.contains(QLatin1String("server"));
     }
 
-    /** @brief A user id as the wire carries one: 1 to 20 decimal digits as a string, not zero, nothing else. */
-    inline std::optional<uint64_t> userIdIn(const QJsonValue& v) {
-        if (!v.isString()) return std::nullopt;
-        const QString text = v.toString();
-        if (text.isEmpty() || text.size() > 20) return std::nullopt;
-        for (const QChar c : text)
-            if (c < QLatin1Char('0') || c > QLatin1Char('9')) return std::nullopt;
-        bool ok = false;
-        const uint64_t id = text.toULongLong(&ok);
-        if (!ok || id == 0) return std::nullopt;
-        return id;
-    }
+    using synapsys::json::userIdIn;
 
     /** @brief A tree size: a JSON integer in 0..2^53-1. */
     inline std::optional<uint64_t> sizeIn(const QJsonValue& v) {
@@ -281,26 +271,11 @@ namespace synapsys::services::plexusdm {
     inline std::optional<QByteArray> idIn(const QJsonValue& v) { return plexus::exactBase64(v, kIdBytes); }
 
     /** @brief A device id: 32 lower-case hex digits. */
-    inline bool isDeviceId(const QString& s) {
-        if (s.size() != 32) return false;
-        for (const QChar c : s)
-            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
-        return true;
-    }
+    inline bool isDeviceId(const QString& s) { return synapsys::json::hexIn(s, 32); }
 
-    /** @brief Base64 of exactly @p bytes bytes. */
-    inline bool isBase64Of(const QString& s, int bytes) {
-        if (s.isEmpty() || s.size() > 4 * ((bytes + 2) / 3) + 4) return false;
-        const auto decoded = QByteArray::fromBase64Encoding(s.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-        return decoded && decoded.decoded.size() == bytes;
-    }
+    using synapsys::json::isBase64Of;
 
-    /** @brief Base64 of 1..@p maxBytes bytes. */
-    inline bool isBase64UpTo(const QString& s, int maxBytes) {
-        if (s.isEmpty() || s.size() > 4 * ((maxBytes + 2) / 3)) return false;
-        const auto decoded = QByteArray::fromBase64Encoding(s.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-        return decoded && !decoded.decoded.isEmpty() && decoded.decoded.size() <= maxBytes;
-    }
+    using synapsys::json::isBase64UpTo;
 
     /** @brief A key id as clients send them: decimal, non-zero, and no wider than the column. */
     inline bool isKeyId(const QString& s) {
@@ -311,22 +286,7 @@ namespace synapsys::services::plexusdm {
         return s.toLongLong(&ok) > 0 && ok;
     }
 
-    /** @brief A count or version as a number or a string of digits, up to @p max. */
-    inline std::optional<quint32> unsignedIn(const QJsonValue& v, quint32 max = std::numeric_limits<quint32>::max()) {
-        if (v.isDouble()) {
-            const double d = v.toDouble();
-            if (!std::isfinite(d) || d < 0 || d > max || d != std::floor(d)) return std::nullopt;
-            return static_cast<quint32>(d);
-        }
-        if (!v.isString()) return std::nullopt;
-        const QString s = v.toString();
-        if (s.isEmpty() || s.size() > 10) return std::nullopt;
-        for (const QChar c : s)
-            if (c < u'0' || c > u'9') return std::nullopt;
-        const quint64 n = s.toULongLong();
-        if (n > max) return std::nullopt;
-        return static_cast<quint32>(n);
-    }
+    using synapsys::json::unsignedIn;
 
     /** @brief A sender's timestamp, as a decimal string or a number; carried, never trusted. */
     inline std::optional<qint64> timestampIn(const QJsonValue& v) {
@@ -352,13 +312,7 @@ namespace synapsys::services::plexusdm {
     /** @return A fresh random id. */
     inline QByteArray newId() { return plexus::randomBytes(kIdBytes); }
 
-    /** @brief Parses @p body as a JSON object; nothing for anything else. */
-    inline std::optional<QJsonObject> objectIn(const QByteArray& body) {
-        QJsonParseError error{};
-        const QJsonDocument doc = QJsonDocument::fromJson(body, &error);
-        if (error.error != QJsonParseError::NoError || !doc.isObject()) return std::nullopt;
-        return doc.object();
-    }
+    using synapsys::json::objectIn;
 
     /** @return @p o as an item body. */
     inline QByteArray bodyOf(const QJsonObject& o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); }

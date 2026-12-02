@@ -8,6 +8,7 @@
 #include "src/shared/SecureProtocol.h"
 #include "src/services/MediaAlbums.h"
 #include "src/handlers/chat/AttachmentHandler.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -24,12 +25,7 @@ namespace synapsys::controller {
 using namespace synapsys::model;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     /** @return Whether @p channel is a media channel: a channel of that kind, not a thread. */
     bool isMedia(ServerContext& ctx, uint64_t channel) {
@@ -70,17 +66,11 @@ namespace {
         return !name.isEmpty() && isAcceptableChatContent(name, media::kMaxSealedAlbumName);
     }
 
-    /** @brief Ids given as text, each once, as many as an album holds at most. @return false for anything that is not a list of ids. */
+    /** @brief An album request's item ids, at most an album's worth; false if one is not an id. */
     bool idsFrom(const QJsonValue& v, QVector<uint64_t>& out) {
-        if (!v.isArray()) return false;
-        const QJsonArray a = v.toArray();
-        if (a.size() > media::kMaxAlbumItems) return false;
-        for (const QJsonValue& x : a) {
-            const uint64_t id = idFrom(x);
-            if (id == 0) return false;
-            if (!out.contains(id)) out.append(id);
-        }
-        return true;
+        const auto ids = synapsys::json::idListIn(v, media::kMaxAlbumItems);
+        if (ids) out = QVector<uint64_t>(ids->cbegin(), ids->cend());
+        return ids.has_value();
     }
 
     /** @return Whether every one of @p items is a sound: all an album holds. */

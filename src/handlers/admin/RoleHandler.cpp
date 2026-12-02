@@ -9,6 +9,7 @@
 #include "src/utils/GifSanitizer.h"
 #include "src/utils/ImageUtils.h"
 #include "src/utils/UploadedPicture.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -21,10 +22,7 @@ using namespace synapsys::model;
 namespace synapsys::controller {
 
 namespace {
-    QJsonObject parse(const std::string& message) {
-        const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-        return doc.isObject() ? doc.object() : QJsonObject();
-    }
+    using synapsys::json::parseObject;
 
     /** @brief Reads a role's editable fields from a request, over an existing role. */
     RoleDef readRole(const QJsonObject& obj, RoleDef base) {
@@ -98,7 +96,7 @@ void RoleHandler::announceRoleChange(ServerContext& ctx) {
 void RoleHandler::handleManage(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_ROLE_MANAGE_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const QString action = obj["action"].toString();
     auto refuse = [&](const char* code) {
         secureLayer->sendSecure(clientSocket, MAGIC_ROLE_MANAGE_RESPONSE, 1, {{"action", action}, {"error", code}});
@@ -271,7 +269,7 @@ void RoleHandler::handleSettingsUpdate(const std::string& message, SocketType cl
     }
     if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_SETTINGS_UPDATE_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const QString name = obj.value("name").toString();
 
     // What lets reflexes make channels is the owner's alone: it is a way to add channels without holding Manage Channels.
@@ -316,7 +314,7 @@ void RoleHandler::handleServerProfileUpdate(const std::string& message, SocketTy
     }
     if (!requestBudget(ctx.services.profileLimiter, QString::number(actorId), clientSocket, secureLayer, kAnswer)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const auto refuse = [&](const char* error) { secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", error}}); };
     for (const char* key : { "name", "motd", "picture", "still" })
         if (obj.contains(QLatin1String(key)) && !obj.value(QLatin1String(key)).isString()) return refuse("INVALID_FORMAT");
@@ -400,7 +398,7 @@ void RoleHandler::handleServerPictureRequest(const std::string& message, SocketT
     if (!requestBudget(ctx.services.queryLimiter, QString::number(client.user.userId()), clientSocket, secureLayer, kAnswer)) return;
 
     // Only the picture there is now: a hash from before a save gets nothing.
-    const QString hash = parse(message).value("hash").toString();
+    const QString hash = parseObject(message).value("hash").toString();
     const auto now = ctx.services.profile.current();
     if (hash.isEmpty() || now->animated.isEmpty() || hash != now->animatedHash) {
         secureLayer->sendSecure(clientSocket, kAnswer, 1, {{"error", "NOT_FOUND"}, {"hash", hash.left(128)}});
@@ -429,7 +427,7 @@ void RoleHandler::handleInviteCreate(const std::string& message, SocketType clie
     // Each code minted rewrites the invite file.
     if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_CREATE_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     int hours = obj["hours"].toInt(72);
     if (hours < 1 || hours > 720) {
         secureLayer->sendSecure(clientSocket, MAGIC_INVITE_CREATE_RESPONSE, 1, {{"error", "INVALID_FORMAT"}});
@@ -480,7 +478,7 @@ void RoleHandler::handleInviteRevoke(const std::string& message, SocketType clie
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_REVOKE_RESPONSE)) return;
 
     // A code is nine letters and a dash; anything else names none.
-    const QString code = parse(message)["code"].toString();
+    const QString code = parseObject(message)["code"].toString();
     static const QRegularExpression shape(QStringLiteral("\\A[A-Z0-9]{4}-[A-Z0-9]{5}\\z"));
     if (!shape.match(code).hasMatch()) { fail("INVALID_FORMAT"); return; }
 
@@ -515,7 +513,7 @@ void RoleHandler::handleInvitePause(const std::string& message, SocketType clien
     if (!hasServerPermission(ctx, actorId, BanMembers)) { fail("FORBIDDEN"); return; }
     if (!requestBudget(ctx.services.chatLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_INVITE_PAUSE_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const QString action = obj["action"].toString();
 
     if (action == QLatin1String("resume")) {
@@ -579,7 +577,7 @@ void RoleHandler::handleExpressionAdd(const std::string& message, SocketType cli
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
     if (!requestBudget(ctx.services.uploadLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_ADD_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const auto kind = ex::kindFromName(obj.value("kind").toString());
     const QString name = obj.value("name").toString();
     QString image = obj.value("image").toString();
@@ -634,7 +632,7 @@ void RoleHandler::handleExpressionRename(const std::string& message, SocketType 
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
     if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_RENAME_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const quint64 id = obj.value("id").toString().toULongLong();
     const QString name = obj.value("name").toString();
     if (id == 0) { fail("MISSING_FIELDS"); return; }
@@ -671,7 +669,7 @@ void RoleHandler::handleExpressionDelete(const std::string& message, SocketType 
     if (!hasServerPermission(ctx, actorId, ManageExpressions)) { fail("FORBIDDEN"); return; }
     if (!requestBudget(ctx.services.queryLimiter, QString::number(actorId), clientSocket, secureLayer, MAGIC_EXPRESSION_DELETE_RESPONSE)) return;
 
-    const quint64 id = parse(message).value("id").toString().toULongLong();
+    const quint64 id = parseObject(message).value("id").toString().toULongLong();
     if (id == 0) { fail("MISSING_FIELDS"); return; }
 
     ex::Expression removed;

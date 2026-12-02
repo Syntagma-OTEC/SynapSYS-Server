@@ -71,7 +71,7 @@ namespace {
         QJsonArray out;
         for (const QJsonValue& v : members) {
             const QJsonObject o = v.toObject();
-            const auto userId = plexusdm::userIdIn(o.value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o.value(QLatin1String("userId")));
             if (userId && !hidden(o.value(QLatin1String("fp")).toString(), *userId)) out.append(o);
         }
         return out;
@@ -719,7 +719,7 @@ void PlexusHubCalls::answerLive(const PlexusHubs::Route& route, const QJsonObjec
     const QString op = frame.value(QLatin1String("op")).toString();
     const QString hub = frame.value(QLatin1String("hub")).toString();
     const QString req = frame.value(QLatin1String("req")).toString();
-    const auto userId = plexusdm::userIdIn(frame.value(QLatin1String("userId")));
+    const auto userId = synapsys::json::userIdIn(frame.value(QLatin1String("userId")));
     if (!plexushub::isId(hub) || !plexushub::isId(req)) return;
 
     QJsonObject answer{ {"hub", hub}, {"op", op + QStringLiteral("Answer")}, {"req", req} };
@@ -771,7 +771,7 @@ void PlexusHubCalls::answerLive(const PlexusHubs::Route& route, const QJsonObjec
     }
     if (op == QLatin1String("callModerate")) {
         const QJsonObject target = frame.value(QLatin1String("target")).toObject();
-        const auto targetId = plexusdm::userIdIn(target.value(QLatin1String("userId")));
+        const auto targetId = synapsys::json::userIdIn(target.value(QLatin1String("userId")));
         if (!targetId) return send(QStringLiteral("INVALID_FORMAT"));
         const Outcome o = hostModerate(who, hub, channel, target.value(QLatin1String("fp")).toString(), *targetId,
                                        frame.value(QLatin1String("action")).toString());
@@ -1270,7 +1270,7 @@ void PlexusHubCalls::onKey(const PlexusHubs::Route& route, const QJsonObject& fr
         std::lock_guard<std::mutex> lock(mutex_);
         for (const QJsonValue& v : keys.toArray()) {
             const QJsonObject o = v.toObject();
-            const auto userId = plexusdm::userIdIn(o.value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(o.value(QLatin1String("userId")));
             const auto callId = plexuscall::hex32In(o.value(QLatin1String("callId")));
             const auto sealed = sealedIn(o.value(QLatin1String("sealedKey")));
             const QString sig = o.value(QLatin1String("keySig")).toString();
@@ -1303,7 +1303,7 @@ void PlexusHubCalls::onEnded(const PlexusHubs::Route& route, const QJsonObject& 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const QJsonValue& v : ended.toArray()) {
-            const auto userId = plexusdm::userIdIn(v.toObject().value(QLatin1String("userId")));
+            const auto userId = synapsys::json::userIdIn(v.toObject().value(QLatin1String("userId")));
             const auto callId = plexuscall::hex32In(v.toObject().value(QLatin1String("callId")));
             if (!userId || !callId) continue;
             const auto it = homes_.find(std::make_pair(route.linkId, *callId));

@@ -333,7 +333,7 @@ void DeviceLinkHandler::handleMessage(const std::string& message, SocketType cli
 
     int ack = 0;
     if (obj.contains("ack")) {
-        const auto n = devices::unsignedIn(obj.value("ack"), kWindow);
+        const auto n = devices::unsignedInCastFirst(obj.value("ack"), kWindow);
         if (!n || *n == 0) {
             Relay::send(Relay::instance().endBySocket(clientSocket, QStringLiteral("INVALID_FORMAT")));
             secureLayer->sendSecure(clientSocket, MAGIC_LINK_END, 0, {{"reason", "INVALID_FORMAT"}});

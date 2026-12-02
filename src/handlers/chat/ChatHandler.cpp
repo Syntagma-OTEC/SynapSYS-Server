@@ -14,6 +14,7 @@
 #include "src/model/SearchText.h"
 #include "src/model/Expressions.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <algorithm>
 #include <mutex>
@@ -53,15 +54,6 @@ namespace {
     bool isModerationOp(const QJsonValue& op) {
         const QString type = op.toObject()["type"].toString();
         return type == QLatin1String("set_slowmode") || type == QLatin1String("set_lock");
-    }
-
-    /** @brief A whole number in a JSON number, within bounds. */
-    bool wholeNumber(const QJsonValue& value, int min, int max, int& out) {
-        if (!value.isDouble()) return false;
-        const double d = value.toDouble();
-        if (d != static_cast<double>(static_cast<qint64>(d)) || d < min || d > max) return false;
-        out = static_cast<int>(d);
-        return true;
     }
 
     /** @brief Whether a channel batch operation changes the tree rather than its permissions. */
@@ -1138,13 +1130,16 @@ void ChatHandler::applyModerationOps(const QJsonArray& ops, uint64_t actorId, So
 
         c.slow = op["type"].toString() == QLatin1String("set_slowmode");
         if (c.slow) {
-            if (!wholeNumber(op["seconds"], 0, 6 * 3600, c.seconds) || !isSlowModeChoice(c.seconds))
-                return refuse(QStringLiteral("INVALID_SLOW_MODE"));
+            const auto seconds = synapsys::json::intIn(op["seconds"], 0, 6 * 3600);
+            if (!seconds || !isSlowModeChoice(*seconds)) return refuse(QStringLiteral("INVALID_SLOW_MODE"));
+            c.seconds = *seconds;
         } else {
             if (!op["locked"].isBool()) return refuse(QStringLiteral("INVALID_FORMAT"));
             c.locked = op["locked"].toBool();
             if (c.locked) {
-                if (!wholeNumber(op["minutes"], 0, kLockMaxMinutes, c.minutes)) return refuse(QStringLiteral("INVALID_DURATION"));
+                const auto minutes = synapsys::json::intIn(op["minutes"], 0, kLockMaxMinutes);
+                if (!minutes) return refuse(QStringLiteral("INVALID_DURATION"));
+                c.minutes = *minutes;
 
                 const QJsonValue exempt = op["exempt"];
                 if (!exempt.isUndefined() && !exempt.isArray()) return refuse(QStringLiteral("INVALID_FORMAT"));

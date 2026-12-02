@@ -6,6 +6,7 @@
 #include "src/plexus/dm/PlexusDm.h"
 #include "src/plexus/calls/PlexusHubCalls.h"
 #include "src/rules/plexus/PlexusHubRules.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,7 +23,7 @@ using namespace synapsys::services::plexushub;
 namespace synapsys::controller {
 
 namespace {
-    QJsonObject parse(const std::string& message) { return QJsonDocument::fromJson(QByteArray::fromStdString(message)).object(); }
+    using synapsys::json::parseObject;
 
     /** @brief A hub's host as a frame names it: empty for this server, else 64 hex digits (any case, read as lower). */
     std::optional<QString> hostFpIn(const QJsonObject& o) {
@@ -148,7 +149,7 @@ void HubHandler::handle(quint32 magic, const std::string& message, SocketType so
         return;
     }
 
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
 
     // A hub that left the host the frame names (protocol 68): MOVED, with where it lives now, whatever was asked.
     if (magic != MAGIC_HUB_LIST && o.contains(QLatin1String("hub")) && o.contains(QLatin1String("hostFp")) && magic != MAGIC_HUB_ADMIN_MOVE_ANSWER) {
@@ -370,7 +371,7 @@ void HubHandler::call(quint32 magic, const QJsonObject& o, SocketType socket, Cl
         case MAGIC_HUB_CALL_MODERATE: {
             const QJsonObject target = o.value(QLatin1String("target")).toObject();
             const QString fp = target.value(QLatin1String("fp")).toString().toLower();
-            const auto member = services::plexusdm::userIdIn(target.value(QLatin1String("userId")));
+            const auto member = synapsys::json::userIdIn(target.value(QLatin1String("userId")));
             const QString action = o.value(QLatin1String("action")).toString();
             naming.insert(QStringLiteral("target"), QJsonObject{ {"fp", fp.left(64)}, {"userId", member ? QString::number(*member) : QString()} });
             naming.insert(QStringLiteral("action"), action.left(16));
@@ -441,7 +442,7 @@ void HubHandler::avatar(const QJsonObject& o, SocketType socket, uint64_t userId
     const auto hostFp = hostFpIn(o);
     const QString hub = o.value(QLatin1String("hub")).toString();
     const QString fp = o.value(QLatin1String("fp")).toString().toLower();
-    const auto memberId = services::plexusdm::userIdIn(o.value(QLatin1String("userId")));
+    const auto memberId = synapsys::json::userIdIn(o.value(QLatin1String("userId")));
     const QString hash = o.value(QLatin1String("hash")).toString();
     QJsonObject naming{ {"hostFp", hostFp.value_or(QString())}, {"hub", hub.left(32)}, {"fp", fp.left(64)},
                         {"userId", o.value(QLatin1String("userId")).toString().left(20)}, {"hash", hash.left(128)} };
@@ -557,7 +558,7 @@ void HubHandler::admin(quint32 magic, const QJsonObject& o, SocketType socket, u
         case MAGIC_HUB_ADMIN_ROLE: {
             // role | kick | ban | unban of a member of a hub hosted here, the operator's final say (E2).
             const QString fp = o.value(QLatin1String("fp")).toString().toLower();
-            const auto member = services::plexusdm::userIdIn(o.value(QLatin1String("userId")));
+            const auto member = synapsys::json::userIdIn(o.value(QLatin1String("userId")));
             const QString op = o.value(QLatin1String("op")).toString();
             const QJsonValue role = o.value(QLatin1String("role"));
             const QJsonValue removePosts = o.value(QLatin1String("removePosts"));
@@ -617,7 +618,7 @@ void HubHandler::handleTestTtl(const std::string& message, SocketType socket, Cl
         layer->sendSecure(socket, kPlexusTestHubTtlResponse, 1, { {"error", "NO_PERMISSION"} });
         return;
     }
-    const QJsonValue ttl = parse(message).value(QLatin1String("ttlSeconds"));
+    const QJsonValue ttl = parseObject(message).value(QLatin1String("ttlSeconds"));
     const int seconds = ttl.isDouble() ? ttl.toInt(-1) : -1;
     if (seconds < 0 || seconds > 86400 || !ctx.plexusHubs) {
         layer->sendSecure(socket, kPlexusTestHubTtlResponse, 1, { {"error", "INVALID_FORMAT"} });
@@ -634,7 +635,7 @@ void HubHandler::handleTestMove(const std::string& message, SocketType socket, C
         layer->sendSecure(socket, kPlexusTestHubMoveResponse, 1, { {"error", "NO_PERMISSION"} });
         return;
     }
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     const QJsonValue stall = o.value(QLatin1String("stallSeconds"));
     const QJsonValue hold = o.value(QLatin1String("holdPull"));
     const int seconds = stall.isDouble() ? stall.toInt(-1) : -1;

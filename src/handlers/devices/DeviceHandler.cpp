@@ -8,6 +8,7 @@
 #include "src/shared/SecureProtocol.h"
 #include "src/security/integrity/KeyLog.h"
 #include "src/plexus/dm/PlexusDm.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -55,13 +56,7 @@ namespace {
         return ctx.keyLog->deviceListProof(userId, list.version, list.devices, QByteArray::fromBase64(list.signature.toLatin1()));
     }
 
-    /** @brief A decimal account id of at most twenty digits, or 0. */
-    uint64_t accountIn(const QJsonValue& v) {
-        const QString s = v.toString().trimmed();
-        bool ok = false;
-        const uint64_t id = s.size() <= 20 ? s.toULongLong(&ok) : 0;
-        return ok ? id : 0;
-    }
+    using synapsys::json::accountIn;
 }
 
 DeviceHandler::DeviceHandler(ServerContext& context)

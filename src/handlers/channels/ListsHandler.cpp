@@ -9,6 +9,7 @@
 #include "src/model/Thread.h"
 #include "src/shared/SecureProtocol.h"
 #include "src/utils/CoreUtils.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,12 +23,7 @@ using namespace synapsys::model;
 using ListResult = MessageController::ListResult;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     /** @return Whether @p channel is a list: a channel of that kind, not a thread. */
     bool isList(ServerContext& ctx, uint64_t channel) {

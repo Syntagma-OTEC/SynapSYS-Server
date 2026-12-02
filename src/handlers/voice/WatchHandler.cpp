@@ -10,6 +10,7 @@
 #include "src/voice/CallRegistry.h"
 #include "src/services/RateLimiter.h"
 #include "src/voice/WatchSessions.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -24,11 +25,7 @@ using namespace synapsys::model;
 using services::WatchSessions;
 
 namespace {
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 

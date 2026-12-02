@@ -7,6 +7,7 @@
 #include "src/rules/plexus/PlexusDmRules.h"
 #include "src/rules/plexus/PlexusPeopleRules.h"
 #include "src/plexus/hubs/PlexusHubs.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -24,9 +25,7 @@ using synapsys::services::PlexusDm;
 namespace synapsys::controller {
 
 namespace {
-    QJsonObject parse(const std::string& message) {
-        return QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
-    }
+    using synapsys::json::parseObject;
 
     /** @brief The server a frame names under @p key, as the client sent it (64 hex digits), or nothing. */
     std::optional<QByteArray> serverNamed(const QJsonObject& o, const char* key) {
@@ -489,7 +488,7 @@ void PlexusDmHandler::handleProfilesFetch(const std::string& message, SocketType
                        secureLayer, MAGIC_PLEXUS_PROFILES_FETCH_RESPONSE))
         return;
 
-    const QJsonObject request = parse(message);
+    const QJsonObject request = parseObject(message);
     const auto server = serverNamed(request, "server");
     const QJsonValue ids = request.value(QLatin1String("userIds"));
     QJsonObject out{ {"server", serverText(request, "server")} };
@@ -540,7 +539,7 @@ void PlexusDmHandler::handlePeersFetch(const std::string& message, SocketType cl
 void PlexusDmHandler::handleLookup(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_PLEXUS_DM_LOOKUP_RESPONSE)) return;
 
-    const QJsonObject request = parse(message);
+    const QJsonObject request = parseObject(message);
     const QJsonValue nameValue = request.value(QLatin1String("name"));
     const QString name = nameValue.isString() ? nameValue.toString().left(64) : QString();
     QJsonObject out{ {"server", serverText(request, "server")}, {"name", name} };
@@ -610,7 +609,7 @@ void PlexusDmHandler::handleRequestsSet(const std::string& message, SocketType c
         return;
 
     // Requests linked or off; banner, bio and status for everyone or nobody there. Either or both, each one of its words.
-    const QJsonObject o = parse(message);
+    const QJsonObject o = parseObject(message);
     const QString mode = o.value(QLatin1String("mode")).toString(), profile = o.value(QLatin1String("profile")).toString();
     const bool modeOk = mode == QLatin1String("linked") || mode == QLatin1String("off");
     const bool profileOk = profile == QLatin1String("everyone") || profile == QLatin1String("nobody");
@@ -642,7 +641,7 @@ void PlexusDmHandler::handleTestTtl(const std::string& message, SocketType clien
         return;
     }
 
-    const QJsonValue ttl = parse(message).value(QLatin1String("ttlSeconds"));
+    const QJsonValue ttl = parseObject(message).value(QLatin1String("ttlSeconds"));
     const int seconds = ttl.isDouble() ? ttl.toInt(-1) : -1;
     if (seconds < 0 || seconds > 86400 || !ctx.plexusDm) {
         secureLayer->sendSecure(clientSocket, kPlexusTestDmTtlResponse, 1, {{"error", "INVALID_FORMAT"}});

@@ -18,6 +18,7 @@
 
 #include "src/model/DeviceState.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QByteArray>
 #include <QJsonArray>
@@ -52,61 +53,14 @@ namespace synapsys::controller::devices {
     /** @brief Bytes of a device id: a 16-byte hash of the device's own key. */
     inline constexpr int kDeviceIdBytes = 16;
 
-    /**
-     * @brief Whether @p s is a device id: 32 lower-case hex digits, the 16-byte hash deviceIdOf() makes.
-     * @param s What the client sent.
-     * @return true for a well-formed id.
-     */
-    inline bool isDeviceId(const QString& s) {
-        if (s.size() != 32) return false;
-        for (const QChar c : s)
-            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
-        return true;
-    }
+    /** @brief Whether @p s is a device id: 32 lower-case hex digits, the 16-byte hash deviceIdOf() makes. */
+    inline bool isDeviceId(const QString& s) { return synapsys::json::hexIn(s, 32); }
 
-    /**
-     * @brief Whether @p s is base64 that decodes to exactly @p bytes bytes.
-     * @param s What the client sent.
-     * @param bytes The length a key or signature has.
-     */
-    inline bool isBase64Of(const QString& s, int bytes) {
-        if (s.isEmpty() || s.size() > 4 * ((bytes + 2) / 3) + 4) return false;
-        const auto decoded = QByteArray::fromBase64Encoding(s.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-        return decoded && decoded.decoded.size() == bytes;
-    }
+    using synapsys::json::isBase64Of;
 
-    /**
-     * @brief Whether @p s is base64 of 1..@p maxBytes bytes.
-     * @param s What the client sent.
-     * @param maxBytes The most it may decode to.
-     */
-    inline bool isBase64UpTo(const QString& s, int maxBytes) {
-        if (s.isEmpty() || s.size() > 4 * ((maxBytes + 2) / 3)) return false;
-        const auto decoded = QByteArray::fromBase64Encoding(s.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-        return decoded && !decoded.decoded.isEmpty() && decoded.decoded.size() <= maxBytes;
-    }
+    using synapsys::json::isBase64UpTo;
 
-    /**
-     * @brief A count or version the client sent, as a number or a string of digits.
-     * @param v The value.
-     * @param max The largest accepted.
-     * @return The number, or nothing if it is neither, negative, fractional or too large.
-     */
-    inline std::optional<quint32> unsignedIn(const QJsonValue& v, quint32 max = std::numeric_limits<quint32>::max()) {
-        if (v.isDouble()) {
-            const double d = v.toDouble();
-            if (d < 0 || d > max || d != static_cast<double>(static_cast<quint64>(d))) return std::nullopt;
-            return static_cast<quint32>(d);
-        }
-        if (!v.isString()) return std::nullopt;
-        const QString s = v.toString();
-        if (s.isEmpty() || s.size() > 10) return std::nullopt;
-        for (const QChar c : s)
-            if (c < u'0' || c > u'9') return std::nullopt;
-        const quint64 n = s.toULongLong();
-        if (n > max) return std::nullopt;
-        return static_cast<quint32>(n);
-    }
+    using synapsys::json::unsignedInCastFirst;
 
     /**
      * @brief Device ids from a JSON array: every one well-formed, none twice.
@@ -217,7 +171,7 @@ namespace synapsys::controller::devices {
 
     /** @brief Reads a publish request. @return Empty when it reads; INVALID_FORMAT, or TOO_MANY_DEVICES for a list longer than allowed. */
     inline QString parseListPublish(const QJsonObject& obj, int maxDevices, ListPublish* out) {
-        const auto version = unsignedIn(obj.value("version"), static_cast<quint32>(std::numeric_limits<qint32>::max()));
+        const auto version = unsignedInCastFirst(obj.value("version"), static_cast<quint32>(std::numeric_limits<qint32>::max()));
         if (!version || *version == 0) return QStringLiteral("INVALID_FORMAT");
         out->version = *version;
 
@@ -427,8 +381,8 @@ namespace synapsys::controller::devices {
             || !isBase64Of(out->bodyNonce, crypto_aead_xchacha20poly1305_ietf_NPUBBYTES))
             return QStringLiteral("INVALID_FORMAT");
 
-        const auto listVersion = unsignedIn(obj.value("listVersion"));
-        const auto ownListVersion = unsignedIn(obj.value("ownListVersion"));
+        const auto listVersion = unsignedInCastFirst(obj.value("listVersion"));
+        const auto ownListVersion = unsignedInCastFirst(obj.value("ownListVersion"));
         if (!listVersion || !ownListVersion) return QStringLiteral("INVALID_FORMAT");
         out->listVersion = *listVersion;
         out->ownListVersion = *ownListVersion;
@@ -451,8 +405,8 @@ namespace synapsys::controller::devices {
             entry.ratchetKey = k.value("ratchetKey").toString();
             entry.nonce = k.value("nonce").toString();
             entry.ciphertext = k.value("ciphertext").toString();
-            const auto prevChain = unsignedIn(k.value("prevChain"));
-            const auto msgNum = unsignedIn(k.value("msgNum"));
+            const auto prevChain = unsignedInCastFirst(k.value("prevChain"));
+            const auto msgNum = unsignedInCastFirst(k.value("msgNum"));
 
             if (!isDeviceId(entry.deviceId) || !prevChain || !msgNum
                 || !isBase64Of(entry.ratchetKey, crypto_scalarmult_BYTES)

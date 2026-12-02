@@ -8,6 +8,7 @@
 #include "src/model/Docs.h"
 #include "src/model/Role.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -24,12 +25,7 @@ using namespace synapsys::model;
 using DocsResult = MessageController::DocsResult;
 
 namespace {
-    /** @return A positive id given as text, or 0. */
-    uint64_t idFrom(const QJsonValue& v) {
-        bool ok = false;
-        const qint64 id = v.toString().toLongLong(&ok);
-        return ok && id > 0 ? static_cast<uint64_t>(id) : 0;
-    }
+    using synapsys::json::idFrom;
 
     /** @return A parent given as text: a page's id, or 0 for the top; nothing for anything else. */
     std::optional<uint64_t> parentFrom(const QJsonValue& v) {

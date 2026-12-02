@@ -3,6 +3,7 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/network/OutboundQueue.h"
 #include "src/shared/SecureProtocol.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,10 +21,7 @@ namespace {
     /** @brief Entries of the id array looked at, however long the peer made it. */
     constexpr int kMaxIdsLooked = 256;
 
-    QJsonObject parse(const std::string& message) {
-        const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(message));
-        return doc.isObject() ? doc.object() : QJsonObject();
-    }
+    using synapsys::json::parseObject;
 
     /**
      * @brief Sends the files fetched for one request from @p from on, or hands the rest over while the peer is behind.
@@ -57,7 +55,7 @@ GifHandler::GifHandler(ServerContext& context)
 void GifHandler::handleSearch(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_GIF_SEARCH_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const QString ref = obj["ref"].toString().left(64);
     auto refuse = [&](const QString& code) {
         secureLayer->sendSecure(clientSocket, MAGIC_GIF_SEARCH_RESPONSE, 1, {{"ref", ref}, {"error", code}});
@@ -94,7 +92,7 @@ void GifHandler::handleSearch(const std::string& message, SocketType clientSocke
 void GifHandler::handleMedia(const std::string& message, SocketType clientSocket, Client& client, SecureLayer* secureLayer) {
     if (!requireLogin(ctx, clientSocket, secureLayer, MAGIC_GIF_MEDIA_RESPONSE)) return;
 
-    const QJsonObject obj = parse(message);
+    const QJsonObject obj = parseObject(message);
     const bool full = obj["full"].toBool();
     // The limit is read off the array before anything is compared: a frame
     // can hold tens of thousands of ids, and this runs before the rate limit.

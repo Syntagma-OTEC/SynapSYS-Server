@@ -595,7 +595,7 @@ void SyncHandler::handleRead(const std::string& message, SocketType clientSocket
 
     const QJsonObject obj = QJsonDocument::fromJson(QByteArray::fromStdString(message)).object();
     const auto after = obj.contains("after") ? sync::seqIn(obj.value("after")) : std::optional<qint64>(0);
-    const auto max = obj.contains("max") ? devices::unsignedIn(obj.value("max"), sync::kMaxReadEntries)
+    const auto max = obj.contains("max") ? devices::unsignedInCastFirst(obj.value("max"), sync::kMaxReadEntries)
                                          : std::optional<quint32>(sync::kMaxReadEntries);
     if (!after || !max || *max == 0) return refuse("INVALID_FORMAT");
 
@@ -777,7 +777,7 @@ void SyncHandler::handlePeerMessage(const std::string& message, SocketType clien
 
     int ack = 0;
     if (obj.contains("ack")) {
-        const auto n = devices::unsignedIn(obj.value("ack"), sync::kPeerWindow);
+        const auto n = devices::unsignedInCastFirst(obj.value("ack"), sync::kPeerWindow);
         if (!n || *n == 0) return malformed();
         ack = static_cast<int>(*n);
     }

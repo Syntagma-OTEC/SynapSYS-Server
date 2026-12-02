@@ -17,6 +17,7 @@
 
 #include "src/app/ServerContext.h"
 #include "src/model/Role.h"
+#include "src/rules/BoundedJson.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -325,21 +326,8 @@ namespace synapsys::controller {
      */
     QJsonObject withThread(QJsonObject details, const model::Thread& thread);
 
-    /** @brief Longest channel message content accepted, in UTF-16 units. */
-    /**
-     * @brief Whether a string is a login credential as the client makes them.
-     *
-     * 32 bytes as lowercase hex, and nothing else: the credential of
-     * LoginCredential.h. What is stored was hashed over exactly that shape, so
-     * anything else could never match, and a ten-megabyte "password" is
-     * refused before it is looked at.
-     */
-    inline bool isTransportHash(const QString& s) {
-        if (s.size() != 64) return false;
-        for (const QChar c : s)
-            if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'))) return false;
-        return true;
-    }
+    /** @brief Whether @p s is a transport hash: 64 lower-case hex digits. */
+    inline bool isTransportHash(const QString& s) { return synapsys::json::hexIn(s, 64); }
 
     using model::stripFormatChars;
 

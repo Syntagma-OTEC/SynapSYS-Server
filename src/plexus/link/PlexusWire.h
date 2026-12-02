@@ -14,6 +14,7 @@
 #pragma once
 
 #include "src/rules/plexus/PlexusRules.h"
+#include "src/rules/BoundedJson.h"
 
 #include <sodium.h>
 
@@ -32,24 +33,9 @@ namespace synapsys::services::plexus {
     /** @brief The most a hello may say the other server takes as one file, in MB. */
     inline constexpr int kMaxAnnouncedAttachmentMb = 4096;
 
-    /** @brief Base64 that decodes to exactly @p bytes bytes, or nothing. */
-    inline std::optional<QByteArray> exactBase64(const QJsonValue& v, int bytes) {
-        if (!v.isString()) return std::nullopt;
-        const QString text = v.toString();
-        if (text.size() > (bytes / 3 + 2) * 4) return std::nullopt;
+    using synapsys::json::exactBase64;
 
-        const auto decoded = QByteArray::fromBase64Encoding(text.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-        if (!decoded || decoded.decoded.size() != bytes) return std::nullopt;
-        return decoded.decoded;
-    }
-
-    /** @brief A whole number in [low, high], as JSON has numbers; nothing for anything else. */
-    inline std::optional<qint64> wholeNumber(const QJsonValue& v, qint64 low, qint64 high) {
-        if (!v.isDouble()) return std::nullopt;
-        const double d = v.toDouble();
-        if (!std::isfinite(d) || d != std::floor(d) || d < static_cast<double>(low) || d > static_cast<double>(high)) return std::nullopt;
-        return static_cast<qint64>(d);
-    }
+    using synapsys::json::wholeNumber;
 
     /** @brief What one side says in its hello. */
     struct Hello {

@@ -12,6 +12,8 @@
 #include "src/handlers/base/HandlerSupport.h"
 #include "src/model/Reflex.h"
 #include "src/plexus/link/PlexusWire.h"
+#include "src/model/Media.h"
+#include "src/rules/BoundedJson.h"
 #include "src/rules/DeviceRules.h"
 #include "src/rules/SyncRules.h"
 #include "src/rules/plexus/PlexusCallRules.h"
@@ -24,13 +26,13 @@ namespace plexusdm = synapsys::services::plexusdm;
 namespace plexushub = synapsys::services::plexushub;
 namespace plexuscall = synapsys::services::plexuscall;
 namespace reflex = synapsys::model::reflex::detail;
+namespace json = synapsys::json;
+using synapsys::model::media::kMaxAlbumItems;
 
 namespace {
 
-// Readers that live in one handler's .cpp, out of a test's reach until the input kit holds them.
-const QStringList kNotCallableYet = { "idFrom@handlers", "accountIn@handlers", "wholeNumber@ChatHandler", "intIn@CallHandler",
-                                      "idsFrom@ThreadHandler", "idsFrom@MediaHandler", "isDeviceId@KeyLog", "isHexOf16@DMHandler",
-                                      "isMessageId@ChatHandler", "parse@plain", "parse@objectOnly" };
+// A reader local to one handler's .cpp, out of a test's reach.
+const QStringList kNotCallableYet = { "isMessageId@ChatHandler" };
 
 QString U(uint64_t v) { return QString::number(v); }
 template <class T> QString O(const std::optional<T>& v) { return v ? QString::number(*v) : QStringLiteral("none"); }
@@ -52,12 +54,18 @@ using Sig = std::function<QString(const QByteArray&, const QByteArray&, const QB
 
 const std::map<QString, Value> kValues = {
     { "userIdIn@PlexusDmRules", [](const QJsonValue& v) { return O(plexusdm::userIdIn(v)); } },
-    { "unsignedIn@DeviceRules", [](const QJsonValue& v) { return O(devices::unsignedIn(v)); } },
-    { "unsignedIn1000@DeviceRules", [](const QJsonValue& v) { return O(devices::unsignedIn(v, 1000)); } },
+    { "unsignedIn@DeviceRules", [](const QJsonValue& v) { return O(json::unsignedInCastFirst(v)); } },
+    { "unsignedIn1000@DeviceRules", [](const QJsonValue& v) { return O(json::unsignedInCastFirst(v, 1000)); } },
     { "unsignedIn@PlexusDmRules", [](const QJsonValue& v) { return O(plexusdm::unsignedIn(v)); } },
     { "unsignedIn1000@PlexusDmRules", [](const QJsonValue& v) { return O(plexusdm::unsignedIn(v, 1000)); } },
     { "wholeNumber@PlexusWire", [](const QJsonValue& v) { return O(plexus::wholeNumber(v, -5, 100)); } },
-    { "intIn@Reflex", [](const QJsonValue& v) { return O(reflex::intIn(v, -5, 100)); } },
+    { "intIn@Reflex", [](const QJsonValue& v) { return O(json::wholeNumber(v, -5, 100)); } },
+    { "idFrom@handlers", [](const QJsonValue& v) { return U(json::idFrom(v)); } },
+    { "accountIn@handlers", [](const QJsonValue& v) { return U(json::accountIn(v)); } },
+    { "intIn@CallHandler", [](const QJsonValue& v) { return O(json::intIn(v, -5, 100)); } },
+    { "wholeNumber@ChatHandler", [](const QJsonValue& v) { const auto n = json::intIn(v, -5, 100); return n ? QString::number(*n) : QStringLiteral("false"); } },
+    { "idsFrom@ThreadHandler", [](const QJsonValue& v) { return L(json::idListIn(v, 3)); } },
+    { "idsFrom@MediaHandler", [](const QJsonValue& v) { const auto ids = json::idListIn(v, kMaxAlbumItems); return ids ? L(ids) : QStringLiteral("false"); } },
     { "idOf@Reflex", [](const QJsonValue& v) { return U(reflex::idOf(v)); } },
     { "idsOf@Reflex", [](const QJsonValue& v) { return L(reflex::idsOf(v, 3)); } },
     { "exactBase64@PlexusWire", [](const QJsonValue& v) { return B(plexus::exactBase64(v, 32)); } },
@@ -76,14 +84,18 @@ const std::map<QString, Text> kTexts = {
     { "isBase64Of32@PlexusDmRules", [](const QString& s) { return Y(plexusdm::isBase64Of(s, 32)); } },
     { "isBase64UpTo48@DeviceRules", [](const QString& s) { return Y(devices::isBase64UpTo(s, 48)); } },
     { "isBase64UpTo48@PlexusDmRules", [](const QString& s) { return Y(plexusdm::isBase64UpTo(s, 48)); } },
+    { "isDeviceId@KeyLog", [](const QString& s) { return Y(json::hexIn(s, 32)); } },
+    { "isHexOf16@DMHandler", [](const QString& s) { return Y(json::isHexOf(s, 16)); } },
 };
 
 const std::map<QString, std::function<QString(const QByteArray&)>> kDocs = {
     { "objectIn@PlexusDmRules", [](const QByteArray& doc) { return Oo(plexusdm::objectIn(doc)); } },
+    { "parse@plain", [](const QByteArray& doc) { return Oo(json::parseObject(doc.toStdString())); } },
+    { "parse@objectOnly", [](const QByteArray& doc) { return Oo(json::parseObject(doc.toStdString())); } },
 };
 
 const std::map<QString, Sig> kSigs = {
-    { "verified@PlexusHubRules", [](const QByteArray& k, const QByteArray& s, const QByteArray& m) { return Y(plexushub::verified(k, s, m)); } },
+    { "verified@PlexusHubRules", [](const QByteArray& k, const QByteArray& s, const QByteArray& m) { return Y(plexus::verifySignature(k, s, m)); } },
     { "verifySignature@PlexusWire", [](const QByteArray& k, const QByteArray& s, const QByteArray& m) { return Y(plexus::verifySignature(k, s, m)); } },
 };
 
