@@ -321,13 +321,6 @@ void MediaAlbums::removeChannels(const std::vector<uint64_t>& channelIds) {
         const auto here = byChannel_.find(channel);
         if (here == byChannel_.end()) continue;
 
-        for (uint64_t id : std::as_const(*here)) {
-            const auto it = albums_.find(id);
-            if (it == albums_.end()) continue;
-            unindex(*it);
-            albums_.erase(it);
-        }
-        byChannel_.erase(here);
         const bool removed = db.transaction()
                              && rowseal::deleteRows(db, QStringLiteral("media_albums"), QStringLiteral("channel_id = :c"),
                                                     { { QStringLiteral(":c"), u64(channel) } })
@@ -335,7 +328,16 @@ void MediaAlbums::removeChannels(const std::vector<uint64_t>& channelIds) {
         if (!removed) {
             db.rollback();
             qWarning() << "MediaAlbums: a gone channel's albums were not removed";
+            continue;
         }
+
+        for (uint64_t id : std::as_const(*here)) {
+            const auto it = albums_.find(id);
+            if (it == albums_.end()) continue;
+            unindex(*it);
+            albums_.erase(it);
+        }
+        byChannel_.erase(here);
     }
 }
 

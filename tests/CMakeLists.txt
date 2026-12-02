@@ -57,6 +57,7 @@ synapsys_add_test(tst_keylog)
 synapsys_add_test(tst_fieldcipher)
 synapsys_add_test(tst_connectionguard)
 synapsys_add_test(tst_consolelimiters)
+synapsys_add_test(tst_mediaalbums)
 # What is kept of a credential, the known-device cookie, and how addresses are grouped for limits.
 # Whether a SHOW GRANTS line lets the database user drop its tables, for Second Apoptosis.
 synapsys_add_test(tst_dropgrant)
