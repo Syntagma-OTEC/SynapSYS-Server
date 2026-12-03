@@ -1,0 +1,23 @@
+# Every server limiter as built under an empty .env, written by the server's own statements.
+# name, kind, .env key, failures or budget, window s, lockout s, longest lockout s, tracked keys.
+# The budgets clamp their .env value to 1..1000000, recovery to 1..1000.
+login failures - 5 300 60 3600 50000
+login-ip failures - 20 300 300 300 50000
+invite-ip failures - 10 600 300 300 50000
+prekey budget PREKEY_RATE_LIMIT 30 60 0 0 50000
+recovery failures RECOVERY_RATE_LIMIT 10 600 600 600 50000
+upload budget UPLOAD_RATE_LIMIT 60 600 0 0 50000
+gif budget GIF_RATE_LIMIT 120 60 0 0 50000
+chat budget CHAT_RATE_LIMIT 30 10 0 0 50000
+typing budget TYPING_RATE_LIMIT 20 10 0 0 50000
+query budget QUERY_RATE_LIMIT 360 60 0 0 50000
+search budget SEARCH_RATE_LIMIT 180 60 0 0 50000
+transfer budget TRANSFER_RATE_LIMIT 1200 60 0 0 50000
+password budget PASSWORD_OP_RATE_LIMIT 6 600 0 0 50000
+login-attempt budget LOGIN_RATE_LIMIT 30 300 0 0 50000
+login-net failures - 80 300 300 300 50000
+login-attempt-net budget LOGIN_NET_RATE_LIMIT 120 300 0 0 50000
+accept budget ACCEPT_RATE_LIMIT 60 10 0 0 50000
+login-name failures - 10 300 300 300 50000
+profile budget SERVER_PROFILE_RATE_LIMIT 10 3600 0 0 50000
+link-join failures - 5 3600 900 900 50000
